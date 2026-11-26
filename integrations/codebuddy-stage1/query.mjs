@@ -1,0 +1,74 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { query } from '@tencent-ai/agent-sdk'
+
+const fallbackModel = 'deepseek-v4.1-flash'
+let model = fallbackModel
+const key = process.env.MARKUSH_STAGE1_SDK_KEY
+delete process.env.MARKUSH_STAGE1_SDK_KEY
+for (const name of Object.keys(process.env)) {
+  if (/^(CODEBUDDY_|WORKBUDDY_|ANTHROPIC_|OPENAI_|DEEPSEEK_)/i.test(name)) delete process.env[name]
+}
+
+const directory = mkdtempSync(join(tmpdir(), 'markush-stage1-'))
+const result = { model, output: '' }
+const began = Date.now()
+
+try {
+  const { prompt, systemPrompt, model: requestedModel } = JSON.parse(readFileSync(0, 'utf8'))
+  if (requestedModel !== undefined) {
+    if (typeof requestedModel !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(requestedModel)) {
+      throw new Error('Invalid model id')
+    }
+    model = requestedModel
+    result.model = model
+  }
+  if (!key || typeof prompt !== 'string') throw new Error('Configuration not available')
+  const models = new Set()
+  for await (const event of query({
+    prompt,
+    options: {
+      cwd: directory,
+      model,
+      maxTurns: 1,
+      effort: 'low',
+      thinking: {type: 'enabled', budgetTokens: 2048},
+      persistSession: false,
+      settingSources: [],
+      tools: [],
+      strictMcpConfig: true,
+      mcpServers: {},
+      permissionMode: 'dontAsk',
+      canUseTool: async () => ({behavior: 'deny', message: 'Read only the supplied prompt.'}),
+      systemPrompt: systemPrompt || 'Return a short JSON object from the supplied SMILES.',
+      env: {
+        CODEBUDDY_API_KEY: key,
+        CODEBUDDY_INTERNET_ENVIRONMENT: 'internal',
+        CODEBUDDY_CONFIG_DIR: directory,
+        CODEBUDDY_MAX_RETRIES: '0',
+        CODEBUDDY_RETRY_WATCHDOG: '0',
+        DISABLE_TELEMETRY: '1',
+      },
+    },
+  })) {
+    if (event.type === 'assistant' && event.message?.model) models.add(event.message.model)
+    if (event.type !== 'result') continue
+    if (event.is_error || event.subtype !== 'success' || models.size !== 1 || !models.has(model)) {
+      throw new Error('The requested model did not finish successfully')
+    }
+    result.output = event.result
+    if (event.usage) {
+      result.usage = Object.fromEntries(Object.entries(event.usage).filter(([,value]) => Number.isFinite(value)))
+    }
+  }
+  if (typeof result.output !== 'string' || !result.output.trim()) throw new Error('No model response')
+  result.seconds = (Date.now() - began) / 1000
+  process.stdout.write(JSON.stringify(result))
+} catch {
+  // CLI errors can contain request data. Return only a fixed message to the app.
+  process.stdout.write(JSON.stringify({error: 'WorkBuddy 未能返回完整的骨架结果。'}))
+  process.exitCode = 1
+} finally {
+  try { rmSync(directory, {recursive: true, force: true, maxRetries: 2}) } catch { /* the request result is independent of cleanup */ }
+}

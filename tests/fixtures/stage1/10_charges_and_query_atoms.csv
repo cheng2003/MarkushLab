@@ -1,0 +1,6 @@
+id,SMILES
+C-01,C[N+](C)(C)Cc1ccccc1
+C-02,CC[N+](C)(C)Cc1ccccc1
+C-03,[Na+].[O-]C(=O)c1ccccc1
+C-04,[*:1]c1ccccc1
+C-05,FC(F)(F)(F)F

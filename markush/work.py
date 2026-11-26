@@ -1,0 +1,482 @@
+import logging
+import re
+import threading
+
+from pypdf import PdfReader
+from rdkit import Chem, rdBase
+
+from . import stage1_assist
+from .candidate_comparison import compare_demo
+from .chemistry import coverage, decompose, identity, molecule, propose
+from .contracts import Revision
+from .ocr import recognize_pages
+from .progress import start_timing, update_timing
+from .total_formula import ALIGNMENT_VERSION, checked_total_candidate, formula_metrics, propose_total_formula, same_formula
+from .storage import add_evidence, decode, encode, enqueue, save_revision, uid
+
+log = logging.getLogger(__name__)
+
+CLAIM = re.compile(r"(?im)(?:^|\n)[^\S\n]*(?:(?:权\s*利\s*要\s*求|claim)\s*(\d+)(?=[.．、:：\s]|$)|(\d{1,3})[.、．]\s*(?=一种|根据|如权利要求|a\b|an\b|the\b))")
+EXAMPLE = re.compile(r"(?im)(?:^|\n)\s*(?:实\s*施\s*例|(?:preparative )?example)\s*([A-Za-z0-9\-一二三四五六七八九十]+)")
+MAX_PAGES = 1200
+EXCERPT_LIMIT = 12000
+
+
+def enqueue_total_formula(db, project, revision, records, groups, *, refresh=False):
+    key = f"total_formula:v{ALIGNMENT_VERSION}:{revision}"
+    previous = db.execute("""SELECT id,status FROM jobs WHERE project_id=? AND request_key LIKE ?
+                             ORDER BY created DESC,rowid DESC LIMIT 1""", (project, key + "%")).fetchone()
+    if previous and (not refresh or previous["status"] in {"queued", "running"}):
+        return previous["id"]
+    request_key = key + ":" + uid() if previous else key
+    return enqueue(db, project, "total_formula", revision,
+                   {"records": records, "baseline": formula_metrics(groups),
+                    "baseline_group": groups[0] if len(groups) == 1 else None}, request_key)
+
+
+def verified_formula_for_input(db, job, records):
+    """Reuse only this account's checked program formula for the exact same input."""
+    previous = db.execute("""
+        SELECT old_job.payload, old_job.result
+        FROM revisions current_revision
+        JOIN projects current_project ON current_project.id=current_revision.project_id
+        JOIN batches current_batch ON current_batch.id=current_revision.batch_id
+        JOIN projects old_project ON old_project.created_by=current_project.created_by
+        JOIN batches old_batch ON old_batch.project_id=old_project.id AND old_batch.sha256=current_batch.sha256
+        JOIN revisions old_revision ON old_revision.batch_id=old_batch.id AND old_revision.project_id=old_project.id
+        JOIN jobs old_job ON old_job.target=old_revision.id AND old_job.project_id=old_project.id
+        WHERE current_revision.id=? AND current_project.id=? AND current_project.created_by IS NOT NULL
+          AND old_job.kind='total_formula' AND old_job.status='done'
+          AND json_extract(old_job.result,'$.status')='verified'
+          AND json_extract(old_job.result,'$.alignment.status')='consistent'
+          AND json_extract(old_job.result,'$.algorithm_version')>=6
+        ORDER BY old_job.created DESC, old_job.rowid DESC
+    """, (job["target"], job["project_id"]))
+    for row in previous:
+        if decode(row["payload"]).get("records") != records:
+            continue
+        result = decode(row["result"])
+        alignment = result["alignment"]
+        if alignment.get("review_ids") or alignment.get("unassessed_ids"):
+            continue
+        try:
+            if checked := checked_total_candidate(records, result["group"], alignment):
+                return checked
+        except (KeyError, ValueError, RuntimeError):
+            continue
+    return None
+
+
+def evidence_chunks(section, label, text):
+    text = text.strip()
+    for index, start in enumerate(range(0, len(text), EXCERPT_LIMIT)):
+        suffix = f" · 第 {index + 1} 段" if index else ""
+        yield section, label + suffix, text[start:start + EXCERPT_LIMIT]
+
+
+def page_sections(text):
+    matches = sorted([(m.start(), "claim", next(x for x in m.groups() if x)) for m in CLAIM.finditer(text)] +
+                     [(m.start(), "example", m.group(1)) for m in EXAMPLE.finditer(text)])
+    if not matches:
+        return list(evidence_chunks("description", "说明书", text))
+    sections = list(evidence_chunks("description", "说明书", text[:matches[0][0]]))
+    for index, (start, section, number) in enumerate(matches):
+        end = matches[index + 1][0] if index + 1 < len(matches) else len(text)
+        title = ("权利要求 " if section == "claim" else "实施例 ") + number
+        sections.extend(evidence_chunks(section, title, text[start:end]))
+    return sections
+
+
+def parse_document(store, document, progress):
+    reader = PdfReader(store.original(document), strict=False)
+    if reader.is_encrypted:
+        raise ValueError("PDF 已加密。请上传可读的原件版本。")
+    if not 1 <= len(reader.pages) <= MAX_PAGES:
+        raise ValueError(f"PDF 必须有 1–{MAX_PAGES} 页。")
+    sections = []
+    empty = []
+    for index, page in enumerate(reader.pages, 1):
+        if index % 10 == 1:
+            progress(f"解析 PDF {index}/{len(reader.pages)} 页")
+        try:
+            text = (page.extract_text() or "").replace("\x00", "").strip()
+        except (ValueError, RuntimeError, KeyError):
+            text = ""
+        if not text:
+            empty.append(index)
+            continue
+        sections.extend((index, section, label, excerpt) for section, label, excerpt in page_sections(text) if excerpt)
+    return sections, {"pages": len(reader.pages), "sections": len(sections), "pages_without_text": empty}
+
+
+def groups_for_claim(rules, claim):
+    groups = rules["groups"]
+    if claim.get("parent"):
+        parent = next(item for item in rules["claims"] if item["id"] == claim["parent"])
+        groups = groups_for_claim(rules, parent)
+    restrictions = claim.get("combinations", {})
+    return [{**group, "combinations": restrictions[group["name"]]} if group["name"] in restrictions else group
+            for group in groups if claim.get("groups") is None or group["name"] in claim["groups"]]
+
+
+def structure_delta(before, after):
+    return {"added": sorted(after - before), "retained": sorted(after & before), "removed": sorted(before - after)}
+
+
+def independent_expanded(result, changes):
+    independent_ids = {claim["claim_id"] for claim in result["claim_ranges"] if not claim.get("parent")}
+    return any(row["added"] for row in changes["claims"] if row["claim_id"] in independent_ids)
+
+
+def range_comparison(before, after, records):
+    before_total = set(before["generated_smiles"])
+    after_total = set(after["generated_smiles"])
+    previous = {item["claim_id"]: item for item in before["claim_ranges"]}
+    current = {item["claim_id"]: item for item in after["claim_ranges"]}
+    claims = []
+    for item in after["claim_ranges"]:
+        base = previous.get(item["claim_id"]) or previous.get(item["parent"]) or current.get(item["parent"])
+        if "structures" not in item or (base and "structures" not in base):
+            continue
+        claims.append({"claim_id": item["claim_id"], "before_claim_id": base["claim_id"] if base else None,
+                       "complete": item["complete"] and (not base or base["complete"]),
+                       **structure_delta(set(base["structures"]) if base else set(), set(item["structures"]))})
+    ids = {}
+    for record in records:
+        if not record["problems"]:
+            ids.setdefault(record["key"], []).append(record["id"])
+    return {"complete": before["complete"] and after["complete"], "input_ids": ids, "claims": claims,
+            **structure_delta(before_total, after_total)}
+
+
+def coverage_snapshot(db, project, revision, records):
+    row = db.execute(
+        "SELECT result FROM jobs WHERE project_id=? AND kind='coverage' AND target=? AND status='done'",
+        (project, revision["id"]),
+    ).fetchone()
+    result = decode(row["result"]) if row else None
+    if result and any("structures" not in claim for claim in result["claim_ranges"]):
+        return calculate(records, decode(revision["data"]), [], lambda _: None)
+    return result
+
+
+def compare_prior(result, documents):
+    if not documents:
+        return []
+    signatures = {}
+
+    def stereo(smiles):
+        if smiles not in signatures:
+            mol = molecule(smiles)
+            unspecified = any(site.specified == Chem.StereoSpecified.Unspecified for site in Chem.FindPotentialStereo(mol))
+            Chem.RemoveStereochemistry(mol)
+            signatures[smiles] = identity(mol), unspecified
+        return signatures[smiles]
+
+    comparisons = []
+    for claim in result["claim_ranges"]:
+        products = set(claim["structures"])
+        connectivity = {}
+        if any(item["smiles"] for document in documents for item in document["evidence"]):
+            for key in sorted(products):
+                graph, unspecified = stereo(key)
+                connectivity.setdefault(graph, []).append((key, unspecified))
+        for document in documents:
+            confirmed = [item for item in document["evidence"] if item["smiles"]]
+            matches, stereo_review = [], []
+            for item in confirmed:
+                smiles = item["smiles"]
+                graph, unspecified = stereo(smiles)
+                hit = {"evidence_id": item["id"], "page": item["page"], "label": item["label"], "smiles": smiles}
+                if smiles in products and not unspecified:
+                    matches.append(hit)
+                ambiguous = [key for key, pending in connectivity.get(graph, []) if pending or unspecified]
+                if ambiguous:
+                    stereo_review.append({**hit, "possible_structures": ambiguous})
+            reasons = []
+            if not confirmed:
+                reasons.append("尚无人工确认的具体结构。请核对原件并补录图式。")
+            if any(not item["smiles"] for item in document["evidence"]):
+                reasons.append("原件中的文字、通式及未录入结构仍需人工核查。")
+            if document.get("pages_without_text"):
+                reasons.append("部分原件页缺少文字，请按页核对图式。")
+            if not claim["complete"]:
+                reasons.append("该条款只完成部分结构核算。")
+            if stereo_review:
+                reasons.append("有连接相同且立体信息未指定的结构，需核对实际构型。")
+            if confirmed and not products:
+                reasons.append("该条款没有已枚举的结构。")
+            status = ("structure_hit" if matches else "manual_required" if reasons
+                      else "no_hit_in_confirmed_structures")
+            comparisons.append({"claim_id": claim["claim_id"], "document_id": document["id"],
+                                "title": document["title"], "publication": document.get("publication", ""),
+                                "published": document.get("published", ""), "status": status,
+                                "confirmed_structure_count": len({item["smiles"] for item in confirmed}),
+                                "evidence_ids": [item["id"] for item in document["evidence"]],
+                                "matches": matches, "stereo_review": stereo_review, "review_reasons": reasons})
+    return comparisons
+
+
+def calculate(records, rules, prior, progress):
+    progress("逐编号回拼并核算范围")
+    result = coverage(records, rules["groups"], rules["scope"])
+    result["engine"] = f"RDKit {rdBase.rdkitVersion}"
+    claim_results = {}
+    claim_problems = []
+    claim_blockers = []
+    claim_ranges = []
+    stage_one = rules.get("stage") == 1
+    independent_products = set()
+    for claim in rules["claims"]:
+        groups = groups_for_claim(rules, claim)
+        if groups == rules["groups"]:
+            result_for_claim = result
+        else:
+            group_ids = {number for group in groups for number in group["assignments"]}
+            inputs = [row for row in records if row["id"] in group_ids]
+            result_for_claim = coverage(inputs, groups, rules["scope"])
+        products = set(result_for_claim["generated_smiles"])
+        claim_results[claim["id"]] = (products, result_for_claim["complete"])
+        parent = claim.get("parent")
+        complete = result_for_claim["complete"]
+        relation = "independent" if not parent else "partial"
+        outside = set()
+        if stage_one:
+            if not parent:
+                independent_products.update(products)
+            if not products or result_for_claim["issues"] or result_for_claim["truncated"]:
+                claim_problems.append({"claim_id": claim["id"], "reason": "条款没有完整、可回拼的有限结构。"})
+        if not parent and rules.get("stage") == 3 and not products:
+            claim_blockers.append({"claim_id": claim["id"], "reason": "独立项没有有效的有限结构。"})
+        if parent:
+            parent_products, parent_complete = claim_results[parent]
+            outside = products - parent_products
+            if rules.get("stage") in (2, 3):
+                if result_for_claim["issues"] or result_for_claim["truncated"]:
+                    claim_blockers.append({"claim_id": claim["id"], "reason": "从属项的组合无法完整回拼。"})
+                elif not products or outside:
+                    claim_blockers.append({"claim_id": claim["id"], "reason":
+                                           "从属项包含母项以外的结构。" if outside else "从属项的有限范围为空。"})
+            if parent_complete and complete:
+                if outside:
+                    relation = "outside_parent"
+                elif not products:
+                    relation = "empty"
+                elif products == parent_products:
+                    relation = "equal"
+                else:
+                    relation = "subset"
+            reasons = {
+                "outside_parent": "从属项包含母项以外的结构。",
+                "empty": "从属项的有限范围为空。",
+                "equal": "从属项与母项范围相同，需补充限定。",
+                "partial": "从属项与母项的范围关系待人工复核。",
+            }
+            if relation in reasons and (relation not in {"empty", "equal"} or rules.get("stage") in (2, 3)):
+                claim_problems.append({"claim_id": claim["id"], "reason": reasons[relation]})
+        claim_ranges.append({"claim_id": claim["id"], "parent": parent, "structure_count": len(products),
+                             "complete": complete, "relation": relation, "structures": sorted(products),
+                             "outside_parent_smiles": sorted(outside),
+                             "parent_excluded_smiles": sorted(parent_products - products) if parent else []})
+    if stage_one and independent_products != set(result["generated_smiles"]):
+        claim_problems.append({"claim_id": None, "reason": "独立项合计覆盖的结构与基础通式的结构集合不同。"})
+    result["claim_ranges"] = claim_ranges
+    result["claim_issues"] = claim_problems
+    result["claim_blockers"] = claim_blockers
+    if claim_problems:
+        result["exact"] = False
+    result["prior_comparison"] = compare_prior(result, prior)
+    return result
+
+
+class Worker:
+    def __init__(self, store):
+        self.store = store
+        self.wake = threading.Event()
+        self.ocr_wake = threading.Event()
+        self.assist_wake = threading.Event()
+        self.stop = threading.Event()
+        self.threads = []
+
+    def start(self):
+        self.stop.clear()
+        with self.store.connection(write=True) as db:
+            db.execute("""UPDATE jobs SET status='failed',error='服务已重启，可手动重新发起模型请求。',progress='任务中断'
+                          WHERE status='running' AND kind=?""", (stage1_assist.JOB_KIND,))
+            db.execute("UPDATE jobs SET status='queued',timing=NULL,progress='服务重启后重新排队' WHERE status='running'")
+            # Earlier automatic drafts treated an X position as open scope even when they listed only observed combinations.
+            legacy_drafts = db.execute("""
+                SELECT r.id,r.project_id,r.author,r.data,b.records
+                FROM projects p JOIN revisions r ON r.id=p.head_id
+                JOIN batches b ON b.id=r.batch_id AND b.id=p.batch_id
+                WHERE p.deleted_at IS NULL AND r.stage=1 AND r.reviewed_at IS NULL
+                  AND json_extract(r.data,'$.scope')='open'
+                  AND EXISTS (SELECT 1 FROM audit a WHERE a.project_id=p.id AND a.target=r.id
+                              AND a.action='revision.auto_save')
+            """).fetchall()
+            for draft in legacy_drafts:
+                rules = decode(draft["data"])
+                rules.update(scope="finite", parent_id=draft["id"])
+                save_revision(db, draft["project_id"], draft["author"], rules, decode(draft["records"]), [],
+                              "revision.auto_save")
+        self.threads = [
+            threading.Thread(target=self.run, args=(False, self.wake), daemon=True, name="markush-worker"),
+            threading.Thread(target=self.run, args=(True, self.ocr_wake), daemon=True, name="markush-ocr"),
+        ]
+        if stage1_assist.available():
+            self.threads.append(threading.Thread(
+                target=self.run, args=(False, self.assist_wake, True), daemon=True, name="markush-stage1-assist",
+            ))
+        for thread in self.threads:
+            thread.start()
+
+    def shutdown(self):
+        self.stop.set()
+        self.wake.set()
+        self.ocr_wake.set()
+        self.assist_wake.set()
+        for thread in self.threads:
+            thread.join()
+
+    def run(self, ocr, wake, assisted=False):
+        while not self.stop.is_set():
+            try:
+                if self.once(ocr, assisted):
+                    continue
+            except Exception:
+                log.exception("后台任务调度失败")
+            wake.wait(0.7)
+            wake.clear()
+
+    def once(self, ocr=False, assisted=False):
+        with self.store.connection(write=True) as db:
+            row = db.execute("""SELECT * FROM jobs WHERE status='queued' AND (kind='pdf_ocr')=? AND (kind=?)=?
+                                ORDER BY created,rowid LIMIT 1""",
+                             (int(ocr), stage1_assist.JOB_KIND, int(assisted))).fetchone()
+            if not row:
+                return False
+            payload = decode(row["payload"])
+            timing = start_timing(db, row, payload)
+            db.execute("UPDATE jobs SET status='running',progress='正在处理',timing=? WHERE id=?",
+                       (encode(timing) if timing else None, row["id"]))
+        job_id = row["id"]
+
+        def progress(text, *, completed=None, total=None):
+            update_timing(timing, text, completed, total)
+            with self.store.connection(write=True) as db:
+                db.execute("UPDATE jobs SET progress=?,timing=? WHERE id=? AND status='running'",
+                           (text, encode(timing) if timing else None, job_id))
+
+        try:
+            sections = None
+            scan = None
+            if row["kind"] == "scaffolds":
+                progress("正在提取通式与取代基")
+                candidates = propose(payload["records"], progress=progress)
+                result = {"candidates": candidates}
+                if payload.get("synthetic_demo"):
+                    result["comparison"] = compare_demo(payload["records"], candidates, progress)
+            elif row["kind"] == "total_formula":
+                with self.store.connection() as db:
+                    result = verified_formula_for_input(db, row, payload["records"])
+                if result:
+                    progress("重验相同输入的已核对通式", completed=2, total=3)
+                else:
+                    result = propose_total_formula(payload["records"], progress)
+                result["baseline"] = payload["baseline"]
+                if result["status"] == "verified" and (baseline_group := payload.get("baseline_group")):
+                    result["equivalent"] = same_formula(baseline_group, result["group"])
+            elif row["kind"] == stage1_assist.JOB_KIND:
+                with self.store.connection() as db:
+                    current = db.execute("""SELECT 1 FROM projects WHERE id=? AND head_id=? AND batch_id=?
+                                            AND deleted_at IS NULL""",
+                                         (row["project_id"], row["target"], payload["batch_id"])).fetchone()
+                if current:
+                    result = stage1_assist.suggest(payload["records"], progress)
+                    if result["status"] == "verified" and any(
+                        same_formula(group, result["group"]) for group in payload["existing_formulas"]
+                    ):
+                        result = {"status": "equivalent", "message": "模型给出的通式与已有方案等价。",
+                                  "model_call": result.get("model_call")}
+                else:
+                    result = {"status": "stale", "message": "当前基础稿已更新，请从当前版本发起。"}
+            elif row["kind"] in {"decompose", "decompose_selection"}:
+                result = decompose(payload["records"], payload["core"], selected_ids=payload["input_ids"])
+                if row["kind"] == "decompose_selection":
+                    check = coverage(payload["records"], result["groups"])
+                    result["coverage"] = {key: check[key] for key in ("exact", "verified_ids", "missing_ids", "extras")}
+            elif row["kind"] == "coverage":
+                result = calculate(payload["records"], payload["rules"], payload["prior"], progress)
+            elif row["kind"] == "pdf":
+                sections, result = parse_document(self.store, row["target"], progress)
+            elif row["kind"] == "pdf_ocr":
+                with self.store.connection() as db:
+                    source = db.execute(
+                        "SELECT id,result FROM jobs WHERE project_id=? AND request_key=? AND status='done'",
+                        (row["project_id"], "pdf:" + row["target"]),
+                    ).fetchone()
+                scan = decode(source["result"])
+                pages = scan["pages_without_text"]
+                progress(f"本地 OCR 0/{len(pages)} 页")
+                recognized, failed = recognize_pages(self.store.original(row["target"]), pages, progress, self.stop)
+                sections = [(page, section, label, excerpt)
+                            for page, text in recognized.items()
+                            for section, label, excerpt in page_sections(text)]
+                scan["ocr_pages"] = sorted(set(scan.get("ocr_pages", [])) | recognized.keys())
+                scan["pages_without_text"] = [page for page in pages if page not in recognized]
+                scan["sections"] += len(sections)
+                result = {"ocr_pages": sorted(recognized), "failed_pages": sorted(failed)}
+            else:
+                raise ValueError("不支持的后台任务。")
+            progress("正在保存基础草稿" if row["kind"] == "scaffolds" else "正在保存结果",
+                     completed=11 if row["kind"] == "scaffolds" else None)
+            with self.store.connection(write=True) as db:
+                if not db.execute("SELECT 1 FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone():
+                    return True
+                if row["kind"] == "scaffolds" and payload.get("draft_author"):
+                    project = db.execute("SELECT batch_id,head_id FROM projects WHERE id=?", (row["project_id"],)).fetchone()
+                    groups = [group for item in result["candidates"] for group in item["groups"]]
+                    if groups and project and project["batch_id"] == row["target"] and not project["head_id"]:
+                        rules = Revision(batch_id=row["target"], stage=1, title="基础马库什权利要求草稿", groups=groups)
+                        save_revision(db, row["project_id"], payload["draft_author"], rules.model_dump(),
+                                      payload["records"], [], "revision.auto_save", auto_total=True)
+                if (row["kind"] == "coverage" and payload.get("auto_total")
+                        and result["exact"] and result["generated_count"] > 1):
+                    rules = payload["rules"]
+                    if rules["stage"] == 1 and db.execute(
+                        """SELECT 1 FROM projects WHERE id=? AND head_id=? AND batch_id=? AND deleted_at IS NULL""",
+                        (row["project_id"], row["target"], rules["batch_id"]),
+                    ).fetchone():
+                        enqueue_total_formula(db, row["project_id"], row["target"], payload["records"], rules["groups"])
+                if sections is not None:
+                    for page, section, label, excerpt in sections:
+                        add_evidence(db, row["target"], page, section, label, excerpt,
+                                     text_source="ocr" if ocr else "pdf")
+                    parsed = scan if ocr else result
+                    message = "部分页面需要人工录入证据。" if parsed["pages_without_text"] else ""
+                    db.execute("UPDATE documents SET status='ready',pages=?,message=? WHERE id=?",
+                               (parsed["pages"], message, row["target"]))
+                    if ocr:
+                        db.execute("UPDATE jobs SET result=? WHERE id=?", (encode(scan), source["id"]))
+                    elif parsed["pages_without_text"]:
+                        enqueue(db, row["project_id"], "pdf_ocr", row["target"], {}, "pdf-ocr:" + row["target"])
+                update_timing(timing, "已完成", finished=True)
+                db.execute("UPDATE jobs SET status='done',result=?,timing=?,error=NULL,progress='已完成' WHERE id=?",
+                           (encode(result), encode(timing) if timing else None, job_id))
+            if row["kind"] == "pdf" and result["pages_without_text"]:
+                self.ocr_wake.set()
+        except Exception as exc:
+            if ocr and self.stop.is_set() and isinstance(exc, InterruptedError):
+                return True
+            message = str(exc) if isinstance(exc, ValueError) else "任务处理失败，可复核输入后重试。"
+            log.warning("任务 %s 失败 (%s)", job_id, type(exc).__name__)
+            with self.store.connection(write=True) as db:
+                if not db.execute("SELECT 1 FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone():
+                    return True
+                if row["kind"] == "pdf":
+                    db.execute("UPDATE documents SET status='failed',message=? WHERE id=?", (message, row["target"]))
+                update_timing(timing, "任务失败")
+                db.execute("UPDATE jobs SET status='failed',error=?,timing=?,progress='任务失败' WHERE id=?",
+                           (message, encode(timing) if timing else None, job_id))
+        return True
+

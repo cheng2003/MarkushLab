@@ -1,0 +1,662 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { ArrowRight, Atom, Check, ChevronDown, CircleAlert, Code2, Download, FileText, FlaskConical, Layers, Pencil, Plus, Trash2 } from 'lucide-react'
+import { api, fileUrl, issueName, kindName, shortId, stageName } from './api'
+import { Badge, Busy, Empty, Field, Modal, Mol } from './common'
+import FormulaSubstituents from './FormulaSubstituents'
+import ScopedDecomposition from './ScopedDecomposition'
+import GenerationProgress from './GenerationProgress'
+import Stage1ClaimPreview from './Stage1ClaimPreview'
+import TotalFormulaComparison, { AssistedFormulaControls } from './TotalFormulaComparison'
+
+const defaultClaim = () => ({id:'C1', parent:null, title:'', text:'', groups:null, combinations:{}})
+const uniqueCombos = group => [...new Map((group.combinations ?? Object.values(group.assignments))
+  .map(parts => [JSON.stringify([...parts].sort()),parts])).values()]
+const copy = value => JSON.parse(JSON.stringify(value))
+const atomSiteCount = group => group?.x_sites ?? (group?.x1 ? 1 : 0)
+const hasVariables = group => atomSiteCount(group) > 0 || /\[(?:\d+)?\*:\d+\]/.test(group.core)
+
+export function RuleEditor({ initial, data, stage, firstDraft, root, batchId, records, candidates, selectedRefs, existingRefs, onClose, onSubmit, openEditor, refresh }) {
+  const [form,setForm] = useState(() => copy(initial))
+  const [advanced,setAdvanced] = useState(false)
+  const [raw,setRaw] = useState('')
+  const [active,setActive] = useState(() => stage===1 ? Math.max(0,initial.groups.findIndex(hasVariables)) : 0)
+  const [error,setError] = useState('')
+  const [saving,setSaving] = useState(false)
+  const [candidateMessage,setCandidateMessage] = useState('')
+  const comparableCandidates = candidates.filter(item=>item.alternatives?.length)
+  const group = form.groups[active]
+  const xSites = atomSiteCount(group)
+  const coreLabel = xSites?'带 X 位和 R 位映射的骨架 SMILES':group?.core&&!hasVariables(group)?'固定结构 SMILES':'带 R 位映射的骨架 SMILES'
+  const groupEntries = form.groups.map((item,index) => ({item,index}))
+  const variableGroups = groupEntries.filter(({item})=>hasVariables(item))
+  const fixedGroups = groupEntries.filter(({item})=>item.core && !hasVariables(item))
+  const incompleteGroups = groupEntries.filter(({item})=>!item.core)
+  const update = patch => setForm(old => ({...old, ...patch}))
+  const changeGroup = patch => setForm(old => ({...old,groups:old.groups.map((g,i) => i === active ? {...g,...patch} : g)}))
+  const changeClaim = (index, patch) => setForm(old => ({...old,claims:old.claims.map((claim,i)=>i===index?{...claim,...patch}:claim)}))
+  const allNumbers = records.filter(r=>!r.problems.length).map(r=>r.id)
+  const [assignment,setAssignment] = useState('')
+  const [newCombo,setNewCombo] = useState('')
+  const selectedCase = selectedRefs.filter(item=>item.kind==='case')
+  const selectedSupport = selectedRefs.filter(item=>item.kind==='support')
+  const knownRefs = new Map([...existingRefs, ...selectedRefs].map(item => [item.id,item]))
+  const parts = text => text.split('|').map(item=>item.trim()).filter(Boolean)
+
+  function groupButton({item,index}, label) {
+    return <button type="button" key={index} className={'chip '+(active===index?'selected':'')}
+      aria-pressed={active===index} onClick={()=>{setActive(index);setAssignment('')}}>{label}</button>
+  }
+
+  function applySelection(inputIds, replacements) {
+    if (form.claims.some(claim=>claim.groups!=null||Object.keys(claim.combinations??{}).length)) {
+      throw new Error('草稿含手工限定的条款范围。请用高级规则编辑同步调整通式、组合及条款引用。')
+    }
+    const selected = new Set(inputIds)
+    let preserved = false
+    const remaining = form.groups.flatMap(item=>{
+      const entries = Object.entries(item.assignments)
+      const unselected = entries.filter(([id])=>!selected.has(id))
+      if (unselected.length===entries.length && (entries.length||item.core||item.combinations?.length)) return [item]
+      if (item.combinations?.length) preserved = true
+      return unselected.length||item.combinations?.length ? [{...item,assignments:Object.fromEntries(unselected)}] : []
+    })
+    const names = new Set(remaining.map(item=>item.name))
+    let index = 1
+    const newGroups = replacements.map(item=>{
+      while(names.has('重提通式 '+index)) index++
+      return {...item,name:'重提通式 '+index++}
+    })
+    update({groups:[...remaining,...newGroups]})
+    setActive(remaining.length)
+    setAssignment(''); setNewCombo(''); setError('')
+    return preserved
+  }
+
+  return <Modal title={firstDraft?'核对基础草稿':'编辑'+stageName[stage]+'规则'} onClose={onClose} wide>
+    <form className="dialog-form editor-form" onSubmit={async event => {
+      event.preventDefault(); setError(''); setSaving(true)
+      try {
+        let payload = form
+        if (advanced) {
+          const edited = JSON.parse(raw)
+          payload = {...form,groups:edited.groups,claims:edited.claims}
+        }
+        await onSubmit(payload)
+      } catch (error) { setError(error instanceof SyntaxError ? 'JSON 格式有误。' : error.message) }
+      finally { setSaving(false) }
+    }}>
+      {firstDraft&&!advanced&&<p className="muted">本次草稿包含下列全部通式和固定结构。点击任一项可查看结构和逐编号分配。保存后按整批 CSV 核算，核算通过后可确认版本。</p>}
+      <div className="two-col"><Field label="草稿标题"><input value={form.title} onChange={e=>update({title:e.target.value})} required/></Field>
+        <Field label="核算口径"><select value={form.scope} onChange={e=>update({scope:e.target.value})}>
+          <option value="finite">完整有限枚举</option><option value="open">开放限定 · 部分核算</option></select></Field></div>
+      {stage > 1 && <>
+        <div className="form-strip"><span>案例证据 <strong>{form.case_evidence_ids.length}</strong> 条</span>
+          <span>本案依据 <strong>{form.support_evidence_ids.length}</strong> 条</span>
+          <button type="button" className="button secondary small" disabled={!selectedRefs.length} onClick={() => update({
+            case_evidence_ids:[...new Set([...form.case_evidence_ids,...selectedCase.map(item=>item.id)])],
+            support_evidence_ids:[...new Set([...form.support_evidence_ids,...selectedSupport.map(item=>item.id)])],
+          })}>加入材料页选中的证据</button></div>
+        <div className="chips">
+          {['case_evidence_ids','support_evidence_ids'].flatMap(key => form[key].map(id => {
+            const ref = knownRefs.get(id)
+            return <button className="chip" type="button" key={id} onClick={()=>update({[key]:form[key].filter(item=>item!==id)})}
+              aria-label={'移除证据 '+(ref?.label||shortId(id))}>{ref?.title||'历史证据'} · {ref?.label||shortId(id)} ×</button>
+          }))}
+        </div>
+        {!form.case_evidence_ids.length && <p className="muted">请在分层页勾选参考案例。</p>}
+        <Field label="修改理由与本案支持"><textarea value={form.reason} onChange={e=>update({reason:e.target.value})} required rows={2}/></Field>
+      </>}
+      {stage === 3 && <fieldset className="checks"><legend>本次指定的现有技术</legend>
+        {data.documents.filter(item=>item.kind==='prior'&&item.status==='ready').map(item=><label key={item.id}>
+          <input type="checkbox" checked={form.prior_document_ids.includes(item.id)} onChange={e=>update({
+            prior_document_ids:e.target.checked?[...form.prior_document_ids,item.id]:form.prior_document_ids.filter(id=>id!==item.id),
+          })}/>{item.title}</label>)}
+        {!data.documents.some(item=>item.kind==='prior'&&item.status==='ready') && <span className="muted">请在现有技术对照页上传并解析对比 PDF。</span>}
+      </fieldset>}
+      <div className="form-strip">
+        <strong>通式与组合</strong><button type="button" className="button secondary small" onClick={()=>{
+          if (advanced) {
+            try {const value=JSON.parse(raw); update(value); setAdvanced(false); setActive(0); setError('')}
+            catch {setError('请先修正 JSON。')}
+          } else { setRaw(JSON.stringify({groups:form.groups,claims:form.claims},null,2)); setAdvanced(true) }
+        }}><Code2 size={15}/>{advanced?'表单视图':'高级规则编辑'}</button></div>
+      {advanced ? <textarea className="code-area" aria-label="规则 JSON" rows={13} value={raw} onChange={e=>setRaw(e.target.value)}/> : <>
+        {stage===1&&<section className="draft-groups" aria-label="草稿包含的结构">
+          <h3>{variableGroups.some(({item})=>atomSiteCount(item))?'带变量的通式':'带 R 位的通式'} · {variableGroups.length} 套</h3>
+          <div className="chips">{variableGroups.map(entry=>groupButton(entry,
+            `${entry.item.name} · ${Object.keys(entry.item.assignments).length} 条分配`))}</div>
+          {fixedGroups.length>0 ? <details className="inline-details" open={fixedGroups.some(({index})=>index===active) || undefined}>
+            <summary>固定结构 · {fixedGroups.length} 个</summary>
+            <div className="chips fixed-group-list">{fixedGroups.map(entry=>{
+              const ids = Object.keys(entry.item.assignments)
+              return groupButton(entry,ids.length===1 ? `分子 ${ids[0]}` : entry.item.name)
+            })}</div>
+          </details> : <p className="muted">固定结构 · 0 个</p>}
+        </section>}
+        <div className="chips">
+          {(stage===1?incompleteGroups:groupEntries).map(entry=>groupButton(entry,entry.item.name))}
+          <button type="button" className="chip" onClick={()=>{
+            update({groups:[...form.groups,{name:'通式 '+(form.groups.length+1),core:'',assignments:{},combinations:null}]})
+            setActive(form.groups.length);setAssignment('')
+          }}><Plus size={14}/>新增通式</button>
+        </div>
+        {group && <div className="group-form">
+          {stage===1&&group.core&&<Mol smiles={group.core} xSites={xSites} compact monochrome alt={group.name+'的结构'}/>}
+          <div className="two-col"><Field label="通式名称"><input value={group.name} onChange={e=>changeGroup({name:e.target.value})} required/></Field>
+            <Field label={coreLabel}><div className="input-action"><input aria-label={coreLabel} className="mono" value={group.core} onChange={e=>changeGroup({core:e.target.value})} required placeholder="[*:1]c1ccccc1"/>
+              {!xSites&&<button type="button" className="button secondary small" onClick={()=>openEditor(group.core, core=>changeGroup({core}))}><Pencil size={14}/>绘制</button>}</div></Field></div>
+          {xSites>0&&<p className="muted">{group.atom_choices
+            ? '各 X 位按已定义的元素选项填写：'+Object.entries(group.atom_choices).map(([site,values])=>site+'='+values.join('/')).join('，')+'。'
+            : '骨架中的 [cH:1] 对应 X1'+(xSites===2?'，[cH:2] 对应 X2':'')+'。每组填写各 X 位的 CH 或 N 取值。'}各 R 位片段用 | 分隔。</p>}
+          <details className="inline-details"><summary>逐编号分配 · {Object.keys(group.assignments).length} 条</summary>
+            <div className="assignment-list">
+              {Object.entries(group.assignments).map(([id,combo])=><div key={JSON.stringify([id,combo])} className="assignment">
+                <Badge>{id}</Badge><input aria-label={'分子 '+id+' 的取代基'} defaultValue={combo.join(' | ')} onBlur={e=>changeGroup({assignments:{...group.assignments,[id]:parts(e.target.value)}})}/>
+                <button type="button" className="icon-button" aria-label={'删除分配 '+id} onClick={()=>{
+                  const values={...group.assignments}; delete values[id]; changeGroup({assignments:values})
+                }}><Trash2 size={16}/></button></div>)}
+              <div className="assignment"><select aria-label="新增分子编号" value={assignment} onChange={e=>setAssignment(e.target.value)}>
+                <option value="">选编号</option>{allNumbers.filter(id=>!(id in group.assignments)).map(id=><option key={id}>{id}</option>)}</select>
+                <button type="button" className="button secondary small" disabled={!assignment} onClick={()=>{
+                  changeGroup({assignments:{...group.assignments,[assignment]:[]}});setAssignment('')
+                }}>添加分配</button></div>
+            </div>
+          </details>
+          <Field label="允许组合"><select value={group.combinations===null?'observed':'custom'} onChange={e=>changeGroup({
+            combinations:e.target.value==='observed'?null:uniqueCombos(group),
+          })}><option value="observed">保留逐编号出现的组合</option><option value="custom">编辑允许组合</option></select></Field>
+          {group.combinations!==null&&<div className="assignment-list">
+            {group.combinations.map((combo,index)=><div className="assignment" key={index}><Badge>{index+1}</Badge>
+              <input aria-label={'允许组合 '+(index+1)} value={combo.join(' | ')} onChange={e=>{
+                const values=[...group.combinations];values[index]=e.target.value.split('|').map(item=>item.trimStart());changeGroup({combinations:values})
+              }} onBlur={e=>{const values=[...group.combinations];values[index]=parts(e.target.value);changeGroup({combinations:values})}}/>
+              <button type="button" className="icon-button" aria-label={'移除组合 '+(index+1)} onClick={()=>changeGroup({combinations:group.combinations.filter((_,i)=>i!==index)})}><Trash2 size={16}/></button>
+            </div>)}
+            <div className="input-action"><input aria-label="新组合片段" value={newCombo} onChange={e=>setNewCombo(e.target.value)} placeholder="例如：Cl[*:1] | CC[*:2]"/>
+              <button type="button" className="button secondary small" onClick={()=>{changeGroup({combinations:[...group.combinations,parts(newCombo)]});setNewCombo('')}}>添加组合</button></div>
+          </div>}
+          {form.groups.length>1&&<button type="button" className="text-button danger" onClick={()=>{
+            update({groups:form.groups.filter((_,i)=>i!==active)});setActive(0)
+          }}>移除此通式</button>}
+        </div>}
+        {stage===1&&comparableCandidates.length>0&&<details className="inline-details">
+          <summary>比较候选通式</summary>
+          {comparableCandidates.map(item=><section key={item.id}>
+            <p>{item.input_ids.length} 个分子 · {item.input_ids.join('、')}</p>
+            {[item,...item.alternatives].map(option=>{
+              const core=option.groups[0].core
+              const assigned=form.groups.some(group=>group.core===core&&
+                Object.keys(group.assignments).length===item.input_ids.length&&item.input_ids.every(id=>Object.hasOwn(group.assignments,id)))
+              return <div className="list-row" key={option.id}>
+                <div><strong>{option.id}</strong>
+                  <Mol smiles={core} compact monochrome alt={`候选 ${option.id}`}/></div>
+                <button type="button" className="button secondary small" disabled={assigned} aria-label={'使用候选 '+option.id}
+                  onClick={()=>{
+                    setCandidateMessage('')
+                    try {
+                      const preserved=applySelection(item.input_ids,option.groups)
+                      setCandidateMessage(preserved?'已采用候选，原自定义组合仍需复核。':'已采用候选，保存后重新核算整批。')
+                    } catch (error) {setError(error.message)}
+                  }}>{assigned?'当前使用':'采用'}</button>
+              </div>
+            })}
+          </section>)}
+          {candidateMessage&&<div role="status" className="alert good">{candidateMessage}</div>}
+        </details>}
+        {stage===1&&<ScopedDecomposition {...{root,batchId,openEditor,refresh,records}} onApply={applySelection}/>}
+        {stage>1 && <div className="claim-edit"><div className="form-strip"><strong>权利要求层级</strong>
+          <button type="button" className="button secondary small" onClick={()=>{
+            let index = form.claims.length + 1
+            while(form.claims.some(claim=>claim.id==='C'+index)) index++
+            update({claims:[...form.claims,{...defaultClaim(),id:'C'+index,parent:form.claims[0].id}]})
+          }}><Plus size={15}/>新增从属项</button></div>
+          {form.claims.map((claim,i)=><div className="claim-form" key={i}>
+            <div className="form-strip"><Badge>{claim.id}</Badge><span>{claim.parent?'从属 · '+claim.parent:'独立项'}</span>
+              {i>0&&<button className="icon-button" type="button" aria-label={'删除 '+claim.id}
+                disabled={form.claims.some(item=>item.parent===claim.id)} onClick={()=>update({claims:form.claims.filter((_,j)=>j!==i)})}><Trash2 size={16}/></button>}</div>
+            {claim.parent&&<Field label="引用母项"><select value={claim.parent} onChange={e=>changeClaim(i,{parent:e.target.value})}>
+              {form.claims.slice(0,i).map(item=><option key={item.id} value={item.id}>{item.id} {item.title}</option>)}
+            </select></Field>}
+            <Field label="条款标题"><input value={claim.title} onChange={e=>changeClaim(i,{title:e.target.value})} placeholder="可选"/></Field>
+            {claim.parent&&<fieldset className="checks"><legend>限定适用通式</legend>{form.groups.map(g=><label key={g.name}><input type="checkbox"
+              checked={claim.groups===null||claim.groups.includes(g.name)} onChange={e=>{
+                const current=claim.groups??form.groups.map(g=>g.name)
+                const combinations={...claim.combinations}
+                if(!e.target.checked) delete combinations[g.name]
+                changeClaim(i,{groups:e.target.checked?[...current,g.name]:current.filter(item=>item!==g.name),combinations})
+              }}/>{g.name}</label>)}</fieldset>}
+            {claim.parent && <button type="button" className="text-button" onClick={()=>changeClaim(i,{combinations:
+              Object.fromEntries(form.groups.filter(g=>claim.groups===null||claim.groups.includes(g.name))
+                .map(g=>[g.name,Object.values(g.assignments)]))})}>从属项限于已观察组合</button>}
+            {Object.keys(claim.combinations||{}).length>0&&<small>从属项使用独立的有限组合，详情见高级规则编辑。</small>}
+            {form.scope==='open'&&<Field label="人工文字限定"><textarea value={claim.text} onChange={e=>changeClaim(i,{text:e.target.value})} rows={2}/></Field>}
+          </div>)}
+        </div>}
+      </>}
+      {error&&<div className="alert error" role="alert">{error}</div>}
+      <div className="modal-footer"><button type="button" className="button secondary" onClick={onClose}>取消</button>
+        <button className="button primary" disabled={saving}>{saving?'保存中…':firstDraft?'保存基础草稿并核算':'保存新版本并重算'}</button></div>
+    </form>
+  </Modal>
+}
+
+function useTotalResponse(path, job) {
+  const [response, setResponse] = useState(null)
+  useEffect(()=>{
+    if(!path||job?.status!=='done') return
+    let active=true
+    api(path).then(result=>{
+      if(active) setResponse({id:job.id,result})
+    }).catch(error=>{
+      if(active) setResponse({id:job.id,error:error.message})
+    })
+    return()=>{active=false}
+  },[path,job?.id,job?.status])
+  return response?.id===job?.id ? response : null
+}
+
+export default function StructureWorkspace({ project,data,version,selectedRefs,reviewable,run,refresh,openEditor,onLatest,onLayering,onPrior }) {
+  const root='/projects/'+project
+  const batch=data.batch
+  const [selected,setSelected]=useState(null)
+  const [selectedDraftGroup,setSelectedDraftGroup]=useState(null)
+  const [candidate,setCandidate]=useState('')
+  const coreInput=useRef(null)
+  const [candidateResult,setCandidateResult]=useState(null)
+  const [choices,setChoices]=useState({})
+  const [candidateError,setCandidateError]=useState('')
+  const [dialog,setDialog]=useState(null)
+  const [batchAction,setBatchAction]=useState(false)
+  const [historicalBatch,setHistoricalBatch]=useState(null)
+  const [atoms,setAtoms]=useState(null)
+  const [schemeChoice,setSchemeChoice]=useState(null)
+  const old=version&&version.revision.id!==data.project.head_id
+  const waitingForVersion=Boolean(data.project.head_id&&!version)
+  const outcome=version?.job.result
+  const programTotalJob=version&&(data.jobs.find(item=>item.kind==='total_formula'&&item.target===version.revision.id)
+    ||version.total_formula_job)
+  const revisionId=version?.revision.id
+  const totalFormulaPath=revisionId ? root+'/revisions/'+revisionId+'/total-formula' : null
+  const assistedJob=version&&(data.jobs.find(item=>item.kind==='total_formula_assisted'&&item.target===revisionId)
+    ||version.assisted_total_formula_job)
+  const programResponse=useTotalResponse(totalFormulaPath, programTotalJob)
+  const assistedResponse=useTotalResponse(totalFormulaPath ? totalFormulaPath+'?assisted=true' : null, assistedJob)
+  const ranges = new Map((outcome?.claim_ranges||[]).map(row=>[row.claim_id,row]))
+  const job=data.jobs.find(item=>item.target===batch?.id && ['scaffolds','decompose'].includes(item.kind))
+  const currentCandidates = candidateResult?.jobId===job?.id ? candidateResult : null
+  const proposal = currentCandidates?.candidates ?? []
+  const buildingCandidates=job?.status==='queued'||job?.status==='running'
+  const source=old&&version.revision.batch_id!==batch?.id?historicalBatch:batch
+  useEffect(()=>{
+    setSelected(null);setAtoms(null)
+  },[batch?.id])
+  useEffect(()=>{setSelectedDraftGroup(null)},[version?.revision.id])
+  useEffect(()=>{
+    if (old&&version.revision.batch_id!==batch?.id) api(root+'/batches/'+version.revision.batch_id)
+      .then(setHistoricalBatch).catch(()=>setHistoricalBatch(null))
+  },[root,old,version?.revision.batch_id,batch?.id])
+  useEffect(()=>{
+    if(job?.status!=='done') {
+      if(buildingCandidates) {setChoices({});setCandidateError('')}
+      return
+    }
+    let alive=true
+    api(root+'/jobs/'+job.id).then(({result})=>{
+      if(!alive) return
+      const candidates = result.candidates ?? [
+        {id:'D1',core:null,groups:result.groups,pending:result.pending,input_ids:[]},
+      ]
+      setChoices({});setCandidateResult({jobId:job.id,candidates});setCandidateError('')
+    }).catch(error=>{if(alive)setCandidateError(error.message)})
+    return()=>{alive=false}
+  },[root,job?.id,job?.status,buildingCandidates])
+  if(!batch&&!version) return <section className="panel"><Empty title="导入分子开始分析" Icon={FlaskConical}>
+    <p>支持 UTF-8 CSV。首列为分子编号，结构列为 SMILES。</p></Empty></section>
+  const chosen = item => item.alternatives?.find(option=>option.id===choices[item.id]) ?? item
+  const proposals=proposal.flatMap(item=>chosen(item).groups)
+  const savedGroups=version?.revision.data.groups??proposals
+  const savedDraft=version?.stage1_draft
+  const alreadyUnique=Boolean(savedDraft&&outcome?.exact&&savedGroups.length===1&&hasVariables(savedGroups[0]))
+  const groupedReference=version?.grouped_stage1_reference
+  const chosenScheme=schemeChoice?.revision===revisionId ? schemeChoice?.mode : null
+  const viewingGroupedReference=Boolean(groupedReference&&chosenScheme==='grouped')
+  const showingAssisted=chosenScheme==='assisted'&&Boolean(assistedResponse?.result?.draft)
+  const totalFormulaJob=showingAssisted ? assistedJob : programTotalJob
+  const response=showingAssisted ? assistedResponse : programResponse
+  const total = response?.result
+  const assistedQuery=showingAssisted ? '?assisted=true' : ''
+  const programTotal=programResponse?.result
+  const needsModelFormula=programTotalJob?.status==='failed'||
+    (programTotalJob?.status==='done'&&Boolean(programTotal?.model_reason))
+  const canRequestModel=Boolean(data.stage1_model_available&&!old&&version?.revision.stage===1&&
+    outcome?.exact&&outcome.generated_count>1&&needsModelFormula)
+  const showAssistedPanel=!groupedReference&&(canRequestModel||Boolean(assistedJob))
+  const compareFormulas=Boolean(groupedReference||savedDraft&&outcome?.exact&&
+    (savedGroups.length>1||(alreadyUnique&&total?.draft&&!total.equivalent)))
+  const preferred=total?.preferred ??
+    (total?.alignment?.status==='consistent'&&!total.needs_update&&total.draft?.text_audit?.ok)
+  const preferTotal=preferred&&!old&&!version?.revision.reviewed_at
+  const previewingTotal=Boolean(!groupedReference&&compareFormulas&&total?.draft&&
+    (showingAssisted||chosenScheme==='total'||(!chosenScheme&&preferTotal)))
+  const viewingUnique=previewingTotal||Boolean(groupedReference&&!viewingGroupedReference)
+  const schemeLabel=viewingUnique||(alreadyUnique&&!compareFormulas)?'唯一通式':compareFormulas?'分组通式':undefined
+  const previewVersion=viewingGroupedReference ? groupedReference : version
+  const groups=previewingTotal?[total.group]:previewVersion?.revision.data.groups??savedGroups
+  const draft=previewingTotal?total.draft:previewVersion?.stage1_draft
+  const variableCount=groups.filter(hasVariables).length
+  const hasAtomVariables=groups.some(group=>atomSiteCount(group))
+  const fixedCount=groups.length-variableCount
+  const draftGroup=draft&&groups.find(item=>item.name===selectedDraftGroup)
+  const row=draftGroup ? source?.records.find(item=>Object.hasOwn(draftGroup.assignments,item.id))
+    : source?.records.find(item=>item.id===selected)||source?.records[0]
+  const group=draftGroup||groups.find(item=>row&&Object.hasOwn(item.assignments,row.id))
+  const groupRef=group&&draft?.structures[group.name]
+  const stage1Structure=!version||version.revision.stage===1
+  const editSavedFigures=Boolean(!old&&!viewingGroupedReference&&savedDraft&&version.job.status==='done')
+  const editTotalFigures=Boolean(editSavedFigures&&total?.draft&&version.can_save_total_formula)
+  const editVisibleFigures=previewingTotal ? editTotalFigures : editSavedFigures
+  const groupCombos=stage1Structure&&group&&hasVariables(group) ? uniqueCombos(group) : null
+  const fixedStructure=stage1Structure&&group&&!hasVariables(group)
+  const partialScope=outcome?.scope==='open'
+  const retainedStereo=(source?.records||[]).filter(r=>r.warnings?.includes('unspecified_stereo'))
+  const findings=outcome?[...outcome.pending,...outcome.issues,...outcome.claim_issues,...outcome.unassigned_ids.map(id=>({id,reason:'未分配通式'}))]:
+    [...(source?.records||[]).flatMap(item=>item.problems.map(reason=>({id:item.id,reason}))),...proposal.flatMap(item=>chosen(item).pending)]
+  const stage1ReviewBlock=version?.revision.stage===1 && !outcome?.exact
+  const canRecheckListed=stage1ReviewBlock&&partialScope&&version.job.status==='done'
+  const stage1CoverageBusy=stage1Structure&&['queued','running'].includes(version?.job.status)
+  const processingJob=!old&&(buildingCandidates?job:stage1CoverageBusy?
+    data.jobs.find(item=>item.id===version.job.id)||version.job:!version&&job?.status==='failed'?job:null)
+  const showDifferences=!viewingGroupedReference&&(!stage1Structure||findings.length>0||
+    !!outcome?.missing_ids.length||!!outcome?.extras.length||!!version?.delta)
+  const showCandidateTools=!stage1Structure||(!version&&!waitingForVersion&&!buildingCandidates)
+  function selectMolecule(id) {
+    setSelected(id)
+    setSelectedDraftGroup(null)
+  }
+  function selectDraftGroup(name) {
+    setSelectedDraftGroup(name); setAtoms(null)
+  }
+  function choosePreview(mode) {
+    setSchemeChoice({revision:revisionId,mode})
+    selectDraftGroup(null)
+  }
+  function openDraftFigure(item, fragment = false, fromTotal = false) {
+    const variant = fromTotal ? '唯一通式' : '基础草稿'
+    const hint = fragment
+      ? `请保留 ${item.sites.map(site=>`R${site}`).join('、')} 的连接端点和键型。`
+      : item.x_sites ? '请保留图中已有的 R 位和 X 位编号。' : '请保留图中已有的连接位编号。'
+    const cdxml = new URLSearchParams({smiles:item.smiles, x_sites:String(item.x_sites || 0), substituent:String(fragment)})
+    openEditor(item.smiles, async replacement=>{
+      const query = fromTotal ? '?'+new URLSearchParams({
+        total_job:totalFormulaJob.id, ...(showingAssisted?{assisted:'true'}:{}),
+      }) : ''
+      const kind = fragment ? 'fragment' : 'core'
+      const body = fragment ? {original:item.smiles,replacement,format:'molfile'} :
+        {group:item.group,replacement,format:'molfile'}
+      await api(root+'/revisions/'+revisionId+'/'+kind+query,{method:'POST',body})
+      onLatest(); await refresh()
+    }, {
+      title:`编辑结构 · ${item.label}`,
+      hint:hint+`保存时会从${variant}生成新版本并重新核算。`,
+      cdxmlUrl:'/api/structure/cdxml?'+cdxml,
+      submitLabel:'保存并重新核算', direct:true, formulaXSites:fragment?null:item.x_sites || 0,
+      fragmentSites:fragment?(item.end_order || item.sites):null,
+    })
+  }
+  function openGroupFigure(item, label, fromTotal = false) {
+    openDraftFigure({label, group:item.name, smiles:item.core, x_sites:atomSiteCount(item)}, false, fromTotal)
+  }
+  function fillCore(core) {
+    setCandidate(core)
+    const input=coreInput.current
+    input.form.scrollIntoView({block:'center'})
+    input.focus({preventScroll:true})
+  }
+  async function changeBatch(action, message) {
+    setBatchAction(true)
+    try {
+      await run(async()=>{
+        await api(root+'/batches/'+batch.id+'/'+action,{method:'POST'})
+        setDialog(null);onLatest();await refresh()
+      },message)
+    } finally { setBatchAction(false) }
+  }
+  async function saveTotalFormula() {
+    setBatchAction(true)
+    try {
+      await run(async()=>{
+        await api(totalFormulaPath+'/save'+assistedQuery,{method:'POST'})
+        onLatest(); await refresh()
+      },'已将唯一通式设为基础稿。')
+    } finally { setBatchAction(false) }
+  }
+  function edit(stage, scope) {
+    const prior=version?.revision.data
+    const initial=prior?copy(prior):{title:'基础 Markush 草稿',scope:'finite',groups:copy(groups),claims:[defaultClaim()],
+      case_evidence_ids:[],support_evidence_ids:[],prior_document_ids:[],reason:''}
+    if (scope) initial.scope=scope
+    delete initial.layering_application
+    delete initial.prior_review
+    if (!initial.groups.length) initial.groups=[{name:'通式 1',core:candidate,assignments:{},combinations:null}]
+    if (stage!==version?.revision.stage) { initial.title=stageName[stage]+'草稿';initial.reason='' }
+    initial.case_evidence_ids=[...new Set([...initial.case_evidence_ids,...selectedRefs.filter(item=>item.kind==='case').map(item=>item.id)])]
+    initial.support_evidence_ids=[...new Set([...initial.support_evidence_ids,...selectedRefs.filter(item=>item.kind==='support').map(item=>item.id)])]
+    setDialog({stage,initial,baseId:version?.revision.id||null,batchId:batch.id,records:batch.records})
+  }
+  return <>
+    {old&&<div className="alert warn">正在查看历史版本 {shortId(version.revision.id)}。<button className="text-button" onClick={onLatest}>返回当前版本</button></div>}
+    {processingJob&&<GenerationProgress job={processingJob} onRetry={()=>run(async()=>{
+      await api(root+'/jobs/'+processingJob.id+'/retry',{method:'POST'});await refresh()
+    })}/>}
+    {waitingForVersion&&!processingJob&&<div className="alert" role="status"><Busy>正在打开基础草稿…</Busy></div>}
+    {!version&&!waitingForVersion&&!buildingCandidates&&job?.status==='done'&&!groups.length&&<div className="alert warn">
+      暂未生成基础草稿，请查看下方待确认项。
+    </div>}
+    {stage1Structure&&version?.job.status==='failed'&&<div className="alert error">
+      <span>{version.job.error||'基础草稿核算失败。'}</span>
+      {!old&&<button type="button" className="button secondary small" onClick={()=>run(async()=>{
+        await api(root+'/jobs/'+version.job.id+'/retry',{method:'POST'}); await refresh()
+      })}>重试核算</button>}
+    </div>}
+    {!!retainedStereo.length&&<div className="alert warn">
+      提醒：{retainedStereo.length} 条输入未指定立体信息，已保留原始状态。
+    </div>}
+    {stage1Structure&&partialScope&&<div className="alert warn">当前只核算草稿已列的组合。请核对这些组合是否就是基础稿的全部范围。</div>}
+    <div className={'stats-grid '+(stage1Structure?'stage1-stats':'')}>
+      <div className="stat"><div><span>输入分子</span><Atom size={18}/></div><strong>{source?.records.length??'—'}</strong><small>{source?.records.filter(r=>r.problems.length).length||0} 条导入待确认</small></div>
+      <div className="stat"><div><span>{hasAtomVariables?'带变量的通式':version?'带 R 位的通式':'带 R 位的候选通式'}</span><Layers size={18}/></div><strong>{variableCount}</strong><small>另有 {fixedCount} 个固定结构</small></div>
+      {stage1Structure?<div className="stat"><div><span>覆盖核对</span><Check size={18}/></div>
+        <strong>{outcome?`${outcome.verified_ids.length} / ${source?.records.length??'—'}`:'—'}</strong>
+        <small>{outcome?.exact?'逐编号回拼一致 · 与 CSV 一致':outcome
+          ?`${partialScope?'已列组合':'回拼一致数'} · 漏覆盖 ${outcome.missing_ids.length} · 额外覆盖 ${outcome.extras.length}`:'核算结果将自动显示'}</small>
+      </div>:<>
+        <div className="stat"><div><span>漏覆盖</span><CircleAlert size={18}/></div><strong>{outcome?.missing_ids.length??'—'}</strong><small>{outcome?.complete?'完整枚举':'待完整核算'}</small></div>
+        <div className="stat"><div><span>额外覆盖</span><FlaskConical size={18}/></div><strong>{outcome?.extras.length??'—'}</strong><small>{outcome?.exact?'精确覆盖':'相对于导入分子'}</small></div>
+      </>}
+    </div>
+    {stage1Structure&&version&&outcome&&<TotalFormulaComparison key={version.revision.id}
+      {...{root,version,refresh,preferred,viewingUnique,outcome,alreadyUnique,groupedReference}} result={total} loadError={response?.error}
+      job={totalFormulaJob} current={!old} compact={!compareFormulas}
+      onPreview={mode=>choosePreview(mode==='total'&&showingAssisted?'assisted':mode)}/>}
+    {stage1Structure&&version&&outcome&&showAssistedPanel&&
+      <AssistedFormulaControls key={revisionId+':assisted'} root={root} path={totalFormulaPath}
+        available={canRequestModel} job={assistedJob} response={assistedResponse} selected={showingAssisted}
+        reason={programTotal?.model_reason}
+        canViewLocal={Boolean(programResponse?.result?.draft)} onPreview={choosePreview} refresh={refresh}/>}
+    <section className="panel workspace-panel">
+      <div className="panel-head"><div><h2>结构与权利要求</h2>
+        <p>{schemeLabel||version?.revision.title||'候选通式与实际取代组合'}</p></div>
+        <div className="toolbar">
+          {!draft&&version?.job.status==='done'&&<a className="button secondary small" href={'/api'+root+'/revisions/'+version.revision.id+'/word'}><Download size={16}/>导出 Word</a>}
+          {!old&&!previewingTotal&&!viewingGroupedReference&&!waitingForVersion&&(version||!buildingCandidates)&&<button className="button secondary small" disabled={batchAction||stage1CoverageBusy}
+            onClick={()=>edit(version?.revision.stage||1)}><Pencil size={16}/>{version?stage1Structure?'修改草稿':'编辑规则':'手动生成草稿'}</button>}
+        </div></div>
+      <div className={'structure-columns'+(draft?' with-draft-document':'')}>
+        <div className="structure-card"><div className="card-heading"><h3>原始分子</h3>
+          <select aria-label="选择分子" value={row?.id||''} onChange={e=>{selectMolecule(e.target.value);setAtoms(null)}}>
+            {!row&&<option value="">选择编号</option>}
+            {source?.records.map(r=><option key={r.line} value={r.id}>编号 {r.id||'缺失'}</option>)}
+          </select></div>
+          <Mol smiles={row?.key} atoms={atoms} monochrome={stage1Structure} alt={'分子 '+(row?.id||'')}/>
+          {stage1Structure ? row?.raw&&<details className="structure-smiles">
+            <summary>原始 SMILES</summary><code className="smiles">{row.raw}</code>
+          </details> : <code className="smiles">{row?.raw||'—'}</code>}
+          {row?.problems.map(p=><Badge key={p} tone="warn">{issueName[p]||p}</Badge>)}
+          {row?.warnings?.includes('unspecified_stereo')&&<Badge tone="warn">立体信息未指定</Badge>}
+        </div>
+        <div className="structure-card"><div className="card-heading"><h3>{fixedStructure?'固定结构':atomSiteCount(group)?'通式与变量':'通式与 R 位'}</h3>{group&&<Badge>{groupRef?.label||group.name}</Badge>}</div>
+          {group ? <><Mol smiles={group.core} xSites={atomSiteCount(group)} monochrome={stage1Structure} alt={fixedStructure?'固定结构':'通式骨架'}
+            onEdit={editVisibleFigures ? ()=>openGroupFigure(group,groupRef?.label||group.name,previewingTotal) : undefined}
+            editLabel="编辑当前通式或固定结构"/>
+            {stage1Structure ? <>
+              <details className="structure-smiles">
+                <summary>{fixedStructure?'结构 SMILES':'骨架 SMILES'}</summary><code className="smiles">{group.core}</code>
+              </details>
+              {groupCombos&&<FormulaSubstituents key={JSON.stringify([group.name,row?.id])} combinations={groupCombos} xSites={atomSiteCount(group)}
+                assignment={group.assignments[row?.id]} moleculeId={row?.id} draftFragments={draft?.fragments}/>}
+            </> : <>
+              <code className="smiles">{group.core}</code>
+              <div className="chips">{group.assignments[row?.id]?.map((fragment,i)=><span className="chip fragment" key={i}>{fragment}</span>)}</div>
+            </>}
+          </> : <p className="muted">当前分子尚未分配通式。</p>}
+        </div>
+        {!draft&&<div className="structure-card draft-preview"><div className="card-heading"><h3>权利要求草稿</h3><FileText size={17}/></div>
+          {version ? <>
+            <div className="version-meta"><Badge tone={outcome?.exact?'good':outcome?.complete?'':'warn'}>{outcome?.exact?
+              '精确覆盖':partialScope?'部分核算':outcome?.complete?'已核算':version.job.progress}</Badge>
+              <code>{shortId(version.revision.id)}</code></div>
+            {version.claims.map(claim=>{
+              const range=ranges.get(claim.id)
+              const relation={independent:'独立项',subset:'母项的真子集',equal:'与母项范围相同',
+                outside_parent:'超出母项',empty:'空范围',partial:'待人工核对'}[range?.relation]
+              return <div key={claim.id} className="claim-preview"><Badge>{claim.id}</Badge>
+                <div>
+                  {claim.title&&<strong>{claim.title}</strong>}
+                  <p>{claim.lead}，适用通式 {claim.groups.join('、')}。{claim.text}</p>
+                  {range&&version.revision.stage>=2&&<small className="claim-scope">{range.complete?'':'部分核算 · '}{range.structure_count} 个结构 · {relation}</small>}
+                </div>
+              </div>
+            })}
+          </> : <><p>生成和核算完成后，在这里查看基础草稿。</p>
+            <div className="draft-placeholder"><i/><i/><i/></div></>}
+        </div>}
+      </div>
+      {draft&&<Stage1ClaimPreview key={previewVersion.revision.id+':'+(showingAssisted?'assisted':previewingTotal?'total':'saved')}
+        {...{draft,source}} version={previewVersion} outcome={previewVersion.job.result}
+        selectedGroup={group?.name} onSelectGroup={selectDraftGroup}
+        onEditFigure={editVisibleFigures ? (item,fragment)=>openDraftFigure(item,fragment,previewingTotal) : undefined}
+        schemeLabel={schemeLabel}
+        comparing={compareFormulas}
+        totalCheck={previewingTotal?total.check:null}
+        positionReview={previewingTotal&&total.alignment?.status!=='consistent'}
+        wordPath={previewingTotal?totalFormulaPath+'/word'+assistedQuery:root+'/revisions/'+previewVersion.revision.id+'/word'}/>}
+      {!viewingGroupedReference&&version?.references.length>0&&<details className="inline-details revision-evidence">
+        <summary>引用与本案依据 · {version.references.length} 条</summary>
+        {version.references.map(ref=><div className="list-row" key={ref.id}><div>
+          <strong>{ref.title} · {ref.label}</strong>
+          <small>{kindName[ref.kind] || '历史引用'} · {shortId(ref.id)}</small></div>
+          {ref.document_id&&<a href={fileUrl(project,ref.document_id,ref.page)} target="_blank" rel="noreferrer">原件第 {ref.page} 页</a>}
+        </div>)}
+        {version.revision.data.reason&&<p>修改理由 · {version.revision.data.reason}</p>}
+      </details>}
+      {version && !old && previewingTotal && <div className="panel-bottom scheme-preview-bottom">
+        <span className="muted">{preferred?'唯一通式已通过核对，可用作基础稿。':'请先核对唯一通式的连接位置和正文。'}</span>
+        {version.can_save_total_formula&&<button className="button primary small" type="button" disabled={batchAction||Boolean(total?.model_reason)}
+          onClick={saveTotalFormula}>将唯一通式设为基础稿</button>}
+      </div>}
+      {version && !old && !previewingTotal && !viewingGroupedReference && <div className="panel-bottom">
+        {version.revision.reviewed_at ? <Badge tone="good">{version.revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge> : !reviewable ? <span className="muted">由项目审核人确认本版本。</span> : <>
+          {stage1ReviewBlock&&<span className="muted">{canRecheckListed?'基础稿只包含已列组合时，重算通过后即可确认。':version.job.status==='done'?'完整精确覆盖后可确认，请查看下方差异。':'核算完成后可确认本版本。'}</span>}
+          {savedDraft?.text_audit?.ok===false&&<span className="muted">请先查看正文中的成文核对差异。</span>}
+          {canRecheckListed ?
+            <button type="button" className="button secondary small" onClick={()=>edit(1,'finite')}>按已列组合重算</button> :
+            <button className="button secondary small"
+          disabled={version.job.status!=='done'||stage1ReviewBlock||savedDraft?.text_audit?.ok===false||
+            (version.revision.stage===2&&outcome?.scope==='finite'&&(!outcome.complete||outcome.claim_issues.length>0||outcome.missing_ids.length>0))} onClick={()=>setDialog({review:true})}><Check size={16}/>确认本版本</button>}
+        </>}
+        {reviewable&&version.revision.reviewed_at&&(version.revision.stage===1||version.revision.stage===2&&onPrior)&&<button className="button primary small"
+          onClick={()=>version.revision.stage===1?onLayering():onPrior()}>
+          进入{stageName[version.revision.stage+1]}<ArrowRight size={15}/></button>}
+      </div>}
+    </section>
+    {(showDifferences||showCandidateTools)&&<div className={showDifferences&&showCandidateTools?'two-col lower-panels':'lower-panels'}>
+      {showDifferences&&<section className="panel"><div className="panel-head"><div><h2>待确认与覆盖差异</h2><p>按编号、位置和结构查看。</p></div>
+        <Badge tone={findings.length?'warn':'good'}>{findings.length} 项待确认</Badge></div>
+        {job && ['queued','running'].includes(job.status)&&!version&&<div className="panel-padding"><Busy>{job.progress}</Busy></div>}
+        {!findings.length&&!outcome?.missing_ids.length&&!outcome?.extras.length?<Empty title="暂无差异或待确认项" Icon={Check}/>:
+          <div className="findings">{findings.map((item,index)=><React.Fragment key={index}><div className="list-row">
+            <div><strong>{item.id?'分子 '+item.id:item.claim_id||item.group||'规则'}</strong><small>{issueName[item.reason]||item.reason}</small></div>
+            {item.id&&<button className="text-button" onClick={()=>{selectMolecule(item.id);setAtoms(item.atoms?.[0]||null)}}>定位</button>}</div>
+            {(item.core||item.rebuild||item.atoms?.length>1)&&<details className="inline-details">
+              <summary>查看失败结构或对齐位置</summary>
+              {item.core&&<p>尝试的骨架 <code>{item.core}</code></p>}
+              {!!item.fragments?.length&&<div className="chips">{item.fragments.map((part,i)=><code className="chip" key={i}>{part}</code>)}</div>}
+              {item.rebuild&&<p>回拼所得结构 <code>{item.rebuild}</code></p>}
+              {item.atoms?.map((match,i)=><button type="button" key={i} className="text-button" onClick={()=>{
+                selectMolecule(item.id);setAtoms(match)
+              }}>查看对齐 {i+1}</button>)}
+            </details>}
+          </React.Fragment>)}
+            {outcome?.missing_ids.map(id=><div key={'missing-'+id} className="list-row"><div><strong>漏覆盖 · {id}</strong></div>
+              <button className="text-button" onClick={()=>{selectMolecule(id);setAtoms(null)}}>定位</button></div>)}
+            {outcome?.extras.map(item=><details key={item.smiles} className="inline-details"><summary>额外覆盖 · {item.group}</summary>
+              <Mol smiles={item.smiles} compact monochrome={stage1Structure}/><code>{item.smiles}</code><p>{item.fragments.join(' | ')}</p></details>)}
+          </div>}
+        {version?.delta&&<div className="panel-padding"><div className="chips"><Badge>保留 {version.delta.retained_ids.length}</Badge>
+          <Badge>新增 {version.delta.added_structures.length}</Badge><Badge tone="warn">移除 {version.delta.removed_structures.length}</Badge></div>
+          {!!version.delta.excluded_ids.length&&<p>排除输入编号 {version.delta.excluded_ids.join('、')}</p>}</div>}
+      </section>}
+      {showCandidateTools&&<section className="panel"><div className="panel-head"><div><h2>{outcome?.prior_comparison?.length?'指定现有技术对照':'候选骨架'}</h2>
+        <p>{outcome?.prior_comparison?.length?'命中结果用于定位证据。':'可使用已标注 R 位的骨架重做拆分。'}</p></div>
+        {!old&&!version&&!waitingForVersion&&batch ? <button type="button" className="button secondary small"
+          disabled={buildingCandidates||batchAction} onClick={()=>changeBatch('regenerate-scaffolds','候选骨架已重新排队。')}>
+          重新生成候选</button> : <Layers size={19}/>}</div>
+        {outcome?.prior_comparison?.map(item=><details className="inline-details" key={item.claim_id+item.document_id}>
+          <summary>{item.claim_id} · {item.title} · {{structure_hit:'明确结构命中',manual_required:'待人工核查',no_hit_in_confirmed_structures:'已录入结构未命中'}[item.status]}</summary>
+          {item.matches.map(match=><div className="list-row" key={match.evidence_id}><div><strong>{match.label}</strong><small>{match.smiles}</small></div>
+            <a target="_blank" rel="noreferrer" href={fileUrl(project,item.document_id,match.page)}>第 {match.page} 页</a></div>)}
+          <a className="text-button" target="_blank" rel="noreferrer" href={fileUrl(project,item.document_id)}>查看对比原件</a>
+        </details>)}
+        {!outcome?.prior_comparison?.length&&proposal.map(item=><React.Fragment key={item.id}><div className="list-row">
+          <div><strong>{item.id} · {item.core||'指定骨架'}</strong><small>{item.method==='fixed_structure'?'单分子固定结构':item.groups.length+' 组候选结构'} · {item.pending.length} 条待确认</small>
+          {item.search_limited&&<small>公共骨架搜索达到时限，按当前候选继续核对</small>}</div>
+          {!old&&item.core&&!item.groups.some(group=>atomSiteCount(group))&&<button type="button" className="text-button" onClick={()=>fillCore(item.core)}>填入骨架</button>}</div>
+          {!version&&item.alternatives?.length>0&&<details className="inline-details">
+            <summary>比较通式 · {item.input_ids.length} 个分子均通过回拼与覆盖核算</summary>
+            {[item,...item.alternatives].map(option=><div className="list-row" key={option.id}>
+              <div><strong>{option.id}</strong><small>{option.groups[0].core}</small></div>
+              <button type="button" className="text-button" aria-label={'使用候选 '+option.id}
+                disabled={chosen(item).id===option.id} onClick={()=>{
+                  setChoices(previous=>({...previous,[item.id]:option.id}))
+                  selectMolecule(item.input_ids[0]);setAtoms(null)
+                }}>{chosen(item).id===option.id?'当前使用':'用于基础稿'}</button>
+            </div>)}
+          </details>}
+        </React.Fragment>)}
+        {(candidateError||job?.status==='failed')&&<p className="panel-padding field-error">{candidateError||job.error}</p>}
+        {!old&&<form className="panel-padding custom-core" onSubmit={e=>{e.preventDefault();run(async()=>{
+          await api(root+'/batches/'+batch.id+'/decompose',{method:'POST',body:{core:candidate}})
+          await refresh()
+        },'指定骨架已排队。')}}>
+          <Field label="指定骨架"><div className="input-action"><input ref={coreInput} aria-label="指定骨架 SMILES" value={candidate} onChange={e=>setCandidate(e.target.value)} required placeholder="输入骨架 SMILES"/>
+            <button className="button secondary small" type="button" onClick={()=>openEditor(candidate,setCandidate)}><Pencil size={14}/>绘制</button></div></Field>
+          <button className="button secondary small" disabled={!candidate}>重新拆分</button></form>}
+      </section>}
+    </div>}
+    {dialog?.initial&&<RuleEditor initial={dialog.initial} stage={dialog.stage} firstDraft={!dialog.baseId&&dialog.stage===1} batchId={dialog.batchId} records={dialog.records}
+      existingRefs={version?.references||[]} candidates={proposal} {...{data,root,selectedRefs,openEditor,refresh}} onClose={()=>setDialog(null)}
+      onSubmit={async rules=>{
+        await api(root+'/revisions',{method:'POST',body:{...rules,stage:dialog.stage,batch_id:dialog.batchId,parent_id:dialog.baseId}})
+        setDialog(null);onLatest();await refresh()
+      }}/>}
+    {dialog?.review&&<Modal title="记录人工复核" onClose={()=>setDialog(null)}><form className="dialog-form" onSubmit={e=>{
+      e.preventDefault();const note=new FormData(e.currentTarget).get('note');run(async()=>{
+        await api(root+'/revisions/'+version.revision.id+'/review',{method:'POST',body:{note}})
+        setDialog(null);await refresh()
+      },'已记录人工复核。')}}>
+      {!!retainedStereo.length&&<p>本版有 {retainedStereo.length} 条按 CSV 原样保留为立体信息未指定，请核对后确认。</p>}
+      <Field label={version.revision.stage===3?'复核依据或处理结论':'复核说明（选填）'}><textarea name="note" rows={4} required={version.revision.stage===3}/></Field>
+      <button className="button primary">确认版本</button></form></Modal>}
+  </>
+}
+

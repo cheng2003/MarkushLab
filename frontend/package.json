@@ -1,0 +1,23 @@
+{
+  "name": "markushlab-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "node prepare-ketcher.mjs && vite build",
+    "dev": "node prepare-ketcher.mjs && vite --host 127.0.0.1"
+  },
+  "dependencies": {
+    "events": "3.3.0",
+    "ketcher-core": "3.18.0",
+    "ketcher-react": "3.18.0",
+    "ketcher-standalone": "3.18.0",
+    "lucide-react": "0.511.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.0",
+    "vite": "6.4.1"
+  }
+}

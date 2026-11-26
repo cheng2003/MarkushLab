@@ -1,0 +1,381 @@
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { Activity, ArrowRight, BookOpen, ChevronRight, CircleCheck, FlaskConical, Folder, Hexagon, History, LayoutGrid, LogOut, MessageSquare, Plus, SearchCheck, ShieldCheck, Trash2, Upload, UserRound, Users, X } from 'lucide-react'
+import { api, dateTime, shortId, stageName } from './api'
+import { Badge, Busy, Empty, Field, Modal } from './common'
+import StructureWorkspace from './structures'
+import Materials from './materials'
+import Reviews from './reviews'
+import Layering from './layering'
+import PriorArt from './priorArt'
+import FeedbackDialog from './feedback'
+import './styles.css'
+
+const StructureEditor = lazy(() => import('./Editor'))
+const NAV = [
+  { id: 'structure', label: '基础通式', icon: FlaskConical, stage: 1 },
+  { id: 'layering', label: '分层撰写', icon: BookOpen, stage: 2 },
+  { id: 'history', label: '版本记录', icon: History },
+]
+const workspaceLabel = {prior:'现有技术对照与修订',materials:'专利材料',review:'审核意见'}
+const stageWorkspace = {1:'structure',2:'layering',3:'prior'}
+
+function Brand() {
+  return <div className="brand"><div className="brand-icon"><Hexagon size={25}/><span/></div>
+    <div><strong>MarkushLab</strong><span>小分子专利工作台</span></div></div>
+}
+
+function Login({ onLogin }) {
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [config, setConfig] = useState(null)
+  useEffect(() => { api('/config').then(setConfig).catch(() => setConfig({ mailbox: false })) }, [])
+  const mailbox = Boolean(config?.mailbox)
+  const domain = config?.domains?.[0] || 'simcere.com'
+  async function submit(event) {
+    event.preventDefault()
+    const values = Object.fromEntries(new FormData(event.currentTarget))
+    setBusy(true)
+    try {
+      onLogin(await (mailbox
+        ? api('/mailbox-login', { method: 'POST', body: { email: values.email } })
+        : api('/login', { method: 'POST', body: values })))
+    }
+    catch (error) { setError(error.message) }
+    finally { setBusy(false) }
+  }
+  return <div className="login-page"><div className="login-art">
+    <Brand/><svg viewBox="0 0 380 290" aria-hidden="true"><g fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M55 152 106 123 156 152 156 211 106 240 55 211Z M156 152 206 123 256 152 256 211 206 240 156 211 M206 123 206 65 256 36 306 65 306 123 256 152 M306 65 350 40 M55 152 18 130 M106 240 106 273"/>
+      <path d="M68 157 106 136 M68 206 106 227 M218 71 256 49 M294 71 294 116 M219 229 245 213"/>
+      </g><g fill="currentColor"><circle cx="18" cy="130" r="4"/><circle cx="350" cy="40" r="4"/><circle cx="106" cy="273" r="4"/></g>
+    </svg><h1>小分子专利<br/>撰写与审核</h1><p>结构核算、条款证据与草稿版本集中在一个工作台。</p>
+  </div><form className="login-form" onSubmit={submit}><div className="login-symbol"><ShieldCheck size={25}/></div>
+    <h2>登录工作台</h2>
+    {config === null ? <p>正在连接…</p> : mailbox
+      ? <p>输入公司邮箱即可进入，无需密码。</p>
+      : <p>使用管理员分配的内部账号。</p>}
+    {config === null ? null : mailbox
+      ? <Field label="公司邮箱"><input name="email" type="email" autoComplete="email" required autoFocus placeholder={`name@${domain}`}/></Field>
+      : <>
+          <Field label="账号"><input name="username" autoComplete="username" required autoFocus placeholder="输入账号"/></Field>
+          <Field label="密码"><input name="password" autoComplete="current-password" type="password" required placeholder="输入密码"/></Field>
+        </>}
+    {error && <div className="alert error" role="alert">{error}</div>}
+    <button className="button primary" disabled={busy || config === null}>{busy ? '正在登录…' : '登录'}<ArrowRight size={17}/></button>
+    {mailbox && <p className="muted">试用模式：邮箱仅用于记录归属，未做校验。</p>}
+  </form></div>
+}
+
+function HistoryPanel({ project, versions, jobs, onVersion, onReview, run, refresh, reviewable }) {
+  const [events, setEvents] = useState([])
+  useEffect(() => {
+    if (reviewable) api('/projects/' + project + '/audit').then(setEvents).catch(() => {})
+  }, [project, reviewable, versions.length])
+  return <div className="two-col">
+    <section className="panel"><div className="panel-head"><h2>草稿版本</h2>
+      {versions.length>0?<button type="button" className="button secondary small" onClick={onReview}>审核意见</button>:<History size={18}/>}
+    </div>
+      {!versions.length && <Empty title="尚无草稿版本"/>}
+      {versions.map(v => <button key={v.id} className="list-link" onClick={() => onVersion(v.id)}>
+        <div><strong>{v.title}</strong><small>{stageName[v.stage]} · {shortId(v.id)} · {dateTime(v.created)}</small></div>
+        <Badge tone={v.reviewed_at ? 'good' : ''}>{v.reviewed_at ? '已确认' : '待审核'}</Badge>
+      </button>)}
+    </section>
+    <section className="panel"><div className="panel-head"><h2>后台任务</h2><Activity size={18}/></div>
+      {!jobs.length && <Empty title="尚无后台任务"/>}
+      {jobs.map(j => <div key={j.id} className="list-row"><div>
+        <strong>{{ scaffolds: '候选骨架', total_formula: '总通式试算', total_formula_assisted: 'WorkBuddy 查找通式', decompose: '指定骨架拆分', decompose_selection: '按编号重提通式', coverage: '覆盖核算', pdf: 'PDF 解析', pdf_ocr: '本地 OCR' }[j.kind]}</strong>
+        <small>{j.error || j.progress} · {shortId(j.target)}</small></div>
+        {j.status === 'failed' ? <button className="button secondary small" onClick={() => run(async () => {
+          await api('/projects/' + project + '/jobs/' + j.id + '/retry', {method:'POST'}); await refresh()
+        })}>重试</button> : <Badge tone={j.status === 'done' ? 'good' : 'warn'}>{j.progress}</Badge>}</div>)}
+    </section>
+    {reviewable && <section className="panel span"><div className="panel-head"><h2>项目操作记录</h2><ShieldCheck size={18}/></div>
+      {events.length ? events.map(e => <div className="list-row" key={e.id}><div><strong>{e.action}</strong>
+        <small>{e.username || '系统'} · {dateTime(e.created)}</small></div><code>{e.target}</code></div>) : <Empty title="尚无操作记录"/>}
+    </section>}
+  </div>
+}
+
+function Workspace({ user, onLogout }) {
+  const [projects, setProjects] = useState([])
+  const [project, setProject] = useState(null)
+  const [data, setData] = useState(null)
+  const [tab, setTab] = useState(null)
+  const [versionId, setVersionId] = useState(null)
+  const [loadedVersion, setVersion] = useState(null)
+  const [dialog, setDialog] = useState(null)
+  const [editing, setEditing] = useState(null)
+  const [selectedRefs, setSelectedRefs] = useState([])
+  const [message, setMessage] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [projectSaving, setProjectSaving] = useState(false)
+  const [projectFormError, setProjectFormError] = useState('')
+  const [feedback, setFeedback] = useState(false)
+  const projectSelection = useRef(null)
+  const csvInput = useRef(null)
+
+  const run = useCallback(async (task, success) => {
+    setBusy(true); setMessage(null)
+    try { const result = await task(); if (success) setMessage({type:'good', text:success}); return result }
+    catch (error) {
+      if (error.status === 401) onLogout()
+      else setMessage({type:'error', text:error.message})
+      return null
+    } finally { setBusy(false) }
+  }, [onLogout])
+
+  const openProject = useCallback((id, tab = null) => {
+    if (projectSelection.current?.id === id) return
+    projectSelection.current = {id, requested:0, applied:0}
+    setData(null); setVersionId(null); setVersion(null); setSelectedRefs([])
+    setProject(id); setTab(tab)
+  }, [])
+
+  useEffect(() => {
+    run(async () => {
+      const list = await api('/projects')
+      setProjects(list)
+      openProject(list[0]?.id || null)
+    }).finally(() => setLoading(false))
+  }, [openProject, run])
+
+  const refresh = useCallback(async () => {
+    const selection = projectSelection.current
+    if (!project || selection?.id !== project) return
+    const request = ++selection.requested
+    const result = await api('/projects/' + project)
+    if (selection === projectSelection.current && request > selection.applied) {
+      selection.applied = request
+      setData(result)
+    }
+    return result
+  }, [project])
+
+  useEffect(() => {
+    let active = true
+    if (project) refresh().catch(error => {
+      if (!active) return
+      if (error.status === 401) onLogout()
+      else setMessage({type:'error',text:error.message})
+    })
+    return () => { active = false }
+  }, [project, refresh, onLogout])
+
+  const pending = data?.jobs.some(j => j.status === 'queued' || j.status === 'running') ||
+    data?.documents.some(doc => doc.status === 'queued' || doc.ocr_status === 'queued' || doc.ocr_status === 'running')
+  useEffect(() => {
+    if (!project || !pending) return
+    const timer = setInterval(() => refresh().catch(error => {
+      if (error.status === 401) onLogout()
+    }), 850)
+    return () => clearInterval(timer)
+  }, [project, pending, refresh, onLogout])
+
+  const activeData = data?.project.id === project
+  const currentVersion = activeData ? (versionId || data?.project.head_id) : null
+  const version = loadedVersion?.revision.id === currentVersion ? loadedVersion : null
+  const currentJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'coverage')?.status
+  const currentReviewed = data?.versions.find(v => v.id === currentVersion)?.reviewed_at
+  useEffect(() => {
+    let active = true
+    if (project && currentVersion) api('/projects/' + project + '/revisions/' + currentVersion)
+      .then(value => { if (active) setVersion(value) })
+      .catch(error => { if (active) setMessage({type:'error',text:error.message}) })
+    return () => { active = false }
+  }, [project, currentVersion, currentJobStatus, currentReviewed])
+
+  const selectVersion = id => {
+    setVersionId(id)
+    setTab(stageWorkspace[data.versions.find(item=>item.id===id)?.stage]||'structure')
+  }
+  function openStage(stage) {
+    const target = data?.versions.find(item=>item.stage===stage&&item.batch_id===data.batch?.id)
+    setVersionId(target?.id===data?.project.head_id ? null : target?.id ?? null)
+    setTab(stageWorkspace[stage])
+  }
+  function openLatest() {
+    setVersionId(null)
+    setTab(null)
+  }
+  const openEditor = (value, onSave, options) => setEditing({ value, onSave, options })
+  const reviewable = user.admin || data?.project.role === 'reviewer'
+  const status = data?.jobs.find(j => j.status === 'running' || j.status === 'queued')
+  const phase = data?.versions.find(item=>item.id===currentVersion)?.stage ?? 1
+  const progressPhase = data?.versions.find(item=>item.id===data.project.head_id)?.stage ?? 1
+  const view = tab || stageWorkspace[phase]
+  const hasPriorWork = Boolean(data?.documents.some(item=>item.kind==='prior') || data?.versions.some(item=>item.stage===3))
+  const openPrior = hasPriorWork ? ()=>setTab('prior') : undefined
+  const stageStatus = i => i < progressPhase ? 'complete' : i === progressPhase ? 'active' : ''
+
+  function openProjectDialog(type) {
+    setProjectFormError('')
+    setDialog(type)
+  }
+
+  async function saveProjectChange(task) {
+    if (projectSaving) return
+    setProjectSaving(true); setProjectFormError('')
+    try {
+      await task()
+      setDialog(null)
+    } catch (error) {
+      if (error.status === 401) onLogout()
+      else setProjectFormError(error.message)
+    } finally { setProjectSaving(false) }
+  }
+
+  function createProject(event) {
+    event.preventDefault()
+    const values = new FormData(event.currentTarget)
+    const name = values.get('name').trim()
+    if (!name) {
+      setProjectFormError('请输入项目名称。')
+      return
+    }
+    saveProjectChange(async () => {
+      const created = await api('/projects',{method:'POST',body:{name,description:values.get('description').trim()}})
+      setProjects(previous => [{id:created.id,name}, ...previous])
+      openProject(created.id, 'structure')
+      setMessage({type:'good',text:'项目已创建。'})
+    })
+  }
+
+  function deleteProject(event) {
+    event.preventDefault()
+    saveProjectChange(async () => {
+      await api('/projects/'+project,{method:'DELETE'})
+      const remaining = projects.filter(item => item.id !== project)
+      setProjects(remaining)
+      openProject(remaining[0]?.id ?? null)
+      setMessage({type:'good',text:'项目已删除。'})
+    })
+  }
+
+  function generateDraft(body) {
+    run(async () => {
+      await api(`/projects/${project}/imports?auto_draft=true`, {method:'POST',body})
+      setVersionId(null); setTab('structure'); await refresh()
+    })
+  }
+
+  return <div className="app-shell">
+    <aside className="sidebar">
+      <Brand/>
+      <div className="side-label">项目</div>
+      <div className="project-list" role="listbox" aria-label="选择项目">
+        {!projects.length && <p className="project-empty">尚无项目</p>}
+        {projects.map(item => <button key={item.id} type="button" role="option" aria-selected={item.id === project}
+          aria-label={item.name} data-project={item.id}
+          title={user.admin && item.owner ? '创建人：' + item.owner : undefined}
+          className={'project-item' + (item.id === project ? ' selected' : '')}
+          onClick={() => { setMessage(null); openProject(item.id) }}>
+          <Folder size={15}/>
+          <span className="project-text"><strong>{item.name}</strong>
+            {Boolean(user.admin) && item.owner && <small>{item.owner}</small>}</span>
+          {!user.admin && item.role === 'reviewer' && <em className="project-role">审核人</em>}
+        </button>)}
+      </div>
+      <button className="side-new" disabled={loading} onClick={() => openProjectDialog('project')}><Plus size={16}/>新建项目</button>
+      <div className="side-label nav-label">工作台</div>
+      <nav aria-label="项目工作台">
+        {NAV.map(item => <button key={item.id} disabled={!activeData} onClick={() => item.stage?openStage(item.stage):setTab(item.id)}
+        className={'nav-item' + (item.stage?'':' nav-secondary') + (view === item.id ? ' selected' : '')}><item.icon size={18}/>{item.label}
+        {view === item.id && <ChevronRight size={14} className="nav-arrow"/>}</button>)}</nav>
+      <div className="side-footer"><span className="avatar"><UserRound size={17}/></span><div><strong>{user.username}</strong>
+        <small>{user.local_preview ? '仅本机访问' : user.admin ? '系统管理员' : '项目成员'}</small></div>
+        <button type="button" className="icon-button" aria-label="意见反馈" title="意见反馈" onClick={() => setFeedback(true)}><MessageSquare size={17}/></button>
+        {!user.local_preview&&<button className="icon-button" aria-label="退出登录" onClick={() => run(async () => {
+          await api('/logout',{method:'POST'}); onLogout()
+        })}><LogOut size={17}/></button>}</div>
+    </aside>
+    <main className="main">
+      <header className="topbar"><div className="breadcrumb"><LayoutGrid size={16}/>工作台
+        <ChevronRight size={13}/><strong>{NAV.find(n => n.id === view)?.label || workspaceLabel[view]}</strong></div>
+        <div className="top-actions">{status ? <Busy>{status.progress}</Busy> : <span className="online"><i/>工作台在线</span>}
+        {project && activeData && reviewable && !user.local_preview && <button className="button secondary small" onClick={() => setDialog('member')}><Users size={15}/>项目成员</button>}
+        {project && activeData && reviewable && <button className="button secondary small danger" onClick={() => openProjectDialog('deleteProject')}><Trash2 size={15}/>删除项目</button>}</div>
+      </header>
+      <div className="content">
+      {message && <div className={'alert ' + message.type} role="status">{message.text}<button className="icon-button" aria-label="关闭通知" onClick={() => setMessage(null)}><X size={17}/></button></div>}
+      {loading || (project && !activeData) ? <div className="loading"><Busy>正在加载项目…</Busy></div> : !project ?
+        <div className="welcome"><div className="welcome-mark"><FlaskConical size={44}/></div>
+          <h1>小分子专利工作台</h1><p>创建项目后即可导入带编号的 SMILES，查看候选通式和覆盖核算。</p>
+          <button className="button primary" onClick={() => openProjectDialog('project')}><Plus size={18}/>新建项目</button></div> :
+        <>
+          <div className="page-title"><div><div className="eyebrow"><span/> {data.batch ? data.batch.filename : '等待导入分子'}</div>
+            <h1>{data.project.name}</h1>{data.project.description && <p>{data.project.description}</p>}</div>
+            {view==='structure'&&phase===1&&<div className="title-actions">
+              <input ref={csvInput} type="file" hidden aria-label="CSV 分子文件" accept=".csv,text/csv" onChange={event=>{
+                const file=event.target.files[0]
+                event.target.value=''
+                if (file) {const form=new FormData(); form.append('file',file); generateDraft(form)}
+              }}/>
+              <button className="button primary" disabled={busy} onClick={() => csvInput.current.click()}><Upload size={17}/>{data.batch?'导入新批次':'导入分子'}</button></div>}
+          </div>
+          <div className="stage-track">{[1,2,3].map(i => <div key={i} className={'stage ' + stageStatus(i)}>
+            <span className="stage-number">{i===3&&!hasPriorWork?'后续':i<progressPhase?<CircleCheck size={18}/>:'0'+i}</span>
+            <div><strong>{NAV.find(n=>n.stage===i)?.label || stageName[i]}</strong><small>{['','通式 · R 位 · 覆盖核算','案例 · 本案依据 · 分层建议','指定材料 · 对照 · 修订'][i]}</small></div>
+            {i < 3 && <ChevronRight className="stage-arrow" size={18}/>}</div>)}</div>
+          {view === 'structure' && <StructureWorkspace key={project} {...{project,data,version,versionId,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
+            onLatest={openLatest} onLayering={()=>openStage(2)} onPrior={openPrior}/>}
+          {view === 'layering' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
+            <Layering key={project} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}
+              onLatest={openLatest} onStructure={()=>openStage(1)} onHistory={()=>setTab('history')}
+              onPrior={openPrior}/>)}
+          {view === 'prior' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
+            <PriorArt key={project+':'+currentVersion} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}
+              onLatest={openLatest} onLayering={()=>openStage(2)} onHistory={()=>setTab('history')}
+              onStructure={()=>setTab('structure')}/>)}
+          {view === 'materials' && <Materials key={project} {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}/>}
+          {view === 'review' && <Reviews key={project} {...{project,data,version,selectedRefs,reviewable,run,refresh}} onMaterials={() => setTab('materials')}/>}
+          {view === 'history' && <HistoryPanel project={project} versions={data.versions} jobs={data.jobs}
+            onVersion={selectVersion} onReview={()=>setTab('review')} {...{run,refresh,reviewable}}/>}
+        </>}
+      </div>
+    </main>
+    {dialog === 'project' && <Modal title="新建项目" onClose={() => {if (!projectSaving) setDialog(null)}}>
+      <form className="dialog-form" onSubmit={createProject}>
+        <Field label="项目名称"><input name="name" required maxLength={120} autoFocus placeholder="例如：杂环化合物专利申请"/></Field>
+        <Field label="项目说明"><textarea name="description" placeholder="可选" rows={3} maxLength={600}/></Field>
+        {projectFormError&&<div className="alert error" role="alert">{projectFormError}</div>}
+        <button className="button primary" disabled={projectSaving}>{projectSaving?'正在创建…':'创建项目'}</button>
+      </form>
+    </Modal>}
+    {dialog === 'deleteProject' && <Modal title="删除项目" onClose={() => {if (!projectSaving) setDialog(null)}}>
+      <form className="dialog-form" onSubmit={deleteProject}>
+        <p>删除「{data?.project.name}」？项目将从工作台移除，已共享的案例会撤回，原始文件和记录保留在本机。</p>
+        {projectFormError&&<div className="alert error" role="alert">{projectFormError}</div>}
+        <div className="modal-footer">
+          <button type="button" className="button secondary" autoFocus disabled={projectSaving} onClick={() => setDialog(null)}>取消</button>
+          <button type="submit" className="button destructive" disabled={projectSaving}>{projectSaving?'正在删除…':'确认删除'}</button>
+        </div>
+      </form>
+    </Modal>}
+    {dialog === 'member' && <Modal title="添加或更新项目成员" onClose={() => setDialog(null)}><form className="dialog-form" onSubmit={event => {
+      event.preventDefault(); const body = Object.fromEntries(new FormData(event.currentTarget))
+      run(async () => {await api('/projects/'+project+'/members',{method:'PUT',body}); setDialog(null)}, '成员权限已更新。')
+    }}><Field label="现有账号"><input name="username" required autoFocus/></Field>
+      <Field label="项目角色"><select name="role"><option value="editor">编辑</option><option value="reviewer">IP 审核</option></select></Field>
+      <button className="button primary" disabled={busy}>保存权限</button></form></Modal>}
+    {feedback && <FeedbackDialog page={view} admin={user.admin} onClose={() => setFeedback(false)}/>}
+    {editing && <Suspense fallback={<Modal title="正在载入结构编辑器" onClose={() => setEditing(null)}><Busy>正在载入 Ketcher…</Busy></Modal>}>
+      <StructureEditor {...editing.options} value={editing.value} onClose={() => setEditing(null)} onSave={async value => {
+        await editing.onSave(value); setEditing(current=>current===editing?null:current)
+      }}/>
+    </Suspense>}
+  </div>
+}
+
+function App() {
+  const [user,setUser] = useState(undefined)
+  const onLogout = useCallback(() => setUser(null), [])
+  useEffect(() => { api('/me').then(setUser).catch(() => setUser(null)) }, [])
+  if (user === undefined) return <div className="loading"><Busy>正在连接 MarkushLab…</Busy></div>
+  return user ? <Workspace user={user} onLogout={onLogout}/> : <Login onLogin={setUser}/>
+}
+
+createRoot(document.getElementById('root')).render(<App/>)
+

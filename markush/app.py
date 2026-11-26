@@ -1,0 +1,197 @@
+import contextlib
+import os
+import secrets
+import time
+from threading import Lock
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from . import contracts as c
+from .chemdraw import cdxml
+from .chemistry import draft_figure_molfile, molecule, svg
+from .routes import install_routes
+from .storage import LOCAL_PREVIEW_USER, Store, audit, digest, instance_lock, make_secret, now, uid, verify_password
+from .work import Worker
+
+BASE = Path(__file__).resolve().parents[1]
+COOKIE = "markush_session"
+
+
+def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=False, require_wal=False, local_preview=False,
+               mailbox=None):
+    if local_preview and secure_cookie:
+        raise ValueError("本机预览与 TLS 发布需分别启动。")
+    if local_preview and mailbox:
+        raise ValueError("本机预览与邮箱登录需分别启动。")
+    store = Store(data_dir or os.environ.get("MARKUSH_DATA", BASE / "instance"))
+    worker = Worker(store)
+    static = Path(static_dir or BASE / "frontend" / "dist")
+    attempts = {}
+    auth_lock = Lock()
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_):
+        with instance_lock(store.root):
+            store.initialize()
+            if local_preview:
+                with store.connection(write=True) as db:
+                    if not db.execute("SELECT 1 FROM users WHERE id=?", (LOCAL_PREVIEW_USER,)).fetchone():
+                        db.execute("INSERT INTO users VALUES (?,?,?,1)", (
+                            LOCAL_PREVIEW_USER, LOCAL_PREVIEW_USER, make_secret(secrets.token_urlsafe(32)),
+                        ))
+            if require_wal and store.journal != 'wal':
+                raise RuntimeError('内网发布需要已修复 WAL 问题的 SQLite 运行时。')
+            if run_worker:
+                worker.start()
+            try:
+                yield
+            finally:
+                worker.shutdown()
+
+    api = FastAPI(title="MarkushLab", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    api.state.store = store
+    api.state.worker = worker
+    if local_preview:
+        api.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+    @api.middleware("http")
+    async def safe_requests(request, call_next):
+        if local_preview and (not request.client or request.client.host != "127.0.0.1"):
+            return JSONResponse({"detail": "本机预览仅允许从本机访问。"}, 403)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            if request.headers.get("x-markush-request") != "1":
+                return JSONResponse({"detail": "缺少工作台请求标记。"}, 403)
+            length = request.headers.get("content-length")
+            if length and length.isdigit() and int(length) > 101 * 1024 * 1024:
+                return JSONResponse({"detail": "上传超过 100 MB。"}, 413)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def current(request: Request):
+        if local_preview:
+            return {"id": LOCAL_PREVIEW_USER, "username": "本机预览", "admin": 1, "local_preview": True}
+        token = request.cookies.get(COOKIE)
+        if not token:
+            raise HTTPException(401, "请登录。")
+        with store.connection() as db:
+            row = db.execute("""SELECT u.id,u.username,u.admin FROM sessions s JOIN users u ON u.id=s.user_id
+                                WHERE s.token=? AND s.expires>?""", (digest(token.encode()), now())).fetchone()
+        if not row:
+            raise HTTPException(401, "会话已过期，请重新登录。")
+        return dict(row)
+
+    @api.exception_handler(ValueError)
+    async def invalid_value(_, exc):
+        return JSONResponse({"detail": str(exc)}, 400)
+
+    @api.get("/api/health")
+    def health():
+        return {"status": "ok"}
+
+    @api.get("/api/config")
+    def public_config():
+        return {"mailbox": bool(mailbox), "domains": list(mailbox["domains"]) if mailbox else []}
+
+    def start_session(db, user_id, response):
+        token = secrets.token_urlsafe(32)
+        db.execute("DELETE FROM sessions WHERE expires <= ?", (now(),))
+        db.execute("INSERT INTO sessions VALUES(?,?,?)", (digest(token.encode()), user_id, now() + 43_200))
+        response.set_cookie(COOKIE, token, httponly=True, secure=secure_cookie, samesite="strict", max_age=43_200)
+
+    @api.post("/api/mailbox-login")
+    def mailbox_login(body: c.MailboxLogin, response: Response):
+        if not mailbox:
+            raise HTTPException(404, "当前启动方式未启用邮箱登录。")
+        email = body.email.strip().lower()
+        local, _, domain = email.partition("@")
+        if not local or domain not in mailbox["domains"]:
+            raise HTTPException(400, "请使用公司邮箱登录。")
+        admin = int(email in mailbox["admins"])
+        with store.connection(write=True) as db:
+            row = db.execute("SELECT id FROM users WHERE username=?", (email,)).fetchone()
+            if row:
+                user_id = row["id"]
+                db.execute("UPDATE users SET admin=? WHERE id=?", (admin, user_id))
+            else:
+                user_id = uid()
+                db.execute("INSERT INTO users VALUES(?,?,?,?)",
+                           (user_id, email, make_secret(secrets.token_urlsafe(32)), admin))
+            start_session(db, user_id, response)
+        return {"id": user_id, "username": email, "admin": admin}
+
+    @api.post("/api/login")
+    def login(body: c.Credentials, response: Response, request: Request):
+        peer = request.client.host if request.client else "local"
+        timestamp = time.monotonic()
+        with auth_lock:
+            if len(attempts) > 2048:
+                for key in list(attempts):
+                    if not attempts[key] or timestamp - attempts[key][-1] > 300:
+                        attempts.pop(key, None)
+            recent = attempts.setdefault(peer, [])
+            recent[:] = [item for item in recent if timestamp - item < 60]
+            if len(recent) >= 12:
+                raise HTTPException(429, "登录尝试过多，请稍后再试。")
+            recent.append(timestamp)
+        with store.connection() as db:
+            row = db.execute("SELECT * FROM users WHERE username=? AND id<>?", (body.username, LOCAL_PREVIEW_USER)).fetchone()
+        fallback = "0" * 32 + ":" + "0" * 64
+        if not verify_password(body.password, row["secret"] if row else fallback):
+            raise HTTPException(401, "账号或密码不正确。")
+        with store.connection(write=True) as db:
+            start_session(db, row["id"], response)
+        with auth_lock:
+            recent.clear()
+        return {key: row[key] for key in ("id", "username", "admin")}
+
+    @api.get("/api/me")
+    def me(user=Depends(current)):
+        return user
+
+    @api.post("/api/logout")
+    def logout(request: Request, response: Response, user=Depends(current)):
+        if token := request.cookies.get(COOKIE):
+            with store.connection(write=True) as db:
+                db.execute("DELETE FROM sessions WHERE token=?", (digest(token.encode()),))
+        response.delete_cookie(COOKIE)
+        return {"ok": True}
+
+    @api.get("/api/structure")
+    def render_structure(smiles: str, highlight: str = "", monochrome: bool = False, x1: bool = False,
+                         x_sites: int = Query(0, ge=0, le=12), substituent: bool = False, user=Depends(current)):
+        if len(smiles) > 4000 or len(highlight) > 800:
+            raise HTTPException(400, "结构过长。")
+        indexes = [int(index) for index in highlight.split(",") if index.isdigit() and len(index) < 5]
+        return Response(svg(smiles, indexes, monochrome=monochrome, x1=x1, x_sites=x_sites, substituent=substituent),
+                        media_type="image/svg+xml",
+                        headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+
+    @api.get("/api/structure/cdxml")
+    def export_structure(smiles: str = Query(min_length=1, max_length=4000),
+                         x_sites: int = Query(0, ge=0, le=12), substituent: bool = False, user=Depends(current)):
+        if (mol := molecule(smiles)) is None:
+            raise HTTPException(400, "无法导出结构。")
+        return Response(cdxml(mol, x_sites=x_sites, substituent=substituent), media_type="application/octet-stream",
+                        headers={"Content-Disposition": "attachment; filename=structure.cdxml"})
+
+    @api.get("/api/structure/molfile")
+    def structure_molfile(smiles: str = Query(min_length=1, max_length=4000),
+                          x_sites: int = Query(0, ge=0, le=12), substituent: bool = False, user=Depends(current)):
+        if (mol := molecule(smiles)) is None:
+            raise HTTPException(400, "无法载入结构。")
+        return Response(draft_figure_molfile(mol, x_sites, substituent=substituent), media_type="text/plain")
+
+    install_routes(api, store, worker, current)
+    if static.is_dir():
+        api.mount("/", StaticFiles(directory=static, html=True), name="workbench")
+    return api
+

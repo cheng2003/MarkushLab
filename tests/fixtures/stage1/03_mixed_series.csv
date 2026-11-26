@@ -1,0 +1,7 @@
+id,SMILES
+M-01,Nc1ccc(F)cc1
+M-02,Nc1ccc(Cl)cc1
+M-03,Clc1ccc(N)cc1
+M-04,Cc1c[nH]c2ccccc12
+M-05,CCc1c[nH]c2ccccc12
+M-06,CC(=O)O

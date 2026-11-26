@@ -1,0 +1,319 @@
+import re
+
+from fastapi import Depends, HTTPException
+
+from . import contracts as c
+from .export import fragment_sites, stage1_claim_body, stage1_draft
+from .routes import access, evidence_rows, scoped
+from .storage import audit, decode, now, save_revision
+from .work import calculate, coverage_snapshot, groups_for_claim, independent_expanded, range_comparison
+
+
+def read_layering_context(db, project, head, opinion):
+    if head["head_id"] != opinion["revision_id"]:
+        raise HTTPException(409, "建议针对较早的版本。请在当前草稿重新准备建议。")
+    packet = scoped(db, "packets", project, opinion["packet_id"])
+    base = scoped(db, "revisions", project, opinion["revision_id"])
+    if packet["task"] != "layering" or base["stage"] not in (1, 2) or (base["stage"] == 1 and not base["reviewed_at"]):
+        raise HTTPException(409, "请从已确认的基础稿或当前分层稿准备建议。")
+    records = decode(scoped(db, "batches", project, base["batch_id"])["records"])
+    before = coverage_snapshot(db, project, base, records)
+    if not before:
+        raise HTTPException(409, "请等待当前草稿完成核算。")
+    suggestion = decode(opinion["body"])
+    refs = evidence_rows(db, project, suggestion["evidence_ids"], allow_withdrawn=True)
+    return base, records, before, suggestion, refs
+
+
+def make_preview(base, records, before, suggestion, refs):
+    plan = suggestion.get("layering")
+    dependent = plan.get("dependent_combinations", {}) if plan else {}
+    layers = plan.get("layers", []) if plan else []
+    can_preview = plan and (plan["edits"] or plan["observed_dependent"] or dependent or layers)
+    kinds = {ref.get("kind") for ref in refs}
+    gaps = []
+    if "case" not in kinds:
+        gaps.append("缺参考案例页。请到材料区选取能说明写法或分层思路的证据。")
+    if None in kinds:
+        gaps.append("有证据已撤回。请回材料区重新选择。")
+    if not can_preview:
+        gaps.append("缺可核算的结构或组合修改。请补充建议，或使用手动规则。")
+    if plan and plan["review_gap"]:
+        gaps.append(plan["review_gap"])
+    if not can_preview:
+        return {"gaps": gaps, "references": refs}
+
+    rules = decode(base["data"])
+    rules.pop("layering_application", None)
+    target = next((claim for claim in rules["claims"] if claim["id"] == suggestion["claim_id"]), None)
+    if not target or target["parent"]:
+        return {"gaps": gaps + ["可直接试算的建议须定位到独立项。"], "references": refs}
+    groups = {group["name"]: group for group in rules["groups"]}
+    for edit in plan["edits"]:
+        group = groups.get(edit["group"])
+        if not group or (target["groups"] is not None and edit["group"] not in target["groups"]):
+            return {"gaps": gaps + ["建议中的通式不在所选独立项内。"], "references": refs}
+        if any(claim is not target and not claim["parent"] and
+               (claim["groups"] is None or edit["group"] in claim["groups"]) for claim in rules["claims"]):
+            return {"gaps": gaps + ["该通式同时用于其他独立项。请在手动规则中核对相关条款。"], "references": refs}
+        allowed = group["combinations"] if group["combinations"] is not None else group["assignments"].values()
+        combos = {tuple(sorted(combo)): combo for combo in allowed}
+        for combo in edit["remove"]:
+            if combos.pop(tuple(sorted(combo)), None) is None:
+                gaps.append("建议移除的组合在当前通式中找不到。")
+        for combo in edit["add"]:
+            combos[tuple(sorted(combo))] = combo
+        group["combinations"] = list(combos.values())
+    if plan["observed_dependent"] or dependent:
+        names = groups if target["groups"] is None else target["groups"]
+        observed = {name: list(groups[name]["assignments"].values()) for name in names}
+        for name, combinations in dependent.items():
+            allowed = {tuple(sorted(parts)) for parts in observed.get(name, [])}
+            if not combinations or any(tuple(sorted(parts)) not in allowed for parts in combinations):
+                return {"gaps": gaps + ["建议的从属项包含未经核对的输入组合。"], "references": refs}
+        combinations = dependent or observed
+        claim_groups = list(dependent) if dependent else target["groups"]
+        add_dependent(rules, target, claim_groups, combinations)
+    try:
+        layer_notes = add_layers(rules, target, layers, refs)
+    except ValueError as error:
+        return {"gaps": gaps + [str(error)], "references": refs}
+    rules.update(stage=2, parent_id=base["id"], title="分层权利要求草稿", prior_document_ids=[],
+                 case_evidence_ids=[ref["id"] for ref in refs if ref.get("kind") == "case"],
+                 support_evidence_ids=[ref["id"] for ref in refs if ref.get("kind") == "support"])
+    try:
+        rules = c.Revision.model_validate(rules).model_dump()
+    except ValueError:
+        return {"gaps": gaps + ["建议超出当前规则支持的条款或组合格式，请调整后重试。"], "references": refs}
+    result = calculate(records, rules, [], lambda _: None)
+    delta = range_comparison(before, result, records)
+    findings = result["issues"] + result["claim_issues"]
+    if "support" not in kinds and independent_expanded(result, delta):
+        gaps.append("缺本案支持页。请选取支持新增结构的本案依据后再采纳。")
+    if not result["complete"]:
+        gaps.append("有限规则尚未完整核算。请查看核算问题或通过手动规则复核开放限定。")
+    if result["missing_ids"]:
+        gaps.append("独立项漏覆盖基础编号 " + "、".join(result["missing_ids"]) + "。")
+    if findings:
+        gaps.extend(dict.fromkeys(item["reason"] for item in findings))
+    proposed_ids = {note["claim_id"] for note in layer_notes}
+    if any(row["claim_id"] in proposed_ids and row["relation"] != "subset" for row in result["claim_ranges"]):
+        gaps.append("分层建议中的每条从属权利要求须比直接母项范围更窄。")
+    previous_claim_ids = {claim["claim_id"] for claim in before["claim_ranges"]}
+    if not any(row["added"] or row["removed"] or row["claim_id"] not in previous_claim_ids
+               for row in delta["claims"]):
+        gaps.append("该建议未改变结构范围或从属层级。")
+    draft = stage1_draft(rules)
+    try:
+        rendered = stage1_claim_body(rules, draft, inherit=True)
+        draft = {**draft, **{key: rendered[key] for key in ("body", "fragments", "text_audit")}}
+    except (ValueError, KeyError, TypeError):
+        pass
+    return {"gaps": gaps, "references": refs, "rules": rules, "result": result,
+            "comparison": delta, "draft": draft, "layer_notes": layer_notes}
+
+
+def add_dependent(rules, parent, groups, combinations):
+    for claim in rules["claims"]:
+        if (claim["parent"] == parent["id"] and claim["groups"] == groups
+                and claim["combinations"] == combinations and not claim["text"]):
+            return claim
+    ids = {claim["id"] for claim in rules["claims"]}
+    number = next(index for index in range(1, len(ids) + 2) if f"C{index}" not in ids)
+    claim = c.Claim(id=f"C{number}", parent=parent["id"], groups=groups, combinations=combinations).model_dump()
+    rules["claims"].append(claim)
+    return claim
+
+
+def layer_sites(restrict):
+    sites = {}
+    for label, values in restrict.items():
+        digits = re.sub(r"\D", "", str(label))
+        if not digits:
+            raise ValueError("位点名称请写成 R1、X1 或数字。")
+        sites[int(digits)] = list(values)
+    return sites
+
+
+def restricted_combinations(group, restrict):
+    """Keep the parent's own combinations whose listed sites take the chosen values."""
+    wanted = layer_sites(restrict)
+    inherited = group["combinations"] if group["combinations"] is not None else list(group["assignments"].values())
+    selected = []
+    for combo in inherited:
+        by_site, shared = {}, set()
+        for part in combo:
+            sites = fragment_sites(part)
+            if len(sites) == 1:
+                by_site[sites[0]] = part
+            else:
+                shared.update(sites)
+        if set(wanted) & shared:
+            raise ValueError("该位点由双价片段连接，暂不支持按位点限定。")
+        if all(site in by_site and by_site[site] in set(values) for site, values in wanted.items()):
+            selected.append(list(combo))
+    return selected
+
+
+def split_values(combos, site):
+    counts = {}
+    for combo in combos:
+        found = [part for part in combo if fragment_sites(part) == (site,)]
+        if len(found) != 1:
+            return None
+        counts[found[0]] = counts.get(found[0], 0) + 1
+    return counts
+
+
+def best_split(combos):
+    sites = set()
+    for combo in combos:
+        for part in combo:
+            sites.update(fragment_sites(part))
+    best = None
+    for site in sorted(sites):
+        counts = split_values(combos, site)
+        if not counts or len(counts) < 2:
+            continue
+        ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        chosen, running = [], 0
+        for part, count in ordered:
+            chosen.append(part)
+            running += count
+            if running >= len(combos) * 0.5 and len(chosen) < len(ordered):
+                break
+        if len(chosen) >= len(ordered):
+            continue
+        score = abs(0.5 - running / len(combos))
+        if best is None or score < best[0]:
+            best = (score, site, chosen, running / len(combos))
+    return best
+
+
+def program_layering(rules, claim_id, evidence_ids):
+    """Deterministic baseline used when the model proposes no computable change."""
+    root = next((claim for claim in rules["claims"] if claim["id"] == claim_id), None)
+    if root is None or root.get("parent") or not evidence_ids:
+        return None
+    groups = groups_for_claim(rules, root)
+    if len(groups) != 1:
+        return None
+    group = groups[0]
+    combos = [list(combo) for combo in (group["combinations"] if group["combinations"] is not None
+                                        else group["assignments"].values())]
+    if len(combos) < 3:
+        return None
+    layers, current, parent_layer = [], combos, 0
+    for _ in range(2):
+        best = best_split(current)
+        if not best:
+            break
+        _, site, chosen, ratio = best
+        layers.append({"parent_layer": parent_layer, "restrict": {f"R{site}": chosen},
+                       "text": f"程序按基础稿位点取值收窄 R{site}，保留 {len(chosen)} 个已出现取值"
+                               f"（约 {round(ratio * 100)}% 的结构）；请核对取舍依据。",
+                       "evidence_ids": []})
+        current = [combo for combo in current
+                   if next((part for part in combo if fragment_sites(part) == (site,)), None) in chosen]
+        parent_layer = len(layers)
+    if not layers:
+        return None
+    return {"severity": "warning",
+            "text": "模型回复缺少可用于分层的结构化改动。工作台按基础稿位点取值生成初始分层，请核对。",
+            "claim_id": claim_id, "evidence_ids": evidence_ids[:2], "layering": {"layers": layers}}
+
+
+def add_layers(rules, root, layers, refs):
+    claims = [root]
+    notes = []
+    evidence = {ref["id"]: ref for ref in refs}
+    for layer in layers:
+        citations = layer["evidence_ids"]
+        if any(identifier not in evidence for identifier in citations):
+            raise ValueError("从属建议须引用本次选中的证据。")
+        if not 0 <= layer["parent_layer"] < len(claims):
+            raise ValueError("从属层须引用独立项或前面的一层。")
+        parent = claims[layer["parent_layer"]]
+        groups = {group["name"]: group for group in groups_for_claim(rules, parent)}
+        if layer.get("restrict"):
+            if len(groups) != 1:
+                raise ValueError("按位点限定需在单一通式的条款上使用。")
+            name, group = next(iter(groups.items()))
+            inherited = group["combinations"] if group["combinations"] is not None else list(group["assignments"].values())
+            allowed = {tuple(sorted(combo)) for combo in inherited}
+            selected = restricted_combinations(group, layer["restrict"])
+            if not selected:
+                wanted = layer_sites(layer["restrict"])
+                available = {}
+                for combo in inherited:
+                    for part in combo:
+                        sites = fragment_sites(part)
+                        if len(sites) == 1:
+                            values = available.setdefault(sites[0], [])
+                            if part not in values:
+                                values.append(part)
+                detail = "；".join(
+                    f"R{site} 现有 {len(available.get(site, []))} 个取值"
+                    f"（例如 {'、'.join(available.get(site, [])[:3]) or '无'}）"
+                    for site in sorted(wanted))
+                raise ValueError(f"位点限定的取值不在直接母项中：{detail}。")
+            if {tuple(sorted(combo)) for combo in selected} == allowed:
+                raise ValueError("位点限定没有排除任何结构。")
+            combinations = {name: selected}
+        else:
+            combinations = layer["combinations"]
+            for name, choices in combinations.items():
+                group = groups.get(name)
+                if not group:
+                    raise ValueError("从属建议只能选择直接母项中的通式。")
+                inherited = group["combinations"] if group["combinations"] is not None else group["assignments"].values()
+                allowed = {tuple(sorted(combo)) for combo in inherited}
+                if not choices or any(tuple(sorted(combo)) not in allowed for combo in choices):
+                    raise ValueError("从属建议包含超出直接母项的组合。")
+        claim = add_dependent(rules, parent, list(combinations), combinations)
+        if any(note["claim_id"] == claim["id"] for note in notes):
+            raise ValueError("分层建议重复限定了同一条款。")
+        claims.append(claim)
+        notes.append({"claim_id": claim["id"], "text": layer["text"], "evidence_ids": citations})
+    return notes
+
+
+def install_layering(api, store, current):
+    def preview(project, opinion, user):
+        with store.connection() as db:
+            head = access(db, project, user)
+            row = scoped(db, "opinions", project, opinion)
+            context = read_layering_context(db, project, head, row)
+        return make_preview(*context), context[1]
+
+    @api.get("/api/projects/{project}/layering/{opinion}/preview")
+    def preview_layering(project: str, opinion: str, user=Depends(current)):
+        draft, _ = preview(project, opinion, user)
+        return {key: value for key, value in draft.items() if key != "rules"}
+
+    @api.post("/api/projects/{project}/layering/{opinion}/apply", status_code=201)
+    def apply_layering(project: str, opinion: str, body: c.ApplyLayering, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user, review=True)
+        draft, records = preview(project, opinion, user)
+        if draft["gaps"]:
+            raise HTTPException(409, " ".join(draft["gaps"]))
+        rules = draft["rules"]
+        with store.connection(write=True) as db:
+            head = access(db, project, user, review=True)
+            row = scoped(db, "opinions", project, opinion)
+            if row["status"] != "open" or head["head_id"] != rules["parent_id"]:
+                raise HTTPException(409, "建议或草稿已更新。请回到当前草稿重新核对。")
+            evidence_rows(db, project, rules["case_evidence_ids"], "case")
+            evidence_rows(db, project, rules["support_evidence_ids"], "support")
+            suggestion = decode(row["body"])
+            rules["reason"] = body.reason
+            rules["layering_application"] = {"opinion_id": opinion, "text": suggestion["text"],
+                                             "claim_id": suggestion["claim_id"], "site": suggestion.get("site"),
+                                             "source": row["source"], "model": suggestion.get("model"),
+                                             "layers": draft["layer_notes"]}
+            saved = save_revision(db, project, user["id"], rules, records, [], outcome=draft["result"])
+            db.execute("UPDATE opinions SET status='accepted',resolution=?,resolved_by=?,applied_revision=? WHERE id=?",
+                       (body.reason, user["id"], saved["revision_id"], opinion))
+            audit(db, project, user["id"], "opinion.accepted", opinion)
+        return saved

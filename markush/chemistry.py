@@ -1,0 +1,1662 @@
+import csv
+import io
+import logging
+import re
+import time
+from collections import Counter, defaultdict
+from functools import lru_cache
+from itertools import combinations
+from math import atan2, cos, hypot, pi, sin
+
+from rdkit import Chem, rdBase
+from rdkit.Chem import rdCoordGen, rdDepictor
+from rdkit.Chem import rdFMCS, rdRGroupDecomposition as rgd
+from rdkit.Chem.Draw import rdMolDraw2D
+from rdkit.Chem.Scaffolds import MurckoScaffold
+from rdkit.Geometry import Point2D
+
+MAX_ROWS = 1000
+MAX_COMBINATIONS = 50_000
+MAX_CROSS_SERIES_TRIALS = 8
+MAX_ATOM_VARIABLE_TRIALS = 4
+MAX_BRANCH_TRIALS = 12
+MAX_REFINEMENT_SEEDS = 12
+MAX_BONDS_FOR_TWO_CUTS = 24
+MAX_BRIDGE_TRIALS = 8
+MAX_OPTIONAL_SITE_TRIALS = 8
+PROBE_ISOTOPES = (65000, 65001)  # Alignment markers; never written to a draft.
+ATOM_VALUES = {"CH": 6, "N": 7}
+ELEMENT_VALUES = {**ATOM_VALUES, "C": 6, "O": 8, "S": 16}
+ATOM_VARIABLE = re.compile(r"^X(\d+)=(.*)$")
+DUMMY_ATOM = Chem.MolFromSmarts("[#0]")
+POLAR_ATOM = Chem.MolFromSmarts("[#7,#8,#15,#16]")
+ABLATION_PASSES = ("optional_site_candidates", "refine_weak_ring_groups", "add_variable_branch", "keep_distinct_aryl_structures")
+PROPOSAL_PASSES = ("bridge_candidates", *ABLATION_PASSES, "compact_verified_layouts")
+log = logging.getLogger(__name__)
+
+
+def molecule(smiles):
+    params = Chem.SmilesParserParams()
+    params.parseName = False
+    with rdBase.BlockLogs():
+        return Chem.MolFromSmiles(smiles, params) if smiles else None
+
+
+def identity(mol):
+    mol = Chem.Mol(mol)
+    for atom in mol.GetAtoms():
+        atom.SetAtomMapNum(0)
+    mol = Chem.RemoveHs(mol)
+    Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+    return Chem.MolToSmiles(mol, canonical=True, isomericSmiles=True)
+
+
+def import_csv(data, *, retain_unspecified=False):
+    try:
+        reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")), strict=True)
+        headers = {key.strip().casefold(): key for key in (reader.fieldnames or [])}
+        id_key = next((headers[x] for x in ("no.", "id", "编号") if x in headers), None)
+        if id_key is None or "smiles" not in headers:
+            raise ValueError("CSV 表头需包含 no.（或 id / 编号）和 SMILES。")
+        records = []
+        for row in reader:
+            if len(records) >= MAX_ROWS:
+                raise ValueError(f"单批最多 {MAX_ROWS} 行。")
+            if None in row:
+                raise ValueError(f"第 {reader.line_num} 行存在多余列，请检查引号和分隔符。")
+            number = (row.get(id_key) or "").strip()
+            raw = (row.get(headers["smiles"]) or "").strip()
+            if len(number) > 100 or len(raw) > 4000:
+                raise ValueError(f"第 {reader.line_num} 行编号或结构超长。")
+            mol = molecule(raw)
+            problems = []
+            if not number:
+                problems.append("missing_id")
+            if not raw:
+                problems.append("blank_smiles")
+            elif not mol or not mol.GetNumAtoms():
+                problems.append("invalid_smiles")
+            else:
+                if len(Chem.GetMolFrags(mol)) > 1:
+                    problems.append("multiple_components")
+                if any(a.GetAtomicNum() == 0 for a in mol.GetAtoms()):
+                    problems.append("query_atom_in_input")
+                if mol.GetStereoGroups():
+                    problems.append("enhanced_stereo")
+                if any(s.specified == Chem.StereoSpecified.Unspecified for s in Chem.FindPotentialStereo(mol)):
+                    problems.append("unspecified_stereo")
+            records.append({"id": number, "line": reader.line_num, "raw": raw,
+                            "key": identity(mol) if mol else None, "problems": problems})
+    except (UnicodeDecodeError, csv.Error) as exc:
+        raise ValueError("请使用 UTF-8 编码的标准 CSV。") from exc
+    if not records:
+        raise ValueError("CSV 中没有分子。")
+    counts = Counter(row["id"] for row in records)
+    for row in records:
+        if counts[row["id"]] > 1:
+            row["problems"].append("duplicate_id")
+        if retain_unspecified and "unspecified_stereo" in row["problems"]:
+            row["problems"].remove("unspecified_stereo")
+            row["warnings"] = ["unspecified_stereo"]
+    return records
+
+
+def labels(mol, core=False):
+    counts = Counter()
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() != 0:
+            continue
+        if atom.GetAtomMapNum() < 1 or atom.GetDegree() != 1:
+            raise ValueError("连接原子必须是单连接且带正整数 R 编号的虚原子。")
+        if core and atom.GetNeighbors()[0].GetAtomicNum() == 0:
+            raise ValueError("R 位必须与骨架原子相连。")
+        counts[atom.GetAtomMapNum()] += 1
+    return counts
+
+
+def attachment_bond_types(mol):
+    return {atom.GetAtomMapNum(): atom.GetBonds()[0].GetBondType()
+            for atom in mol.GetAtoms() if atom.GetAtomicNum() == 0}
+
+
+def validate_draft_structure(original, replacement, *, core=False, x_sites=0, atom_choices=None,
+                             replacement_format="smiles"):
+    """Validate an edited drawing without changing how it attaches to the other figures."""
+    before = molecule(original)
+    if replacement_format == "molfile":
+        with rdBase.BlockLogs():
+            # Ketcher can remove the empty MOL title line on text round trips.
+            lines = replacement.splitlines()
+            header = next((index for index, line in enumerate(lines[:4]) if "V3000" in line or "V2000" in line), -1)
+            after = Chem.MolFromMolBlock("\n" * (3 - header) + replacement + "\n") if header >= 0 else None
+    else:
+        after = molecule(replacement) if len(replacement) <= 4000 else None
+    if not before or not after or not after.GetNumAtoms():
+        raise ValueError("请绘制有效的结构。")
+    if replacement_format == "molfile":
+        original_isotopes = {atom.GetAtomMapNum(): atom.GetIsotope()
+                             for atom in before.GetAtoms() if atom.GetAtomicNum() == 0}
+        for atom in after.GetAtoms():
+            if atom.GetAtomicNum() == 0 and (r_label := Chem.GetAtomRLabel(atom)):
+                if atom.GetAtomMapNum() not in (0, r_label):
+                    raise ValueError("请保留原有的 R 位编号。")
+                atom.SetAtomMapNum(r_label)
+                # RDKit reads a native MOL R-group label into the dummy atom's isotope field.
+                if atom.GetIsotope() == r_label:
+                    atom.SetIsotope(original_isotopes.get(r_label, 0))
+    if core:
+        validate_core_components(after)
+        mapped = [a.GetAtomMapNum() for a in after.GetAtoms() if a.GetAtomMapNum() and a.GetAtomicNum()]
+        if sorted(mapped) != list(range(1, x_sites + 1)):
+            raise ValueError("请保留原有的 X 位编号。")
+        atom_variable_positions(after, x_sites, atom_choices=atom_choices)
+    elif len(Chem.GetMolFrags(after)) != 1:
+        raise ValueError("取代基须为一个连续的片段。")
+    sites = labels(before, core=core)
+    if (not core and not sites) or any(count != 1 for count in sites.values()) or labels(after, core=core) != sites:
+        raise ValueError("修改后的结构必须保留原有的连接端点编号。")
+    if attachment_bond_types(before) != attachment_bond_types(after):
+        raise ValueError("请保留连接端点的键型。")
+    edited = Chem.MolToSmiles(after)
+    if Chem.MolToSmiles(before) == edited:
+        raise ValueError("修改前后是同一个结构。")
+    return edited
+
+
+def x1_atom(atom):
+    """A neutral aromatic CH or pyridine-like N without an external bond."""
+    number = atom.GetAtomicNum()
+    return (number in (6, 7) and atom.GetIsAromatic() and atom.GetDegree() == 2
+            and not (atom.GetFormalCharge() or atom.GetNumRadicalElectrons() or atom.GetIsotope())
+            and atom.GetTotalNumHs() == (1 if number == 6 else 0)
+            and all(bond.GetIsAromatic() for bond in atom.GetBonds()))
+
+
+def atom_variable_count(group):
+    return group.get("x_sites") or int(group.get("x1", False))
+
+
+def atom_variable_positions(core, count, *, atom_choices=None, drawing=False):
+    if atom_choices is not None and (set(atom_choices) != {f"X{i}" for i in range(1, count+1)}
+            or any(not values or len(set(values)) != len(values)
+                   or any(value not in ELEMENT_VALUES for value in values) for values in atom_choices.values())):
+        raise ValueError("原子选项须逐一对应全部 X 位，且仅含已定义的元素取值。")
+    positions = {}
+    for atom in core.GetAtoms():
+        number = atom.GetAtomMapNum()
+        if not atom.GetAtomicNum() or not 1 <= number <= count:
+            continue
+        if number in positions:
+            raise ValueError(f"X{number} 重复定义。")
+        if atom_choices is not None:
+            allowed = {ELEMENT_VALUES[value] for value in atom_choices[f"X{number}"]}
+            if atom.GetAtomicNum() not in allowed or atom.GetFormalCharge() or atom.GetIsotope():
+                raise ValueError(f"X{number} 的基准原子不符合已定义的元素选项。")
+        elif not drawing and (not x1_atom(atom) or atom.GetAtomicNum() != 6):
+            raise ValueError(f"X{number} 必须对应一个独立的芳环 CH 位置。")
+        positions[number] = atom
+    for number in range(1, count + 1):
+        if number not in positions:
+            raise ValueError(f"骨架缺少 X{number} 的 [cH:{number}] 芳环位置。")
+    return positions
+
+
+def is_atom_variable(term):
+    return ATOM_VARIABLE.fullmatch(term) is not None
+
+
+def set_x1_element(atom, number):
+    atom.SetAtomicNum(number)
+    atom.SetNumExplicitHs(0)
+    atom.SetNoImplicit(False)
+
+
+def validate_core_components(core):
+    components = Chem.GetMolFrags(core)
+    if len(components) > 2 or (len(components) == 2 and not all(
+            any(core.GetAtomWithIdx(index).GetAtomicNum() == 0 for index in part) for part in components)):
+        raise ValueError("骨架须连续，或由两个各有 R 位的部分组成。两个部分须通过同组片段连接。")
+
+
+def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
+    core = molecule(core_text)
+    if not core:
+        raise ValueError("无法解析骨架。")
+    validate_core_components(core)
+    count = x_sites or int(x1)
+    if count:
+        positions = atom_variable_positions(core, count, atom_choices=atom_choices)
+        chosen = {}
+        substituents = []
+        for part in fragments:
+            if match := ATOM_VARIABLE.fullmatch(part):
+                site, value = match.groups()
+                number = int(site)
+                allowed = atom_choices.get(f"X{number}", []) if atom_choices is not None else ATOM_VALUES
+                if site != str(number) or number not in positions or number in chosen or value not in allowed:
+                    raise ValueError(f"X{site} 重复、未定义或取值超出该位的元素选项。")
+                chosen[number] = value
+            else:
+                substituents.append(part)
+        for number, atom in positions.items():
+            if number not in chosen:
+                raise ValueError(f"整组组合缺少 X{number} 的取值。")
+            atom.SetAtomMapNum(0)
+            set_x1_element(atom, ELEMENT_VALUES[chosen[number]])
+        fragments = substituents
+    elif atom_choices:
+        raise ValueError("原子选项缺少对应的 X 位。")
+    vacant = []
+    connected = []
+    for text in fragments:
+        if re.fullmatch(r"\[\*:[1-9]\d*\]", text):
+            number = int(text[3:-1])
+            endpoints = [atom for atom in core.GetAtoms() if atom.GetAtomicNum() == 0
+                         and atom.GetAtomMapNum() == number]
+            if not atom_choices or len(endpoints) != 1 or endpoints[0].GetDegree() != 1:
+                raise ValueError(f"R{number} 的缺省连接未定义。")
+            neighbor = endpoints[0].GetNeighbors()[0]
+            if neighbor.GetAtomicNum() != 7 or not neighbor.GetIsAromatic():
+                raise ValueError(f"R{number} 仅可在已定义的芳香氮位置不存在。")
+            vacant.append(endpoints[0].GetIdx())
+        else:
+            connected.append(text)
+    if len(vacant) != len(set(vacant)):
+        raise ValueError("同一 R 位重复声明不存在。")
+    if vacant:
+        edited = Chem.RWMol(core)
+        for index in sorted(vacant, reverse=True):
+            edited.RemoveAtom(index)
+        core = edited.GetMol()
+    fragments = connected
+    required = labels(core, core=True)
+    if any(count != 1 for count in required.values()):
+        raise ValueError("骨架 R 位编号必须唯一。")
+    observed = Counter()
+    bond_types = attachment_bond_types(core)
+    combined = core
+    for text in fragments:
+        mol = molecule(text)
+        if not mol or len(Chem.GetMolFrags(mol)) != 1:
+            raise ValueError("每个取代基需为一个有效的连接结构。")
+        frag_labels = labels(mol)
+        if not frag_labels:
+            raise ValueError("取代基缺少连接编号。")
+        for atom in mol.GetAtoms():
+            if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() in bond_types:
+                number = atom.GetAtomMapNum()
+                if atom.GetBonds()[0].GetBondType() != bond_types[number]:
+                    raise ValueError(f"R{number} 的连接键型不一致。")
+        observed.update(frag_labels)
+        combined = Chem.CombineMols(combined, mol)
+    if observed != required:
+        mismatches = sorted(k for k in required.keys() | observed.keys() if required[k] != observed[k])
+        raise ValueError("连接标签不匹配：" + "、".join(f"R{k}" for k in mismatches))
+    try:
+        with rdBase.BlockLogs():
+            result = Chem.molzip(combined) if required else combined
+            Chem.SanitizeMol(result)
+        if len(Chem.GetMolFrags(result)) != 1 or any(a.GetAtomicNum() == 0 for a in result.GetAtoms()):
+            raise ValueError("回拼残留未连接的片段。")
+        return identity(result)
+    except RuntimeError as exc:
+        raise ValueError("回拼失败，请复核连接原子、键型或化合价。") from exc
+
+
+def coverage(records, groups, scope="finite", limit=MAX_COMBINATIONS):
+    expected = {row["id"]: row["key"] for row in records if not row["problems"]}
+    pending = [{"id": row["id"], "line": row["line"], "reason": ", ".join(row["problems"])}
+               for row in records if row["problems"]]
+    assignments = {}
+    generated = {}
+    issues = []
+    checked = 0
+    truncated = False
+    deadline = time.monotonic() + 90
+    for group in groups:
+        name = group["name"]
+        for number, fragments in group["assignments"].items():
+            if number in assignments:
+                issues.append({"id": number, "group": name, "reason": "同一编号在多个系列中分配。"})
+                continue
+            assignments[number] = None
+            if number not in expected:
+                issues.append({"id": number, "group": name, "reason": "编号缺失或输入仍待确认。"})
+                continue
+            try:
+                key = rebuild(group["core"], fragments, x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices"))
+                assignments[number] = key
+                if key != expected[number]:
+                    issues.append({"id": number, "group": name, "reason": "按编号回拼不一致。", "rebuild": key})
+            except ValueError as exc:
+                issues.append({"id": number, "group": name, "reason": str(exc)})
+        combos = group.get("combinations")
+        if combos is None:
+            combos = group["assignments"].values()
+        seen = set()
+        for fragments in combos:
+            canonical_tuple = tuple(sorted(fragments))
+            if canonical_tuple in seen:
+                continue
+            seen.add(canonical_tuple)
+            if checked >= limit or time.monotonic() >= deadline:
+                truncated = True
+                break
+            checked += 1
+            try:
+                key = rebuild(group["core"], fragments, x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices"))
+                generated.setdefault(key, {"smiles": key, "group": name, "fragments": fragments})
+            except ValueError as exc:
+                issues.append({"group": name, "fragments": fragments, "reason": str(exc)})
+    known = set(expected.values())
+    missing = [number for number, key in expected.items() if key not in generated]
+    unassigned = [number for number in expected if number not in assignments]
+    complete = scope == "finite" and bool(groups) and not (pending or issues or truncated or unassigned)
+    extras = [row for key, row in generated.items() if key not in known]
+    return {
+        "complete": complete, "exact": complete and not (missing or extras),
+        "truncated": truncated, "scope": scope, "checked": checked, "generated_count": len(generated),
+        "generated_smiles": list(generated), "missing_ids": missing, "extras": extras,
+        "pending": pending, "issues": issues, "unassigned_ids": unassigned,
+        "unspecified_stereo_ids": [row["id"] for row in records if "unspecified_stereo" in row.get("warnings", ())],
+        "covered_ids": [number for number, key in expected.items() if key in generated],
+        "verified_ids": [number for number, key in assignments.items() if key == expected.get(number) and key],
+    }
+
+
+def fold_constant_substituents(group):
+    """Move invariant one-ended fragments into the drawn core of an automatic group."""
+    assignments = group["assignments"]
+    if not assignments or group.get("combinations") is not None or atom_variable_count(group):
+        return group
+    parts = list(assignments.values())
+    common = set(parts[0]).intersection(*parts[1:])
+    fixed = {}
+    for part in sorted(common):
+        fragment = molecule(part)
+        if fragment and fragment.GetNumAtoms() > 1 and len(labels(fragment)) == 1:
+            fixed[part] = fragment
+    if not fixed or all(set(row) <= fixed.keys() for row in parts):
+        return group
+    try:
+        core = molecule(group["core"])
+        for fragment in fixed.values():
+            core = Chem.CombineMols(core, fragment)
+        with rdBase.BlockLogs():
+            core = Chem.RemoveHs(Chem.molzip(core))
+            Chem.SanitizeMol(core)
+        renumber = {site: index for index, site in enumerate(sorted(labels(core, core=True)), 1)}
+
+        def remap(mol):
+            for atom in mol.GetAtoms():
+                if not atom.GetAtomicNum():
+                    atom.SetAtomMapNum(renumber[atom.GetAtomMapNum()])
+            return Chem.MolToSmiles(mol)
+
+        replacements = {part: remap(molecule(part)) for part in set().union(*parts) - fixed.keys()}
+        return {**group, "core": remap(core), "assignments": {
+            number: [replacements[part] for part in combo if part not in fixed] for number, combo in assignments.items()
+        }}
+    except (ValueError, RuntimeError, KeyError):
+        return group
+
+
+def scaffold(mols, seed=None):
+    if len(mols) == 1:
+        return Chem.MolToSmiles(mols[0]), False
+    params = rdFMCS.MCSParameters()
+    params.Timeout = 2 if seed else 4
+    params.AtomCompareParameters.RingMatchesRingOnly = True
+    params.BondCompareParameters.RingMatchesRingOnly = True
+    params.BondCompareParameters.CompleteRingsOnly = True
+    params.BondTyper = rdFMCS.BondCompare.CompareOrderExact
+    if seed:
+        params.InitialSeed = seed
+        params.AtomCompareParameters.CompleteRingsOnly = True
+    result = rdFMCS.FindMCS(mols, params)
+    if not result.smartsString:
+        return None, result.canceled
+    query = Chem.MolFromSmarts(result.smartsString)
+    match = mols[0].GetSubstructMatch(query) if query else ()
+    core = Chem.MolFragmentToSmiles(mols[0], atomsToUse=list(match), isomericSmiles=True) if match else None
+    return core, result.canceled
+
+
+def decompose(records, core_text, name="系列", selected_ids=None):
+    core = molecule(core_text)
+    if not core:
+        raise ValueError("无法解析候选骨架。")
+    explicit = labels(core, core=True)
+    if any(count != 1 for count in explicit.values()):
+        raise ValueError("同一 R 位不可重复。")
+    rows = [row for row in records if not row["problems"] and
+            (selected_ids is None or row["id"] in selected_ids)]
+    options = rgd.RGroupDecompositionParameters()
+    options.timeout = 8
+    options.removeAllHydrogenRGroups = False
+    options.removeAllHydrogenRGroupsAndLabels = False
+    options.allowMultipleRGroupsOnUnlabelled = True
+    options.onlyMatchAtRGroups = bool(explicit)
+    options.substructMatchParams.useChirality = True
+    engine = rgd.RGroupDecomposition(core, options)
+    accepted = []
+    pending = []
+    bare = Chem.DeleteSubstructs(core, Chem.MolFromSmarts("[#0]"))
+    anchor_indexes = {atom.GetIdx(): index for index, atom in enumerate(a for a in core.GetAtoms() if a.GetAtomicNum())}
+    site_indexes = [(anchor_indexes[a.GetNeighbors()[0].GetIdx()], a.GetBonds()[0].GetBondType())
+                    for a in core.GetAtoms() if a.GetAtomicNum() == 0]
+    for row in rows:
+        mol = molecule(row["key"])
+        if not site_indexes:
+            matches = mol.GetSubstructMatches(bare, uniquify=True, useChirality=True, maxMatches=2)
+            if len(matches) > 1:
+                pending.append({"id": row["id"], "reason": "候选骨架有多处对齐，请选择骨架或手动映射。",
+                                "atoms": [list(match) for match in matches]})
+                continue
+        else:
+            orders = mol.GetSubstructMatches(bare, uniquify=False, useChirality=True, maxMatches=128)
+            ranks = Chem.CanonicalRankAtoms(mol, breakTies=False)
+            matches = []
+            for order in orders:
+                matched = set(order)
+                available = Counter((order[index], kind) for index, kind in site_indexes)
+                actual = Counter((index, bond.GetBondType()) for index in order
+                                 for bond in mol.GetAtomWithIdx(index).GetBonds()
+                                 if bond.GetOtherAtomIdx(index) not in matched)
+                if not actual - available:
+                    matches.append(order)
+            distinct = {(frozenset(order), tuple(ranks[order[index]] for index, _ in site_indexes))
+                        for order in matches}
+            if not matches:
+                pending.append({"id": row["id"], "reason": "结构外接键与已定义 R 位不一致。"})
+                continue
+            if len(orders) >= 128 or len(distinct) > 1:
+                pending.append({"id": row["id"], "reason": "同一骨架可产生不同 R 位归属，请手动确认。",
+                                "atoms": [list(order) for order in matches[:2]]})
+                continue
+        if engine.Add(mol) < 0:
+            pending.append({"id": row["id"], "reason": "无法匹配候选骨架或已标注 R 位。"})
+            continue
+        accepted.append(row)
+    if not accepted:
+        return {"groups": [], "pending": pending}
+    if not engine.Process():
+        raise ValueError("R 位分解失败或超时，可缩小分组后重试。")
+    result = {}
+    for row, parts in zip(accepted, engine.GetRGroupsAsRows(), strict=True):
+        core_text = Chem.MolToSmiles(parts["Core"], isomericSmiles=True)
+        fragments = sorted({Chem.MolToSmiles(part, isomericSmiles=True)
+                            for key, part in parts.items() if key.startswith("R")})
+        try:
+            if rebuild(core_text, fragments) != row["key"]:
+                raise ValueError("拆分后回拼不一致，请检查连接和立体信息。")
+        except ValueError as exc:
+            pending.append({"id": row["id"], "reason": str(exc), "core": core_text, "fragments": fragments})
+            continue
+        group = result.setdefault(core_text, {"name": f"{name} {len(result)+1}", "core": core_text,
+                                              "assignments": {}, "combinations": None})
+        group["assignments"][row["id"]] = fragments
+    return {"groups": list(result.values()), "pending": pending}
+
+
+def ring_atom_systems(mol):
+    rings = [set(ring) for ring in mol.GetRingInfo().AtomRings()]
+    systems = []
+    for ring in rings:
+        joined = set(ring)
+        separate = []
+        for system in systems:
+            if system & ring:
+                joined.update(system)
+            else:
+                separate.append(system)
+        systems = [*separate, joined]
+    return systems
+
+
+def ring_systems(mol):
+    rings = [set(ring) for ring in mol.GetRingInfo().AtomRings()]
+    for system in ring_atom_systems(mol):
+        # A single carbocycle commonly occurs in unrelated series.
+        if any(mol.GetAtomWithIdx(index).GetAtomicNum() != 6 for index in system) or sum(
+                ring <= system for ring in rings) > 1:
+            yield Chem.MolFragmentToSmiles(mol, sorted(system), isomericSmiles=False)
+
+
+def mark_cut_sites(core, dummies=None):
+    if dummies is None:
+        dummies = [core.GetAtomWithIdx(index) for (index,) in core.GetSubstructMatches(DUMMY_ATOM)]
+    for atom in dummies:
+        atom.SetAtomMapNum(atom.GetIsotope())
+        atom.SetIsotope(0)
+    smiles = Chem.MolToSmiles(core, isomericSmiles=True)
+    if len(dummies) == 2:
+        for atom in dummies:
+            atom.SetAtomMapNum(3 - atom.GetAtomMapNum())
+        smiles = min(smiles, Chem.MolToSmiles(core, isomericSmiles=True))
+    return smiles
+
+
+def branch_cores(mol, cuts):
+    """Keep an intact ring framework or a sufficiently distinctive acyclic fragment."""
+    sites = list(range(1, len(cuts) + 1))
+    marks = [(number, number) for number in sites]
+    fragments = sorted(Chem.GetMolFrags(Chem.FragmentOnBonds(mol, cuts, dummyLabels=marks), asMols=True),
+                       key=lambda part: -part.GetNumHeavyAtoms())
+    for index, core in enumerate(fragments):
+        size = core.GetNumHeavyAtoms()
+        if size < 8:
+            break
+        dummies = [core.GetAtomWithIdx(atom) for (atom,) in core.GetSubstructMatches(DUMMY_ATOM, maxMatches=len(sites) + 1)]
+        if sorted(atom.GetIsotope() for atom in dummies) != sites:
+            continue  # The core needs a connection for each removed branch.
+        rings = set().union(*map(set, core.GetRingInfo().AtomRings()))
+        polar = len(core.GetSubstructMatches(POLAR_ATOM, maxMatches=4))
+        if rings:
+            context = size - len(rings)
+            if index != 0 or context < 2:
+                continue
+            substantial_context = context >= 5 or (context >= 3 and polar >= 4)
+            input_share, median_share = (0.50, 0.55) if substantial_context else (0.60, 0.65)
+            distinct_frameworks, distinct_structures = 2, 3
+        else:
+            if polar < 3 or not any(atom.GetNeighbors()[0].GetAtomicNum() in (7, 8, 15, 16)
+                                    for atom in dummies):
+                continue
+            input_share, median_share = 0.33, 0.36
+            distinct_frameworks, distinct_structures = 3, 4
+        if size >= input_share * mol.GetNumHeavyAtoms():
+            yield mark_cut_sites(core, dummies), (size, median_share, distinct_frameworks, distinct_structures)
+
+
+def branch_signatures(mol):
+    if mol.GetNumHeavyAtoms() < 9 or not mol.GetRingInfo().NumRings():
+        return {}
+    bonds = [bond.GetIdx() for bond in mol.GetBonds()
+             if not bond.IsInRing() and bond.GetBondType() == Chem.BondType.SINGLE
+             and bond.GetBeginAtom().GetAtomicNum() > 1 and bond.GetEndAtom().GetAtomicNum() > 1]
+    variants = {}
+    for count in (1, 2) if len(bonds) <= MAX_BONDS_FOR_TWO_CUTS else (1,):
+        for cuts in combinations(bonds, count):
+            try:
+                variants.update(branch_cores(mol, cuts))
+            except (ValueError, RuntimeError):
+                continue
+    return variants
+
+
+def branch_candidates(records, frameworks):
+    if len(set(frameworks.values())) < 2:
+        return [], set()
+    by_key = defaultdict(list)
+    for row in records:
+        by_key[row["key"]].append(row)
+    cohorts, measures, molecules = defaultdict(list), {}, {}
+    for key in by_key:
+        mol = molecule(key)
+        molecules[key] = mol.GetNumHeavyAtoms()
+        for core, profile in branch_signatures(mol).items():
+            cohorts[core].append(key)
+            measures[core] = profile
+
+    chosen, used = [], set()
+    attempts = 0
+    for core in sorted((core for core in cohorts if len(cohorts[core]) >= 3),
+                       key=lambda core: (-len(cohorts[core]), -measures[core][0], core)):
+        keys = [key for key in cohorts[core] if key not in used]
+        size, minimum_share, distinct_frameworks, distinct_structures = measures[core]
+        if len(keys) < distinct_structures or len({frameworks[key] for key in keys}) < distinct_frameworks:
+            continue
+        if size < minimum_share * sorted(molecules[k] for k in keys)[len(keys) // 2]:
+            continue
+        if attempts >= MAX_BRANCH_TRIALS:
+            break
+        attempts += 1
+        selected = [row for key in keys for row in by_key[key]]
+        index = len(chosen) + 1
+        try:
+            result = decompose(selected, core, f"系列 {index}")
+            if result["pending"] or len(result["groups"]) != 1 or not coverage(selected, result["groups"])["exact"]:
+                continue
+        except (ValueError, RuntimeError):
+            continue
+        used.update(keys)
+        chosen.append({"id": f"C{index}", "core": core, "input_ids": [row["id"] for row in selected],
+                       "method": "shared_branch_core", "search_limited": False, "alternatives": [], **result})
+    return chosen, used
+
+
+def cross_series_candidates(series, start_index=1):
+    anchors = defaultdict(list)
+    for core in series:
+        if mol := molecule(core):
+            for anchor in dict.fromkeys(ring_systems(mol)):
+                anchors[anchor].append(core)
+    ranked = sorted(
+        (anchor for anchor, members in anchors.items() if len(members) > 1),
+        key=lambda anchor: (-sum(len(series[core]) for core in anchors[anchor]), anchor),
+    )
+    candidates = []
+    consumed = set()
+    trials = 0
+    for anchor in ranked:
+        members = [core for core in anchors[anchor] if core not in consumed]
+        if len(members) < 2:
+            continue
+        rows = [row for core in members for row in series[core]]
+        keys = dict.fromkeys(row["key"] for row in rows)
+        seed = molecule(anchor)
+        if len(keys) < 3 or not seed:
+            continue
+        if trials >= MAX_CROSS_SERIES_TRIALS:
+            break
+        trials += 1
+        mols = [molecule(key) for key in keys]
+        index = start_index + len(candidates)
+        try:
+            core, limited = scaffold(mols, seed=anchor)
+            shared = molecule(core)
+            sizes = sorted(mol.GetNumHeavyAtoms() for mol in mols)
+            # Require shared context beyond the anchoring ring and retain a substantial part of the series.
+            if (not shared or not shared.HasSubstructMatch(seed) or
+                    shared.GetNumHeavyAtoms() < max(seed.GetNumHeavyAtoms() + 2, (sizes[len(sizes) // 2] + 1) // 2)):
+                continue
+            result = decompose(rows, core, f"系列 {index}")
+            if len(result["groups"]) != 1 or not coverage(rows, result["groups"])["exact"]:
+                continue
+        except (ValueError, RuntimeError):
+            continue
+        consumed.update(members)
+        candidates.append({"id": f"C{index}", "core": core, "input_ids": [row["id"] for row in rows],
+                           "method": "shared_ring_system", "search_limited": limited,
+                           "alternatives": [], **result})
+    return candidates, consumed
+
+
+def probe_carbons(mol, indexes):
+    carbon = Chem.Mol(mol)
+    for isotope, index in zip(PROBE_ISOTOPES, indexes):
+        atom = carbon.GetAtomWithIdx(index)
+        set_x1_element(atom, 6)
+        atom.SetIsotope(isotope)
+    Chem.SanitizeMol(carbon)
+    return carbon
+
+
+def attachment_anchor_fragments(mol, system, fragments):
+    # Mark where the ring continues outside the fragment without assuming
+    # that the substituent on that bond is the same across the series.
+    boundary = [(index, bond.GetOtherAtomIdx(index), bond.GetBondType())
+                for index in sorted(system) for bond in mol.GetAtomWithIdx(index).GetBonds()
+                if bond.GetOtherAtomIdx(index) not in system]
+    marked = []
+    for fragment in fragments:
+        stubs = [mol.GetNumAtoms() + offset for offset, (_, neighbor, _) in enumerate(boundary)
+                 if neighbor not in fragment]
+        if stubs:
+            marked.append((fragment + stubs, len(fragment)))
+    return boundary, marked
+
+
+def variable_anchors(mol, site_count):
+    if any(atom.GetIsotope() in PROBE_ISOTOPES for atom in mol.GetAtoms()):
+        return {}
+    result = defaultdict(list)
+    systems = ring_atom_systems(mol)
+    attached_rings = {index: system for system in systems for index in system}
+    for system in systems:
+        eligible = [index for index in sorted(system) if x1_atom(mol.GetAtomWithIdx(index))]
+        if len(eligible) < site_count:
+            continue
+        neighbors = sorted({neighbor.GetIdx() for index in system
+                            for neighbor in mol.GetAtomWithIdx(index).GetNeighbors()
+                            if neighbor.GetIdx() not in system})
+        # A ring attached through a saturated carbon can also identify the
+        # correct position when a variable side chain starts with carbon.
+        context = {frozenset(attached_rings.get(index, {index})) for index in neighbors}
+        contexts = {frozenset(system)}
+        for size in (1, 2):
+            for items in combinations(context, size):
+                contexts.add(frozenset(system.union(*items)))
+        fragments = sorted(sorted(indexes) for indexes in contexts)
+        boundary, marked = attachment_anchor_fragments(mol, system, fragments)
+        all_fragments = [(indexes, len(indexes)) for indexes in fragments] + marked
+        for positions in combinations(eligible, site_count):
+            carbon = probe_carbons(mol, positions)
+            if marked:
+                carbon = Chem.RWMol(carbon)
+                # MolFragmentToSmiles writes each selected fragment, which contains
+                # either the real neighbor or its stub, never both.
+                for ring_index, _, bond_type in boundary:
+                    stub = carbon.AddAtom(Chem.Atom(0))
+                    carbon.AddBond(ring_index, stub, bond_type)
+            anchors = [Chem.MolFragmentToSmiles(carbon, indexes, isomericSmiles=True)
+                       for indexes, _ in all_fragments]
+            reverse_keys = [None] * len(anchors)
+            if site_count == 2:
+                first, second = (carbon.GetAtomWithIdx(index) for index in positions)
+                first.SetIsotope(PROBE_ISOTOPES[1])
+                second.SetIsotope(PROBE_ISOTOPES[0])
+                reverse_keys = [Chem.MolFragmentToSmiles(carbon, indexes, isomericSmiles=True)
+                                for indexes, _ in all_fragments]
+            values = tuple("CH" if mol.GetAtomWithIdx(index).GetAtomicNum() == 6 else "N"
+                           for index in positions)
+            for (_, size), anchor, reverse in zip(all_fragments, anchors, reverse_keys, strict=True):
+                if reverse == anchor:
+                    continue
+                if reverse is not None and reverse < anchor:
+                    result[reverse].append((values[::-1], positions[::-1], len(system), size))
+                else:
+                    result[anchor].append((values, positions, len(system), size))
+    # A signature must refer to one set of positions in each input molecule.
+    distinct = {anchor: set(variants) for anchor, variants in result.items()}
+    return {anchor: next(iter(variants)) for anchor, variants in distinct.items() if len(variants) == 1}
+
+
+def atom_variable_candidates(rows, candidates, site_count):
+    by_id = {row["id"]: row for row in rows}
+    anchor_cache, molecule_cache = {}, {}
+
+    def anchors(number):
+        key = by_id[number]["key"]
+        if key not in anchor_cache:
+            mol = molecule_cache.setdefault(key, molecule(key))
+            anchor_cache[key] = variable_anchors(mol, site_count)
+        return anchor_cache[key]
+
+    indexed = defaultdict(list)
+    anchor_sizes = {}
+    for index, candidate in enumerate(candidates):
+        if candidate["pending"] or len(candidate["groups"]) != 1:
+            continue
+        numbers = list(candidate["groups"][0]["assignments"])
+        if not numbers or set(numbers) != set(candidate["input_ids"]):
+            continue
+        try:
+            shared = set(anchors(numbers[0]))
+            for number in numbers[1:]:
+                shared.intersection_update(anchors(number))
+                if not shared:
+                    break
+        except (ValueError, RuntimeError):
+            continue
+        for anchor in shared:
+            indexed[anchor].append(index)
+            anchor_sizes[anchor] = anchors(numbers[0])[anchor][3]
+
+    def rank(anchor):
+        indices = indexed[anchor]
+        return (-sum(len(candidates[index]["input_ids"]) for index in indices), -anchor_sizes[anchor], anchor)
+
+    consumed, merged = set(), {}
+    tried_alignments = set()
+    trials = 0
+    for anchor in sorted(indexed, key=rank):
+        indexes = [index for index in indexed[anchor] if index not in consumed]
+        if not indexes:
+            continue
+        numbers = [number for index in indexes for number in candidates[index]["input_ids"]]
+        selected = [by_id[number] for number in numbers]
+        variants = [anchors(number)[anchor] for number in numbers]
+        if len({row["key"] for row in selected}) < 3:
+            continue
+        if any({variant[0][site] for variant in variants} != ATOM_VALUES.keys()
+               for site in range(site_count)):
+            continue
+        alignment = tuple((number, variant[1]) for number, variant in zip(numbers, variants, strict=True))
+        if alignment in tried_alignments:
+            continue
+        seed = molecule(anchor)
+        if not seed:
+            continue
+        if trials >= MAX_ATOM_VARIABLE_TRIALS:
+            break
+        tried_alignments.add(alignment)
+        trials += 1
+        try:
+            # Attachment stubs are evidence for alignment only. The MCS and
+            # round-trip verification still use the original molecular graphs.
+            if "*" in anchor:
+                seed = Chem.DeleteSubstructs(seed, Chem.MolFromSmarts("[#0]"))
+                Chem.SanitizeMol(seed)
+                seed_text = Chem.MolToSmiles(seed)
+            else:
+                seed_text = anchor
+            mols = [probe_carbons(molecule_cache[row["key"]], variant[1])
+                    for row, variant in zip(selected, variants, strict=True)]
+            core_text, limited = scaffold(list({identity(mol): mol for mol in mols}.values()), seed=seed_text)
+            core = molecule(core_text)
+            sizes = sorted(mol.GetNumHeavyAtoms() for mol in mols)
+            ring_size = variants[0][2]
+            # A single ring needs more shared context to distinguish related structures.
+            context = 2 if seed.GetRingInfo().NumRings() == 1 else 1
+            if (not core or not core.HasSubstructMatch(seed) or
+                    core.GetNumHeavyAtoms() < max(ring_size + context, (sizes[len(sizes) // 2] + 1) // 2)):
+                continue
+            anchor_candidate = candidates[indexes[0]]
+            if len(indexes) == 1:
+                previous_core = molecule(anchor_candidate["groups"][0]["core"])
+                if (core.GetNumHeavyAtoms() < previous_core.GetNumHeavyAtoms() or
+                        atom_variable_count(anchor_candidate["groups"][0]) >= site_count):
+                    continue
+            normalized = [{**row, "key": identity(mol)} for row, mol in zip(selected, mols, strict=True)]
+            split = decompose(normalized, core_text)
+            if split["pending"] or len(split["groups"]) != 1:
+                continue
+            group = split["groups"][0]
+            mapped = molecule(group["core"])
+            isotopes = PROBE_ISOTOPES[:site_count]
+            probes = [atom for atom in mapped.GetAtoms() if atom.GetIsotope() in isotopes]
+            if sorted(atom.GetIsotope() for atom in probes) != list(isotopes):
+                continue
+            for atom in probes:
+                atom.SetAtomMapNum(isotopes.index(atom.GetIsotope()) + 1)
+                atom.SetIsotope(0)
+            atom_variable_positions(mapped, site_count)
+            group["core"] = Chem.MolToSmiles(mapped, isomericSmiles=True)
+            if site_count == 1:
+                group["x1"] = True
+            else:
+                group["x_sites"] = site_count
+            group["name"] = anchor_candidate["groups"][0]["name"]
+            for number, (values, _, _, _) in zip(numbers, variants, strict=True):
+                terms = [f"X{site}={value}" for site, value in enumerate(values, 1)]
+                group["assignments"][number][:0] = terms
+            if not coverage(selected, [group])["exact"]:
+                continue
+        except (ValueError, RuntimeError):
+            continue
+        consumed.update(indexes)
+        merged[indexes[0]] = {"id": anchor_candidate["id"], "core": group["core"], "input_ids": numbers,
+                              "method": f"shared_x{site_count}", "search_limited": limited,
+                              "alternatives": [], **split}
+    return [merged.get(index, candidate) for index, candidate in enumerate(candidates)
+            if index in merged or index not in consumed]
+
+
+def bridge_cut_pairs(mol):
+    ring_info = mol.GetRingInfo()
+    for ring in ring_info.BondRings():
+        yield from combinations((index for index in ring
+                                 if mol.GetBondWithIdx(index).GetBondType() == Chem.BondType.SINGLE), 2)
+    if len(ring_atom_systems(mol)) >= 2:
+        connecting = [bond.GetIdx() for bond in mol.GetBonds()
+                      if not bond.IsInRing() and bond.GetBondType() == Chem.BondType.SINGLE
+                      and bond.GetBeginAtom().GetDegree() > 1 and bond.GetEndAtom().GetDegree() > 1]
+        if len(connecting) <= MAX_BONDS_FOR_TWO_CUTS:
+            yield from combinations(connecting, 2)
+
+
+def bridge_signatures(mol):
+    """Look for either a path within a ring or a link between two fixed ring components."""
+    if mol.GetNumHeavyAtoms() < 9 or not mol.GetRingInfo().NumRings():
+        return {}
+    signatures = {}
+    for cuts in set(bridge_cut_pairs(mol)):
+        try:
+            split = Chem.FragmentOnBonds(mol, cuts, dummyLabels=[(1, 1), (2, 2)])
+            parts = Chem.GetMolFrags(split, asMols=True)
+        except (ValueError, RuntimeError):
+            continue
+        attachments = [{part.GetAtomWithIdx(index).GetIsotope() for (index,) in part.GetSubstructMatches(DUMMY_ATOM)}
+                       for part in parts]
+        if len(parts) == 2 and attachments == [{1, 2}, {1, 2}]:
+            fixed = [part for part in parts if part.GetRingInfo().NumRings()]
+            if len(fixed) != 1:
+                continue
+            core, = fixed
+        elif len(parts) == 3:
+            fixed = [part for part, marks in zip(parts, attachments, strict=True) if len(marks) == 1]
+            if len(fixed) != 2 or not all(part.GetRingInfo().NumRings() for part in fixed):
+                continue
+            core = Chem.CombineMols(*fixed)
+        else:
+            continue
+        size = core.GetNumHeavyAtoms()
+        if size < max(8, 0.55 * mol.GetNumHeavyAtoms()):
+            continue
+        signatures[mark_cut_sites(core)] = size
+    return signatures
+
+
+def bridge_candidates(rows, candidates):
+    existing = {index: candidate["groups"][0]
+                for index, candidate in enumerate(candidates)
+                if len(candidate["groups"]) == 1 and not candidate["pending"]
+                and not atom_variable_count(candidate["groups"][0])
+                and set(candidate["groups"][0]["assignments"]) == set(candidate["input_ids"])}
+    if sum(len(group["assignments"]) for group in existing.values()) < 3:
+        return candidates
+    by_id = {row["id"]: row for row in rows}
+    signatures = {}
+    cohorts = defaultdict(set)
+    sizes = {}
+    for group in existing.values():
+        for number in group["assignments"]:
+            key = by_id[number]["key"]
+            if key not in signatures:
+                signatures[key] = bridge_signatures(molecule(key))
+            for core, size in signatures[key].items():
+                cohorts[core].add(number)
+                sizes[core] = size
+    marked_sizes = {index: mol.GetNumHeavyAtoms() if labels(mol) else 0
+                    for index, group in existing.items() if (mol := molecule(group["core"]))}
+    indexed = {index: set(group["assignments"]) for index, group in existing.items()}
+    consumed, merged = set(), {}
+    trials = 0
+    for core, ids in sorted(cohorts.items(), key=lambda item: (-len(item[1]), -sizes[item[0]], item[0])):
+        if len(ids) < 3:
+            break
+        indexes = [index for index, numbers in indexed.items() if index not in consumed and numbers <= ids]
+        if not indexes or (len(indexes) == 1 and marked_sizes[indexes[0]] >= sizes[core]):
+            continue
+        selected_ids = {number for index in indexes for number in indexed[index]}
+        selected = [row for row in rows if row["id"] in selected_ids]
+        if len({row["key"] for row in selected}) < 3:
+            continue
+        if trials >= MAX_BRIDGE_TRIALS:
+            break
+        trials += 1
+        try:
+            result = decompose(selected, core)
+            if result["pending"] or len(result["groups"]) != 1:
+                continue
+            group, = result["groups"]
+            if not all(len(combo) == 1 and labels(molecule(combo[0])) == {1: 1, 2: 1}
+                       for combo in group["assignments"].values()):
+                continue
+            if not coverage(selected, [group])["exact"]:
+                continue
+        except (ValueError, RuntimeError):
+            continue
+        first = indexes[0]
+        group["name"] = existing[first]["name"]
+        consumed.update(indexes)
+        merged[first] = {"id": candidates[first]["id"], "core": core,
+                         "input_ids": [row["id"] for row in selected], "method": "shared_bridge_core",
+                         "search_limited": False, "alternatives": [], **result}
+    return [merged.get(index, candidate) for index, candidate in enumerate(candidates)
+            if index in merged or index not in consumed]
+
+
+def split_at_consistent_sites(rows, core_text):
+    """Preserve fixed aromatic N-H positions when R-group alignment chose different orientations."""
+    core = molecule(core_text)
+    fixed_hydrogens = {atom.GetIdx(): atom.GetTotalNumHs() for atom in core.GetAtoms()
+                       if atom.GetIsAromatic() and atom.GetAtomicNum() == 7}
+    if not fixed_hydrogens:
+        return None
+    matches, sites = [], set()
+    for row in rows:
+        target = molecule(row["key"])
+        orders = target.GetSubstructMatches(core, uniquify=False, useChirality=True, maxMatches=128)
+        precise = [order for order in orders if all(
+            target.GetAtomWithIdx(order[index]).GetTotalNumHs() == hydrogens
+            for index, hydrogens in fixed_hydrogens.items())]
+        if len(orders) >= 128 or len(precise) != 1:
+            return None
+        order, = precise
+        matched = set(order)
+        cuts = {}
+        for index, source in enumerate(order):
+            outside = [bond for bond in target.GetAtomWithIdx(source).GetBonds()
+                       if bond.GetOtherAtomIdx(source) not in matched]
+            if not outside:
+                continue
+            if (len(outside) != 1 or outside[0].GetBondType() != Chem.BondType.SINGLE or
+                    core.GetAtomWithIdx(index).GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED):
+                return None
+            cuts[index] = outside[0].GetIdx()
+        sites.update(cuts)
+        matches.append((row, target, matched, cuts))
+    if not sites or len(sites) > 12:
+        return None
+
+    labels_by_index = {index: label for label, index in enumerate(sorted(sites), 1)}
+    marked = Chem.RWMol(core)
+    for index, label in labels_by_index.items():
+        dummy = Chem.Atom(0)
+        dummy.SetAtomMapNum(label)
+        marked.AddBond(index, marked.AddAtom(dummy), Chem.BondType.SINGLE)
+    core_text = Chem.MolToSmiles(marked)
+    assignments = {}
+    for row, target, matched, cuts in matches:
+        fragments = [f"[H][*:{labels_by_index[index]}]" for index in sorted(sites - cuts.keys())]
+        if cuts:
+            cut_labels = [(labels_by_index[index], labels_by_index[index]) for index in cuts]
+            cut = Chem.FragmentOnBonds(target, list(cuts.values()), dummyLabels=cut_labels)
+            atom_indexes = []
+            parts = Chem.GetMolFrags(cut, asMols=True, fragsMolAtomMapping=atom_indexes)
+            for part, indexes in zip(parts, atom_indexes, strict=True):
+                if matched.intersection(indexes):
+                    continue
+                for atom in part.GetAtoms():
+                    if atom.GetAtomicNum() == 0:
+                        atom.SetAtomMapNum(atom.GetIsotope())
+                        atom.SetIsotope(0)
+                fragments.append(Chem.MolToSmiles(part))
+        if rebuild(core_text, fragments) != row["key"]:
+            return None
+        assignments[row["id"]] = fragments
+    return {"groups": [{"name": "系列", "core": core_text, "assignments": assignments, "combinations": None}],
+            "pending": []}
+
+
+def optional_site_candidates(rows, candidates):
+    # Use an already verified framework as a seed. Removing the labels lets
+    # members with H or an extra substituent at these positions share the core.
+    eligible = {}
+    bare_cores = {}
+    fixed_sizes = {}
+    for index, candidate in enumerate(candidates):
+        if candidate["pending"] or len(candidate["groups"]) != 1:
+            continue
+        group, = candidate["groups"]
+        if atom_variable_count(group) or set(group["assignments"]) != set(candidate["input_ids"]):
+            continue
+        mol = molecule(group["core"])
+        if not mol or len(Chem.GetMolFrags(mol)) != 1:
+            continue
+        eligible[index] = set(group["assignments"])
+        sites = labels(mol)
+        fixed_sizes[index] = mol.GetNumHeavyAtoms() if sites else 0
+        if not sites or len(eligible[index]) < 3 or mol.GetNumHeavyAtoms() < 8 or not mol.GetRingInfo().NumRings():
+            continue
+        try:
+            bare = rebuild(group["core"], [f"[H][*:{site}]" for site in sorted(sites)])
+            bare_cores[bare] = molecule(bare)
+        except ValueError:
+            continue
+    if len(eligible) < 2 or not bare_cores:
+        return candidates
+
+    mols = {row["id"]: molecule(row["key"]) for row in rows}
+    proposals = []
+    for text, core in bare_cores.items():
+        size = core.GetNumHeavyAtoms()
+        minimum_share = 0.45 if size >= 12 else 0.50
+        matching = {number for number, mol in mols.items() if size >= minimum_share * mol.GetNumHeavyAtoms()
+                    and mol.HasSubstructMatch(core, useChirality=True)}
+        indexes = [index for index, members in eligible.items() if members <= matching
+                   and fixed_sizes[index] <= size + 2]
+        if len(indexes) > 1:
+            proposals.append((-sum(len(eligible[index]) for index in indexes), -size, text, indexes))
+    consumed, merged = set(), {}
+    tries = 0
+    for _, _, core, indexes in sorted(proposals):
+        indexes = [index for index in indexes if index not in consumed]
+        if len(indexes) < 2:
+            continue
+        if tries >= MAX_OPTIONAL_SITE_TRIALS:
+            break
+        tries += 1
+        members = set().union(*(eligible[index] for index in indexes))
+        selected = [row for row in rows if row["id"] in members]
+        base = molecule(core)
+        trials = [core]
+        try:
+            extended, _ = scaffold([mols[row["id"]] for row in selected], seed=core)
+            detail = molecule(extended)
+            if (detail and detail.GetNumHeavyAtoms() > base.GetNumHeavyAtoms()
+                    and detail.HasSubstructMatch(base, useChirality=True)):
+                trials.insert(0, extended)
+        except (ValueError, RuntimeError):
+            pass
+        split = None
+        for trial in trials:
+            try:
+                result = decompose(selected, trial)
+                if result["pending"] or len(result["groups"]) != 1:
+                    result = split_at_consistent_sites(selected, trial)
+                if result and coverage(selected, result["groups"])["exact"]:
+                    split, core = result, trial
+                    break
+            except (ValueError, RuntimeError):
+                continue
+        if not split:
+            continue
+        first = indexes[0]
+        split["groups"][0]["name"] = candidates[first]["groups"][0]["name"]
+        consumed.update(indexes)
+        merged[first] = {"id": candidates[first]["id"], "core": core,
+                         "input_ids": [row["id"] for row in selected], "method": "shared_optional_sites",
+                         "search_limited": False, "alternatives": [], **split}
+    return [merged.get(index, candidate) for index, candidate in enumerate(candidates)
+            if index in merged or index not in consumed]
+
+
+def shortened_ring_cores(core):
+    alternatives = set()
+    for bond in core.GetBonds():
+        if bond.IsInRing() or bond.GetBondType() != Chem.BondType.SINGLE:
+            continue
+        try:
+            cut = Chem.FragmentOnBonds(core, [bond.GetIdx()], addDummies=False)
+            retained = [part for part in Chem.GetMolFrags(cut, asMols=True) if part.GetRingInfo().NumRings()]
+        except (ValueError, RuntimeError):
+            continue
+        if len(retained) == 1 and retained[0].GetNumHeavyAtoms() >= 8:
+            alternatives.add(Chem.MolToSmiles(retained[0]))
+    return sorted(alternatives, key=lambda smiles: (-molecule(smiles).GetNumHeavyAtoms(), smiles))
+
+
+def refine_weak_ring_groups(rows, candidates):
+    # Revisit a bare-ring group only when a longer shared fragment also
+    # explains a separate molecule. Keep the longer motif as the grouping
+    # criterion if variable stereochemistry needs to move into a side chain.
+    singles = {candidate["input_ids"][0]: index
+               for index, candidate in enumerate(candidates)
+               if candidate["method"] == "fixed_structure" and len(candidate["input_ids"]) == 1
+               and not candidate["pending"]}
+    if not singles:
+        return candidates
+    by_id = {row["id"]: row for row in rows}
+    replacements = {}
+    moved = set()
+    for index, candidate in enumerate(candidates):
+        if len(candidate["groups"]) != 1 or candidate["pending"]:
+            continue
+        original, = candidate["groups"]
+        present = set(original["assignments"])
+        mol = molecule(original["core"])
+        if (len(present) < 4 or atom_variable_count(original) or mol.GetNumHeavyAtoms() > 7
+                or mol.GetRingInfo().NumRings() != 1):
+            continue
+        pool = {number: molecule(by_id[number]["key"]) for number in (present | (singles.keys() - moved))}
+        seeds = defaultdict(set)
+        for number in present:
+            for marked, profile in branch_signatures(pool[number]).items():
+                if profile[0] < 10:
+                    continue
+                try:
+                    bare = rebuild(marked, [f"[H][*:{site}]" for site in sorted(labels(molecule(marked)))])
+                except ValueError:
+                    continue
+                seeds[bare].add(number)
+        attempts = []
+        for text, support in seeds.items():
+            if len(support) < 2:
+                continue
+            core = molecule(text)
+            size = core.GetNumHeavyAtoms()
+            members = {number for number, source in pool.items() if size >= 0.48 * source.GetNumHeavyAtoms()
+                       and source.HasSubstructMatch(core, useChirality=True)}
+            if members - present and len(members & present) >= max(3, (len(present) + 1) // 2):
+                attempts.append((-len(members), -size, text, members))
+        for _, _, text, members in sorted(attempts)[:MAX_REFINEMENT_SEEDS]:
+            selected = [row for row in rows if row["id"] in members]
+            trials = [text, *shortened_ring_cores(molecule(text))]
+            accepted = None
+            for core in trials:
+                try:
+                    split = decompose(selected, core)
+                    if not split["pending"] and len(split["groups"]) == 1 and coverage(selected, split["groups"])["exact"]:
+                        accepted = split["groups"][0]
+                        break
+                except (ValueError, RuntimeError):
+                    continue
+            if not accepted:
+                continue
+            accepted["name"] = original["name"]
+            replacements[index] = [{**candidate, "core": accepted["core"], "method": "shared_context",
+                                    "input_ids": list(accepted["assignments"]), "groups": [accepted],
+                                    "alternatives": [], "search_limited": False}]
+            moved.update(members - present)
+            remaining = {number: combo for number, combo in original["assignments"].items() if number not in members}
+            if remaining:
+                residual = {**original, "name": original["name"] + " 剩余", "assignments": remaining}
+                method, core = candidate["method"], original["core"]
+                if len(remaining) == 1:
+                    number, = remaining
+                    method, core = "fixed_structure", by_id[number]["key"]
+                    residual.update(core=core, assignments={number: []})
+                replacements[index].append({**candidate, "id": candidate["id"] + ".U", "core": core, "method": method,
+                                            "input_ids": list(remaining), "groups": [residual], "alternatives": []})
+            break
+    consumed = {singles[number] for number in moved}
+    return [result for index, candidate in enumerate(candidates) if index not in consumed
+            for result in replacements.get(index, [candidate])]
+
+
+def separate_verified_groups(candidates):
+    result = []
+    for candidate in candidates:
+        groups = candidate["groups"]
+        assigned = {number for group in groups for number in group["assignments"]}
+        if len(groups) < 2 or candidate["pending"] or assigned != set(candidate["input_ids"]):
+            result.append(candidate)
+            continue
+        for index, group in enumerate(groups):
+            identifier = candidate["id"] if index == 0 else f"{candidate['id']}.{index + 1}"
+            result.append({**candidate, "id": identifier, "core": group["core"],
+                           "input_ids": list(group["assignments"]), "groups": [group], "alternatives": []})
+    return result
+
+
+def add_variable_branch(rows, candidates):
+    """Revisit a single-R grouping when an additional member changes a previously fixed arm."""
+    singles = {candidate["input_ids"][0]: index for index, candidate in enumerate(candidates)
+               if candidate["method"] == "fixed_structure" and len(candidate["input_ids"]) == 1
+               and not candidate["pending"]}
+    if not singles:
+        return candidates
+    by_id = {row["id"]: row for row in rows}
+    single_mols = {number: molecule(by_id[number]["key"]) for number in singles}
+    consumed, replacement = set(), {}
+    for index, candidate in enumerate(candidates):
+        if candidate["pending"] or len(candidate["groups"]) != 1:
+            continue
+        group, = candidate["groups"]
+        if atom_variable_count(group) or len(group["assignments"]) < 3:
+            continue
+        core = molecule(group["core"])
+        sites = labels(core)
+        if len(sites) != 1:
+            continue
+        existing, = sites
+        new_label = existing + 1
+        size = core.GetNumHeavyAtoms()
+        trials = []
+        for bond in core.GetBonds():
+            if (bond.IsInRing() or bond.GetBondType() != Chem.BondType.SINGLE or
+                    not (bond.GetBeginAtom().GetAtomicNum() and bond.GetEndAtom().GetAtomicNum())):
+                continue
+            try:
+                cut = Chem.FragmentOnBonds(core, [bond.GetIdx()], dummyLabels=[(new_label, new_label)])
+                kept = [part for part in Chem.GetMolFrags(cut, asMols=True)
+                        if any(atom.GetAtomMapNum() == existing for atom in part.GetAtoms())]
+                if len(kept) != 1:
+                    continue
+                fixed, = kept
+                rings = set().union(*map(set, fixed.GetRingInfo().AtomRings()))
+                heavy = fixed.GetNumHeavyAtoms()
+                if len(rings) < 8 or heavy < max(len(rings) + 2, 0.65 * size):
+                    continue
+                for atom in fixed.GetAtoms():
+                    if atom.GetAtomicNum() == 0 and atom.GetIsotope() == new_label:
+                        atom.SetIsotope(0)
+                        atom.SetAtomMapNum(new_label)
+                text = Chem.MolToSmiles(fixed)
+                bare = molecule(rebuild(text, [f"[H][*:{site}]" for site in (existing, new_label)]))
+                extra = {number for number, mol in single_mols.items() if singles[number] not in consumed
+                         and mol.HasSubstructMatch(bare, useChirality=True)}
+                if extra:
+                    trials.append((-len(extra), -heavy, text, extra))
+            except (ValueError, RuntimeError):
+                continue
+        for _, _, core_text, extra in sorted(trials, key=lambda trial: trial[:3])[:MAX_REFINEMENT_SEEDS]:
+            selected = [row for row in rows if row["id"] in extra or row["id"] in group["assignments"]]
+            try:
+                split = decompose(selected, core_text)
+                if split["pending"] or len(split["groups"]) != 1:
+                    continue
+                updated, = split["groups"]
+                if any(molecule(part).GetNumHeavyAtoms() == 0
+                       for combo in updated["assignments"].values() for part in combo):
+                    continue
+                if not coverage(selected, [updated])["exact"]:
+                    continue
+            except (ValueError, RuntimeError):
+                continue
+            updated["name"] = group["name"]
+            consumed.update(singles[number] for number in extra)
+            replacement[index] = {**candidate, "core": core_text, "input_ids": list(updated["assignments"]),
+                                  "groups": [updated], "method": "shared_variable_branch", "alternatives": []}
+            break
+    return [replacement.get(index, candidate) for index, candidate in enumerate(candidates) if index not in consumed]
+
+
+def keep_distinct_aryl_structures(rows, candidates):
+    """Keep large structures separate when the template retains just a small carbocycle."""
+    keys = {row["id"]: row["key"] for row in rows}
+    output = []
+    for candidate in candidates:
+        if candidate["pending"] or len(candidate["groups"]) != 1:
+            output.append(candidate)
+            continue
+        group, = candidate["groups"]
+        mol = molecule(group["core"])
+        heavy = [atom for atom in mol.GetAtoms() if atom.GetAtomicNum()]
+        if (atom_variable_count(group) or len(group["assignments"]) < 2 or len(heavy) > 7
+                or not all(atom.GetAtomicNum() == 6 and atom.GetIsAromatic() for atom in heavy)
+                or len(labels(mol)) < 2
+                or any(molecule(keys[number]).GetNumHeavyAtoms() <= 2 * len(heavy) for number in group["assignments"])):
+            output.append(candidate)
+            continue
+        # A cyclic anchor can be where the R cut leaves a stereocentre in an
+        # intact fragment. Require shared context in the original graphs
+        # before discarding the exact grouping solely on the size of its core.
+        mols = [molecule(key) for key in sorted({keys[number] for number in group["assignments"]})]
+        if len(mols) >= 4:
+            sizes = sorted(source.GetNumHeavyAtoms() for source in mols)
+            for source in mols:
+                Chem.RemoveStereochemistry(source)
+            try:
+                common, limited = scaffold(mols, seed=Chem.MolToSmiles(Chem.DeleteSubstructs(mol, DUMMY_ATOM)))
+                context = molecule(common)
+            except (RuntimeError, ValueError):
+                context, limited = None, True
+            if (context and not limited
+                    and context.GetNumHeavyAtoms() >= max(len(heavy) + 3, 0.60 * sizes[len(sizes) // 2])
+                    and all(source.HasSubstructMatch(context) for source in mols)):
+                output.append(candidate)
+                continue
+        for index, number in enumerate(group["assignments"]):
+            key = keys[number]
+            identifier = candidate["id"] if index == 0 else f"{candidate['id']}.F{index + 1}"
+            name = group["name"] if index == 0 else f"{group['name']} 分子 {index + 1}"
+            output.append({"id": identifier, "core": key, "input_ids": [number], "method": "fixed_structure",
+                           "search_limited": False, "alternatives": [], "pending": [],
+                           "groups": [{"name": name, "core": key, "assignments": {number: []}, "combinations": None}]})
+    return output
+
+
+def validate_candidates(records, candidates):
+    """Check the chosen partition and the finite combinations written in it."""
+    rows = {row["id"]: row for row in records if not row["problems"]}
+    groups = [group for candidate in candidates for group in candidate["groups"]]
+    assigned = Counter(number for group in groups for number in group["assignments"])
+    if assigned != Counter(rows.keys()):
+        raise ValueError("有效编号必须且只能分配一次。")
+    if len({group["name"] for group in groups}) != len(groups):
+        raise ValueError("候选分组名称重复。")
+    for group in groups:
+        assignments = group["assignments"]
+        if not assignments:
+            raise ValueError("候选分组没有有效编号。")
+        if group.get("combinations") is not None:
+            if not coverage([rows[number] for number in assignments], [group])["exact"]:
+                raise ValueError("候选分组的已列组合回拼或覆盖不一致。")
+            continue
+        # Each assigned combination is also a listed combination. Exact per-ID
+        # reconstruction proves the group ships the same finite structure set.
+        for number, fragments in assignments.items():
+            if rebuild(group["core"], fragments, x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices")) != rows[number]["key"]:
+                raise ValueError("候选分组逐编号回拼不一致。")
+
+
+def fixed_candidates(rows):
+    return [{"id": f"C{index}", "core": row["key"], "input_ids": [row["id"]], "method": "fixed_structure",
+             "search_limited": False, "alternatives": [], "pending": [],
+             "groups": [{"name": f"固定结构 {index}", "core": row["key"],
+                         "assignments": {row["id"]: []}, "combinations": None}]}
+            for index, row in enumerate(rows, 1)]
+
+
+def propose(records, *, passes=None, trace=None, progress=None):
+    from .shared_layout import compact_verified_layouts
+
+    def report(text, completed):
+        if progress:
+            progress(text, completed=completed, total=12)
+
+    enabled = set(PROPOSAL_PASSES if passes is None else passes)
+    if enabled - set(PROPOSAL_PASSES):
+        raise ValueError("候选归纳阶段名称无效。")
+    valid = [row for row in records if not row["problems"]]
+    report("整理输入结构与环系", 0)
+    frameworks = {
+        key: Chem.MolToSmiles(MurckoScaffold.GetScaffoldForMol(molecule(key)), isomericSmiles=False)
+        for key in dict.fromkeys(row["key"] for row in valid)
+    }
+    report("提取共享母核与侧链", 1)
+    candidates, branched = branch_candidates(valid, frameworks)
+    series = defaultdict(list)
+    for row in valid:
+        if row["key"] not in branched:
+            series[frameworks[row["key"]]].append(row)
+    report("比较不同骨架系列", 2)
+    cross_series, consumed = cross_series_candidates(series, len(candidates) + 1)
+    candidates.extend(cross_series)
+    remaining = [(core, rows) for core, rows in series.items() if core not in consumed]
+    report("逐系列提取取代基并回拼", 3)
+    for index, (series_core, rows) in enumerate(
+            sorted(remaining, key=lambda item: len(item[1]), reverse=True), len(candidates) + 1):
+        mols = [molecule(row["key"]) for row in rows]
+        search_limited = False
+        try:
+            candidate_core, search_limited = scaffold(mols)
+        except (ValueError, RuntimeError):
+            candidate_core = None
+        trials = [(candidate_core, "fixed_structure" if len(rows) == 1 else "common_substructure")]
+        if len(rows) > 1 and series_core != candidate_core:
+            trials.append((series_core, "series_scaffold"))
+        core, method, result = None, None, None
+        best_score = None
+        exact_choices = []
+        for trial_core, trial_method in trials:
+            if not trial_core:
+                continue
+            try:
+                trial = decompose(rows, trial_core, f"系列 {index}")
+            except (ValueError, RuntimeError):
+                continue
+            verified = sum(len(group["assignments"]) for group in trial["groups"])
+            score = verified, -len(trial["groups"])
+            if best_score is None or score > best_score:
+                core, method, result, best_score = trial_core, trial_method, trial, score
+            if (len(trials) > 1 and verified == len(rows) and len(trial["groups"]) == 1 and
+                    coverage(rows, trial["groups"])["exact"]):
+                mapped_core = trial["groups"][0]["core"]
+                exact_choices.append((identity(molecule(mapped_core)), trial_method, trial))
+        if result is None:
+            reason = "公共骨架搜索达到时限，需指定骨架或拆分。" if search_limited else "需要人工指定骨架或拆分。"
+            result = {"groups": [], "pending": [{"id": row["id"], "reason": reason} for row in rows]}
+        alternatives = []
+        if len(exact_choices) == 2 and exact_choices[0][0] != exact_choices[1][0]:
+            _, alternative_method, alternative = exact_choices[1]
+            alternatives.append({"id": f"C{index}-B", "core": alternative["groups"][0]["core"],
+                                 "method": alternative_method, **alternative})
+        candidates.append({"id": f"C{index}", "core": core, "input_ids": [row["id"] for row in rows],
+                           "method": method, "search_limited": search_limited,
+                           "alternatives": alternatives, **result})
+    candidates = separate_verified_groups(candidates)
+    for site_count in (1, 2):
+        report(f"核对环上 {site_count} 个原子变量", 3 + site_count)
+        candidates = atom_variable_candidates(valid, candidates, site_count)
+    baseline = candidates
+    if trace:
+        trace("baseline", candidates)
+    stages = (bridge_candidates, optional_site_candidates, refine_weak_ring_groups,
+              add_variable_branch, keep_distinct_aryl_structures)
+    titles = ("核对桥接片段", "核对可选取代位置", "细化共同骨架", "核对侧链变量", "核对芳环连接方式")
+    for index, (stage, run_pass, title) in enumerate(zip(PROPOSAL_PASSES[:-1], stages, titles, strict=True), 6):
+        if stage in enabled:
+            report(title, index)
+            candidates = run_pass(valid, candidates)
+            if trace:
+                trace(stage, candidates)
+    if "compact_verified_layouts" in enabled:
+        report("核对共用连接位与桥接组合", 11)
+        candidates = compact_verified_layouts(valid, candidates, frameworks)
+        if trace:
+            trace("compact_verified_layouts", candidates)
+    report("校验全部编号与已列组合", 11)
+    try:
+        validate_candidates(records, candidates)
+    except ValueError as exc:
+        log.warning("候选校验失败，回退到经过核验的分组。%s", exc)
+        try:
+            validate_candidates(records, baseline)
+            candidates, fallback = baseline, "baseline"
+        except ValueError:
+            candidates, fallback = fixed_candidates(valid), "fixed_structures"
+            validate_candidates(records, candidates)
+        if candidates:
+            candidates = [{**candidates[0], "validation_fallback": fallback}, *candidates[1:]]
+        if trace:
+            trace(f"fallback:{fallback}", candidates)
+    return candidates
+
+
+def prepare_formula_layout(mol, x_sites):
+    if x_sites > 2:
+        rdDepictor.Compute2DCoords(mol, nFlipsPerSample=3, nSample=100, sampleSeed=42)
+    if mol.GetRingInfo().NumRings() < 2:
+        return
+    if not mol.GetNumConformers():
+        rdDepictor.Compute2DCoords(mol)
+    original = mol.GetConformer()
+    bonds = [(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()) for bond in mol.GetBonds()]
+    separate = [(a, b, c, d) for (a, b), (c, d) in combinations(bonds, 2) if len({a, b, c, d}) == 4]
+
+    def crossings(conformer):
+        positions = [conformer.GetAtomPosition(i) for i in range(mol.GetNumAtoms())]
+
+        def side(a, b, c):
+            return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+
+        return sum(
+            side(positions[a], positions[b], positions[c]) * side(positions[a], positions[b], positions[d]) < -1e-6
+            and side(positions[c], positions[d], positions[a]) * side(positions[c], positions[d], positions[b]) < -1e-6
+            for a, b, c, d in separate
+        )
+
+    score = crossings(original)
+    if not score:
+        return
+    alternative = Chem.Mol(mol)
+    parameters = rdCoordGen.CoordGenParams()
+    rdCoordGen.AddCoords(alternative, parameters)
+    if crossings(alternative.GetConformer()) < score:
+        mol.RemoveAllConformers()
+        mol.AddConformer(alternative.GetConformer(), assignId=True)
+
+
+def draft_figure_molfile(mol, x_sites, *, substituent=False):
+    if substituent:
+        depiction, _ = prepare_substituent_depiction(mol)
+        mol.RemoveAllConformers()
+        mol.AddConformer(depiction.GetConformer(), assignId=True)
+    else:
+        prepare_formula_layout(mol, x_sites)
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() == 0 and 1 <= atom.GetAtomMapNum() <= 32 and not atom.GetIsotope():
+            Chem.SetAtomRLabel(atom, atom.GetAtomMapNum())
+            atom.SetAtomMapNum(0)
+    if not mol.GetStereoGroups() and any(atom.GetChiralTag() in (
+            Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW) for atom in mol.GetAtoms()):
+        # A SMILES-specified stereocenter is absolute unless enhanced stereo says otherwise.
+        mol.SetIntProp("_MolFileChiralFlag", 1)
+    return Chem.MolToMolBlock(mol, forceV3000=True)
+
+
+def draw_variable_labels(mol, options, *, x1=False, x_sites=0):
+    prepare_formula_layout(mol, x_sites)
+    if x_sites > 2:
+        options.maxFontSize = min(options.maxFontSize, 18)
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum():
+            number = atom.GetAtomMapNum()
+            options.atomLabels[atom.GetIdx()] = f"R<sub>{number}</sub>" if x_sites > 2 else f"R{number}"
+    for number, atom in atom_variable_positions(mol, x_sites or int(x1), drawing=True).items():
+        options.atomLabels[atom.GetIdx()] = f"X<sub>{number}</sub>" if x_sites > 2 else f"X{number}"
+
+
+FRAGMENT_CUT_FRACTION = 0.76
+
+
+def prepare_substituent_depiction(mol):
+    depiction = Chem.Mol(mol)
+    attachments = sorted((atom.GetAtomMapNum(), atom.GetIdx(), atom.GetNeighbors()[0].GetIdx())
+                         for atom in depiction.GetAtoms() if atom.GetAtomicNum() == 0
+                         and atom.GetAtomMapNum() > 0 and atom.GetDegree() == 1)
+    for atom in depiction.GetAtoms():
+        atom.SetAtomMapNum(0)
+    for _, index, _ in attachments:
+        depiction.GetAtomWithIdx(index).SetIsotope(0)
+    rdDepictor.Compute2DCoords(depiction)
+    if len(attachments) > 1:
+        conformer = depiction.GetConformer()
+        cuts = []
+        for _, end, neighbor in attachments:
+            start = conformer.GetAtomPosition(neighbor)
+            delta = conformer.GetAtomPosition(end) - start
+            cuts.append(start + delta * FRAGMENT_CUT_FRACTION)
+
+        def projection(point, angle):
+            return point.x * cos(angle) - point.y * sin(angle)
+
+        if len(cuts) == 2:
+            direction = cuts[1] - cuts[0]
+            if abs(direction.x) >= 0.65 * hypot(direction.x, direction.y):
+                angle = 0 if direction.x >= 0 else pi
+            else:
+                angle = -atan2(direction.y, direction.x)
+        else:
+            # Give the cut marks distinct horizontal positions while preserving stereochemistry.
+            def separation(angle):
+                positions = sorted(projection(cut, angle) for cut in cuts)
+                return min(right - left for left, right in zip(positions, positions[1:]))
+
+            angle = max((step * pi / 36 for step in range(36)), key=separation)
+        for index in range(depiction.GetNumAtoms()):
+            point = conformer.GetAtomPosition(index)
+            conformer.SetAtomPosition(index, (projection(point, angle), point.x * sin(angle) + point.y * cos(angle), 0))
+        attachments = [site for _, site in sorted(zip((projection(cut, angle) for cut in cuts), attachments))]
+    return depiction, attachments
+
+
+@lru_cache(maxsize=2048)
+def fragment_endpoint_order(smiles):
+    """Match the left-to-right order of the visible cut marks."""
+    mol = molecule(smiles)
+    if mol is None:
+        return ()
+    _, attachments = prepare_substituent_depiction(mol)
+    return tuple(site for site, _, _ in attachments)
+
+
+def draw_substituent(drawer, mol, *, highlight=None):
+    """Use cut-bond marks for mapped attachment atoms in the fragment drawing."""
+    depiction, attachments = prepare_substituent_depiction(mol)
+    options = drawer.drawOptions()
+    options.padding = 0.17
+    for _, index, _ in attachments:
+        options.atomLabels[index] = ""
+    drawer.DrawMolecule(depiction, highlightAtoms=highlight or [])
+    black = (0., 0., 0.)
+    drawer.SetColour(black)
+    # The cross mark is separate from the original bond, preserving bond order
+    # and any wedge used to describe the fragment's stereochemistry.
+    for _, index, attached in attachments:
+        end, start = drawer.GetDrawCoords(index), drawer.GetDrawCoords(attached)
+        dx, dy = end.x - start.x, end.y - start.y
+        length = (dx * dx + dy * dy) ** 0.5
+        if not length:
+            continue
+        ux, uy = dx / length, dy / length
+        cx, cy = start.x + FRAGMENT_CUT_FRACTION * dx, start.y + FRAGMENT_CUT_FRACTION * dy
+        half_width = min(14.0, 0.40 * length)
+        p1 = Point2D(cx + uy * half_width, cy - ux * half_width)
+        p2 = Point2D(cx - uy * half_width, cy + ux * half_width)
+        drawer.DrawWavyLine(p1, p2, black, black, 6, min(2.4, 0.09 * length), True)
+
+
+def svg(smiles, highlight=None, width=340, height=205, *, monochrome=False, x1=False, x_sites=0,
+        substituent=False):
+    mol = molecule(smiles)
+    if not mol:
+        raise ValueError("无法绘制结构。")
+    drawer = rdMolDraw2D.MolDraw2DSVG(width, height)
+    options = drawer.drawOptions()
+    if monochrome:
+        options.useBWAtomPalette()
+    options.clearBackground = False
+    options.padding = 0.09
+    options.bondLineWidth = 1.75
+    visible = [idx for idx in (highlight or []) if 0 <= idx < mol.GetNumAtoms()]
+    if substituent:
+        draw_substituent(drawer, mol, highlight=visible)
+    else:
+        draw_variable_labels(mol, options, x1=x1, x_sites=x_sites)
+        drawer.DrawMolecule(mol, highlightAtoms=visible)
+    drawer.FinishDrawing()
+    drawing = drawer.GetDrawingText()
+    if monochrome and not visible:
+        # RDKit can color individual annotations outside the atom palette.
+        for color in set(re.findall(r"#[0-9a-fA-F]{6}\b", drawing)):
+            if not color[1:3] == color[3:5] == color[5:7]:
+                drawing = drawing.replace(color, "#000000")
+    return drawing
+

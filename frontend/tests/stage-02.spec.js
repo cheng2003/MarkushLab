@@ -1,0 +1,256 @@
+import { test, expect } from '@playwright/test'
+import { join } from 'node:path'
+import { pdf } from './fixtures/pdf.js'
+
+test.use({ actionTimeout: 12000 })
+
+const ORIGINAL = ['Cc1ccnc(F)c1', 'CCc1ccnc(F)c1', 'Cc1ccnc(Cl)c1']
+const ADDITION = 'CCc1ccnc(Cl)c1'
+const PROPOSAL = '独立项新增 R1 为氯、R2 为乙基的一组，从属项保留三组基础组合。'
+
+async function upload(page, {title,kind,buffer,excerpt,wrongFile=false}) {
+  await page.getByRole('button',{name:'上传参考专利',exact:true}).click()
+  const dialog=page.getByRole('dialog',{name:'上传申请材料'})
+  for (const label of ['材料标题','公开号','公开日','结构标签']) await expect(dialog.getByLabel(label,{exact:true})).toHaveCount(0)
+  await dialog.getByRole('combobox',{name:'材料类别',exact:true}).selectOption(kind)
+  const file=dialog.getByLabel('PDF 文件')
+  const submit=dialog.getByRole('button',{name:'上传并解析',exact:true})
+  if (wrongFile) {
+    await file.setInputFiles({name:'synthetic.pdf',mimeType:'application/pdf',buffer:Buffer.from('not a PDF')})
+    await submit.click()
+    await expect(dialog.getByRole('alert')).toHaveText('请上传 PDF。')
+    await expect(dialog.getByRole('combobox',{name:'材料类别',exact:true})).toHaveValue(kind)
+  }
+  await file.setInputFiles({name:`${title}.PDF`,mimeType:'application/pdf',buffer})
+  await submit.click()
+  await page.locator('.material-list').getByText(title,{exact:true}).click()
+  const item=page.locator('.evidence-item').filter({hasText:excerpt})
+  await expect(item).toBeVisible({timeout:15000})
+  await item.getByRole('checkbox').check()
+}
+
+test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({page},testInfo)=>{
+  const errors=[]
+  page.on('pageerror',error=>errors.push(error.message))
+  await page.goto('/')
+  await page.getByLabel('账号',{exact:true}).fill('browser-test')
+  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
+  await page.getByRole('button',{name:'登录',exact:true}).click()
+  await page.getByRole('button',{name:'新建项目',exact:true}).last().click()
+  await page.getByLabel('项目名称',{exact:true}).fill('合成吡啶分层验收')
+  await page.getByRole('button',{name:'创建项目',exact:true}).click()
+  const picker=page.waitForEvent('filechooser')
+  await page.getByRole('button',{name:'导入分子',exact:true}).click()
+  await (await picker).setFiles({name:'synthetic-pyridines.csv',mimeType:'text/csv',
+    buffer:Buffer.from('no.,SMILES\n1,Fc1nccc(C)c1\n2,Fc1nccc(CC)c1\n3,Clc1nccc(C)c1\n')})
+  await expect(page.getByText('回拼一致 3 / 3',{exact:true})).toBeVisible({timeout:18000})
+  await page.getByRole('button',{name:'修改草稿',exact:true}).click()
+  const base=page.getByRole('dialog')
+  await base.getByText('比较候选通式',{exact:true}).click()
+  await base.getByRole('button',{name:'使用候选 C1-B',exact:true}).click()
+  await base.getByRole('button',{name:'保存新版本并重算',exact:true}).click()
+  await expect(base).toBeHidden()
+  await page.getByText('骨架 SMILES',{exact:true}).click()
+  await expect(page.getByText('c1cc([*:2])cc([*:1])n1',{exact:true})).toBeVisible()
+  await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeEnabled({timeout:15000})
+  await page.getByRole('button',{name:'确认本版本',exact:true}).click()
+  await page.getByRole('dialog').getByRole('button',{name:'确认版本',exact:true}).click()
+  await expect(page.getByText('IP 已确认',{exact:true})).toBeVisible()
+  const [baseWord]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:'导出 Word'}).click()])
+  await baseWord.saveAs(testInfo.outputPath('基础稿回读.docx'))
+  await page.getByRole('button',{name:'进入分层拓展',exact:true}).click()
+  await expect(page.getByText('分层模型当前不可用。',{exact:false})).toBeVisible()
+  await expect(page.getByRole('button',{name:'生成分层稿',exact:true})).toBeDisabled()
+  await expect(page.getByText('更多撰写操作',{exact:true})).toHaveCount(0)
+  await expect(page.getByLabel('粘贴建议 JSON')).toBeHidden()
+  await expect(page.getByRole('button',{name:'编辑分层稿'})).toBeHidden()
+
+  const casePdf=pdf(['Claim 1. Reserve observed combinations in a dependent claim. 2. A compound of claim 1, wherein X1 is N.', null])
+  const supportPdf=pdf(['Synthetic project cover sheet.', 'Example 4 - CCc1ccnc(Cl)c1. Chlorine and ethyl at the proposed positions.'])
+  await page.getByText('原件与条款',{exact:true}).click()
+  await upload(page,{title:'合成参考案例',kind:'case',buffer:casePdf,excerpt:'Reserve observed combinations',wrongFile:true})
+  const guiding=page.getByLabel('人工指导（选填）')
+  const previewCases=page.getByRole('button',{name:'预览案例条款'})
+  await guiding.fill('找 X1 固定成 N 的从属项')
+  await previewCases.click()
+  const casePreview=page.getByRole('region',{name:'案例条款预览'})
+  await expect(casePreview.getByText('化合物从属项，参考专利中的 X1 明确限定为 N')).toBeVisible()
+  await expect(casePreview.getByText('2. A compound of claim 1, wherein X1 is N.')).toBeVisible()
+  await expect(casePreview.getByRole('link',{name:'原件第 1 页'})).toHaveAttribute('href',/#page=1$/)
+  await guiding.fill('找 X1 固定成 CH 的从属项')
+  await expect(casePreview).toBeHidden()
+  await previewCases.click()
+  await expect(casePreview).toContainText('已索引的案例条款中未找到满足条件的原文')
+  await guiding.clear()
+  await expect(page.getByText('以下原件页缺少可检索文字')).toBeVisible()
+  await page.getByRole('button',{name:'补录第 2 页',exact:true}).click()
+  const evidence=page.getByRole('dialog',{name:'录入原件证据'})
+  await expect(evidence.getByLabel('原件页码')).toHaveValue('2')
+  await evidence.getByRole('combobox',{name:'类型',exact:true}).selectOption('figure')
+  await evidence.getByLabel('条款、实施例或图号').fill('合成图式')
+  await evidence.getByLabel('摘录或图式说明').fill('原件第 2 页的合成图式登记。')
+  await evidence.getByRole('button',{name:'保存证据',exact:true}).click()
+  const figure=page.locator('.evidence-item').filter({hasText:'合成图式'})
+  await expect(figure.getByRole('link',{name:'原件第 2 页'})).toBeVisible()
+  await figure.getByRole('checkbox').check()
+  await upload(page,{title:'合成本案支持',kind:'support',buffer:supportPdf,excerpt:'Chlorine and ethyl'})
+
+  const prompt=page.getByLabel('WorkBuddy 提示词')
+  const openAudit=async()=>{
+    await page.getByRole('button',{name:'版本记录',exact:true}).click()
+    await page.getByRole('button',{name:'审核意见',exact:true}).click()
+    await page.getByLabel('审核任务').selectOption('layering')
+    await page.getByRole('button',{name:'生成证据包',exact:true}).click()
+    await expect(prompt).toBeVisible()
+  }
+  const openLayering=()=>page.getByRole('button',{name:'分层撰写',exact:true}).click()
+  await openAudit()
+  const payload=JSON.parse((await prompt.inputValue()).split('\n').slice(1).join('\n'))
+  const caseRef=payload.evidence.find(item=>item.kind==='case'&&item.page===1)
+  const figureRef=payload.evidence.find(item=>item.kind==='case'&&item.page===2)
+  const supportRef=payload.evidence.find(item=>item.kind==='support')
+  expect([caseRef.page,supportRef.page]).toEqual([1,2])
+  const field=page.getByLabel('粘贴建议 JSON')
+  const submit=page.getByRole('button',{name:'导入审核意见',exact:true})
+  await field.fill('{"suggestions":')
+  await submit.click()
+  await expect(page.getByRole('alert').filter({hasText:'建议 JSON 格式有误'})).toBeVisible()
+  const group=payload.rule_groups[0]
+  const edit={group:group.name,add:[['Cl[*:1]','CC[*:2]']]}
+  const layers=[
+    {parent_layer:0,combinations:{[group.name]:group.combination_examples},text:'保留实测三组组合。',evidence_ids:[caseRef.id]},
+    {parent_layer:1,restrict:{R1:['F[*:1]']},text:'再限定 R1 为氟。',evidence_ids:[figureRef.id]},
+  ]
+  const advice={severity:'info',text:PROPOSAL,claim_id:'C1',site:'式（I-1）的 R1、R2 整组限定',
+    evidence_ids:[caseRef.id,figureRef.id,supportRef.id],layering:{edits:[edit],layers}}
+  await field.fill(JSON.stringify({suggestions:[{...advice,text:'缺本案支持的试算建议。',evidence_ids:[caseRef.id,figureRef.id]}]}))
+  await submit.click()
+  await expect(page.locator('.opinion').getByText('缺本案支持的试算建议。',{exact:true})).toBeVisible()
+  await openLayering()
+  await expect(page.getByText('缺本案支持页。', {exact:false})).toBeVisible()
+  await expect(page.getByRole('button',{name:'采纳并保存分层稿',exact:true})).toBeDisabled()
+  await openAudit()
+  await field.fill(JSON.stringify({suggestions:[advice]}))
+  await submit.click()
+  await expect(page.locator('.opinion').getByText(PROPOSAL,{exact:true})).toBeVisible()
+  const [previewResponse]=await Promise.all([
+    page.waitForResponse(response=>response.url().endsWith('/preview')&&response.ok()),openLayering(),
+  ])
+  const preview=await previewResponse.json()
+  await expect(page.getByLabel('选择建议',{exact:true})).toHaveCount(0)
+  expect(preview.gaps).toEqual([])
+  const [independent,dependent,narrower]=preview.result.claim_ranges
+  expect(independent.structures).toEqual([...ORIGINAL,ADDITION].sort())
+  expect(dependent.structures).toEqual([...ORIGINAL].sort())
+  expect(dependent.relation).toBe('subset')
+  expect(dependent.parent_excluded_smiles).toEqual([ADDITION])
+  const fluorinated=ORIGINAL.filter(smiles=>smiles.includes('F')).sort()
+  const chlorinated=ORIGINAL.filter(smiles=>smiles.includes('Cl'))
+  expect(narrower.structures).toEqual(fluorinated)
+  expect(narrower.parent).toBe(dependent.claim_id)
+  expect(narrower.parent_excluded_smiles).toEqual(chlorinated)
+  expect(preview.comparison.claims.map(({added,retained,removed})=>({added,retained,removed}))).toEqual([
+    {added:[ADDITION],retained:[...ORIGINAL].sort(),removed:[]},
+    {added:[],retained:[...ORIGINAL].sort(),removed:[]},
+    {added:[],retained:fluorinated,removed:chlorinated},
+  ])
+  const cards=page.locator('.layer-advice .layer-claim')
+  const resultSummary=page.getByText('分层结果',{exact:true})
+  await expect(resultSummary).toBeVisible()
+  await expect(cards.first()).toBeHidden()
+  await resultSummary.click()
+  await expect(cards.first()).toBeVisible()
+  await expect(cards.nth(0)).toContainText('改前 3 个 → 改后 4 个')
+  await expect(cards.nth(1)).toContainText('3 个结构 · 母项的真子集')
+  await expect(cards.nth(2)).toContainText('2 个结构 · 母项的真子集')
+  await expect(cards.nth(0).getByText('移除 0',{exact:true})).toHaveCount(0)
+  await expect(cards.nth(2).getByText('移除 1',{exact:true})).toHaveCount(0)
+  await expect(cards.nth(2).getByText('相对母项排除 1 个',{exact:true})).toBeVisible()
+  await expect(cards.nth(0).getByText(ADDITION,{exact:true})).toBeHidden()
+  await cards.nth(0).getByText('新增 1',{exact:true}).click()
+  await expect(cards.nth(0).getByText(ADDITION,{exact:true})).toBeVisible()
+  await cards.nth(1).getByText('保留 3',{exact:true}).click()
+  for(const smiles of ORIGINAL) await expect(cards.nth(1).getByText(smiles,{exact:true})).toBeVisible()
+
+  const wholeDraft=page.locator('.layer-advice .layer-draft-paper')
+  const showDraft=page.getByText('权利要求正文与结构图',{exact:true})
+  await expect(wholeDraft.locator('.draft-formula').first()).toBeVisible()
+  for (const site of ['R1','R2']) {
+    const paragraph=wholeDraft.locator('p').filter({hasText:new RegExp('^在一些实施方案中，'+site+'选自')}).first()
+    await expect(paragraph.locator('img').first()).toBeVisible()
+  }
+  await expect(wholeDraft).not.toContainText('组内各项同时满足')
+  await showDraft.click()
+  await expect(wholeDraft).toBeHidden()
+  await showDraft.click()
+  await expect(wholeDraft).toBeVisible()
+
+  const general=page.locator('.layer-advice .layer-general-references')
+  await general.locator('summary').first().click()
+  const support=general.getByRole('link',{name:'原件第 2 页'})
+  const caseLink=cards.nth(1).getByRole('link',{name:'原件第 1 页'})
+  const figureLink=cards.nth(2).getByRole('link',{name:'原件第 2 页'})
+  await expect(cards.nth(1).getByRole('link')).toHaveCount(1)
+  await expect(cards.nth(2).getByRole('link')).toHaveCount(1)
+  await expect(general.getByRole('link')).toHaveCount(1)
+  await cards.nth(1).getByText('查看原文摘录',{exact:true}).click()
+  await expect(cards.nth(1).getByText(/Reserve observed combinations/)).toBeVisible()
+  for (const [link,index,source] of [[caseLink,1,casePdf],[figureLink,2,casePdf],[support,2,supportPdf]]) {
+    const href=await link.getAttribute('href')
+    expect(href).toMatch(new RegExp('/original#page='+index+'$'))
+    const path=href.split('#')[0]
+    const [original]=await Promise.all([
+      page.context().waitForEvent('response',{predicate:response=>new URL(response.url()).pathname===path&&response.ok()}),
+      link.click(),
+    ])
+    expect(original.headers()['content-type']).toContain('application/pdf')
+    expect(await (await page.request.get(path)).body()).toEqual(source)
+    const opened=page.context().pages().find(tab=>tab!==page&&tab.url().includes(path))
+    if (process.env.MARKUSH_STAGE2_OUTPUT) expect(opened).toBeDefined()
+    if (opened) {
+      expect(opened.url()).toContain('#page='+index)
+      const name=(source===casePdf?'参考案例':'本案依据')+'第'+index+'页.png'
+      await opened.screenshot({path:testInfo.outputPath(name)})
+      await opened.close()
+    }
+  }
+  await page.getByRole('button',{name:'采纳并保存分层稿',exact:true}).click()
+  const adoption=page.getByRole('dialog',{name:'采纳并保存分层草稿'})
+  await adoption.getByLabel('采纳理由').fill('参考案例第 1 页提供分层写法，本案实施例 4 在原件第 2 页记载新增氯和乙基组合。')
+  await adoption.getByRole('button',{name:'保存分层草稿',exact:true}).click()
+  await expect(resultSummary).toBeVisible()
+  await expect(page.locator('.layer-claim').first()).toBeHidden()
+  await expect(page.getByRole('button',{name:'编辑分层稿',exact:true})).toBeVisible()
+  await expect(page.locator('.layer-draft-paper')).toBeVisible()
+  await expect(page.getByText('待 IP 确认',{exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'确认本版本',exact:true}).click()
+  await expect(page.getByLabel('复核说明（选填）')).toHaveValue('')
+  await page.getByRole('button',{name:'确认版本',exact:true}).click()
+  await expect(page.getByText('IP 已确认',{exact:true})).toBeVisible()
+  await expect(page.getByRole('button',{name:'导入新批次',exact:true})).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'进入现有技术对照',exact:true})).toHaveCount(0)
+  await expect(page.getByText('后续',{exact:true})).toBeVisible()
+  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:'导出 Word'}).click()])
+  expect(download.suggestedFilename()).toMatch(/\.docx$/)
+  await download.saveAs(testInfo.outputPath('合成吡啶分层权利要求草稿.docx'))
+  if (process.env.MARKUSH_STAGE2_OUTPUT) {
+    await download.saveAs(join(process.env.MARKUSH_STAGE2_OUTPUT,'合成吡啶分层权利要求草稿.docx'))
+  }
+  await page.screenshot({path:testInfo.outputPath('stage-02.png'),fullPage:true})
+  const nav=page.getByRole('navigation',{name:'项目工作台'})
+  await nav.getByRole('button',{name:'基础通式',exact:true}).click()
+  await expect(page.getByRole('heading',{name:'基础马库什权利要求草稿',exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'返回当前版本',exact:true}).click()
+  await expect(resultSummary).toBeVisible()
+  await nav.getByRole('button',{name:'版本记录',exact:true}).click()
+  await page.getByRole('button',{name:/分层权利要求草稿/}).click()
+  await expect(resultSummary).toBeVisible()
+  await expect(page.locator('.layer-claim')).toHaveCount(3)
+  await page.reload()
+  await expect(resultSummary).toBeVisible()
+  await expect(page.locator('.layer-claim').first()).toBeHidden()
+  await resultSummary.click()
+  await expect(page.locator('.layer-claim').nth(1).getByRole('link',{name:'原件第 1 页'})).toBeVisible()
+  await expect(page.locator('.layer-claim').nth(2).getByRole('link',{name:'原件第 2 页'})).toBeVisible()
+  expect(errors).toEqual([])
+})
