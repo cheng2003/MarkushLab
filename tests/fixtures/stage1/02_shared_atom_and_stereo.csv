@@ -1,0 +1,5 @@
+id,SMILES
+S-01,FC(F)c1nccs1
+S-02,ClC(Cl)c1nccs1
+S-03,F[C@](Cl)(Br)c1nccs1
+S-04,F[C@@](Cl)(Br)c1nccs1

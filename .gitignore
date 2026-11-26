@@ -1,0 +1,26 @@
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+frontend/public/ketcher/
+instance/
+*.sqlite3*
+*.log
+.env
+.env.*
+!.env.example
+*.clixml
+
+/dist/
+/.workbuddy/
+/frontend/tmp-*.mjs
+
+# Local project case and feedback records
+/docs/colleague-skill-review-20261118.md
+/docs/stage-01-feedback-20261118.md
+/docs/stage-01.md
+/docs/stage-02.md
+/docs/stage-02-target-draft.md

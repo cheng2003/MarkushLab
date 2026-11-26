@@ -1,0 +1,188 @@
+import hashlib
+import os
+import shutil
+from datetime import date
+
+from fastapi import Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+
+from . import contracts as c
+from .chemistry import identity, molecule
+from .routes import access, evidence_rows, missing, scoped
+from .storage import add_evidence, audit, decode, enqueue, now, reusable_guidance, tokens, uid
+
+MAX_PDF = 100 * 1024 * 1024
+
+
+def read_document(db, project, identifier):
+    row = db.execute("SELECT * FROM documents WHERE id=? AND (project_id=? OR (kind='case' AND shared=1))",
+                     (identifier, project)).fetchone()
+    if not row:
+        missing()
+    return row
+
+
+def install_materials(api, store, worker, current):
+    @api.post("/api/projects/{project}/documents", status_code=202)
+    def upload_document(project: str, file: UploadFile = File(...), kind: str = Form(...), title: str = Form(...),
+                        publication: str = Form(""), published: str = Form(""), tags: str = Form(""), user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user)
+        if kind not in {"case", "support", "prior"} or not title.strip() or len(title) > 160 or any(
+                len(value) > 200 for value in (publication, published, tags)):
+            raise HTTPException(400, "材料类别、标题或元数据不合法。")
+        if published:
+            date.fromisoformat(published)
+        if not file.file.read(5) == b"%PDF-":
+            raise HTTPException(400, "请上传 PDF。")
+        file.file.seek(0)
+        identifier = uid()
+        path = store.original(identifier)
+        checksum = hashlib.sha256()
+        length = 0
+        try:
+            with path.open("xb") as output:
+                while chunk := file.file.read(1024 * 1024):
+                    length += len(chunk)
+                    if length > MAX_PDF:
+                        raise HTTPException(413, "PDF 超过 100 MB。")
+                    output.write(chunk)
+                    checksum.update(chunk)
+            with store.connection(write=True) as db:
+                access(db, project, user)
+                duplicate = db.execute(
+                    "SELECT id FROM documents WHERE project_id=? AND sha256=? AND kind=? AND status<>'failed'",
+                    (project, checksum.hexdigest(), kind)).fetchone()
+                if duplicate:
+                    path.unlink(missing_ok=True)
+                    return {"document_id": duplicate["id"], "duplicate": True}
+                source = db.execute("""SELECT id,pages,message,shared FROM documents
+                                       WHERE sha256=? AND status='ready' AND pages IS NOT NULL
+                                       ORDER BY (project_id=?) DESC,created,rowid LIMIT 1""",
+                                    (checksum.hexdigest(), project)).fetchone()
+                if source and store.original(source["id"]).is_file():
+                    path.unlink(missing_ok=True)
+                    try:
+                        os.link(store.original(source["id"]), path)
+                    except OSError:
+                        shutil.copyfile(store.original(source["id"]), path)
+                    db.execute("""INSERT INTO documents(id,project_id,kind,filename,title,publication,published,tags,sha256,created,pages,status,message)
+                                  VALUES(?,?,?,?,?,?,?,?,?,?,?,'ready',?)""",
+                               (identifier, project, kind, (file.filename or "source.pdf")[:160], title.strip(),
+                                publication, published, tags, checksum.hexdigest(), now(), source["pages"],
+                                source["message"]))
+                    condition = "" if source["shared"] else " AND text_source IN ('pdf','ocr')"
+                    for row in db.execute(f"""SELECT page,section,label,excerpt,smiles,text_source FROM evidence
+                                              WHERE document_id=?{condition}
+                                              ORDER BY page,rowid""", (source["id"],)).fetchall():
+                        add_evidence(db, identifier, row["page"], row["section"], row["label"], row["excerpt"],
+                                     row["smiles"], text_source=row["text_source"])
+                    audit(db, project, user["id"], "document.reuse", identifier)
+                    return {"document_id": identifier, "reused": True}
+                db.execute("""INSERT INTO documents(id,project_id,kind,filename,title,publication,published,tags,sha256,created,pages,status)
+                              VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'queued')""",
+                           (identifier, project, kind, (file.filename or "source.pdf")[:160], title.strip(),
+                            publication, published, tags, checksum.hexdigest(), now()))
+                job = enqueue(db, project, "pdf", identifier, {}, "pdf:" + identifier)
+                audit(db, project, user["id"], "document.import", identifier)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        worker.wake.set()
+        return {"document_id": identifier, "job_id": job}
+
+    @api.post("/api/projects/{project}/documents/{document}/ocr", status_code=202)
+    def queue_ocr(project: str, document: str, user=Depends(current)):
+        with store.connection(write=True) as db:
+            access(db, project, user)
+            material = scoped(db, "documents", project, document)
+            parsed = db.execute(
+                "SELECT result FROM jobs WHERE project_id=? AND request_key=? AND status='done'",
+                (project, "pdf:" + document),
+            ).fetchone()
+            if material["status"] != "ready" or not parsed or not decode(parsed["result"])["pages_without_text"]:
+                raise HTTPException(409, "该材料没有待识别的页面。")
+            job = enqueue(db, project, "pdf_ocr", document, {}, "pdf-ocr:" + document)
+            db.execute("""UPDATE jobs SET status='queued',error=NULL,progress='排队中'
+                          WHERE id=? AND status IN ('done','failed')""", (job,))
+            audit(db, project, user["id"], "document.ocr", document)
+        worker.ocr_wake.set()
+        return {"job_id": job}
+
+    @api.get("/api/projects/{project}/documents/{document}/original")
+    def original(project: str, document: str, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user)
+            row = read_document(db, project, document)
+        path = store.original(document)
+        if not path.is_file():
+            missing()
+        return FileResponse(path, media_type="application/pdf", filename=row["filename"], content_disposition_type="inline")
+
+    @api.get("/api/projects/{project}/documents/{document}/evidence")
+    def document_evidence(project: str, document: str, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user)
+            material = read_document(db, project, document)
+            rows = [dict(row) for row in db.execute("SELECT * FROM evidence WHERE document_id=? ORDER BY page,rowid", (document,))]
+            if material["kind"] == "case":
+                for item in rows:
+                    item["guidance"] = reusable_guidance(db, item["id"])
+            return rows
+
+    @api.put("/api/projects/{project}/documents/{document}/share")
+    def share(project: str, document: str, shared: bool, user=Depends(current)):
+        with store.connection(write=True) as db:
+            access(db, project, user, review=True)
+            row = scoped(db, "documents", project, document)
+            if row['kind'] != 'case' or row['status'] != 'ready':
+                raise HTTPException(400, '仅已解析的参考案例可发布到部门案例库。')
+            db.execute('UPDATE documents SET shared=? WHERE id=?', (int(shared), document))
+            audit(db, project, user['id'], 'case.share' if shared else 'case.withdraw', document)
+        return {'shared': shared}
+
+    @api.post("/api/projects/{project}/documents/{document}/evidence", status_code=201)
+    def new_evidence(project: str, document: str, body: c.EvidenceIn, user=Depends(current)):
+        with store.connection(write=True) as db:
+            access(db, project, user, review=bool(body.smiles))
+            row = scoped(db, "documents", project, document)
+            if row["status"] != "ready" or body.page > row["pages"]:
+                raise HTTPException(400, "请在 PDF 解析后填写有效原件页码。")
+            mol = molecule(body.smiles) if body.smiles else None
+            if body.smiles and (not mol or any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms())):
+                raise HTTPException(400, "请填写可确认为具体结构的 SMILES。")
+            identifier = add_evidence(db, document, body.page, body.section, body.label, body.excerpt,
+                                      identity(mol) if mol else None, text_source="manual")
+            audit(db, project, user["id"], "evidence.add", identifier)
+        return {"id": identifier}
+
+    @api.get("/api/projects/{project}/evidence")
+    def search_evidence(project: str, q: str = "", kind: str = "", tag: str = "", user=Depends(current)):
+        if len(q) > 200 or len(tag) > 100:
+            raise HTTPException(400, "检索条件过长。")
+        terms = list(dict.fromkeys(tokens(q)))[:24]
+        with store.connection() as db:
+            access(db, project, user)
+            base = """SELECT e.*,d.kind,d.title,d.publication,d.published,d.tags
+                      FROM evidence e JOIN documents d ON d.id=e.document_id """
+            conditions = """ WHERE (d.project_id=? OR (d.kind='case' AND d.shared=1)) AND d.status='ready' AND (?='' OR d.kind=?)
+                             AND (?='' OR instr(lower(d.tags),lower(?))>0) """
+            args = [project, kind, kind, tag, tag]
+            if terms:
+                base += " JOIN evidence_search ON evidence_search.evidence_id=e.id "
+                conditions += " AND evidence_search MATCH ? ORDER BY bm25(evidence_search),e.page,e.id "
+                args.append(" OR ".join('"' + term + '"' for term in terms))
+            else:
+                conditions += " ORDER BY d.created DESC,e.page,e.id "
+            rows = [dict(row) for row in db.execute(base + conditions + " LIMIT 80", args)]
+            for item in rows:
+                if item["kind"] == "case":
+                    item["guidance"] = reusable_guidance(db, item["id"])
+            return rows
+
+    @api.get("/api/projects/{project}/evidence/{identifier}")
+    def evidence_detail(project: str, identifier: str, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user)
+            return evidence_rows(db, project, [identifier])[0]
+

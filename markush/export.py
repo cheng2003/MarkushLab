@@ -1,0 +1,1002 @@
+import io
+import re
+from collections import defaultdict
+from itertools import groupby
+
+from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches, Pt, RGBColor
+from PIL import Image, ImageChops, ImageDraw, ImageFont
+from rdkit import Chem
+from rdkit.Chem.Draw import rdMolDraw2D
+
+from .chemistry import (atom_variable_count, draw_substituent, draw_variable_labels, fragment_endpoint_order,
+                        is_atom_variable, molecule)
+from .stage1_text import CHOICE_INTRO, PAIR_CONNECTIONS, SHARED_SUFFIX, audit_formula_text
+from .work import groups_for_claim
+
+
+SUBSTITUENT_NAMES = {
+    "[*]": "不存在",
+    "[H][*]": "氢", "[*][H]": "氢", "F[*]": "氟", "[*]F": "氟",
+    "Cl[*]": "氯", "[*]Cl": "氯", "Br[*]": "溴", "[*]Br": "溴", "I[*]": "碘", "[*]I": "碘",
+    "C[*]": "甲基", "[*]C": "甲基", "CC[*]": "乙基", "[*]CC": "乙基",
+    "O[*]": "羟基", "[*]O": "羟基", "CO[*]": "甲氧基", "[*]OC": "甲氧基",
+    "CCO[*]": "乙氧基", "[*]OCC": "乙氧基", "FC(F)(F)[*]": "三氟甲基", "[*]C(F)(F)F": "三氟甲基",
+}
+
+FRAGMENT_REFERENCE = re.compile(r"片段 A[1-9]\d*(?:[、或]片段 A[1-9]\d*)*")
+FRAGMENT_DRAWING_SIZES = {"medium": (1.42, 155), "large": (1.72, 189), "extra": (2.06, 223)}
+
+
+class DraftRenderingError(ValueError):
+    pass
+
+
+def claim_display_parts(text, figures):
+    """Resolve structural alternatives beside the words that define them."""
+    parts = []
+    start = 0
+    for match in FRAGMENT_REFERENCE.finditer(text):
+        terms = re.split(r"([、或])", match[0])
+        if any(name not in figures for name in terms[::2]):
+            continue
+        if match.start() > start:
+            parts.append({"text": text[start:match.start()]})
+        end = match.end()
+        punctuation = text[end:end+1]
+        trailing = punctuation if len(terms) > 3 and punctuation in {"，", "。"} else ""
+        parts.append({"structures": [
+            {"label": name, "separator": terms[index + 1] if index + 1 < len(terms) else trailing}
+            for index, name in enumerate(terms) if index % 2 == 0
+        ], "multiline": len(terms) > 3})
+        start = end + len(trailing)
+    if parts and start < len(text):
+        parts.append({"text": text[start:]})
+    return parts
+
+
+def structure_references(groups):
+    formula_index = fixed_index = 0
+    references = {}
+    for group in groups:
+        sites = sorted(set(map(int, re.findall(r"\[(?:\d+)?\*:(\d+)\]", group["core"]))))
+        atom_sites = [f"X{site}" for site in range(1, atom_variable_count(group) + 1)]
+        if sites or atom_sites:
+            formula_index += 1
+            references[group["name"]] = {"label": f"式（I-{formula_index}）", "kind": "formula",
+                                        "sites": atom_sites + [f"R{site}" for site in sites]}
+        else:
+            fixed_index += 1
+            references[group["name"]] = {"label": f"化合物（F{fixed_index}）", "kind": "fixed"}
+    return references
+
+
+def claim_content(rules, claim):
+    text = f"根据权利要求 {claim['parent']} 所述的化合物" if claim.get("parent") else "一种具有下列通式之一的化合物"
+    groups = groups_for_claim(rules, claim)
+    return {"id": claim["id"], "lead": text, "title": claim.get("title", ""),
+            "groups": [group["name"] for group in groups], "text": claim.get("text", "")}
+
+
+def stage1_draft(rules):
+    structures = structure_references(rules["groups"])
+    numbers = {claim["id"]: number for number, claim in enumerate(rules["claims"], 1)}
+    claims = []
+    for claim in rules["claims"]:
+        number = numbers[claim["id"]]
+        parent = numbers.get(claim.get("parent"))
+        subject = f"根据权利要求{parent}所述的化合物" if parent else "一种化合物"
+        formulas = []
+        fixed = []
+        for group in groups_for_claim(rules, claim):
+            name = group["name"]
+            combos = allowed_combinations(group)
+            if structures[name]["kind"] == "formula" and combos:
+                formulas.append(name)
+            elif structures[name]["kind"] == "fixed" and any(not combo for combo in combos):
+                fixed.append(name)
+        claims.append({"number": number, "subject": subject, "formulas": formulas, "fixed": fixed,
+                       "title": claim.get("title", ""), "text": claim.get("text", ""),
+                       "restricted": bool(claim.get("combinations"))})
+    return {"structures": structures, "claims": claims}
+
+
+def allowed_combinations(group):
+    return group["combinations"] if group["combinations"] is not None else group["assignments"].values()
+
+
+def add_structure_image(doc, mol, width, height, inches, *, monochrome=False, x_sites=0, substituent=False,
+                        paragraph=None, legend="", description=""):
+    legend_lines = legend.splitlines()
+    drawing_height = height - (10 + 24 * len(legend_lines)) if legend_lines else height
+    drawer = rdMolDraw2D.MolDraw2DCairo(width, drawing_height)
+    options = drawer.drawOptions()
+    if monochrome:
+        options.useBWAtomPalette()
+    if substituent:
+        draw_substituent(drawer, mol)
+    else:
+        draw_variable_labels(mol, options, x_sites=x_sites)
+        drawer.DrawMolecule(mol)
+    drawer.FinishDrawing()
+    picture = io.BytesIO(drawer.GetDrawingText())
+    inline_fragment = substituent and paragraph is not None
+    if monochrome or legend or inline_fragment:
+        prepared = io.BytesIO()
+        with Image.open(picture) as source:
+            image = source.convert("L") if monochrome or legend else source.copy()
+            if legend:
+                combined = Image.new("L", (width, height), "white")
+                combined.paste(image, (0, 0))
+                caption = ImageDraw.Draw(combined)
+                font = ImageFont.load_default(size=24)
+                for index, line in enumerate(legend_lines):
+                    caption.text((width // 2, drawing_height + 16 + index * 24), line, anchor="mm", fill=0, font=font)
+                image = combined
+            if inline_fragment:
+                bounds = ImageChops.invert(image.convert("L")).getbbox()
+                if bounds:
+                    _, top, _, bottom = bounds
+                    image = image.crop((0, max(0, top - 5), width, min(height, bottom + 5)))
+            image.save(prepared, format="PNG")
+        prepared.seek(0)
+        picture = prepared
+    if paragraph is None:
+        paragraph = doc.add_paragraph()
+        if monochrome:
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    shape = paragraph.add_run().add_picture(picture, width=Inches(inches))
+    if description:
+        shape._inline.docPr.set("descr", description)
+    return paragraph
+
+
+def structure_table(doc, columns):
+    table = doc.add_table(rows=0, cols=columns)
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        border = OxmlElement(f"w:{edge}")
+        border.set(qn("w:val"), "single")
+        border.set(qn("w:sz"), "4")
+        border.set(qn("w:color"), "D9D9D9")
+        borders.append(border)
+    table._tbl.tblPr.append(borders)
+    return table
+
+
+def add_table_row(table, *, keep_together=True):
+    row = table.add_row()
+    if keep_together:
+        row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+    return row
+
+
+def text_table(doc, headings, rows, widths, *, split_rows=False, compact=False):
+    table = structure_table(doc, len(headings))
+    table.autofit = False
+    for column, width in zip(table.columns, widths):
+        column.width = Inches(width)
+    for index, values in enumerate((headings, *rows)):
+        # Keep ordinary rows intact. A long assignment list may exceed a
+        # printable page and needs Word's normal row splitting.
+        long_row = any(len(value) > 420 * width for value, width in zip(values, widths))
+        row = add_table_row(table, keep_together=not (split_rows and index > 0 and long_row))
+        if index == 0:
+            row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+        for cell, value, width in zip(row.cells, values, widths):
+            cell.width = Inches(width)
+            paragraph = cell.paragraphs[0]
+            formatting = paragraph.paragraph_format
+            formatting.space_before = Pt(1 if compact else 2)
+            formatting.space_after = Pt(2 if compact else 3)
+            if compact:
+                formatting.line_spacing = 1.08
+            paragraph.add_run(value).bold = index == 0
+
+
+def add_fixed_structures(doc, groups, references, *, draw=add_structure_image):
+    columns = min(2, len(groups))
+    table = structure_table(doc, columns)
+    for index, group in enumerate(groups):
+        if index % columns == 0:
+            row = add_table_row(table)
+        cell = row.cells[index % columns]
+        cell.paragraphs[0].add_run(references[group["name"]]["label"]).bold = True
+        if mol := molecule(group["core"]):
+            draw(cell, mol, 380, 180, 2.65, monochrome=True)
+        else:
+            cell.add_paragraph("结构式待核对。")
+    return table
+
+
+def fragment_definitions(combinations, fragment_labels=None):
+    fragments = {}
+    numbered = []
+    used = set()
+    for smiles in dict.fromkeys(part for combo in combinations for part in combo if not is_atom_variable(part)):
+        sites = fragment_sites(smiles)
+        name = SUBSTITUENT_NAMES.get(re.sub(r"\[\*:\d+\]", "[*]", smiles))
+        if not name or (sites, name) in used or (fragment_labels is not None and smiles in fragment_labels):
+            if fragment_labels is None:
+                name = f"片段 A{len(numbered)+1}"
+            else:
+                name = fragment_labels.setdefault(smiles, f"片段 A{len(fragment_labels)+1}")
+            numbered.append((name, smiles))
+        used.add((sites, name))
+        fragments[smiles] = (sites, name)
+    return fragments, numbered
+
+
+def fragment_sites(smiles):
+    return tuple(sorted({int(site) for site in re.findall(r"\[(?:\d+)?\*:(\d+)\]", smiles)}))
+
+
+def restriction_sentence(group, parent_group, parent_number, fragments):
+    """Write a dependent claim in per-site language when it is exactly a per-site filter of its parent."""
+    if parent_group is None or group.get("atom_choices") or atom_variable_count(group):
+        return None
+    child = {tuple(sorted(combo)) for combo in allowed_combinations(group)}
+    parent = {tuple(sorted(combo)) for combo in allowed_combinations(parent_group)}
+    if not child or not child < parent:
+        return None
+    values, order, parent_values = {}, {}, {}
+    for combo in parent:
+        for part in combo:
+            sites = fragment_sites(part)
+            if len(sites) == 1:
+                parent_values.setdefault(sites[0], set()).add(part)
+    for combo in child:
+        for part in combo:
+            sites = fragment_sites(part)
+            if len(sites) != 1:
+                return None
+            values.setdefault(sites[0], set()).add(part)
+            order.setdefault(sites[0], [])
+            if part not in order[sites[0]]:
+                order[sites[0]].append(part)
+    filtered = set()
+    for combo in parent:
+        keep = True
+        for site, parts in values.items():
+            found = [part for part in combo if fragment_sites(part) == (site,)]
+            if len(found) != 1 or found[0] not in parts:
+                keep = False
+                break
+        if keep:
+            filtered.add(combo)
+    if filtered != child:
+        return None
+    terms = []
+    for site in sorted(values):
+        if values[site] == parent_values.get(site):
+            continue
+        parts = sorted(values[site], key=order[site].index)
+        labels = [fragments[part][1] for part in parts]
+        if len(labels) == 1:
+            terms.append(f"R{site}为{labels[0]}")
+        else:
+            terms.append(f"R{site}选自" + "、".join(labels))
+    if not terms:
+        return None
+    return "其中，" + "，".join(terms) + f"，其余限定沿用权利要求 {parent_number}。"
+
+
+def combination_definition(combo, fragments):
+    terms = []
+    for sites, name in sorted(fragments[part] for part in combo if not is_atom_variable(part)):
+        if len(sites) == 1:
+            terms.append(f"R{sites[0]}不存在" if name == "不存在" else f"R{sites[0]}为{name}")
+        elif sites:
+            positions = "、".join(f"R{site}" for site in sites)
+            terms.append(f"{positions}由{name}共同连接")
+        else:
+            terms.append(f"{name}的连接位置待核对")
+    return "，".join(terms) + "。" if terms else "取代基限定待核对。"
+
+
+def add_formula_figure(doc, label, group, width, *, draw=add_structure_image):
+    try:
+        mol = molecule(group["core"])
+        if mol is None:
+            raise ValueError("结构式待核对。")
+        if atom_variable_count(group) > 2:
+            width = max(width, 5.2)
+        picture = draw(doc, mol, 670, 300, width, monochrome=True, x_sites=atom_variable_count(group))
+    except ValueError:
+        picture = doc.add_paragraph("结构式待核对。")
+    picture.paragraph_format.keep_with_next = True
+    caption = doc.add_paragraph(label)
+    caption.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    caption.paragraph_format.keep_with_next = True
+    return picture
+
+
+def add_fragment_figures(doc, numbered, *, show_connection_marks=False, draw=add_structure_image):
+    if not numbered:
+        return
+    lead = ("下列为限定中引用的片段。波浪线标出片段接回通式的位置。" if show_connection_marks
+            else "下列片段结构式中的 R 编号标明与该通式连接的对应位置。")
+    doc.add_paragraph(lead).paragraph_format.keep_with_next = True
+    table = structure_table(doc, 2)
+    for index, (name, smiles) in enumerate(numbered):
+        if index % 2 == 0:
+            row = add_table_row(table)
+        cell = row.cells[index % 2]
+        cell.paragraphs[0].add_run(name).bold = True
+        if fragment := molecule(smiles):
+            draw(cell, fragment, 420, 180, 2.65, monochrome=True, substituent=show_connection_marks)
+            if show_connection_marks and len(sites := fragment_sites(smiles)) > 1:
+                order = "、".join(f"R{site}" for site in fragment_endpoint_order(smiles))
+                cell.add_paragraph(f"图中波浪线端自左至右依次连接 {order}。")
+        else:
+            cell.add_paragraph("片段结构待核对。")
+
+
+def add_formula_definition(doc, reference, group, *, draw=True, limit=1000, fragment_labels=None, width=4.7,
+                           parent_group=None, parent_number=None):
+    x_sites = atom_variable_count(group)
+    atom_labels = [f"X{site}" for site in range(1, x_sites + 1)]
+    if draw:
+        add_formula_figure(doc, reference["label"], group, width)
+    combinations = list(dict.fromkeys(tuple(sorted(combo)) for combo in allowed_combinations(group)))
+    shown = combinations[:limit]
+    fragments, numbered = fragment_definitions(shown, fragment_labels)
+    if parent_group is not None and parent_number is not None:
+        sentence = restriction_sentence(group, parent_group, parent_number, fragments)
+        if sentence:
+            doc.add_paragraph(sentence).paragraph_format.keep_with_next = True
+            add_fragment_figures(doc, numbered)
+            return fragments
+    sites = "、".join(reference["sites"])
+    if x_sites:
+        positions = "、".join(atom_labels)
+        meaning = ("C、N、O、S分别表示碳、氮、氧、硫原子，氢数按同组连接和价态确定。不存在的R位不引入额外原子。"
+                   if group.get("atom_choices") else "CH 表示带一个氢的碳，N 表示不带氢的氮。")
+        lead = (f"{positions}标在对应的原子位置。{meaning}"
+                f"{sites}按下表同一行取值，各行之间不可交叉组合。")
+    else:
+        lead = (f"其中，{sites}的取值组合为下表任一行所列的一组。"
+                if len(reference["sites"]) > 1 else f"其中，{sites}为下表任一行所列的取代基。")
+    doc.add_paragraph(lead).paragraph_format.keep_with_next = True
+    if len(combinations) > len(shown):
+        doc.add_paragraph(f"本稿仅展示前 {len(shown):,} 组，共 {len(combinations)} 组，完整限定待补入。")
+    if x_sites:
+        assignments = {}
+        for number, combo in group["assignments"].items():
+            assignments.setdefault(tuple(sorted(combo)), []).append(number)
+        rows = []
+        for index, combo in enumerate(shown, 1):
+            atom_values = defaultdict(list)
+            for part in combo:
+                if is_atom_variable(part):
+                    position, value = part.split("=", 1)
+                    atom_values[position].append(value)
+            values = ["、".join(atom_values[label]) or "待核对" for label in atom_labels]
+            substituents = [part for part in combo if not is_atom_variable(part)]
+            rows.append((str(index), *values,
+                         combination_definition(substituents, fragments) if substituents else "—",
+                         "、".join(assignments.get(combo, [])) or "—"))
+        atom_width = min(0.50, 2.5 / x_sites)
+        text_table(doc, ("组合", *atom_labels, "取代基限定", "输入编号"), rows,
+                   (0.58, *([atom_width] * x_sites), 4.52 - atom_width * x_sites, 0.90))
+    else:
+        text_table(doc, ("组合", "取代基限定"),
+                   [(str(index), combination_definition(combo, fragments)) for index, combo in enumerate(shown, 1)],
+                   (0.65, 5.35))
+    add_fragment_figures(doc, numbered)
+    return fragments
+
+
+def factor_stage1_combinations(combinations, fragments, directions):
+    """Merge alternatives at one position only when every other choice matches."""
+    positions = {}
+    for part in dict.fromkeys(part for combo in combinations for part in combo):
+        if is_atom_variable(part):
+            positions[part] = ("X", int(part[1:part.index("=")]))
+        else:
+            positions[part] = ("R", *fragments[part][0])
+    partitions = defaultdict(list)
+    for combo in combinations:
+        ordered = sorted(combo, key=lambda part: (positions[part][0] != "X", positions[part][1:]))
+        sites = tuple(positions[part] for part in ordered)
+        orientation = tuple(directions.get(part, ()) for part in ordered)
+        partitions[sites, orientation].append(tuple(frozenset((part,)) for part in ordered))
+
+    for (sites, _), clauses in partitions.items():
+        # Prefer grouping changes at the later sites before trying the earlier sites.
+        for index in reversed(range(len(sites))):
+            matched = defaultdict(set)
+            for clause in clauses:
+                matched[clause[:index] + clause[index + 1:]].update(clause[index])
+            clauses = [shared[:index] + (frozenset(values),) + shared[index:]
+                       for shared, values in matched.items()]
+        yield from ((sites, clause) for clause in clauses)
+
+
+def stage1_term(position, parts, fragments, directions):
+    kind, *sites = position
+    if kind == "X":
+        values = "或".join(dict.fromkeys(part.split("=", 1)[1] for part in parts))
+        return f"X{sites[0]}为{values}"
+    names = list(dict.fromkeys(fragments[part][1] for part in parts))
+    if not sites:
+        return f"{'、'.join(names)}的连接位置待核对"
+    options = "、".join(names[:-1]) + "或" + names[-1] if len(names) > 1 else names[0]
+    label = "、".join(f"R{site}" for site in sites)
+    if len(sites) > 2:
+        order = "、".join(f"R{site}" for site in directions[parts[0]])
+        return f"{label}由{options}共同连接（图中波浪线端自左至右依次连接 {order}）"
+    if len(sites) > 1:
+        return f"{label}由{options}共同连接"
+    if names == ["不存在"]:
+        return f"{label}不存在"
+    return f"{label}{'选自' if len(names) > 1 else '为'}{options}"
+
+
+def stage1_formula_content(group, fragment_labels):
+    combinations = list(dict.fromkeys(tuple(sorted(combo)) for combo in allowed_combinations(group)))
+    fragments, _ = fragment_definitions(combinations, fragment_labels)
+    directions = {part: fragment_endpoint_order(part) for part, (sites, _) in fragments.items() if len(sites) > 2}
+    option_order = {part: index for index, part in enumerate(dict.fromkeys(
+        part for combo in combinations for part in combo))}
+    clauses = list(factor_stage1_combinations(combinations, fragments, directions))
+    paragraphs = []
+    if any(len(sites) == 2 for sites, _ in fragments.values()):
+        paragraphs.append({"text": PAIR_CONNECTIONS, "role": "notation"})
+    if len(clauses) > 1:
+        paragraphs.append({"text": CHOICE_INTRO, "role": "intro"})
+
+    index = 1
+    for positions, rows in groupby(clauses, key=lambda row: row[0]):
+        terms = [[stage1_term(position, sorted(parts, key=option_order.__getitem__), fragments, directions)
+                  for position, parts in zip(positions, choices)] for _, choices in rows]
+        shared = {i for i, column in enumerate(zip(*terms)) if len(set(column)) == 1}
+        if len(terms) > 1 and 0 < len(shared) < len(positions):
+            heading = "，".join(text for i, text in enumerate(terms[0]) if i in shared)
+            children = ["，".join(text for i, text in enumerate(row) if i not in shared) for row in terms]
+            # Keep the flat form when sharing text would make the draft longer.
+            if (len(heading + SHARED_SUFFIX) + sum(len(text) + 1 for text in children)
+                    < sum(len("，".join(row)) for row in terms)):
+                paragraphs.append({"text": f"{index}）{heading}{SHARED_SUFFIX}", "role": "choice-heading"})
+                paragraphs.extend({"text": f"（{child}）{text}。", "role": "subchoice"}
+                                  for child, text in enumerate(children, 1))
+                index += 1
+                continue
+        for row in terms:
+            prefix = f"{index}）" if len(clauses) > 1 else "其中，"
+            paragraphs.append({"text": prefix + ("，".join(row) or "变量取值待核对") + "。",
+                               "role": "choice" if len(clauses) > 1 else "limit"})
+            index += 1
+    return fragments, combinations, paragraphs
+
+
+def site_definition_paragraphs(combinations, labels):
+    """List each site's observed values, keeping a bridging fragment intact."""
+    atoms, sites = defaultdict(dict), defaultdict(dict)
+    for part in dict.fromkeys(part for combo in combinations for part in combo):
+        if is_atom_variable(part):
+            position, value = part.split("=", 1)
+            atoms[int(position[1:])][value] = None
+        else:
+            positions = fragment_sites(part)
+            if len(positions) > 1:
+                positions = fragment_endpoint_order(part)
+            simple = SUBSTITUENT_NAMES.get(re.sub(r"\[\*:\d+\]", "[*]", part))
+            term = {"氢": "H", "不存在": "不存在"}.get(simple)
+            if term is None:
+                term = labels.setdefault(part, f"片段 A{len(labels)+1}")
+            sites[positions][term] = None
+
+    def alternatives(values):
+        values = list(values)
+        return "、".join(values[:-1]) + "或" + values[-1] if len(values) > 1 else values[0]
+
+    lead = "在一些实施方案中，"
+    paragraphs = [{"text": f"{lead}X{position}为{alternatives(atoms[position])}。", "role": "limit"}
+                  for position in sorted(atoms)]
+    for positions in sorted(sites, key=lambda value: (len(value), value)):
+        options = sites[positions]
+        label = "、".join(f"R{site}" for site in positions)
+        if not positions:
+            phrase = f"{alternatives(options)}的连接位置待核对"
+        elif len(positions) > 1:
+            phrase = f"连接{label}的基团选自{alternatives(options)}"
+            phrase += f"（图中波浪线端自左至右依次连接{label}）"
+        elif len(options) == 1 and "不存在" in options:
+            phrase = f"{label}不存在"
+        else:
+            values = sorted(options, key=lambda option: option in {"H", "不存在"})
+            phrase = f"{label}选自{alternatives(values)}"
+        paragraphs.append({"text": f"{lead}{phrase}。", "role": "limit"})
+    return paragraphs
+
+
+def stage1_claim_body(rules, draft, inherit=False):
+    references = draft["structures"]
+    fragment_labels = {}
+    audit_labels = {}
+    mappings = []
+    inputs = []
+    body = []
+    formulas_to_check = []
+    fragment_inputs = defaultdict(dict)
+    issues = []
+    for claim, content in zip(rules["claims"], draft["claims"]):
+        groups = {group["name"]: group for group in groups_for_claim(rules, claim)}
+        number = content["number"]
+        formulas, fixed = content["formulas"], content["fixed"]
+        if not formulas and not fixed:
+            heading = f"{number}. 范围待补充。"
+            issues.append(f"权利要求 {number} 没有列出可核对的分子结构。")
+        elif len(formulas) == 1 and not fixed:
+            label = references[formulas[0]]["label"]
+            if claim.get("parent") or inherit:
+                salt = "，或其药学上可接受的盐、立体异构体" if inherit and not claim.get("parent") else ""
+                heading = f"{number}. {content['subject']}，其结构如{label}所示{salt}。"
+            else:
+                heading = f"{number}. 一种{label}所示的化合物。"
+        else:
+            lead = "选自下列任一项" if formulas else "选自下列结构式所示的具体化合物"
+            salt = "，或其药学上可接受的盐、立体异构体" if inherit and not claim.get("parent") else ""
+            heading = f"{number}. {content['subject']}，{lead}{salt}。"
+        body.append({"kind": "text", "text": heading, "role": "claim"})
+        for index, name in enumerate(formulas, 1):
+            reference = references[name]
+            if len(formulas) > 1 or fixed:
+                body.append({"kind": "text", "text": f"（{index}）{reference['label']}所示的化合物，", "role": "intro"})
+            group = groups[name]
+            body.append({"kind": "formula", "group": name, "label": reference["label"],
+                         "smiles": group["core"], "x_sites": atom_variable_count(group)})
+            fragments, combinations, paragraphs = stage1_formula_content(group, audit_labels)
+            body.extend({"kind": "text", **paragraph} for paragraph in
+                        site_definition_paragraphs(combinations, fragment_labels))
+            formulas_to_check.append((number, reference, group, fragments, combinations, paragraphs))
+            mappings.extend((str(number), reference["label"], "、".join(f"R{site}" for site in sites),
+                             fragment_labels.get(smiles, label), smiles) for smiles, (sites, label) in fragments.items())
+        if fixed:
+            if formulas:
+                body.append({"kind": "text", "text": f"（{len(formulas)+1}）下列结构式所示的具体化合物。", "role": "intro"})
+            body.append({"kind": "fixed", "figures": [{"group": name, "label": references[name]["label"],
+                                                        "smiles": groups[name]["core"]} for name in fixed]})
+        if content["text"]:
+            body.append({"kind": "text", "text": content["text"], "role": "plain"})
+    def figure_index(labels):
+        return {label: {"label": label, "smiles": smiles, "sites": fragment_sites(smiles),
+                        "end_order": fragment_endpoint_order(smiles)} for smiles, label in labels.items()}
+
+    figures = figure_index(fragment_labels)
+    audit_figures = figure_index(audit_labels)
+    for number, reference, group, fragments, combinations, paragraphs in formulas_to_check:
+        try:
+            matches = audit_formula_text(reference["sites"], fragments, combinations, paragraphs, audit_figures)
+        except ValueError as exc:
+            issues.append(f"权利要求 {number} · {reference['label']} · {exc}")
+            continue
+        assignments = defaultdict(list)
+        for identifier, combo in group["assignments"].items():
+            key = tuple(sorted(combo))
+            if key in matches:
+                assignments[key].append(identifier)
+                for smiles in fragment_labels.keys() & set(combo):
+                    fragment_inputs[smiles][identifier] = None
+        by_clause = defaultdict(list)
+        for combo, clause in matches.items():
+            by_clause[clause].extend(assignments.get(combo, ()))
+        inputs.extend((str(number), reference["label"], clause, "、".join(identifiers))
+                      for clause, identifiers in by_clause.items() if identifiers)
+    for figure in figures.values():
+        figure["input_ids"] = list(fragment_inputs[figure["smiles"]])
+        figure["size"] = claim_fragment_size_class(molecule(figure["smiles"]), figure["sites"])
+    for block in body:
+        if block.get("role") in {"limit", "choice", "choice-heading", "subchoice"}:
+            text = block["text"]
+            references_in_text = [label for sequence in FRAGMENT_REFERENCE.findall(text)
+                                  for label in re.split("[、或]", sequence)]
+            if not references_in_text:
+                continue
+            parts = claim_display_parts(text, figures)
+            structures = [entry for part in parts for entry in part.get("structures", ())]
+            displayed_text = "".join(part["text"] if "text" in part else
+                                     "".join(entry["label"] + entry["separator"] for entry in part["structures"])
+                                     for part in parts)
+            if displayed_text != text or [entry["label"] for entry in structures] != references_in_text:
+                issues.append(f"正文中 {references_in_text[0]} 所在限定的片段插图或顺序与文字不一致。")
+            else:
+                block["display_parts"] = parts
+    return {"body": body, "fragments": list(figures.values()), "mappings": mappings, "inputs": inputs,
+            "text_audit": {"ok": not issues, "issues": issues}}
+
+
+def claim_fragment_size_class(fragment, sites):
+    if fragment is None:
+        return "compact"
+    heavy_atoms = fragment.GetNumHeavyAtoms()
+    rings = fragment.GetRingInfo().NumRings()
+    if heavy_atoms >= 23 or rings >= 5 or len(sites) >= 3:
+        return "extra"
+    if heavy_atoms >= 16 or (heavy_atoms >= 12 and rings >= 3):
+        return "large"
+    atom_labels = sum(atom.GetAtomicNum() not in (0, 1, 6) or atom.GetFormalCharge() != 0
+                      or atom.GetIsotope() != 0 for atom in fragment.GetAtoms())
+    stereo = (any(atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED for atom in fragment.GetAtoms())
+              or any(bond.GetStereo() != Chem.BondStereo.STEREONONE for bond in fragment.GetBonds()))
+    if heavy_atoms >= 10 or rings >= 2 or atom_labels >= 4 or stereo or len(sites) > 1:
+        return "medium"
+    return "compact"
+
+
+def claim_fragment_size(fragment, size):
+    if size == "compact":
+        heavy_atoms = fragment.GetNumHeavyAtoms()
+        inches = 0.92 if heavy_atoms <= 5 else 1.08
+        drawing_height = round(84 + 3.6 * heavy_atoms)
+    else:
+        inches, drawing_height = FRAGMENT_DRAWING_SIZES[size]
+    return inches, round(inches * 240), drawing_height
+
+
+def add_claim_definition(doc, block, figures, draw):
+    paragraph = doc.add_paragraph()
+    formatting = paragraph.paragraph_format
+    formatting.space_after = Pt(4)
+    formatting.line_spacing = 1.12
+    formatting.widow_control = True
+    role = block["role"]
+    indent = 0.36 if role == "subchoice" else 0.20 if role in {"choice", "choice-heading"} else 0
+    formatting.left_indent = Inches(indent)
+    section = doc.sections[-1]
+    row_width = (section.page_width - section.left_margin - section.right_margin) / Inches(1) - indent - 0.12
+    parts = block.get("display_parts", [{"text": block["text"]}])
+    if role in {"limit", "choice", "subchoice"}:
+        formatting.keep_together = sum(len(p.get("structures", ())) for p in parts) <= 12
+    occupied = 0
+    for part in parts:
+        if "text" in part:
+            paragraph.add_run(part["text"])
+            # Estimate the lead text so the first pictures can share its line.
+            occupied += sum(1 if ord(char) > 127 else 0.55 for char in part["text"]) * 11 / 72
+            continue
+        for entry in part["structures"]:
+            figure = figures[entry["label"]]
+            fragment = molecule(figure["smiles"])
+            if fragment is None:
+                paragraph.add_run(figure["label"] + "（结构式待核对）")
+            else:
+                inches, width, height = claim_fragment_size(fragment, figure["size"])
+                space = inches + 0.17
+                if part["multiline"] and occupied and occupied + space > row_width:
+                    paragraph.add_run().add_break()
+                    occupied = 0
+                draw(doc, fragment, width, height, inches, monochrome=True, substituent=True,
+                     paragraph=paragraph, description=figure["label"])
+                occupied += space
+            if entry["separator"]:
+                paragraph.add_run(entry["separator"])
+    return paragraph
+
+
+def add_stage1_claims(doc, draft, content, draw, dedupe=False):
+    figures = {figure["label"]: figure for figure in content["fragments"]}
+    drawn = set()
+    for block in content["body"]:
+        if block["kind"] == "formula":
+            if dedupe and block["label"] in drawn:
+                continue
+            image = add_formula_figure(doc, block["label"], {"core": block["smiles"], "x_sites": block["x_sites"]}, 3.7, draw=draw)
+            drawn.add(block["label"])
+            if draw is add_structure_image and len(image._p.xpath(".//w:drawing")) != 1:
+                raise DraftRenderingError(f"Word 正文缺少{block['label']}的通式图，无法导出。")
+        elif block["kind"] == "fixed":
+            groups = [{"name": figure["group"], "core": figure["smiles"]} for figure in block["figures"]]
+            table = add_fixed_structures(doc, groups, draft["structures"], draw=draw)
+            if draw is add_structure_image and len(table._tbl.xpath(".//w:drawing")) != len(groups):
+                raise DraftRenderingError("Word 正文的固定结构图数量不一致，无法导出。")
+        else:
+            paragraph = add_claim_definition(doc, block, figures, draw)
+            if draw is add_structure_image and block.get("display_parts"):
+                output = "".join((node.text or "") if node.tag == qn("w:t") else (node.get("descr") or "")
+                                 for node in paragraph._p.xpath(".//w:t | .//wp:docPr"))
+                if output != block["text"]:
+                    raise DraftRenderingError("Word 正文的片段图或排列未通过核对，无法导出。")
+            if block["role"] in {"claim", "intro", "choice-heading", "notation"}:
+                paragraph.paragraph_format.keep_with_next = True
+
+
+def add_coverage_summary(doc, result):
+    stereo_ids = result.get("unspecified_stereo_ids", [])
+    if result.get("exact"):
+        label = "按 CSV 结构表示精确覆盖" if stereo_ids else "精确覆盖"
+    elif not result:
+        label = "核算尚未完成"
+    elif result.get("scope") == "open" or result.get("truncated"):
+        label = "已进行部分范围核算"
+    else:
+        label = "已核算，差异待核对"
+    doc.add_paragraph(label + "。本稿供 IP 同事审阅。")
+    if result:
+        doc.add_paragraph(f"已生成 {result['generated_count']} 个结构。"
+                          f"当前结果未匹配编号：{', '.join(result['missing_ids']) or '无'}。"
+                          f"与输入集合相比的新增结构：{len(result['extras'])}。")
+    if stereo_ids:
+        doc.add_paragraph(f"以下 {len(stereo_ids)} 个编号按输入保留未指定的立体信息。"
+                          "覆盖核算以 CSV 中的结构表示为单位。")
+        doc.add_paragraph("、".join(stereo_ids))
+
+
+def add_stage1_document(doc, project, revision, rules, result, draw):
+    draft = stage1_draft(rules)
+    content = stage1_claim_body(rules, draft)
+    alignment = result.get("alignment")
+    position_review = alignment and alignment.get("status") != "consistent"
+    if not result.get("exact") or not content["text_audit"]["ok"] or position_review:
+        paragraph = doc.add_paragraph()
+        paragraph.add_run("待核对稿").bold = True
+    if rules.get("scope") == "open":
+        doc.add_paragraph("仅核算已列组合，完整范围待 IP 复核。")
+    if not result.get("exact"):
+        doc.add_paragraph("结构或覆盖情况待确认，详见文末核对记录。")
+    if not content["text_audit"]["ok"]:
+        doc.add_paragraph("草稿的变量限定或片段引用存在差异，详见文末成文核对记录。")
+    if position_review:
+        doc.add_paragraph("通式的参考连接位置待核对，详见文末结构核对记录。")
+    add_stage1_claims(doc, draft, content, draw)
+    mappings, inputs = content["mappings"], content["inputs"]
+    doc.add_heading("结构核对记录", level=1).paragraph_format.page_break_before = True
+    doc.add_paragraph(f"{project['name']} · 供 IP 审阅")
+    doc.add_paragraph(f"版本 {revision['id']} · {rules['title']}")
+    add_coverage_summary(doc, result)
+    if alignment:
+        doc.add_paragraph(alignment["message"])
+        for field, label in (("review_ids", "参考对齐待复核编号"), ("unassessed_ids", "参考匹配不足编号")):
+            if identifiers := alignment.get(field):
+                doc.add_paragraph(label + "：" + "、".join(identifiers))
+    doc.add_paragraph("正文按位点列举片段。回拼与覆盖数量依据系统记录的结构，位点之间的搭配范围由 IP 复核。")
+    if content["text_audit"]["ok"]:
+        doc.add_paragraph("成文核对通过。已核对记录的结构规则及正文片段插图。")
+    else:
+        for issue in content["text_audit"]["issues"]:
+            doc.add_paragraph(f"成文待核对 · {issue}")
+    if result:
+        doc.add_paragraph(f"逐编号回拼一致 {len(result['verified_ids'])} 条。")
+        for item in result.get("pending", []):
+            reasons = {"unspecified_stereo": "立体信息未指定"}
+            detail = "、".join(reasons.get(reason, reason) for reason in item["reason"].split(", "))
+            doc.add_paragraph(f"待人工核对 · {item['id'] or '无编号'}：{detail}。")
+    doc.add_heading("输入编号与结构", level=2)
+    text_table(doc, ("结构编号", "CSV 编号", "SMILES"),
+               [(draft["structures"][group["name"]]["label"], "、".join(group["assignments"]) or "无", group["core"])
+               for group in rules["groups"]], (1.15, 1.45, 3.4), split_rows=True, compact=True)
+    if inputs:
+        doc.add_heading("限定组与输入编号", level=2)
+        text_table(doc, ("权利要求", "式号", "限定组", "CSV 编号"), inputs,
+                   (0.8, 0.95, 0.65, 3.6), split_rows=True, compact=True)
+    if mappings:
+        doc.add_heading("取代基连接位置对照", level=2)
+        text_table(doc, ("权利要求", "式号", "连接位", "名称", "片段 SMILES"), mappings,
+                   (0.8, 0.95, 0.7, 1.15, 2.4), compact=True)
+    for number, claim in enumerate(rules["claims"], 1):
+        if claim.get("title"):
+            doc.add_paragraph(f"权利要求 {number} 的内部标题 · {claim['title']}")
+
+
+RELATIONS = {"independent": "独立项", "subset": "母项的真子集", "equal": "与母项范围相同",
+             "empty": "空范围", "outside_parent": "超出母项", "partial": "范围关系待人工核对"}
+
+
+def add_layered_document(doc, revision, rules, result, comparison, refs, draw=add_structure_image):
+    draft = stage1_draft(rules)
+    numbers = {claim["id"]: content["number"] for claim, content in zip(rules["claims"], draft["claims"])}
+    doc.add_paragraph("IP 已确认版本" if revision["reviewed_at"] else "供 IP 审阅的待确认版本")
+    if rules["scope"] == "open":
+        doc.add_paragraph("部分核算。下文的结构清单仅核算列明的通式及整组取代基组合。"
+                          "自由文字限定及其对保护范围的影响待 IP 复核。")
+    stage3 = revision["stage"] == 3
+    if (result.get("claim_blockers") or result.get("issues") or (not stage3 and result.get("missing_ids")) or
+            rules["scope"] == "finite" and (not result.get("complete") or result.get("claim_issues"))):
+        doc.add_paragraph("待复核。结构或条款范围存在核算问题，详见文末核对记录。")
+    doc.add_heading("权利要求草稿", level=1)
+    content = stage1_claim_body(rules, draft, inherit=True)
+    if not content["text_audit"]["ok"]:
+        doc.add_paragraph("草稿的变量限定或片段引用存在差异，详见文末成文核对记录。")
+    add_stage1_claims(doc, draft, content, draw, dedupe=True)
+
+    doc.add_page_break()
+    doc.add_heading("修订与结构核对记录" if stage3 else "分层修改与结构核对记录", level=1)
+    doc.add_paragraph(f"本版 {revision['id']}")
+    doc.add_paragraph(f"改前版本 {revision['parent_id']}")
+    application = rules.get("layering_application")
+    if application:
+        site = f" · {application['site']}" if application.get("site") else ""
+        doc.add_paragraph(f"采纳建议 {application['opinion_id']}")
+        if application.get("model"):
+            doc.add_paragraph(f"生成模型 {application['model']}")
+        doc.add_paragraph(f"权利要求 {numbers[application['claim_id']]}{site}")
+        doc.add_paragraph(application["text"])
+        evidence = {ref["id"]: ref for ref in refs}
+        for layer in application.get("layers", []):
+            number = numbers[layer["claim_id"]]
+            doc.add_paragraph(f"权利要求 {number} 的限定依据 · {layer['text']}")
+            if not layer["evidence_ids"]:
+                doc.add_paragraph("程序按基础稿结构自动收窄，未引用外部原件页。")
+            for identifier in layer["evidence_ids"]:
+                if ref := evidence.get(identifier):
+                    doc.add_paragraph(f"{ref['title']} · {ref['label']} · 原件第 {ref['page']} 页")
+    if stage3:
+        retained = result.get("covered_ids", [])
+        missing = result.get("missing_ids", [])
+        doc.add_paragraph(f"本版覆盖 {len(retained)} 个 CSV 编号。当前范围之外的输入编号为{'、'.join(missing) or '无'}。")
+        if stereo := result.get("unspecified_stereo_ids"):
+            doc.add_paragraph(f"按 CSV 原样保留未指定立体信息的编号为{'、'.join(stereo)}。")
+    else:
+        add_coverage_summary(doc, result)
+    doc.add_paragraph("盐、立体异构体及自由文字限定未纳入结构核算，由 IP 复核。")
+    doc.add_paragraph("正文按位点列举片段。回拼与覆盖数量依据系统记录的结构，位点之间的搭配范围由 IP 复核。")
+    if content["text_audit"]["ok"]:
+        doc.add_paragraph("成文核对通过。已核对记录的结构规则及正文片段插图。")
+    else:
+        for issue in content["text_audit"]["issues"]:
+            doc.add_paragraph(f"成文待核对 · {issue}")
+    for item in result.get("claim_ranges", []):
+        label = "有限范围" if item["complete"] else "部分核算"
+        doc.add_paragraph(f"权利要求 {numbers[item['claim_id']]} · {label} · "
+                          f"{item['structure_count']} 个结构 · {RELATIONS[item['relation']]}")
+    findings = {(item["claim_id"], item["reason"]) for key in ("claim_issues", "claim_blockers")
+                for item in result.get(key, [])}
+    for claim_id, reason in sorted(findings):
+        doc.add_paragraph(f"权利要求 {numbers[claim_id]} · {reason}")
+    for item in result.get("issues", []):
+        doc.add_paragraph(f"{item.get('id', '结构组合')} · {item['reason']}")
+    mappings, inputs = content["mappings"], content["inputs"]
+    doc.add_heading("输入编号与结构", level=2)
+    text_table(doc, ("结构编号", "CSV 编号", "SMILES"),
+               [(draft["structures"][group["name"]]["label"], "、".join(group["assignments"]) or "无", group["core"])
+                for group in rules["groups"]], (1.15, 1.45, 3.4), split_rows=True, compact=True)
+    if inputs:
+        doc.add_heading("限定组与输入编号", level=2)
+        text_table(doc, ("权利要求", "式号", "限定组", "CSV 编号"), inputs,
+                   (0.8, 0.95, 0.65, 3.6), split_rows=True, compact=True)
+    if mappings:
+        doc.add_heading("取代基连接位置对照", level=2)
+        text_table(doc, ("权利要求", "式号", "连接位", "名称", "片段 SMILES"), mappings,
+                   (0.8, 0.95, 0.7, 1.15, 2.4), compact=True)
+    if comparison:
+        qualifier = "有限结构" if comparison["complete"] else "已枚举的有限结构（部分核算）"
+        doc.add_heading("与改前版本的结构对照", level=2)
+        doc.add_paragraph(f"对照对象为{qualifier}。已有条款对照改前版本，新增从属项对照其直接母项。")
+        rows = []
+        for item in comparison["claims"]:
+            for key, label in (("added", "新增"), ("retained", "保留"), ("removed", "移除")):
+                for smiles in item[key]:
+                    ids = "、".join(comparison["input_ids"].get(smiles, [])) or "—"
+                    rows.append((str(numbers[item["claim_id"]]), label, ids, smiles))
+        if rows:
+            text_table(doc, ("权利要求", "变化", "CSV 编号", "结构 SMILES"), rows, (0.9, 0.6, 1.0, 3.5))
+        for item in result["claim_ranges"]:
+            if item.get("parent_excluded_smiles"):
+                number = numbers[item["claim_id"]]
+                doc.add_paragraph(f"权利要求 {number} 相对本版直接母项排除的结构")
+                for smiles in item["parent_excluded_smiles"]:
+                    doc.add_paragraph(smiles)
+
+
+def add_reference(doc, ref, stage):
+    source = f"{ref['title']} · {ref['label']} · 第 {ref['page']} 页"
+    if ref.get("text_source") == "ocr":
+        source += " · OCR 摘录，需回查原件"
+    if stage < 2 or not ref.get("document_id"):
+        doc.add_paragraph(f"{source} · {ref['id']}")
+        return
+    role = {"case": "参考案例（写法与拓展思路）", "support": "本案支持（本次拓展依据）"}[ref["kind"]]
+    doc.add_paragraph(f"{role} · {source}")
+    doc.add_paragraph(f"证据编号 {ref['id']} · 工作台版本记录可打开原件")
+
+
+def add_prior_review(doc, rules, result, review_note):
+    numbers = {claim["id"]: number for number, claim in enumerate(rules["claims"], 1)}
+    before = {(row["claim_id"], row["document_id"]): row for row in rules.get("prior_review", {}).get("before", [])}
+    doc.add_heading("指定现有技术对照", level=1)
+    doc.add_paragraph("以下为已录入具体结构的核对结果。通式范围、文字披露、立体信息及新颖性由 IP 复核。")
+    for row in result.get("prior_comparison", []):
+        previous = before.get((row["claim_id"], row["document_id"]))
+        current_matches = row["matches"]
+        number = numbers[row["claim_id"]]
+        doc.add_heading(f"权利要求 {number} 与 {row['title']}", level=2)
+        metadata = " · ".join(value for value in (row.get("publication"), row.get("published")) if value)
+        if metadata:
+            doc.add_paragraph(metadata)
+        old_count = f"改前 {len(previous['matches'])} 条命中，" if previous else ""
+        doc.add_paragraph(f"{old_count}本版 {len(current_matches)} 条明确结构命中。")
+        hits = {}
+        for label, snapshot in (("改前", previous), ("本版", row)):
+            if snapshot:
+                for hit in snapshot["matches"]:
+                    item = hits.setdefault(hit["evidence_id"], {"hit": hit, "stages": []})
+                    item["stages"].append(label)
+        for item in hits.values():
+            hit = item["hit"]
+            stages = "、".join(item["stages"])
+            doc.add_paragraph(f"{stages}命中 · {hit['label']} · 原件第 {hit['page']} 页 · {hit['smiles']}")
+            doc.add_paragraph(f"证据编号 {hit['evidence_id']}")
+        for hit in row.get("stereo_review", []):
+            doc.add_paragraph(f"构型待复核 · {hit['label']} · 原件第 {hit['page']} 页 · {hit['smiles']}")
+        for reason in row.get("review_reasons", []):
+            doc.add_paragraph(reason)
+    if review_note:
+        doc.add_heading("IP 复核记录", level=1)
+        doc.add_paragraph(review_note)
+
+
+def draft_docx(project, revision, rules, result, refs, *, comparison=None, review_note="", draw=add_structure_image):
+    doc = Document()
+    stage1 = revision["stage"] == 1
+    for name in ("Title", "Heading 1", "Heading 2"):
+        style = doc.styles[name]
+        style.font.color.rgb = RGBColor(0, 0, 0)
+        for border in style.element.xpath("./w:pPr/w:pBdr"):
+            border.getparent().remove(border)
+    if stage1:
+        section = doc.sections[0]
+        section.page_width, section.page_height = Inches(8.27), Inches(11.69)
+        section.top_margin = section.bottom_margin = Inches(0.88)
+        section.left_margin = section.right_margin = Inches(1.03)
+        normal = doc.styles["Normal"]
+        normal.font.size = Pt(11)
+        normal.paragraph_format.space_after = Pt(5)
+        normal.paragraph_format.line_spacing = 1.18
+        doc.styles["Title"].font.size = Pt(15)
+        page_number = section.footer.paragraphs[0]
+        page_number.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = page_number.add_run("1")
+        run.font.size = Pt(9)
+        field = OxmlElement("w:fldSimple")
+        field.set(qn("w:instr"), "PAGE")
+        field.append(run._r)
+        page_number._p.append(field)
+    else:
+        doc.sections[0].top_margin = Inches(0.72)
+        doc.sections[0].bottom_margin = Inches(0.7)
+        normal = doc.styles["Normal"]
+        normal.font.size = Pt(11)
+        normal.paragraph_format.space_after = Pt(5)
+        normal.paragraph_format.line_spacing = 1.14
+        for name in ("Normal", "Title", "Heading 1", "Heading 2"):
+            fonts = doc.styles[name].element.get_or_add_rPr().rFonts
+            if fonts is None:
+                fonts = OxmlElement("w:rFonts")
+                doc.styles[name].element.rPr.insert(0, fonts)
+            fonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+    title = {1: "基础马库什权利要求草稿", 2: "分层马库什权利要求草稿", 3: "现有技术对照修订权利要求草稿"}
+    if stage1:
+        doc.core_properties.title = title[1]
+        heading = doc.add_heading("权 利 要 求 书", 0)
+        heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        heading.paragraph_format.keep_with_next = True
+        add_stage1_document(doc, project, revision, rules, result, draw)
+    else:
+        doc.add_heading(title[revision["stage"]], 0)
+        doc.add_paragraph(project["name"])
+        add_layered_document(doc, revision, rules, result, comparison, refs, draw)
+    if rules.get('reason'):
+        doc.add_heading('本版修改理由', level=1)
+        doc.add_paragraph(rules['reason'])
+    if refs:
+        doc.add_heading("引用与支持依据", level=1)
+        for ref in refs:
+            add_reference(doc, ref, revision["stage"])
+    if result.get("prior_comparison"):
+        add_prior_review(doc, rules, result, review_note)
+    if stage1 and doc.element.body[-2].tag == qn("w:tbl"):
+        # Word keeps a terminal paragraph after the last table even when it
+        # has no authored text. Size it explicitly so it can fit on the page.
+        tail = doc.add_paragraph()
+        tail.paragraph_format.space_before = Pt(0)
+        tail.paragraph_format.space_after = Pt(0)
+        tail.paragraph_format.line_spacing = Pt(1)
+        tail.add_run().font.size = Pt(1)
+    out = io.BytesIO()
+    doc.save(out)
+    return out.getvalue()
+

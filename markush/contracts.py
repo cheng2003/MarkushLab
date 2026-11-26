@@ -1,0 +1,248 @@
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class Credentials(Strict):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=300)
+
+
+class MailboxLogin(Strict):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class NewProject(Strict):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field("", max_length=600)
+
+
+class Member(Strict):
+    username: str
+    role: Literal["editor", "reviewer"]
+
+
+class Candidate(Strict):
+    core: str = Field(min_length=1, max_length=4000)
+    input_ids: list[str] | None = Field(None, min_length=1, max_length=1000)
+
+
+class Group(Strict):
+    name: str = Field(min_length=1, max_length=100)
+    core: str = Field(min_length=1, max_length=4000)
+    assignments: dict[str, list[str]] = Field(max_length=1000)
+    combinations: list[list[str]] | None = Field(None, max_length=50000)
+    x1: bool = False
+    x_sites: int | None = Field(None, ge=1, le=12)
+    atom_choices: dict[str, list[Literal["CH", "C", "N", "O", "S"]]] | None = None
+
+    @model_validator(mode="after")
+    def fragments(self):
+        for combo in list(self.assignments.values()) + (self.combinations or []):
+            if len(combo) > 100 or any(not part or len(part) > 4000 for part in combo):
+                raise ValueError("组合或片段超出支持范围。")
+        return self
+
+
+class Claim(Strict):
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,40}$")
+    parent: str | None = None
+    title: str = Field("", max_length=200)
+    text: str = Field("", max_length=4000)
+    groups: list[str] | None = Field(None, max_length=1000)
+    combinations: dict[str, list[list[str]]] = Field(default_factory=dict, max_length=1000)
+
+
+class FragmentEdit(Strict):
+    original: str = Field(min_length=1, max_length=4000)
+    replacement: str = Field(min_length=1, max_length=100000)
+    format: Literal["smiles", "molfile"] = "smiles"
+
+
+class CoreEdit(Strict):
+    group: str = Field(min_length=1, max_length=100)
+    replacement: str = Field(min_length=1, max_length=100000)
+    format: Literal["smiles", "molfile"] = "smiles"
+
+
+class Revision(Strict):
+    parent_id: str | None = None
+    batch_id: str
+    stage: Literal[1, 2, 3]
+    title: str = Field(min_length=1, max_length=160)
+    scope: Literal["finite", "open"] = "finite"
+    groups: list[Group] = Field(min_length=1, max_length=1000)
+    claims: list[Claim] = Field(default_factory=lambda: [Claim(id="C1")], min_length=1, max_length=40)
+    case_evidence_ids: list[str] = Field(default_factory=list, max_length=100)
+    support_evidence_ids: list[str] = Field(default_factory=list, max_length=100)
+    prior_document_ids: list[str] = Field(default_factory=list, max_length=100)
+    reason: str = Field("", max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_claims(self):
+        names = {g.name for g in self.groups}
+        if len(names) != len(self.groups):
+            raise ValueError("系列名称必须唯一。")
+        seen = set()
+        independent_groups = set()
+        parent_scopes = {}
+        for claim in self.claims:
+            if claim.id in seen or (claim.parent and claim.parent not in seen):
+                raise ValueError("条款编号必须唯一，从属项须引用其前面的条款。")
+            if claim.groups is not None and (not claim.groups or not set(claim.groups) <= names):
+                raise ValueError("条款范围必须引用已存在的系列。")
+            inherited = parent_scopes[claim.parent] if claim.parent else names
+            scope = set(claim.groups) if claim.groups is not None else inherited
+            if not scope <= inherited:
+                raise ValueError("从属项只能选择母项所含通式。")
+            parent_scopes[claim.id] = scope
+            if not set(claim.combinations) <= scope or (not claim.parent and claim.combinations):
+                raise ValueError("从属组合必须限定在条款引用的通式内。")
+            for combos in claim.combinations.values():
+                if len(combos) > 50000 or any(len(combo) > 100 or any(not part or len(part)>4000 for part in combo) for combo in combos):
+                    raise ValueError("从属组合或片段超出支持范围。")
+            if not claim.parent:
+                independent_groups.update(scope)
+            seen.add(claim.id)
+        if independent_groups != names:
+            raise ValueError("每套通式均须纳入至少一个独立项。")
+        if self.claims[0].parent is not None:
+            raise ValueError("首项应为独立项。")
+        if self.scope == "finite" and any(claim.text for claim in self.claims):
+            raise ValueError("加入自由文字限定时，请标为部分核算。")
+        return self
+
+
+class EvidenceIn(Strict):
+    page: int = Field(ge=1, le=10000)
+    section: Literal["claim", "example", "description", "figure"]
+    label: str = Field(min_length=1, max_length=120)
+    excerpt: str = Field(min_length=1, max_length=12000)
+    smiles: str | None = Field(None, max_length=4000)
+
+
+class PacketIn(Strict):
+    task: Literal["scaffold", "layering", "prior_art"]
+    revision_id: str | None = None
+    evidence_ids: list[str] = Field(default_factory=list, max_length=12)
+    question: str = Field("", max_length=1600)
+    model: str | None = Field(None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+
+
+class CasePreviewIn(Strict):
+    revision_id: str
+    guidance: str = Field("", max_length=1600)
+
+
+class CombinationEdit(Strict):
+    group: str = Field(min_length=1, max_length=100)
+    add: list[list[str]] = Field(default_factory=list, max_length=100)
+    remove: list[list[str]] = Field(default_factory=list, max_length=100)
+
+
+class DependentLayer(Strict):
+    parent_layer: int = Field(ge=0, le=39)
+    combinations: dict[str, list[list[str]]] = Field(default_factory=dict, max_length=30)
+    restrict: dict[str, list[str]] = Field(default_factory=dict, max_length=30)
+    text: str = Field(min_length=1, max_length=500)
+    evidence_ids: list[str] = Field(default_factory=list, max_length=12)
+
+    @model_validator(mode="after")
+    def one_style(self):
+        if bool(self.combinations) == bool(self.restrict):
+            raise ValueError("每条从属层请按整组组合或按位点限定其中一种。")
+        for values in self.restrict.values():
+            if not values or len(values) > 500 or any(not value or len(value) > 4000 for value in values):
+                raise ValueError("位点限定的取值超出支持范围。")
+        return self
+
+
+class LayeringPlan(Strict):
+    edits: list[CombinationEdit] = Field(default_factory=list, max_length=30)
+    observed_dependent: bool = False
+    dependent_combinations: dict[str, list[list[str]]] = Field(default_factory=dict, max_length=30)
+    layers: list[DependentLayer] = Field(default_factory=list, max_length=10)
+    review_gap: str = Field("", max_length=1200)
+
+    @model_validator(mode="after")
+    def validate_layers(self):
+        if self.layers and (self.observed_dependent or self.dependent_combinations):
+            raise ValueError("逐层建议请使用统一的从属层级。")
+        for index, layer in enumerate(self.layers):
+            if layer.parent_layer > index:
+                raise ValueError("从属层须引用独立项或前面的一层。")
+        return self
+
+
+class FallbackExplanation(Strict):
+    model: str | None = Field(None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    notes: list[Annotated[str, Field(max_length=1200)]] = Field(default_factory=list, max_length=3)
+
+
+class Suggestion(Strict):
+    severity: Literal["info", "warning", "major"]
+    text: str = Field(min_length=1, max_length=2200)
+    evidence_ids: list[str] = Field(default_factory=list, max_length=12)
+    claim_id: str | None = None
+    compound_id: str | None = None
+    site: str | None = Field(None, max_length=60)
+    candidate_id: str | None = None
+    alternative_core: str | None = Field(None, max_length=4000)
+    model: str | None = Field(None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    layering: LayeringPlan | None = None
+    fallback: FallbackExplanation | None = None
+
+
+class Feedback(Strict):
+    packet_id: str
+    source: Literal["workbuddy", "human", "approved_api", "ollama_lab", "deepseek", "workbuddy_api", "workbuddy_sdk", "program"]
+    suggestions: list[Suggestion] = Field(min_length=1, max_length=20)
+
+
+class Resolve(Strict):
+    status: Literal["accepted", "dismissed", "open"]
+    reason: str = Field(min_length=1, max_length=1800)
+    applied_revision_id: str | None = None
+
+
+class ApplyLayering(Strict):
+    reason: str = Field(min_length=1, max_length=1600)
+
+
+class PriorPreview(Strict):
+    base_revision_id: str
+    document_ids: list[str] = Field(min_length=1, max_length=100)
+    excluded_structures: list[str] = Field(default_factory=list, max_length=1000)
+    dependent_structures: dict[str, list[str]] = Field(default_factory=dict, max_length=40)
+
+    @model_validator(mode="after")
+    def size(self):
+        values = self.excluded_structures + [key for group in self.dependent_structures.values() for key in group]
+        if any(len(group) > 1000 for group in self.dependent_structures.values()) or any(not key or len(key) > 4000 for key in values):
+            raise ValueError("所选结构超出允许范围。")
+        return self
+
+
+class SavePrior(Strict):
+    plan: PriorPreview
+    preview_token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reason: str = Field(min_length=1, max_length=1600)
+
+
+class PublishGuidance(Strict):
+    evidence_id: str
+    text: str = Field(min_length=1, max_length=900)
+
+
+class Review(Strict):
+    note: str = Field("", max_length=1800)
+
+
+class FeedbackNote(Strict):
+    text: str = Field(min_length=1, max_length=2000)
+    page: str = Field("", max_length=200)
+

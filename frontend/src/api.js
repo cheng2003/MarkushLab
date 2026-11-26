@@ -1,0 +1,34 @@
+export async function api(path, { method = 'GET', body } = {}) {
+  const headers = method === 'GET' ? {} : { 'X-Markush-Request': '1' }
+  if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json'
+  const response = await fetch('/api' + path, {
+    method, headers, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const detail = Array.isArray(data.detail) ? data.detail.map(item => item.msg).join('；') : data.detail
+    const error = new Error(detail || '请求失败，请稍后重试。')
+    error.status = response.status
+    throw error
+  }
+  return data
+}
+
+export const structureUrl = (smiles, atoms, monochrome, xSites, substituent) => '/api/structure?smiles=' + encodeURIComponent(smiles)
+  + (monochrome ? '&monochrome=true' : '')
+  + (xSites === 1 ? '&x1=true' : xSites ? '&x_sites=' + xSites : '')
+  + (substituent ? '&substituent=true' : '')
+  + (atoms?.length ? '&highlight=' + atoms.join(',') : '')
+export const fileUrl = (project, id, page) => '/api/projects/' + project + '/documents/' + id + '/original'
+  + (page ? '#page=' + page : '')
+export const shortId = id => id ? id.slice(0, 8) : '—'
+export const dateTime = stamp => new Date(stamp * 1000).toLocaleString('zh-CN', { hour12: false })
+export const sectionName = { claim: '权利要求', example: '实施例', description: '说明书', figure: '图式' }
+export const kindName = { case: '参考案例', prior: '现有技术', support: '本案依据' }
+export const issueName = {
+  unspecified_stereo: '立体信息未指定', blank_smiles: 'SMILES 为空', invalid_smiles: 'SMILES 无法解析',
+  multiple_components: '含多个组分', duplicate_id: '编号重复', missing_id: '编号缺失',
+  query_atom_in_input: '含虚原子', enhanced_stereo: '增强立体信息待确认',
+}
+export const stageName = ['', '基础 Markush', '分层拓展', '现有技术对照']
+

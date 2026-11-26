@@ -1,0 +1,757 @@
+from fastapi import Depends, File, HTTPException, Response, UploadFile
+
+from . import contracts as c
+from . import layering_models
+from . import stage1_assist
+from . import workbuddy_sdk
+from .candidate_comparison import DEMO_CSV
+from .chemdraw import EditableFigures, word_available
+from .chemistry import atom_variable_count, coverage, import_csv, validate_draft_structure
+from .deepseek_layering import available as deepseek_available
+from .export import DraftRenderingError, claim_content, draft_docx, stage1_claim_body, stage1_draft
+from .managed_agents import available as workbuddy_api_available
+from .storage import LOCAL_PREVIEW_USER, audit, decode, digest, encode, enqueue, now, reusable_guidance, save_revision, uid
+from .total_formula import ALIGNMENT_VERSION
+
+
+def missing():
+    raise HTTPException(404, "记录不存在或当前账号无权访问。")
+
+
+def access(db, project, user, review=False):
+    row = db.execute("""SELECT p.*,m.role FROM projects p LEFT JOIN members m ON m.project_id=p.id AND m.user_id=?
+                        WHERE p.id=? AND p.deleted_at IS NULL""", (user["id"], project)).fetchone()
+    if not row or (not user["admin"] and not row["role"]):
+        missing()
+    if review and not (user["admin"] or row["role"] == "reviewer"):
+        raise HTTPException(403, "此操作需要项目审核权限。")
+    return row
+
+
+def scoped(db, table, project, identifier):
+    row = db.execute(f"SELECT * FROM {table} WHERE project_id=? AND id=?", (project, identifier)).fetchone()
+    if not row:
+        missing()
+    return row
+
+
+def job_view(row, full=True):
+    return {**{key: row[key] for key in ("id", "kind", "status", "target", "progress", "error", "created")},
+            "timing": {key: value for key, value in (decode(row["timing"]) or {}).items() if key != "workload"} or None,
+            "result": decode(row["result"]) if full else None}
+
+
+def stage1_preview(rules, *, inherit=False):
+    draft = stage1_draft(rules)
+    content = stage1_claim_body(rules, draft, inherit=inherit)
+    return {**draft, **{key: content[key] for key in ("body", "fragments", "text_audit")}}
+
+
+def grouped_stage1_reference(db, revision):
+    reference = db.execute("""WITH RECURSIVE ancestors(id, parent_id, depth) AS (
+        SELECT id, parent_id, 0 FROM revisions
+        WHERE id=:parent AND project_id=:project AND batch_id=:batch AND stage=1
+        UNION ALL
+        SELECT r.id, r.parent_id, a.depth+1 FROM ancestors a JOIN revisions r ON r.id=a.parent_id
+        WHERE r.project_id=:project AND r.batch_id=:batch AND r.stage=1
+    )
+    SELECT r.*, j.status AS coverage_status, json_extract(j.result, '$.verified_ids') AS verified_ids
+    FROM ancestors a JOIN revisions r ON r.id=a.id
+    JOIN jobs j ON j.project_id=r.project_id AND j.target=r.id AND j.kind='coverage'
+    WHERE json_array_length(r.data, '$.groups')>1 AND j.status='done'
+      AND json_extract(j.result, '$.exact')=1
+    ORDER BY a.depth LIMIT 1""", {
+        "parent": revision["parent_id"], "project": revision["project_id"], "batch": revision["batch_id"],
+    }).fetchone()
+    if reference is None:
+        return None
+    view = version_view(reference)
+    view.pop("coverage_status")
+    verified_ids = decode(view.pop("verified_ids"))
+    return {"revision": view, "stage1_draft": stage1_preview(view["data"]),
+            "job": {"status": reference["coverage_status"], "result": {"exact": True, "verified_ids": verified_ids}}}
+
+
+def checked_draft_docx(*args, **kwargs):
+    try:
+        return draft_docx(*args, **kwargs)
+    except DraftRenderingError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+def version_view(row, full=True):
+    value = dict(row)
+    data = decode(value.pop("data"))
+    return {**value, "title": data["title"], "data": data if full else None,
+            "reviewed_locally": value["reviewed_by"] == LOCAL_PREVIEW_USER}
+
+
+def evidence_rows(db, project, ids, kind=None, allow_withdrawn=False):
+    result = []
+    for identifier in dict.fromkeys(ids):
+        row = db.execute(
+            """SELECT e.*,d.title,d.kind,d.publication,d.published,d.tags FROM evidence e
+               JOIN documents d ON d.id=e.document_id WHERE e.id=? AND (d.project_id=? OR (d.kind='case' AND d.shared=1)) AND d.status='ready'""",
+            (identifier, project)).fetchone()
+        if not row and allow_withdrawn:
+            result.append({"id": identifier, "title": "证据共享已撤回", "label": "历史引用", "page": "—"})
+            continue
+        if not row or (kind and row["kind"] != kind):
+            missing()
+        item = dict(row)
+        if item["kind"] == "case":
+            item["guidance"] = reusable_guidance(db, identifier)
+        result.append(item)
+    return result
+
+
+def install_routes(api, store, worker, current):
+    from .feedback import install_feedback
+    from .layering import install_layering
+    from .materials import install_materials
+    from .prior_art import evidence_signature, install_prior_art, prior_documents, scope_blocked
+    from .review import install_review
+    from .work import calculate, compare_prior, coverage_snapshot, enqueue_total_formula, groups_for_claim, range_comparison
+    install_feedback(api, store, current)
+    install_materials(api, store, worker, current)
+    install_review(api, store, current)
+    install_layering(api, store, current)
+    install_prior_art(api, store, current)
+
+    def revision_comparison(db, project, row, result):
+        if row["stage"] < 2 or not row["parent_id"] or not result:
+            return None
+        records = decode(scoped(db, "batches", project, row["batch_id"])["records"])
+        previous = scoped(db, "revisions", project, row["parent_id"])
+        before = coverage_snapshot(db, project, previous, records)
+        after = result if all("structures" in claim for claim in result["claim_ranges"]) else coverage_snapshot(
+            db, project, row, records)
+        return range_comparison(before, after, records) if before and after else None
+
+    def review_note(db, project, row):
+        if not row["reviewed_at"]:
+            return ""
+        prefix = row["id"] + " "
+        item = db.execute(
+            """SELECT target FROM audit WHERE project_id=? AND action='revision.review'
+               AND substr(target,1,?)=? ORDER BY id DESC LIMIT 1""",
+            (project, len(prefix), prefix),
+        ).fetchone()
+        return item["target"][len(prefix):] if item else ""
+
+    @api.get("/api/projects")
+    def projects(user=Depends(current)):
+        with store.connection() as db:
+            if user["admin"]:
+                rows = db.execute(
+                    """SELECT p.*,m.role,u.username AS owner FROM projects p
+                       LEFT JOIN members m ON m.project_id=p.id AND m.user_id=?
+                       LEFT JOIN users u ON u.id=p.created_by
+                       WHERE p.deleted_at IS NULL
+                       ORDER BY p.created DESC,p.rowid DESC""", (user["id"],))
+            else:
+                rows = db.execute(
+                    """SELECT p.*,m.role FROM projects p
+                       LEFT JOIN members m ON m.project_id=p.id AND m.user_id=?
+                       WHERE p.deleted_at IS NULL AND m.role IS NOT NULL
+                       ORDER BY p.created DESC,p.rowid DESC""", (user["id"],))
+            return [dict(row) for row in rows]
+
+    @api.post("/api/projects", status_code=201)
+    def create_project(body: c.NewProject, user=Depends(current)):
+        with store.connection(write=True) as db:
+            identifier = uid()
+            db.execute("INSERT INTO projects(id,name,description,created,created_by) VALUES(?,?,?,?,?)",
+                       (identifier, body.name, body.description, now(), user["id"]))
+            db.execute("INSERT INTO members VALUES(?,?,?)", (identifier, user["id"], "reviewer"))
+            audit(db, identifier, user["id"], "project.create", identifier)
+        return {"id": identifier}
+
+    @api.delete("/api/projects/{project}", status_code=204)
+    def delete_project(project: str, user=Depends(current)):
+        with store.connection(write=True) as db:
+            access(db, project, user, review=True)
+            db.execute("UPDATE projects SET deleted_at=? WHERE id=?", (now(), project))
+            db.execute("UPDATE documents SET shared=0 WHERE project_id=? AND shared=1", (project,))
+            db.execute("""UPDATE case_guidance SET withdrawn=1 WHERE withdrawn=0
+                          AND opinion_id IN (SELECT id FROM opinions WHERE project_id=?)""", (project,))
+            db.execute("""UPDATE jobs SET status='cancelled',progress='项目已删除'
+                          WHERE project_id=? AND status IN ('queued','running')""", (project,))
+            audit(db, project, user["id"], "project.delete", project)
+        return Response(status_code=204)
+
+    @api.put("/api/projects/{project}/members")
+    def member(project: str, body: c.Member, user=Depends(current)):
+        with store.connection(write=True) as db:
+            access(db, project, user, review=True)
+            target = db.execute("SELECT id FROM users WHERE username=?", (body.username,)).fetchone()
+            if not target:
+                missing()
+            db.execute("INSERT INTO members VALUES(?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET role=excluded.role",
+                       (project, target["id"], body.role))
+            audit(db, project, user["id"], "member." + body.role, target["id"])
+        return {"ok": True}
+
+    @api.get("/api/projects/{project}")
+    def project_detail(project: str, user=Depends(current)):
+        with store.connection() as db:
+            row = access(db, project, user)
+            batch = scoped(db, "batches", project, row["batch_id"]) if row["batch_id"] else None
+            versions = [version_view(item, False) for item in db.execute(
+                "SELECT * FROM revisions WHERE project_id=? ORDER BY created DESC,rowid DESC", (project,))]
+            jobs = [job_view(item, False) for item in db.execute(
+                "SELECT * FROM jobs WHERE project_id=? ORDER BY created DESC,rowid DESC LIMIT 40", (project,))]
+            docs = [dict(item) for item in db.execute(
+                """SELECT d.*,p.result AS parsed,o.status AS ocr_status,o.progress AS ocr_progress,
+                          o.error AS ocr_error,o.result AS ocr_result
+                   FROM documents d
+                   LEFT JOIN jobs p ON p.project_id=d.project_id AND p.request_key='pdf:'||d.id AND p.status='done'
+                   LEFT JOIN jobs o ON o.project_id=d.project_id AND o.request_key='pdf-ocr:'||d.id
+                   WHERE d.project_id=? OR (d.kind='case' AND d.shared=1)
+                   ORDER BY d.created DESC,d.rowid DESC""", (project,))]
+            for item in docs:
+                parsed = decode(item.pop("parsed")) or {}
+                ocr = decode(item.pop("ocr_result")) or {}
+                item["pages_without_text"] = parsed.get("pages_without_text", [])
+                item["ocr_page_count"] = len(parsed.get("ocr_pages", []))
+                item["ocr_failed_page_count"] = len(ocr.get("failed_pages", []))
+            opinions = [{**dict(item), "body": decode(item["body"])} for item in db.execute(
+                """SELECT o.*,p.task,(SELECT g.id FROM case_guidance g WHERE g.opinion_id=o.id AND g.withdrawn=0) AS guidance_id
+                   FROM opinions o JOIN packets p ON p.id=o.packet_id WHERE o.project_id=? ORDER BY o.created DESC,o.rowid DESC LIMIT 200""", (project,))]
+            for item in opinions:
+                if item["task"] == "layering":
+                    item["references"] = evidence_rows(db, project, item["body"]["evidence_ids"], allow_withdrawn=True)
+            api_ready = workbuddy_api_available(store.root)
+            sdk_ready = workbuddy_sdk.available()
+            deepseek_ready = deepseek_available(batch, store.root)
+            provider = ("workbuddy_api" if api_ready else "workbuddy_sdk" if sdk_ready
+                        else "deepseek" if deepseek_ready else None)
+            return {"project": dict(row), "batch": {**dict(batch), "records": decode(batch["records"])} if batch else None,
+                    "versions": versions, "jobs": jobs, "documents": docs, "opinions": opinions,
+                    "deepseek_layering": deepseek_ready,
+                    "workbuddy_api": api_ready,
+                    "layering_auto": api_ready or sdk_ready,
+                    "layering_case_preview": True,
+                    "layering_provider": provider,
+                    "layering_models": layering_models.options() if provider == "workbuddy_sdk" else [],
+                    "layering_default_model": layering_models.DEFAULT_MODEL if provider == "workbuddy_sdk" else None,
+                    "stage1_model_available": stage1_assist.available()}
+
+    @api.get("/api/projects/{project}/batches/{batch}")
+    def batch_detail(project: str, batch: str, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user)
+            row = scoped(db, "batches", project, batch)
+            return {**dict(row), "records": decode(row["records"])}
+
+    def activate_batch(db, project, filename, checksum, records, source_batch_id=None, draft_author=None, synthetic_demo=False):
+        identifier = uid()
+        db.execute("""INSERT INTO batches(id,project_id,filename,sha256,records,created,source_batch_id)
+                      VALUES(?,?,?,?,?,?,?)""",
+                   (identifier, project, filename, checksum, encode(records), now(), source_batch_id))
+        db.execute("UPDATE projects SET batch_id=?,head_id=NULL WHERE id=?", (identifier, project))
+        job = enqueue(db, project, "scaffolds", identifier,
+                      {"records": records, "draft_author": draft_author, "synthetic_demo": synthetic_demo},
+                      "scaffolds:" + identifier)
+        return {"batch_id": identifier, "job_id": job}
+
+    def save_batch(project, user, raw, filename, auto_draft, synthetic_demo=False):
+        records = import_csv(raw, retain_unspecified=True)
+        with store.connection(write=True) as db:
+            access(db, project, user)
+            result = activate_batch(db, project, filename[:180], digest(raw), records,
+                                    draft_author=user["id"] if auto_draft else None,
+                                    synthetic_demo=synthetic_demo)
+            audit(db, project, user["id"], "batch.import", result["batch_id"])
+        worker.wake.set()
+        return result
+
+    @api.post("/api/projects/{project}/imports", status_code=202)
+    def upload_csv(project: str, file: UploadFile = File(...), auto_draft: bool = False, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user)
+        limit = 5 * 1024 * 1024
+        raw = file.file.read(limit + 1)
+        if len(raw) > limit:
+            raise HTTPException(413, "CSV 超过 5 MB。")
+        return save_batch(project, user, raw, file.filename or "input.csv", auto_draft)
+
+    @api.post("/api/projects/{project}/demo", status_code=202)
+    def demo(project: str, auto_draft: bool = False, user=Depends(current)):
+        return save_batch(project, user, DEMO_CSV, "合成示例.csv", auto_draft, synthetic_demo=True)
+
+    @api.post("/api/projects/{project}/batches/{batch}/regenerate-scaffolds", status_code=202)
+    def regenerate_scaffolds(project: str, batch: str, user=Depends(current)):
+        with store.connection(write=True) as db:
+            current_project = access(db, project, user)
+            if current_project["batch_id"] != batch:
+                raise HTTPException(409, "当前批次已更新，请刷新后再操作。")
+            source = scoped(db, "batches", project, batch)
+            pending = db.execute("""SELECT id FROM jobs WHERE project_id=? AND target=? AND kind='scaffolds'
+                                  AND status IN ('queued','running') LIMIT 1""", (project, batch)).fetchone()
+            if pending:
+                return {"job_id": pending["id"]}
+            original = db.execute("""SELECT json_extract(payload, '$.synthetic_demo') AS synthetic FROM jobs
+                                     WHERE project_id=? AND request_key=?""", (project, "scaffolds:" + batch)).fetchone()
+            payload = {"records": decode(source["records"]), "synthetic_demo": bool(original and original["synthetic"])}
+            job = enqueue(db, project, "scaffolds", batch, payload, "scaffolds:" + batch + ":" + uid())
+            audit(db, project, user["id"], "batch.recalculate_scaffolds", batch)
+        worker.wake.set()
+        return {"job_id": job}
+
+    @api.post("/api/projects/{project}/batches/{batch}/keep-unspecified-stereo", status_code=202)
+    def keep_unspecified_stereo(project: str, batch: str, auto_draft: bool = False, user=Depends(current)):
+        with store.connection(write=True) as db:
+            current_project = access(db, project, user)
+            source = scoped(db, "batches", project, batch)
+            if current_project["batch_id"] != batch:
+                existing = db.execute("""SELECT b.id AS batch_id,j.id AS job_id FROM batches b
+                    JOIN jobs j ON j.project_id=b.project_id AND j.request_key='scaffolds:' || b.id
+                    WHERE b.id=? AND b.project_id=? AND b.source_batch_id=?""",
+                    (current_project["batch_id"], project, batch)).fetchone()
+                if existing:
+                    return dict(existing)
+                raise HTTPException(409, "当前批次已更新，请刷新后再操作。")
+            records = decode(source["records"])
+            kept = 0
+            for record in records:
+                if record["problems"] == ["unspecified_stereo"]:
+                    record["problems"] = []
+                    record["warnings"] = ["unspecified_stereo"]
+                    kept += 1
+            if not kept:
+                raise HTTPException(409, "当前批次没有可按原样核算的立体信息待确认记录。")
+            result = activate_batch(db, project, source["filename"], source["sha256"], records, batch,
+                                    draft_author=user["id"] if auto_draft else None)
+            audit(db, project, user["id"], "batch.keep_unspecified_stereo", result["batch_id"])
+        worker.wake.set()
+        return result
+
+    @api.post("/api/projects/{project}/batches/{batch}/decompose", status_code=202)
+    def candidate(project: str, batch: str, body: c.Candidate, user=Depends(current)):
+        with store.connection(write=True) as db:
+            access(db, project, user)
+            records = decode(scoped(db, "batches", project, batch)["records"])
+            kind = "decompose"
+            parameters = body.model_dump()
+            if body.input_ids is not None:
+                selected = set(body.input_ids)
+                if len(selected) != len(body.input_ids):
+                    raise HTTPException(400, "所选分子编号有重复。")
+                records = [record for record in records if record["id"] in selected and not record["problems"]]
+                if len(records) != len(selected):
+                    raise HTTPException(400, "所选分子编号不在当前批次，或输入仍待确认。")
+                kind = "decompose_selection"
+                parameters["input_ids"] = [record["id"] for record in records]
+            job = enqueue(db, project, kind, batch, {"records": records, **parameters},
+                          kind + ":" + batch + ":" + digest(encode(parameters).encode()))
+        worker.wake.set()
+        return {"job_id": job}
+
+    @api.get("/api/projects/{project}/jobs/{job}")
+    def job_status(project: str, job: str, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user)
+            return job_view(scoped(db, "jobs", project, job))
+
+    @api.post("/api/projects/{project}/jobs/{job}/retry", status_code=202)
+    def retry_job(project: str, job: str, user=Depends(current)):
+        with store.connection(write=True) as db:
+            access(db, project, user)
+            row = scoped(db, "jobs", project, job)
+            if row["status"] != "failed":
+                raise HTTPException(409, "仅失败任务可重新排队。")
+            if row["kind"] == stage1_assist.JOB_KIND:
+                revision = row["target"]
+                rules, records, local = assisted_total_input(db, project, revision, user)
+                require_model_available(revision, rules, records, local)
+            db.execute("UPDATE jobs SET status='queued',error=NULL,timing=NULL,progress='重新排队' WHERE id=?", (job,))
+            if row["kind"] == "pdf":
+                db.execute("UPDATE documents SET status='queued',message='' WHERE id=?", (row["target"],))
+            audit(db, project, user["id"], "job.retry", job)
+        wakes = {"pdf_ocr": worker.ocr_wake, stage1_assist.JOB_KIND: worker.assist_wake}
+        wakes.get(row["kind"], worker.wake).set()
+        return {"job_id": job}
+
+    @api.post("/api/projects/{project}/revisions", status_code=202)
+    def create_revision(project: str, body: c.Revision, user=Depends(current)):
+        rules = body.model_dump()
+        with store.connection(write=True) as db:
+            row = access(db, project, user)
+            if body.batch_id != row["batch_id"] or body.parent_id != row["head_id"]:
+                raise HTTPException(409, "批次或草稿已更新，请刷新后再保存。")
+            batch = scoped(db, "batches", project, body.batch_id)
+            parent = scoped(db, "revisions", project, body.parent_id) if body.parent_id else None
+            if (not parent and body.stage != 1) or (parent and body.stage not in (parent["stage"], parent["stage"] + 1)):
+                raise HTTPException(409, "请从当前草稿按阶段推进。")
+            if parent and body.stage > parent["stage"] and not parent["reviewed_at"]:
+                raise HTTPException(409, "请先确认上一阶段草稿。")
+            if body.stage >= 2 and not (body.case_evidence_ids and body.reason):
+                raise HTTPException(400, "分层和修订需关联参考案例及修改理由。")
+            if body.stage == 2 and not body.support_evidence_ids:
+                previous_rules = decode(parent["data"])
+
+                def independent_scope(draft):
+                    return [(claim["id"], groups_for_claim(draft, claim)) for claim in draft["claims"] if not claim["parent"]]
+
+                if body.scope != "finite" or previous_rules["scope"] != "finite" or independent_scope(rules) != independent_scope(previous_rules):
+                    raise HTTPException(400, "手动改动独立项的限定时，请关联本案依据。")
+            if body.stage == 3 and not body.support_evidence_ids:
+                raise HTTPException(400, "第三阶段修订需关联本案依据。")
+            evidence_rows(db, project, body.case_evidence_ids, "case")
+            evidence_rows(db, project, body.support_evidence_ids, "support")
+            if body.stage == 3 and not body.prior_document_ids:
+                raise HTTPException(400, "请选择本次申请的现有技术材料。")
+            if body.stage < 3 and body.prior_document_ids:
+                raise HTTPException(400, "现有技术材料在第三阶段绑定。")
+            prior = prior_documents(db, project, body.prior_document_ids)
+            records = decode(batch["records"])
+            if prior:
+                previous = coverage_snapshot(db, project, parent, records)
+                if not previous:
+                    raise HTTPException(409, "请等待改前草稿完成核算。")
+                rules["prior_review"] = {"before": compare_prior(previous, prior),
+                                         "evidence_signature": evidence_signature(prior)}
+            result = save_revision(db, project, user["id"], rules, records, prior)
+        worker.wake.set()
+        return result
+
+    @api.get("/api/projects/{project}/revisions/{revision}")
+    def view_revision(project: str, revision: str, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user)
+            row = scoped(db, "revisions", project, revision)
+            rules = decode(row["data"])
+            job = db.execute("SELECT * FROM jobs WHERE project_id=? AND kind='coverage' AND target=?", (project, revision)).fetchone()
+            result = decode(job["result"]) or {}
+            parent = db.execute("SELECT result FROM jobs WHERE project_id=? AND kind='coverage' AND target=?",
+                                (project, row["parent_id"])).fetchone()
+            baseline = decode(parent["result"]) if parent else None
+            delta = None
+            if result and baseline:
+                keys, old_keys = set(result["generated_smiles"]), set(baseline["generated_smiles"])
+                current_ids, old_ids = set(result["covered_ids"]), set(baseline["covered_ids"])
+                delta = {"added_structures": sorted(keys - old_keys), "removed_structures": sorted(old_keys - keys),
+                         "retained_ids": sorted(current_ids & old_ids), "newly_covered_ids": sorted(current_ids - old_ids),
+                         "excluded_ids": sorted(old_ids - current_ids), "complete": result["complete"] and baseline["complete"]}
+            comparison = revision_comparison(db, project, row, result)
+            draft = stage1_preview(rules, inherit=row["stage"] >= 2)
+            grouped_reference = None
+            if (row["stage"] == 1 and row["parent_id"] and result.get("exact") and len(draft["structures"]) == 1
+                    and next(iter(draft["structures"].values()))["kind"] == "formula"):
+                grouped_reference = grouped_stage1_reference(db, row)
+            total_job = total_formula_job(db, project, revision) if row["stage"] == 1 else None
+            assisted_job = total_formula_job(db, project, revision, assisted=True) if row["stage"] == 1 else None
+            return {"revision": version_view(row), "job": job_view(job), "delta": delta,
+                    "layering_comparison": comparison if row["stage"] == 2 else None,
+                    "prior_comparison": comparison if row["stage"] == 3 else None,
+                    "review_note": review_note(db, project, row),
+                    "claims": [claim_content(rules, claim) for claim in rules["claims"]],
+                    "stage1_draft": draft if row["stage"] == 1 else None,
+                    "grouped_stage1_reference": grouped_reference,
+                    "total_formula_job": job_view(total_job, False) if total_job else None,
+                    "assisted_total_formula_job": job_view(assisted_job, False) if assisted_job else None,
+                    "can_save_total_formula": row["stage"] == 1 and can_save_total_formula(rules),
+                    "layering_draft": draft if row["stage"] >= 2 else None,
+                    "references": evidence_rows(db, project, rules["case_evidence_ids"] + rules["support_evidence_ids"], allow_withdrawn=True)}
+
+    def editable_stage1_rules(db, project, revision, user):
+        current_project = access(db, project, user)
+        previous = scoped(db, "revisions", project, revision)
+        if (previous["stage"] != 1 or current_project["head_id"] != revision
+                or current_project["batch_id"] != previous["batch_id"]):
+            raise HTTPException(409, "请从当前基础草稿修改结构。")
+        job = db.execute("SELECT status FROM jobs WHERE project_id=? AND kind='coverage' AND target=?",
+                         (project, revision)).fetchone()
+        if not job or job["status"] != "done":
+            raise HTTPException(409, "请等当前草稿完成核算。")
+        batch = scoped(db, "batches", project, previous["batch_id"])
+        return decode(previous["data"]), decode(batch["records"])
+
+    def can_save_total_formula(rules):
+        if rules["scope"] != "finite" or len(rules["claims"]) != 1:
+            return False
+        claim, = rules["claims"]
+        return not claim.get("parent") and not claim.get("text") and not claim.get("combinations") and claim.get("groups") is None
+
+    @api.post("/api/projects/{project}/revisions/{revision}/total-formula", status_code=202)
+    def start_total_formula(project: str, revision: str, refresh: bool = False, user=Depends(current)):
+        with store.connection(write=True) as db:
+            access(db, project, user)
+            version = scoped(db, "revisions", project, revision)
+            rules = decode(version["data"])
+            if version["stage"] != 1:
+                raise HTTPException(409, "仅可对第一步的基础草稿试算唯一通式。")
+            base = db.execute("SELECT result FROM jobs WHERE project_id=? AND target=? AND kind='coverage' AND status='done'",
+                              (project, revision)).fetchone()
+            if not base or not decode(base["result"]).get("exact"):
+                raise HTTPException(409, "请先完成当前基础草稿的精确覆盖核算。")
+            if decode(base["result"])["generated_count"] < 2:
+                raise HTTPException(409, "当前批次只有一种结构，无需试算唯一通式。")
+            batch = scoped(db, "batches", project, version["batch_id"])
+            job = enqueue_total_formula(db, project, revision, decode(batch["records"]), rules["groups"], refresh=refresh)
+        worker.wake.set()
+        return {"job_id": job}
+
+    def total_formula_job(db, project, revision, assisted=False):
+        kind = stage1_assist.JOB_KIND if assisted else "total_formula"
+        return db.execute("""SELECT * FROM jobs WHERE project_id=? AND target=? AND kind=?
+                             ORDER BY created DESC,rowid DESC LIMIT 1""", (project, revision, kind)).fetchone()
+
+    def total_formula_result(db, project, revision, expected_job=None, *, assisted=False):
+        row = total_formula_job(db, project, revision, assisted)
+        if expected_job is not None and (not row or row["id"] != expected_job):
+            raise HTTPException(409, "总通式试算结果已更新，请刷新后重新打开画布。")
+        return decode(row["result"]) if row and row["status"] == "done" else None
+
+    def assisted_total_input(db, project, revision, user):
+        rules, records = editable_stage1_rules(db, project, revision, user)
+        base = db.execute("SELECT result FROM jobs WHERE project_id=? AND target=? AND kind='coverage'",
+                          (project, revision)).fetchone()
+        check = decode(base["result"])
+        program_job = total_formula_job(db, project, revision)
+        if not check.get("exact") or check["generated_count"] < 2:
+            raise HTTPException(409, "请先核对本批的结构覆盖。")
+        if not program_job or program_job["status"] not in {"done", "failed"}:
+            raise HTTPException(409, "请等本地唯一通式试算结束。")
+        return rules, records, decode(program_job["result"]) or {}
+
+    def require_model_available(revision, rules, records, local):
+        if program_total_blocks_model(revision, rules, records, local):
+            raise HTTPException(409, "本地唯一通式已通过核对，无需再调用模型。")
+        if not stage1_assist.available():
+            raise HTTPException(409, "WorkBuddy 模型依赖或访问密钥尚未配置。")
+
+    @api.post("/api/projects/{project}/revisions/{revision}/total-formula/assist", status_code=202)
+    def start_assisted_total_formula(project: str, revision: str, user=Depends(current)):
+        with store.connection(write=True) as db:
+            rules, records, local = assisted_total_input(db, project, revision, user)
+            existing = total_formula_job(db, project, revision, assisted=True)
+            if existing:
+                return {"job_id": existing["id"]}
+            require_model_available(revision, rules, records, local)
+            existing_formulas = list(rules["groups"]) if len(rules["groups"]) == 1 else []
+            if local.get("status") == "verified":
+                existing_formulas.append(local["group"])
+            identifier = enqueue(db, project, stage1_assist.JOB_KIND, revision,
+                                 {"batch_id": rules["batch_id"], "records": records, "existing_formulas": existing_formulas},
+                                 f"{stage1_assist.JOB_KIND}:{revision}")
+            audit(db, project, user["id"], "job.stage1_model", identifier)
+        worker.assist_wake.set()
+        return {"job_id": identifier}
+
+    def verified_total_rules(revision, original, records, candidate):
+        if not candidate or candidate.get("status") != "verified":
+            raise HTTPException(409, "请先生成并核验总通式备选。")
+        group = candidate["group"]
+        check = coverage(records, [group])
+        if not check["exact"] or len(check["verified_ids"]) != len(records):
+            raise HTTPException(409, "总通式未通过整批核算。")
+        alignment = candidate.get("alignment") or {"status": "unchecked", "message": "旧结果尚未核对参考位置，请重新试算总通式。"}
+        check["alignment"] = alignment
+        origin = "WorkBuddy 建议骨架，由本地程序提取整组取值并核对。" if candidate.get("model_call") else ""
+        reason = origin + "整批结构按一张通式及已观察到的整组取值限定。" + alignment["message"]
+        for field, label in (("review_ids", "参考对齐待复核编号"), ("unassessed_ids", "参考匹配不足编号")):
+            ids = alignment.get(field, [])
+            if ids:
+                reason += label + "：" + "、".join(ids[:20]) + (f"等 {len(ids)} 条。" if len(ids) > 20 else "。")
+        rule = c.Revision(batch_id=original["batch_id"], stage=1, parent_id=revision, title="唯一通式草稿",
+                          groups=[group], reason=reason)
+        return rule.model_dump(), check
+
+    def total_formula_review_reason(candidate, draft):
+        if (candidate.get("alignment") or {}).get("status") != "consistent":
+            return "position_review"
+        if not draft["text_audit"]["ok"]:
+            return "text_review"
+        return None
+
+    def program_total_blocks_model(revision, rules, records, local):
+        if not local or local.get("status") != "verified":
+            return False
+        try:
+            candidate, _ = verified_total_rules(revision, rules, records, local)
+        except HTTPException:
+            return False
+        return total_formula_review_reason(local, stage1_preview(candidate)) is None
+
+    @api.get("/api/projects/{project}/revisions/{revision}/total-formula")
+    def view_total_formula(project: str, revision: str, assisted: bool = False, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user)
+            base = scoped(db, "revisions", project, revision)
+            candidate = total_formula_result(db, project, revision, assisted=assisted)
+            if not candidate:
+                raise HTTPException(409, "总通式试算尚未完成。")
+            if candidate["status"] != "verified":
+                if assisted and candidate.get("message") == "模型给出的骨架或连接位无法通过本地核对。":
+                    return {**candidate, "message": "模型已返回骨架，但该次本地核对抛出异常。旧版未保留具体原因。"}
+                layout = candidate.get("candidate_layout") if assisted else None
+                if layout and candidate.get("diagnostic", {}).get("code") == "invalid_core":
+                    error = stage1_assist.invalid_core_error(layout["core"])
+                    return {**candidate, **stage1_assist.rejected(error.code, str(error))}
+                return {**candidate, "model_reason": "no_verified_formula"} if not assisted else candidate
+            batch = scoped(db, "batches", project, base["batch_id"])
+            rules, _ = verified_total_rules(revision, decode(base["data"]), decode(batch["records"]), candidate)
+        draft = stage1_preview(rules)
+        needs_update = candidate.get("algorithm_version", 1) < ALIGNMENT_VERSION
+        model_reason = total_formula_review_reason(candidate, draft)
+        preferred = not needs_update and model_reason is None
+        return {**candidate, "needs_update": needs_update, "preferred": preferred, "model_reason": model_reason,
+                "draft": draft}
+
+    def total_formula_for_save(db, project, revision, rules, records, expected_job=None, *, assisted=False):
+        if not can_save_total_formula(rules):
+            raise HTTPException(409, "本稿有自定义限定，请先下载备选并由 IP 核对。")
+        candidate = total_formula_result(db, project, revision, expected_job, assisted=assisted)
+        alternative, _ = verified_total_rules(revision, rules, records, candidate)
+        alternative.update(case_evidence_ids=rules["case_evidence_ids"], support_evidence_ids=rules["support_evidence_ids"],
+                           claims=rules["claims"])
+        return alternative
+
+    @api.post("/api/projects/{project}/revisions/{revision}/total-formula/save", status_code=202)
+    def save_total_formula(project: str, revision: str, assisted: bool = False, user=Depends(current)):
+        with store.connection(write=True) as db:
+            rules, records = editable_stage1_rules(db, project, revision, user)
+            alternative = total_formula_for_save(db, project, revision, rules, records, assisted=assisted)
+            candidate = total_formula_result(db, project, revision, assisted=assisted)
+            if total_formula_review_reason(candidate, stage1_preview(alternative)):
+                raise HTTPException(409, "请先核对唯一通式的连接位置和正文，再设为基础稿。")
+            saved = save_revision(db, project, user["id"], alternative, records, [], "revision.total_formula")
+        worker.wake.set()
+        return saved
+
+    @api.get("/api/projects/{project}/revisions/{revision}/total-formula/word")
+    def total_formula_word(project: str, revision: str, assisted: bool = False, user=Depends(current)):
+        with store.connection() as db:
+            p = dict(access(db, project, user))
+            base = scoped(db, "revisions", project, revision)
+            batch = scoped(db, "batches", project, base["batch_id"])
+            candidate = total_formula_result(db, project, revision, assisted=assisted)
+            alternative, check = verified_total_rules(revision, decode(base["data"]), decode(batch["records"]), candidate)
+        data = checked_draft_docx({**p, "name": p["name"] + " · 唯一通式"},
+                                  {"id": revision + " · 比较稿", "stage": 1}, alternative, check, [])
+        suffix = "assisted-total-formula" if assisted else "total-formula"
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        headers={"Content-Disposition": f"attachment; filename=markush-{revision[:12]}-{suffix}.docx"})
+
+    def editable_figure_rules(db, project, revision, user, total_job, assisted=False):
+        rules, records = editable_stage1_rules(db, project, revision, user)
+        if total_job is not None:
+            rules = total_formula_for_save(db, project, revision, rules, records, total_job, assisted=assisted)
+        return rules, records
+
+    @api.post("/api/projects/{project}/revisions/{revision}/fragment", status_code=202)
+    def replace_fragment(project: str, revision: str, body: c.FragmentEdit, total_job: str | None = None,
+                         assisted: bool = False, user=Depends(current)):
+        with store.connection(write=True) as db:
+            rules, records = editable_figure_rules(db, project, revision, user, total_job, assisted)
+            fragments = stage1_claim_body(rules, stage1_draft(rules))["fragments"]
+            if not any(item["smiles"] == body.original for item in fragments):
+                raise HTTPException(404, "当前基础草稿未引用该片段。")
+            replacement = validate_draft_structure(body.original, body.replacement, replacement_format=body.format)
+
+            def replace(combo):
+                return [replacement if part == body.original else part for part in combo]
+
+            for group in rules["groups"]:
+                group["assignments"] = {identifier: replace(combo) for identifier, combo in group["assignments"].items()}
+                if group["combinations"] is not None:
+                    group["combinations"] = [replace(combo) for combo in group["combinations"]]
+            for claim in rules["claims"]:
+                claim["combinations"] = {name: [replace(combo) for combo in combos]
+                                         for name, combos in claim.get("combinations", {}).items()}
+            rules.update(parent_id=revision, reason="修改总通式备选的片段结构" if total_job else "修改基础稿片段结构")
+            result = save_revision(db, project, user["id"], rules, records, [], "revision.fragment_edit")
+        worker.wake.set()
+        return result
+
+    @api.post("/api/projects/{project}/revisions/{revision}/core", status_code=202)
+    def replace_core(project: str, revision: str, body: c.CoreEdit, total_job: str | None = None,
+                     assisted: bool = False, user=Depends(current)):
+        with store.connection(write=True) as db:
+            rules, records = editable_figure_rules(db, project, revision, user, total_job, assisted)
+            group = next((item for item in rules["groups"] if item["name"] == body.group), None)
+            if group is None:
+                raise HTTPException(404, "当前基础草稿未引用该结构。")
+            group["core"] = validate_draft_structure(group["core"], body.replacement, core=True,
+                                                     x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices"),
+                                                     replacement_format=body.format)
+            rules.update(parent_id=revision, reason="修改总通式备选的结构" if total_job else "修改基础稿结构")
+            result = save_revision(db, project, user["id"], rules, records, [], "revision.core_edit")
+        worker.wake.set()
+        return result
+
+    @api.post("/api/projects/{project}/revisions/{revision}/review")
+    def review_revision(project: str, revision: str, body: c.Review, user=Depends(current)):
+        with store.connection(write=True) as db:
+            row = access(db, project, user, review=True)
+            version = scoped(db, "revisions", project, revision)
+            if row["head_id"] != revision:
+                raise HTTPException(409, "请审核当前版本。")
+            if version["reviewed_at"]:
+                raise HTTPException(409, "该版本已确认。")
+            task = db.execute("SELECT status,result FROM jobs WHERE project_id=? AND target=? AND kind='coverage'",
+                              (project, revision)).fetchone()
+            if not task or task["status"] != "done":
+                raise HTTPException(409, "等待核算完成。")
+            result = decode(task["result"])
+            if version["stage"] == 1:
+                if not result["exact"]:
+                    raise HTTPException(409, "基础版本需完成精确覆盖并解决待确认项。")
+                rules = decode(version["data"])
+                if not stage1_preview(rules)["text_audit"]["ok"]:
+                    raise HTTPException(409, "请先处理草稿中的变量限定和片段引用差异。")
+            if version["stage"] > 1 and scope_blocked(result):
+                raise HTTPException(409, "请处理回拼、输入和有限条款范围问题后再确认。")
+            if version["stage"] == 2:
+                if result["missing_ids"]:
+                    raise HTTPException(409, "分层拓展的独立项整体需覆盖基础输入；排除结构请进入现有技术修订阶段。")
+                rules = decode(version["data"])
+                evidence_rows(db, project, rules["case_evidence_ids"], "case")
+                evidence_rows(db, project, rules["support_evidence_ids"], "support")
+            if version["stage"] == 3:
+                rules = decode(version["data"])
+                snapshot = rules.get("prior_review", {}).get("evidence_signature")
+                if snapshot and snapshot != evidence_signature(prior_documents(db, project, rules["prior_document_ids"])):
+                    raise HTTPException(409, "指定材料的证据已更新，请重新对照并保存新版本。")
+                if not snapshot:
+                    records = decode(scoped(db, "batches", project, version["batch_id"])["records"])
+                    if scope_blocked(calculate(records, rules, [], lambda _: None)):
+                        raise HTTPException(409, "旧版本需重新核算并处理条款范围问题。")
+            if version["stage"] == 3 and not body.note:
+                raise HTTPException(400, "请记录该阶段的人工复核依据。")
+            db.execute("UPDATE revisions SET reviewed_by=?,reviewed_at=? WHERE id=?", (user["id"], now(), revision))
+            audit(db, project, user["id"], "revision.review", revision + (" " + body.note if body.note else ""))
+        return {"ok": True}
+
+    @api.get("/api/projects/{project}/revisions/{revision}/word")
+    def word(project: str, revision: str, chemdraw: bool = False, user=Depends(current)):
+        with store.connection() as db:
+            p = dict(access(db, project, user))
+            row = dict(scoped(db, "revisions", project, revision))
+            rules = decode(row["data"])
+            result = db.execute("SELECT status,result FROM jobs WHERE kind='coverage' AND target=? AND project_id=?",
+                                (revision, project)).fetchone()
+            refs = evidence_rows(db, project, rules["case_evidence_ids"] + rules["support_evidence_ids"], allow_withdrawn=True)
+            if row["stage"] >= 2 and (not result or result["status"] != "done"):
+                raise HTTPException(409, "请等待草稿完成核算后再导出。")
+            if chemdraw and (row["stage"] != 1 or not result or result["status"] != "done"):
+                raise HTTPException(409, "ChemDraw Word 可在基础草稿核算完成后导出。")
+            if chemdraw and not word_available():
+                raise HTTPException(409, "导出主机需要安装并注册 ChemDraw 和 Word。")
+            outcome = (decode(result["result"]) or {}) if result else {}
+            comparison = revision_comparison(db, project, row, outcome)
+            note = review_note(db, project, row) if row["stage"] == 3 else ""
+        if chemdraw:
+            figures = EditableFigures()
+            template = checked_draft_docx(p, row, rules, outcome, refs, draw=figures.draw)
+            data = figures.embed(template)
+        else:
+            data = checked_draft_docx(p, row, rules, outcome, refs, comparison=comparison, review_note=note)
+        with store.connection(write=True) as db:
+            audit(db, project, user["id"], "revision.export", revision)
+        suffix = "-chemdraw" if chemdraw else ""
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        headers={"Content-Disposition": f"attachment; filename=markush-{revision[:12]}{suffix}.docx"})
+
