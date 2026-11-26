@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowRight, BookOpen, ChevronRight, CircleCheck, Eye, EyeOff, FlaskConical, Folder, Hexagon, History, LayoutGrid, LogOut, MessageSquare, Plus, SearchCheck, ShieldCheck, Trash2, Upload, UserRound, Users, X } from 'lucide-react'
+import { ArrowRight, BookOpen, ChevronRight, CircleCheck, Eye, EyeOff, FlaskConical, Folder, Hexagon, History, LayoutGrid, LogOut, MessageSquare, Plus, SearchCheck, ShieldCheck, Trash2, Upload, UserRound, Users, X } from 'lucide-react'
 import { api, dateTime, shortId, stageName } from './api'
 import { Badge, Busy, Empty, Field, Modal } from './common'
 import StructureWorkspace from './structures'
@@ -74,7 +74,7 @@ function Login({ onLogin }) {
       <path d="M55 152 106 123 156 152 156 211 106 240 55 211Z M156 152 206 123 256 152 256 211 206 240 156 211 M206 123 206 65 256 36 306 65 306 123 256 152 M306 65 350 40 M55 152 18 130 M106 240 106 273"/>
       <path d="M68 157 106 136 M68 206 106 227 M218 71 256 49 M294 71 294 116 M219 229 245 213"/>
       </g><g fill="currentColor"><circle cx="18" cy="130" r="4"/><circle cx="350" cy="40" r="4"/><circle cx="106" cy="273" r="4"/></g>
-    </svg><h1>小分子专利<br/>撰写与审核</h1><p>结构核算、条款证据与草稿版本集中在一个工作台。</p>
+    </svg><h1>小分子专利<br/>撰写与审核</h1>
   </div><form className="login-form" onSubmit={submit}><div className="login-symbol"><ShieldCheck size={25}/></div>
     <h2>{mailbox ? '登录工作台' : mode === 'register' ? '注册账号' : '登录工作台'}</h2>
     {config === null ? <p>正在连接…</p> : mailbox
@@ -102,35 +102,18 @@ function Login({ onLogin }) {
   </form></div>
 }
 
-function HistoryPanel({ project, versions, jobs, onVersion, onReview, run, refresh, reviewable }) {
-  const [events, setEvents] = useState([])
-  useEffect(() => {
-    if (reviewable) api('/projects/' + project + '/audit').then(setEvents).catch(() => {})
-  }, [project, reviewable, versions.length])
-  return <div className="two-col">
-    <section className="panel"><div className="panel-head"><h2>草稿版本</h2>
+function HistoryPanel({ versions, onVersion, onReview, layeringEnabled }) {
+  return <section className="panel">
+    <div className="panel-head"><h2>草稿版本</h2>
       {versions.length>0?<button type="button" className="button secondary small" onClick={onReview}>审核意见</button>:<History size={18}/>}
     </div>
-      {!versions.length && <Empty title="尚无草稿版本"/>}
-      {versions.map(v => <button key={v.id} className="list-link" onClick={() => onVersion(v.id)}>
-        <div><strong>{v.title}</strong><small>{stageName[v.stage]} · {shortId(v.id)} · {dateTime(v.created)}</small></div>
-        <Badge tone={v.reviewed_at ? 'good' : ''}>{v.reviewed_at ? '已确认' : '待审核'}</Badge>
-      </button>)}
-    </section>
-    <section className="panel"><div className="panel-head"><h2>后台任务</h2><Activity size={18}/></div>
-      {!jobs.length && <Empty title="尚无后台任务"/>}
-      {jobs.map(j => <div key={j.id} className="list-row"><div>
-        <strong>{{ scaffolds: '候选骨架', total_formula: '总通式试算', total_formula_assisted: 'WorkBuddy 查找通式', decompose: '指定骨架拆分', decompose_selection: '按编号重提通式', coverage: '覆盖核算', pdf: 'PDF 解析', pdf_ocr: '本地 OCR' }[j.kind]}</strong>
-        <small>{j.error || j.progress} · {shortId(j.target)}</small></div>
-        {j.status === 'failed' ? <button className="button secondary small" onClick={() => run(async () => {
-          await api('/projects/' + project + '/jobs/' + j.id + '/retry', {method:'POST'}); await refresh()
-        })}>重试</button> : <Badge tone={j.status === 'done' ? 'good' : 'warn'}>{j.progress}</Badge>}</div>)}
-    </section>
-    {reviewable && <section className="panel span"><div className="panel-head"><h2>项目操作记录</h2><ShieldCheck size={18}/></div>
-      {events.length ? events.map(e => <div className="list-row" key={e.id}><div><strong>{e.action}</strong>
-        <small>{e.username || '系统'} · {dateTime(e.created)}</small></div><code>{e.target}</code></div>) : <Empty title="尚无操作记录"/>}
-    </section>}
-  </div>
+    {!versions.length && <Empty title="尚无草稿版本"/>}
+    {versions.map(v => <button key={v.id} type="button" className="list-link" disabled={v.stage>1&&!layeringEnabled}
+      onClick={() => onVersion(v.id)}>
+      <div><strong>{v.title}</strong><small>{stageName[v.stage]} · {shortId(v.id)} · {dateTime(v.created)}</small></div>
+      <Badge tone={v.reviewed_at ? 'good' : ''}>{v.reviewed_at ? '已确认' : '待审核'}</Badge>
+    </button>)}
+  </section>
 }
 
 function Workspace({ user, onLogout }) {
@@ -210,7 +193,12 @@ function Workspace({ user, onLogout }) {
   }, [project, pending, refresh, onLogout])
 
   const activeData = data?.project.id === project
-  const currentVersion = activeData ? (versionId || data?.project.head_id) : null
+  const layeringEnabled = data?.layering_enabled === true
+  const head = data?.versions.find(item => item.id === data.project.head_id)
+  const latestAvailable = !layeringEnabled && head?.stage > 1
+    ? data.versions.find(item => item.stage === 1 && item.batch_id === data.batch?.id)
+    : head
+  const currentVersion = activeData ? (versionId || latestAvailable?.id) : null
   const version = loadedVersion?.revision.id === currentVersion ? loadedVersion : null
   const currentJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'coverage')?.status
   const currentReviewed = data?.versions.find(v => v.id === currentVersion)?.reviewed_at
@@ -223,10 +211,13 @@ function Workspace({ user, onLogout }) {
   }, [project, currentVersion, currentJobStatus, currentReviewed])
 
   const selectVersion = id => {
+    const selected = data.versions.find(item=>item.id===id)
+    if (!selected || (selected.stage>1&&!layeringEnabled)) return
     setVersionId(id)
-    setTab(stageWorkspace[data.versions.find(item=>item.id===id)?.stage]||'structure')
+    setTab(stageWorkspace[selected.stage])
   }
   function openStage(stage) {
+    if (stage>1&&!layeringEnabled) return
     const target = data?.versions.find(item=>item.stage===stage&&item.batch_id===data.batch?.id)
     setVersionId(target?.id===data?.project.head_id ? null : target?.id ?? null)
     setTab(stageWorkspace[stage])
@@ -239,9 +230,10 @@ function Workspace({ user, onLogout }) {
   const reviewable = user.admin || data?.project.role === 'reviewer'
   const status = data?.jobs.find(j => j.status === 'running' || j.status === 'queued')
   const phase = data?.versions.find(item=>item.id===currentVersion)?.stage ?? 1
-  const progressPhase = data?.versions.find(item=>item.id===data.project.head_id)?.stage ?? 1
+  const progressPhase = latestAvailable?.stage ?? 1
   const view = tab || stageWorkspace[phase]
-  const hasPriorWork = Boolean(data?.documents.some(item=>item.kind==='prior') || data?.versions.some(item=>item.stage===3))
+  const hasPriorWork = layeringEnabled &&
+    Boolean(data?.documents.some(item=>item.kind==='prior') || data?.versions.some(item=>item.stage===3))
   const openPrior = hasPriorWork ? ()=>setTab('prior') : undefined
   const stageStatus = i => i < progressPhase ? 'complete' : i === progressPhase ? 'active' : ''
 
@@ -316,8 +308,10 @@ function Workspace({ user, onLogout }) {
       <button className="side-new" disabled={loading} onClick={() => openProjectDialog('project')}><Plus size={16}/>新建项目</button>
       <div className="side-label nav-label">工作台</div>
       <nav aria-label="项目工作台">
-        {NAV.map(item => <button key={item.id} disabled={!activeData} onClick={() => item.stage?openStage(item.stage):setTab(item.id)}
+        {NAV.map(item => <button key={item.id} disabled={!activeData || (item.stage===2&&!layeringEnabled)}
+        onClick={() => item.stage?openStage(item.stage):setTab(item.id)}
         className={'nav-item' + (item.stage?'':' nav-secondary') + (view === item.id ? ' selected' : '')}><item.icon size={18}/>{item.label}
+        {item.stage===2&&!layeringEnabled&&<small className="nav-status">开发中</small>}
         {view === item.id && <ChevronRight size={14} className="nav-arrow"/>}</button>)}</nav>
       <div className="side-footer"><span className="avatar"><UserRound size={17}/></span><div><strong>{user.username}</strong>
         <small>{user.local_preview ? '仅本机访问' : user.admin ? '系统管理员' : '项目成员'}</small></div>
@@ -342,32 +336,33 @@ function Workspace({ user, onLogout }) {
         <>
           <div className="page-title"><div><div className="eyebrow"><span/> {data.batch ? data.batch.filename : '等待导入分子'}</div>
             <h1>{data.project.name}</h1>{data.project.description && <p>{data.project.description}</p>}</div>
-            {view==='structure'&&phase===1&&<div className="title-actions">
+            {view==='structure'&&phase===1&&!data.batch&&<div className="title-actions">
               <input ref={moleculeInput} type="file" hidden aria-label="Excel 或 CSV 分子文件" accept=".xlsx,.csv" onChange={event=>{
                 const file=event.target.files[0]
                 event.target.value=''
                 if (file) {const form=new FormData(); form.append('file',file); generateDraft(form)}
               }}/>
-              <button className="button primary" disabled={busy} onClick={() => moleculeInput.current.click()}><Upload size={17}/>{data.batch?'导入新批次':'导入分子'}</button></div>}
+              <button className="button primary" disabled={busy} onClick={() => moleculeInput.current.click()}><Upload size={17}/>导入分子</button></div>}
           </div>
           <div className="stage-track">{[1,2,3].map(i => <div key={i} className={'stage ' + stageStatus(i)}>
             <span className="stage-number">{i===3&&!hasPriorWork?'后续':i<progressPhase?<CircleCheck size={18}/>:'0'+i}</span>
-            <div><strong>{NAV.find(n=>n.stage===i)?.label || stageName[i]}</strong><small>{['','通式 · R 位 · 覆盖核算','案例 · 本案依据 · 分层建议','指定材料 · 对照 · 修订'][i]}</small></div>
+            <div><strong>{NAV.find(n=>n.stage===i)?.label || stageName[i]}</strong>
+              <small>{['','通式 · R 位 · 覆盖核算',layeringEnabled?'案例 · 本案依据 · 分层建议':'功能开发中','指定材料 · 对照 · 修订'][i]}</small></div>
             {i < 3 && <ChevronRight className="stage-arrow" size={18}/>}</div>)}</div>
           {view === 'structure' && <StructureWorkspace key={project} {...{project,data,version,versionId,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
-            onLatest={openLatest} onLayering={()=>openStage(2)} onPrior={openPrior}/>}
-          {view === 'layering' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
+            onLatest={openLatest} onLayering={layeringEnabled?()=>openStage(2):undefined} onPrior={openPrior}/>}
+          {layeringEnabled&&view === 'layering' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
             <Layering key={project} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}
               onLatest={openLatest} onStructure={()=>openStage(1)} onHistory={()=>setTab('history')}
               onPrior={openPrior}/>)}
-          {view === 'prior' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
+          {layeringEnabled&&view === 'prior' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
             <PriorArt key={project+':'+currentVersion} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}
               onLatest={openLatest} onLayering={()=>openStage(2)} onHistory={()=>setTab('history')}
               onStructure={()=>setTab('structure')}/>)}
           {view === 'materials' && <Materials key={project} {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}/>}
           {view === 'review' && <Reviews key={project} {...{project,data,version,selectedRefs,reviewable,run,refresh}} onMaterials={() => setTab('materials')}/>}
-          {view === 'history' && <HistoryPanel project={project} versions={data.versions} jobs={data.jobs}
-            onVersion={selectVersion} onReview={()=>setTab('review')} {...{run,refresh,reviewable}}/>}
+          {view === 'history' && <HistoryPanel versions={data.versions} layeringEnabled={layeringEnabled}
+            onVersion={selectVersion} onReview={()=>setTab('review')}/>}
         </>}
       </div>
     </main>

@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from fastapi import Depends, File, HTTPException, Response, UploadFile
@@ -109,6 +110,7 @@ def evidence_rows(db, project, ids, kind=None, allow_withdrawn=False):
 
 
 def install_routes(api, store, worker, current):
+    layering_enabled = os.environ.get("MARKUSH_ENABLE_LAYERING") == "1"
     from .feedback import install_feedback
     from .layering import install_layering
     from .materials import install_materials
@@ -231,6 +233,7 @@ def install_routes(api, store, worker, current):
                         else "deepseek" if deepseek_ready else None)
             return {"project": dict(row), "batch": {**dict(batch), "records": decode(batch["records"])} if batch else None,
                     "versions": versions, "jobs": jobs, "documents": docs, "opinions": opinions,
+                    "layering_enabled": layering_enabled,
                     "deepseek_layering": deepseek_ready,
                     "workbuddy_api": api_ready,
                     "layering_auto": api_ready or sdk_ready,

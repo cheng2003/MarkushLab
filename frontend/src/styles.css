@@ -74,7 +74,8 @@ input::placeholder,textarea::placeholder { color: #829092; }
 .sidebar nav { display: grid; gap: 5px; }
 .nav-item { text-align: left; display: flex; align-items: center; gap: 10px; padding: 11px 10px; border: 0; border-radius: 8px; color: #b9cbca; background: transparent; font-size: 13px; }
 .nav-item.selected { background: #285149; color: #dcfff0; font-weight: 650; }
-.nav-item:hover { background: #24444a; }
+.nav-item:hover:not(:disabled) { background: #24444a; }
+.nav-status { margin-left: auto; font-size: 11px; white-space: nowrap; }
 .nav-item.nav-secondary { margin-top: 10px; }
 .nav-item.nav-secondary:not(.selected) { color: #a3b8b6; }
 .nav-arrow { margin-left: auto; }
@@ -125,6 +126,7 @@ input::placeholder,textarea::placeholder { color: #829092; }
 .panel-head p { margin-top: 3px; font-size: 11px; color: var(--muted); }
 .panel-padding { padding: 14px 16px; }
 .panel-bottom { padding: 11px 16px 14px; display: flex; justify-content: flex-end; gap: 8px; align-items: center; }
+.layering-development-notice { font-size: 12px; }
 .generation-progress { padding: 15px 17px; border-color: #b5d9cc; }
 .generation-progress-head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 9px; align-items: center; }
 .generation-progress-head strong { font-size: 14px; color: var(--brand); }
