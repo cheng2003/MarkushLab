@@ -182,8 +182,8 @@ class Store:
         return self.blobs / (document + ".pdf")
 
     def add_user(self, username, password, admin=False):
-        if not re.fullmatch(r"[\w.@-]{2,64}", username) or not 10 <= len(password) <= 300:
-            raise ValueError("账号 2–64 字符，密码至少 10 字符。")
+        if not re.fullmatch(r"[\w.@-]{2,64}", username) or not 6 <= len(password) <= 300:
+            raise ValueError("账号 2–64 字符，密码至少 6 字符。")
         with self.connection(write=True) as db:
             identifier = uid()
             db.execute("INSERT INTO users VALUES (?,?,?,?)", (identifier, username, make_secret(password), int(admin)))

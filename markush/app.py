@@ -153,6 +153,32 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
             recent.clear()
         return {key: row[key] for key in ("id", "username", "admin")}
 
+    @api.post("/api/register", status_code=201)
+    def register(body: c.Register, response: Response, request: Request):
+        peer = request.client.host if request.client else "local"
+        timestamp = time.monotonic()
+        with auth_lock:
+            recent = attempts.setdefault(peer, [])
+            recent[:] = [item for item in recent if timestamp - item < 60]
+            if len(recent) >= 12:
+                raise HTTPException(429, "注册尝试过多，请稍后再试。")
+            recent.append(timestamp)
+        username = body.username.strip()
+        if username != username.lower() or not username.endswith("@simcere.com"):
+            raise HTTPException(400, "请使用全小写的公司邮箱（@simcere.com）注册。")
+        with store.connection(write=True) as db:
+            count = db.execute("SELECT COUNT(*) FROM users WHERE id<>?", (LOCAL_PREVIEW_USER,)).fetchone()[0]
+            if count >= 50:
+                raise HTTPException(403, "账号数量已达上限（50 个），请联系管理员清理后再注册。")
+            if db.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+                raise HTTPException(409, "该账号已被注册。")
+            user_id = uid()
+            db.execute("INSERT INTO users VALUES(?,?,?,?)",
+                       (user_id, username, make_secret(body.password), 0))
+            audit(db, None, user_id, "user.register", user_id)
+            start_session(db, user_id, response)
+        return {"id": user_id, "username": username, "admin": 0}
+
     @api.get("/api/me")
     def me(user=Depends(current)):
         return user

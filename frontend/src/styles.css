@@ -284,6 +284,10 @@ input::placeholder,textarea::placeholder { color: #829092; }
 .stack,.dialog-form { display: grid; gap: 12px; }
 .field { display: grid; gap: 5px; min-width: 0; font-size: 12px; font-weight: 650; color: #324b50; }
 .field input,.field textarea,.field select { width: 100%; font-weight: 400; }
+.password-input { position: relative; display: flex; align-items: center; }
+.password-input input { padding-right: 38px; }
+.password-toggle { position: absolute; right: 6px; padding: 4px; color: var(--muted); }
+.password-toggle:hover { color: var(--brand); }
 .input-action { display: flex; gap: 6px; align-items: stretch; }
 .input-action > input { flex: 1; }
 .form-strip { display: flex; gap: 7px 10px; flex-wrap: wrap; align-items: center; font-size: 12px; }

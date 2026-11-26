@@ -16,6 +16,11 @@ class MailboxLogin(Strict):
     email: str = Field(min_length=3, max_length=254)
 
 
+class Register(Strict):
+    username: str = Field(min_length=2, max_length=64, pattern=r"^[\w.@-]+$")
+    password: str = Field(min_length=6, max_length=300)
+
+
 class NewProject(Strict):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field("", max_length=600)
