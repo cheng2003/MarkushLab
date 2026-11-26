@@ -26,7 +26,8 @@ function PacketForm({project,data,version,selectedRefs,run,refresh,onMaterials})
   return <section className="panel"><div className="panel-head"><div><h2>准备审核资料</h2><p>可在企业版 WorkBuddy 生成建议，再回填到工作台。</p></div><Sparkles size={19}/></div>
       <div className="panel-padding stack">
         <Field label="审核任务"><select value={task} onChange={e=>{setTask(e.target.value);setPacket(null);setResponse('');setError('')}}>
-          {Object.entries(TASKS).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></Field>
+          {Object.entries(TASKS).filter(([id])=>id==='scaffold'||data.layering_enabled).map(([id,label])=>
+            <option key={id} value={id}>{label}</option>)}</select></Field>
         {task!=='scaffold'&&<div className="form-strip"><span>关联版本 {shortId(version?.revision.id)} · 已选证据 {selected.length} 条</span>
           <button className="text-button" onClick={onMaterials}>前往选证据</button></div>}
         <Field label="需要核对的问题"><textarea value={question} onChange={e=>setQuestion(e.target.value)} rows={3} placeholder="可选，例如：检查母项与优选项的范围变化。"/></Field>

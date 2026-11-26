@@ -14,5 +14,5 @@ export default defineConfig({
   timeout: 90000,
   use: { baseURL, channel:'msedge', viewport:{width:1440,height:960}, screenshot:'only-on-failure' },
   webServer: { command:'"' + python + '" -m scripts.browser_server', cwd:root, url:baseURL+'/api/health',
-    timeout:30000, reuseExistingServer:false },
+    timeout:30000, reuseExistingServer:false, env:{MARKUSH_ENABLE_LAYERING:'1'} },
 })

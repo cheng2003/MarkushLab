@@ -271,6 +271,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   const [atoms,setAtoms]=useState(null)
   const [schemeChoice,setSchemeChoice]=useState(null)
   const old=version&&version.revision.id!==data.project.head_id
+  const latestDeferred=!onLayering&&data.versions.find(item=>item.id===data.project.head_id)?.stage>1
   const waitingForVersion=Boolean(data.project.head_id&&!version)
   const outcome=version?.job.result
   const programTotalJob=version&&(data.jobs.find(item=>item.kind==='total_formula'&&item.target===version.revision.id)
@@ -444,7 +445,8 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     setDialog({stage,initial,baseId:version?.revision.id||null,batchId:batch.id,records:batch.records})
   }
   return <>
-    {old&&<div className="alert warn">正在查看历史版本 {shortId(version.revision.id)}。<button className="text-button" onClick={onLatest}>返回当前版本</button></div>}
+    {old&&<div className="alert warn">正在查看历史版本 {shortId(version.revision.id)}。
+      {!latestDeferred&&<button className="text-button" onClick={onLatest}>返回当前版本</button>}</div>}
     {processingJob&&<GenerationProgress job={processingJob} onRetry={()=>run(async()=>{
       await api(root+'/jobs/'+processingJob.id+'/retry',{method:'POST'});await refresh()
     })}/>}
@@ -574,9 +576,17 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
           disabled={version.job.status!=='done'||stage1ReviewBlock||savedDraft?.text_audit?.ok===false||
             (version.revision.stage===2&&outcome?.scope==='finite'&&(!outcome.complete||outcome.claim_issues.length>0||outcome.missing_ids.length>0))} onClick={()=>setDialog({review:true})}><Check size={16}/>确认本版本</button>}
         </>}
-        {reviewable&&version.revision.reviewed_at&&(version.revision.stage===1||version.revision.stage===2&&onPrior)&&<button className="button primary small"
-          onClick={()=>version.revision.stage===1?onLayering():onPrior()}>
-          进入{stageName[version.revision.stage+1]}<ArrowRight size={15}/></button>}
+        {reviewable&&version.revision.reviewed_at&&version.revision.stage===1&&<>
+          <button type="button" className="button primary small" disabled={!onLayering} onClick={onLayering}
+            aria-describedby={onLayering?undefined:'layering-development-notice'}>
+            {onLayering?'进入分层拓展':'进入分层撰写'}<ArrowRight size={15}/>
+          </button>
+          {!onLayering&&<span className="muted layering-development-notice" id="layering-development-notice">分层撰写功能开发中。</span>}
+        </>}
+        {reviewable&&version.revision.reviewed_at&&version.revision.stage===2&&onPrior&&
+          <button type="button" className="button primary small" onClick={onPrior}>
+            进入{stageName[3]}<ArrowRight size={15}/>
+          </button>}
       </div>}
     </section>
     {(showDifferences||showCandidateTools)&&<div className={showDifferences&&showCandidateTools?'two-col lower-panels':'lower-panels'}>

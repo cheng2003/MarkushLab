@@ -82,8 +82,13 @@ test('可在原项目加载时新建项目，并可确认删除已有草稿的�
     await page.unroute(detailPath)
   }
 
+  const importer = page.getByRole('button',{name:'导入分子',exact:true})
+  await expect(importer).toBeEnabled()
   await uploadCsv(page, fixturePath('01_correlated_sites.csv'))
   await expect(page.getByText('回拼一致 3 / 3',{exact:true})).toBeVisible()
+  await expect(importer).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'导入新批次',exact:true})).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'项目成员',exact:true})).toBeVisible()
   const remove = page.getByRole('button',{name:'删除项目',exact:true})
   const deletion = page.getByRole('dialog',{name:'删除项目'})
   await remove.click()
@@ -659,7 +664,15 @@ test('基础稿从部分核算重算后可以确认', async ({ page }) => {
 })
 
 test('导入默认保留未指定立体信息并直接核算、确认和导出', async ({ page }) => {
+  await page.route(/\/api\/projects\/[^/]+$/, async route => {
+    if (route.request().method() !== 'GET') return route.continue()
+    const response = await route.fetch()
+    await route.fulfill({response,json:{...await response.json(),layering_enabled:false}})
+  })
   await openProject(page, '合成案例 · 立体信息核算')
+  const nav = page.getByRole('navigation',{name:'项目工作台'})
+  await expect(nav.getByRole('button',{name:/分层撰写.*开发中/})).toBeDisabled()
+  await expect(page.locator('.stage-track')).toContainText('功能开发中')
   await uploadCsv(page, {name:'stereo-as-provided.csv', mimeType:'text/csv',
     buffer:Buffer.from('id,SMILES\nV-01,COc1ccncc1\nV-02,CC(F)O\n')})
   await expect(page.getByText('另有 2 个固定结构',{exact:true})).toBeVisible()
@@ -675,9 +688,19 @@ test('导入默认保留未指定立体信息并直接核算、确认和导出',
   await expect(review.getByText('本版有 1 条按输入原样保留为立体信息未指定，请核对后确认。')).toBeVisible()
   await review.getByRole('button',{name:'确认版本',exact:true}).click()
   await expect(page.getByText('IP 已确认',{exact:true})).toBeVisible()
+  await expect(page.getByRole('button',{name:'进入分层撰写',exact:true})).toBeDisabled()
+  await expect(page.getByText('分层撰写功能开发中。',{exact:true})).toBeVisible()
   const download = page.waitForEvent('download')
   await page.getByRole('link',{name:/^(导出当前方案 Word|导出 Word)$/}).click()
   expect((await download).suggestedFilename()).toMatch(/\.docx$/)
+  await nav.getByRole('button',{name:'版本记录',exact:true}).click()
+  await expect(page.getByRole('heading',{name:'草稿版本',exact:true})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'后台任务',exact:true})).toHaveCount(0)
+  await expect(page.getByRole('heading',{name:'项目操作记录',exact:true})).toHaveCount(0)
+  const entry=page.locator('.list-link').filter({hasText:'已确认'})
+  await expect(entry).toHaveCount(1)
+  await entry.click()
+  await expect(page.getByText('回拼一致 2 / 2',{exact:true})).toBeVisible()
 })
 
 test('生成进度区分排队、实际阶段、预计时间及超时后继续处理', async ({ page }, testInfo) => {
