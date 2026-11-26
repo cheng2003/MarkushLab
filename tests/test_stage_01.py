@@ -11,6 +11,7 @@ import httpx
 import pytest
 from docx import Document
 from fastapi.testclient import TestClient
+from openpyxl import Workbook
 from PIL import Image, ImageChops
 from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
@@ -88,6 +89,58 @@ def test_default_stereo_warning_does_not_clear_other_import_problems(project_cli
     assert records[0]["problems"] == ["multiple_components", "duplicate_id"]
     assert records[1]["problems"] == ["duplicate_id"]
     assert all(row["warnings"] == ["unspecified_stereo"] for row in records)
+
+
+def test_excel_upload_matches_csv_and_preserves_padded_identifiers(project_client):
+    client, project = project_client
+    workbook = Workbook()
+    workbook.active.append(["说明"])
+    sheet = workbook.create_sheet("分子")
+    sheet.append(["备注", "SMILES", "分子编号"])
+    sheet.append([None, "CC(F)O", "001"])
+    sheet.append([None, "C[C@H](O)F", 2])
+    sheet["C3"].number_format = "000"
+    sheet.append([None, "C[C@@H](O)F", 3])
+    data = io.BytesIO()
+    workbook.save(data)
+    imported = good(client.post(project + "/imports?auto_draft=true", files={"file": (
+        "分子.XLSX", data.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}))
+    wait_job(client, project, imported["job_id"])
+    state = good(client.get(project))
+    assert state["batch"]["filename"] == "分子.XLSX"
+    view = good(client.get(f"{project}/revisions/{state['project']['head_id']}"))
+    result = wait_job(client, project, view["job"]["id"])
+    assert result["exact"] and result["verified_ids"] == ["001", "002", "3"]
+    assert result["unspecified_stereo_ids"] == ["001"]
+
+    source = b"id,SMILES\n001,CC(F)O\n002,C[C@H](O)F\n3,C[C@@H](O)F\n"
+    csv_batch = good(client.post(project + "/imports", files={"file": ("molecules.csv", source, "text/csv")}))
+    assert good(client.get(f"{project}/batches/{csv_batch['batch_id']}"))["records"] == state["batch"]["records"]
+
+
+def test_excel_sheet_ambiguity_and_formula_leave_existing_batch_intact(project_client):
+    client, project = project_client
+    original, _ = import_batch(client, project, "01_correlated_sites.csv")
+    workbook = Workbook()
+    for sheet in (workbook.active, workbook.create_sheet("另一批")):
+        sheet.append(["编号", "SMILES"])
+        sheet.append(["A", "CC"])
+
+    def upload_workbook():
+        data = io.BytesIO()
+        workbook.save(data)
+        return client.post(project + "/imports", files={"file": (
+            "molecules.xlsx", data.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
+
+    ambiguous = upload_workbook()
+    assert ambiguous.status_code == 400 and "多张工作表" in ambiguous.json()["detail"]
+    workbook["另一批"].sheet_state = "hidden"
+    workbook.active["A2"] = "=ROW()"
+    formula = upload_workbook()
+    assert formula.status_code == 400 and "第 2 行" in formula.json()["detail"] and "公式" in formula.json()["detail"]
+    corrupt = client.post(project + "/imports", files={"file": ("broken.xlsx", b"bad workbook")})
+    assert corrupt.status_code == 400 and "无法读取 Excel" in corrupt.json()["detail"]
+    assert good(client.get(project))["batch"]["id"] == original
 
 
 def test_scaffold_progress_and_estimate_survive_polling_and_retry(tmp_path, monkeypatch):
@@ -395,7 +448,7 @@ def test_correlated_csv_detects_equal_count_scope_error_and_exports_word(project
         b["text"] for b in preview["body"] if b.get("role") == "limit"
     ]
     linkage = exported.tables[1]
-    assert [row.cells[-1].text for row in linkage.rows] == ["CSV 编号", "R-01、R-02", "R-03"]
+    assert [row.cells[-1].text for row in linkage.rows] == ["输入编号", "R-01、R-02", "R-03"]
 
     changed = {**group, "combinations": [
         group["assignments"]["R-01"], group["assignments"]["R-03"], ["Cl[*:1]", "CCO[*:2]"],

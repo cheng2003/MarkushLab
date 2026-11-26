@@ -672,7 +672,7 @@ test('导入默认保留未指定立体信息并直接核算、确认和导出',
   await expect(page.getByText('回拼一致 2 / 2',{exact:true})).toBeVisible()
   await page.getByRole('button',{name:'确认本版本',exact:true}).click()
   const review = page.getByRole('dialog',{name:'记录人工复核'})
-  await expect(review.getByText('本版有 1 条按 CSV 原样保留为立体信息未指定，请核对后确认。')).toBeVisible()
+  await expect(review.getByText('本版有 1 条按输入原样保留为立体信息未指定，请核对后确认。')).toBeVisible()
   await review.getByRole('button',{name:'确认版本',exact:true}).click()
   await expect(page.getByText('IP 已确认',{exact:true})).toBeVisible()
   const download = page.waitForEvent('download')

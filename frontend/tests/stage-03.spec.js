@@ -125,7 +125,7 @@ test('Stage 3 · 指定原件、命中回查、试算修订和导出',async({pag
   await expect(page.getByText('3 个结构 · 与母项范围相同',{exact:true})).toBeVisible()
   await expect(page.getByRole('button',{name:'保存修订稿',exact:true})).toBeDisabled()
   await page.getByText('进一步限定从属项 2',{exact:true}).click()
-  await page.getByRole('checkbox',{name:/保留 CSV 编号 3/}).uncheck()
+  await page.getByRole('checkbox',{name:/保留输入编号 3/}).uncheck()
   const [response]=await Promise.all([page.waitForResponse(item=>item.url().endsWith('/prior-art/preview')&&item.ok()),preview.click()])
   const revised=await response.json()
   expect(revised.ranges[0].structures).toEqual([...original].sort())

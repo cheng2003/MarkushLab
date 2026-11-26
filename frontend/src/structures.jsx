@@ -85,7 +85,7 @@ export function RuleEditor({ initial, data, stage, firstDraft, root, batchId, re
       } catch (error) { setError(error instanceof SyntaxError ? 'JSON 格式有误。' : error.message) }
       finally { setSaving(false) }
     }}>
-      {firstDraft&&!advanced&&<p className="muted">本次草稿包含下列全部通式和固定结构。点击任一项可查看结构和逐编号分配。保存后按整批 CSV 核算，核算通过后可确认版本。</p>}
+      {firstDraft&&!advanced&&<p className="muted">本次草稿包含下列全部通式和固定结构。点击任一项可查看结构和逐编号分配。保存后按整批输入核算，核算通过后可确认版本。</p>}
       <div className="two-col"><Field label="草稿标题"><input value={form.title} onChange={e=>update({title:e.target.value})} required/></Field>
         <Field label="核算口径"><select value={form.scope} onChange={e=>update({scope:e.target.value})}>
           <option value="finite">完整有限枚举</option><option value="open">开放限定 · 部分核算</option></select></Field></div>
@@ -311,7 +311,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     return()=>{alive=false}
   },[root,job?.id,job?.status,buildingCandidates])
   if(!batch&&!version) return <section className="panel"><Empty title="导入分子开始分析" Icon={FlaskConical}>
-    <p>支持 UTF-8 CSV。首列为分子编号，结构列为 SMILES。</p></Empty></section>
+    <p>支持 Excel（.xlsx）和 UTF-8 CSV。表头需包含编号和 SMILES。</p></Empty></section>
   const chosen = item => item.alternatives?.find(option=>option.id===choices[item.id]) ?? item
   const proposals=proposal.flatMap(item=>chosen(item).groups)
   const savedGroups=version?.revision.data.groups??proposals
@@ -467,7 +467,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       <div className="stat"><div><span>{hasAtomVariables?'带变量的通式':version?'带 R 位的通式':'带 R 位的候选通式'}</span><Layers size={18}/></div><strong>{variableCount}</strong><small>另有 {fixedCount} 个固定结构</small></div>
       {stage1Structure?<div className="stat"><div><span>覆盖核对</span><Check size={18}/></div>
         <strong>{outcome?`${outcome.verified_ids.length} / ${source?.records.length??'—'}`:'—'}</strong>
-        <small>{outcome?.exact?'逐编号回拼一致 · 与 CSV 一致':outcome
+        <small>{outcome?.exact?'逐编号回拼一致':outcome
           ?`${partialScope?'已列组合':'回拼一致数'} · 漏覆盖 ${outcome.missing_ids.length} · 额外覆盖 ${outcome.extras.length}`:'核算结果将自动显示'}</small>
       </div>:<>
         <div className="stat"><div><span>漏覆盖</span><CircleAlert size={18}/></div><strong>{outcome?.missing_ids.length??'—'}</strong><small>{outcome?.complete?'完整枚举':'待完整核算'}</small></div>
@@ -654,7 +654,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         await api(root+'/revisions/'+version.revision.id+'/review',{method:'POST',body:{note}})
         setDialog(null);await refresh()
       },'已记录人工复核。')}}>
-      {!!retainedStereo.length&&<p>本版有 {retainedStereo.length} 条按 CSV 原样保留为立体信息未指定，请核对后确认。</p>}
+      {!!retainedStereo.length&&<p>本版有 {retainedStereo.length} 条按输入原样保留为立体信息未指定，请核对后确认。</p>}
       <Field label={version.revision.stage===3?'复核依据或处理结论':'复核说明（选填）'}><textarea name="note" rows={4} required={version.revision.stage===3}/></Field>
       <button className="button primary">确认版本</button></form></Modal>}
   </>

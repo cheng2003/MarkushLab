@@ -4,14 +4,19 @@ import argparse
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
+if __package__:
+    from .package_update import DEFAULT_XLSX_WHEELS, xlsx_wheels
+else:
+    from package_update import DEFAULT_XLSX_WHEELS, xlsx_wheels
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build(source: Path, destination: Path):
+def build(source: Path, destination: Path, wheel_directory: Path = DEFAULT_XLSX_WHEELS):
     frontend = ROOT / "frontend" / "dist"
     if not (frontend / "index.html").is_file():
         raise ValueError("Build the frontend before packaging.")
+    wheels = {"wheels/" + wheel.name: wheel for wheel in xlsx_wheels(wheel_directory)}
     with ZipFile(source) as previous:
         dependencies = [
             entry for entry in previous.namelist()
@@ -25,7 +30,10 @@ def build(source: Path, destination: Path):
 
         with ZipFile(destination, "x", compression=ZIP_DEFLATED, compresslevel=3) as bundle:
             for entry in dependencies:
-                bundle.writestr(entry, previous.read(entry))
+                if entry not in wheels:
+                    bundle.writestr(entry, previous.read(entry))
+            for entry, wheel in wheels.items():
+                bundle.write(wheel, entry)
 
             setup = ROOT / "scripts" / "setup-offline.ps1"
             bundle.writestr("setup.ps1", setup.read_text(encoding="utf-8-sig").encode("utf-8-sig"))
@@ -33,7 +41,7 @@ def build(source: Path, destination: Path):
             bundle.write(guide, "一键部署.md")
             bundle.write(guide, "app/DEPLOY.md")
 
-            files = {"README.md", "SPEC.md", "requirements.txt", "requirements-dev.txt"}
+            files = {"README.md", "SPEC.md", "requirements.txt", "requirements-dev.txt", "requirements-xlsx.txt"}
             for pattern in ("markush/*.py", "scripts/*.py", "scripts/*.ps1", "docs/*.md", "tests/*.py"):
                 files.update(path.relative_to(ROOT).as_posix() for path in ROOT.glob(pattern))
             files.update(path.relative_to(ROOT).as_posix()
@@ -53,5 +61,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--xlsx-wheels", type=Path, default=DEFAULT_XLSX_WHEELS)
     args = parser.parse_args()
-    build(args.source, args.destination)
+    build(args.source, args.destination, args.xlsx_wheels)

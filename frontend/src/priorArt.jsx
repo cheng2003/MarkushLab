@@ -134,7 +134,7 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
         {revision.data.reason&&<p><strong>修订理由</strong>　{revision.data.reason}</p>}
         {version.review_note&&<p><strong>IP 复核记录</strong>　{version.review_note}</p>}
         {result?<><PriorFindings {...{project,number}} before={revision.data.prior_review?.before} after={result.prior_comparison} title="已保存的对照结果"/>
-          {version.delta&&<p>相对改前保留 {version.delta.retained_ids.length} 个 CSV 编号。
+          {version.delta&&<p>相对改前保留 {version.delta.retained_ids.length} 个输入编号。
             {version.delta.excluded_ids.length>0&&' 排除编号 '+version.delta.excluded_ids.join('、')+'。'}</p>}
           <Comparison comparison={version.prior_comparison} result={result} draft={version.layering_draft}/>
         </>:version.job.status==='failed'?<div className="alert error">{version.job.error}</div>:<Busy>正在核算修订稿…</Busy>}
@@ -189,7 +189,7 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
                 {available.map(smiles=><label key={smiles}><input type="checkbox" disabled={busy}
                   checked={chosen.includes(smiles)} onChange={event=>setDependent({...dependent,[row.claim_id]:
                     event.target.checked?[...chosen,smiles]:chosen.filter(item=>item!==smiles)})}/>
-                  {labels[smiles]?.length?'保留 CSV 编号 '+labels[smiles].join('、'):'保留 '+smiles}
+                  {labels[smiles]?.length?'保留输入编号 '+labels[smiles].join('、'):'保留 '+smiles}
                   {labels[smiles]?.length&&<small className="muted">　{smiles}</small>}
                 </label>)}
                 {!available.length&&<span>所有结构均被排除，请调整选择。</span>}

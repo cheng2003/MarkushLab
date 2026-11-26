@@ -16,6 +16,7 @@ from rdkit.Chem.Scaffolds import MurckoScaffold
 from rdkit.Geometry import Point2D
 
 MAX_ROWS = 1000
+MOLECULE_ID_HEADERS = ("no.", "id", "编号", "no", "分子编号")
 MAX_COMBINATIONS = 50_000
 MAX_CROSS_SERIES_TRIALS = 8
 MAX_ATOM_VARIABLE_TRIALS = 4
@@ -55,42 +56,49 @@ def import_csv(data, *, retain_unspecified=False):
     try:
         reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")), strict=True)
         headers = {key.strip().casefold(): key for key in (reader.fieldnames or [])}
-        id_key = next((headers[x] for x in ("no.", "id", "编号") if x in headers), None)
+        id_key = next((headers[x] for x in MOLECULE_ID_HEADERS if x in headers), None)
         if id_key is None or "smiles" not in headers:
             raise ValueError("CSV 表头需包含 no.（或 id / 编号）和 SMILES。")
-        records = []
-        for row in reader:
-            if len(records) >= MAX_ROWS:
-                raise ValueError(f"单批最多 {MAX_ROWS} 行。")
-            if None in row:
-                raise ValueError(f"第 {reader.line_num} 行存在多余列，请检查引号和分隔符。")
-            number = (row.get(id_key) or "").strip()
-            raw = (row.get(headers["smiles"]) or "").strip()
-            if len(number) > 100 or len(raw) > 4000:
-                raise ValueError(f"第 {reader.line_num} 行编号或结构超长。")
-            mol = molecule(raw)
-            problems = []
-            if not number:
-                problems.append("missing_id")
-            if not raw:
-                problems.append("blank_smiles")
-            elif not mol or not mol.GetNumAtoms():
-                problems.append("invalid_smiles")
-            else:
-                if len(Chem.GetMolFrags(mol)) > 1:
-                    problems.append("multiple_components")
-                if any(a.GetAtomicNum() == 0 for a in mol.GetAtoms()):
-                    problems.append("query_atom_in_input")
-                if mol.GetStereoGroups():
-                    problems.append("enhanced_stereo")
-                if any(s.specified == Chem.StereoSpecified.Unspecified for s in Chem.FindPotentialStereo(mol)):
-                    problems.append("unspecified_stereo")
-            records.append({"id": number, "line": reader.line_num, "raw": raw,
-                            "key": identity(mol) if mol else None, "problems": problems})
+        def rows():
+            for row in reader:
+                if None in row:
+                    raise ValueError(f"第 {reader.line_num} 行存在多余列，请检查引号和分隔符。")
+                yield reader.line_num, row.get(id_key) or "", row.get(headers["smiles"]) or ""
+
+        return validate_molecule_rows(rows(), source="CSV", retain_unspecified=retain_unspecified)
     except (UnicodeDecodeError, csv.Error) as exc:
         raise ValueError("请使用 UTF-8 编码的标准 CSV。") from exc
+
+
+def validate_molecule_rows(rows, *, source, retain_unspecified):
+    records = []
+    for line, number, raw in rows:
+        if len(records) >= MAX_ROWS:
+            raise ValueError(f"单批最多 {MAX_ROWS} 行。")
+        number, raw = number.strip(), raw.strip()
+        if len(number) > 100 or len(raw) > 4000:
+            raise ValueError(f"第 {line} 行编号或结构超长。")
+        mol = molecule(raw)
+        problems = []
+        if not number:
+            problems.append("missing_id")
+        if not raw:
+            problems.append("blank_smiles")
+        elif not mol or not mol.GetNumAtoms():
+            problems.append("invalid_smiles")
+        else:
+            if len(Chem.GetMolFrags(mol)) > 1:
+                problems.append("multiple_components")
+            if any(a.GetAtomicNum() == 0 for a in mol.GetAtoms()):
+                problems.append("query_atom_in_input")
+            if mol.GetStereoGroups():
+                problems.append("enhanced_stereo")
+            if any(s.specified == Chem.StereoSpecified.Unspecified for s in Chem.FindPotentialStereo(mol)):
+                problems.append("unspecified_stereo")
+        records.append({"id": number, "line": line, "raw": raw,
+                        "key": identity(mol) if mol else None, "problems": problems})
     if not records:
-        raise ValueError("CSV 中没有分子。")
+        raise ValueError(f"{source} 中没有分子。")
     counts = Counter(row["id"] for row in records)
     for row in records:
         if counts[row["id"]] > 1:

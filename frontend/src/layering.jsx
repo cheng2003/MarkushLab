@@ -68,7 +68,7 @@ function GeneralReferences({project,refs,layerNotes=[]}) {
 function Structures({items,inputIds}) {
   return <div className="layer-molecules">{items.map(smiles=><div key={smiles} className="layer-molecule">
     <Mol compact monochrome smiles={smiles}/>
-    {inputIds[smiles]&&<strong>CSV 编号 {inputIds[smiles].join('、')}</strong>}
+    {inputIds[smiles]&&<strong>输入编号 {inputIds[smiles].join('、')}</strong>}
     <code>{smiles}</code>
   </div>)}</div>
 }

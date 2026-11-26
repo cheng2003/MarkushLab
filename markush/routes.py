@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from fastapi import Depends, File, HTTPException, Response, UploadFile
 
 from . import contracts as c
@@ -10,6 +12,7 @@ from .chemistry import atom_variable_count, coverage, import_csv, validate_draft
 from .deepseek_layering import available as deepseek_available
 from .export import DraftRenderingError, claim_content, draft_docx, stage1_claim_body, stage1_draft
 from .managed_agents import available as workbuddy_api_available
+from .spreadsheet import import_xlsx
 from .storage import LOCAL_PREVIEW_USER, audit, decode, digest, encode, enqueue, now, reusable_guidance, save_revision, uid
 from .total_formula import ALIGNMENT_VERSION
 
@@ -256,7 +259,10 @@ def install_routes(api, store, worker, current):
         return {"batch_id": identifier, "job_id": job}
 
     def save_batch(project, user, raw, filename, auto_draft, synthetic_demo=False):
-        records = import_csv(raw, retain_unspecified=True)
+        parser = {".csv": import_csv, ".xlsx": import_xlsx}.get(Path(filename).suffix.casefold())
+        if parser is None:
+            raise HTTPException(415, "请上传 Excel（.xlsx）或 CSV 文件。旧版 .xls 请先另存为 .xlsx。")
+        records = parser(raw, retain_unspecified=True)
         with store.connection(write=True) as db:
             access(db, project, user)
             result = activate_batch(db, project, filename[:180], digest(raw), records,
@@ -267,13 +273,13 @@ def install_routes(api, store, worker, current):
         return result
 
     @api.post("/api/projects/{project}/imports", status_code=202)
-    def upload_csv(project: str, file: UploadFile = File(...), auto_draft: bool = False, user=Depends(current)):
+    def upload_molecules(project: str, file: UploadFile = File(...), auto_draft: bool = False, user=Depends(current)):
         with store.connection() as db:
             access(db, project, user)
         limit = 5 * 1024 * 1024
         raw = file.file.read(limit + 1)
         if len(raw) > limit:
-            raise HTTPException(413, "CSV 超过 5 MB。")
+            raise HTTPException(413, "分子文件超过 5 MB。")
         return save_batch(project, user, raw, file.filename or "input.csv", auto_draft)
 
     @api.post("/api/projects/{project}/demo", status_code=202)

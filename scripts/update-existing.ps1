@@ -13,10 +13,13 @@ $backupRoot = [IO.Path]::GetFullPath($BackupDirectory)
 
 $python = Join-Path $installed '.venv\Scripts\python.exe'
 $database = Join-Path $data 'lab.sqlite3'
+$wheels = Join-Path $PSScriptRoot 'wheels'
+$xlsxRequirements = Join-Path $payload 'requirements-xlsx.txt'
 foreach ($path in @($python, $database, (Join-Path $installed 'markush\app.py'),
-        (Join-Path $payload 'markush\case_retrieval.py'), (Join-Path $payload 'frontend\dist\index.html'))) {
+        (Join-Path $payload 'markush\case_retrieval.py'), (Join-Path $payload 'frontend\dist\index.html'), $xlsxRequirements)) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required file not found: $path" }
 }
+if (!(Test-Path -LiteralPath $wheels -PathType Container)) { throw "Offline wheels not found: $wheels" }
 foreach ($root in @($installed, $data, $payload)) {
     $prefix = $root.TrimEnd('\') + '\'
     if (($backupRoot.TrimEnd('\') + '\').StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
@@ -40,6 +43,9 @@ try {
 } finally {
     Pop-Location
 }
+
+& $python -m pip install --disable-pip-version-check --no-index --find-links $wheels -r $xlsxRequirements
+if ($LASTEXITCODE -ne 0) { throw 'Excel dependencies could not be installed. No program files were modified.' }
 
 $files = Get-ChildItem -LiteralPath $payload -Recurse -File
 foreach ($file in $files) {

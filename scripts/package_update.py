@@ -11,10 +11,20 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-ROOT_FILES = ("README.md", "SPEC.md", "requirements.txt", "requirements-dev.txt")
+ROOT_FILES = ("README.md", "SPEC.md", "requirements.txt", "requirements-dev.txt", "requirements-xlsx.txt")
 RUNTIME_SCRIPTS = ("embed_chemdraw.ps1", "pdf_ocr.ps1", "setup-offline.ps1", "start.ps1")
 RUNTIME_DOCS = ("offline-deployment.md",)
 SDK_FILES = ("query.mjs", "package.json", "package-lock.json")
+DEFAULT_XLSX_WHEELS = ROOT / "dist" / "xlsx-wheels"
+
+
+def xlsx_wheels(directory: Path):
+    for line in (ROOT / "requirements-xlsx.txt").read_text(encoding="utf-8").splitlines():
+        name, version = line.split("==", 1)
+        files = sorted(directory.glob(f"{name.replace('-', '_')}-{version}-*.whl"))
+        if len(files) != 1:
+            raise ValueError(f"Expected one offline wheel for {line} in {directory}.")
+        yield files[0]
 
 
 def runtime_files():
@@ -29,16 +39,19 @@ def runtime_files():
     return sorted({path for path in files if path.is_file()})
 
 
-def build(destination: Path):
+def build(destination: Path, wheel_directory: Path = DEFAULT_XLSX_WHEELS):
     if not (ROOT / "frontend" / "dist" / "index.html").is_file():
         raise ValueError("Build the frontend before packaging.")
     if not (ROOT / "UPDATE.md").is_file():
         raise ValueError("Write UPDATE.md before packaging.")
+    wheels = list(xlsx_wheels(wheel_directory))
     destination.parent.mkdir(parents=True, exist_ok=True)
     manifest = []
     with ZipFile(destination, "w", compression=ZIP_DEFLATED, compresslevel=3) as bundle:
         bundle.write(ROOT / "UPDATE.md", "UPDATE.md")
         bundle.write(ROOT / "scripts" / "update-existing.ps1", "update.ps1")
+        for wheel in wheels:
+            bundle.write(wheel, "wheels/" + wheel.name)
         for path in runtime_files():
             relative = path.relative_to(ROOT).as_posix()
             bundle.write(path, "app/" + relative)
@@ -55,4 +68,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", nargs="?", type=Path,
                         default=ROOT / "dist" / f"MarkushLab-update-{date.today():%Y%m%d}.zip")
-    build(parser.parse_args().destination)
+    parser.add_argument("--xlsx-wheels", type=Path, default=DEFAULT_XLSX_WHEELS)
+    args = parser.parse_args()
+    build(args.destination, args.xlsx_wheels)

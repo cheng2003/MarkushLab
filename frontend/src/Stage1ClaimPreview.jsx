@@ -19,7 +19,7 @@ function FragmentDialog({ fragment, onClose }) {
 function FragmentInputs({ fragment }) {
   const ids = fragment.input_ids || []
   return ids.length>0&&<details className="draft-fragment-inputs">
-    <summary>对应 CSV 编号（{ids.length}）</summary>
+    <summary>对应输入编号（{ids.length}）</summary>
     <small>{ids.join('、')}</small>
   </details>
 }
@@ -98,7 +98,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         <summary>片段与原始分子对照</summary>
         <ul className="draft-fragment-sources">{draft.fragments.map(item=><li key={item.label}>
           <button type="button" className="text-button" onClick={()=>editFigure(item,true)}>{item.label}</button>
-          <span>{item.input_ids?.join('、') || '无对应 CSV 编号'}</span>
+          <span>{item.input_ids?.join('、') || '无对应输入编号'}</span>
         </li>)}</ul>
       </details>}
       {!!fixed.length&&<select className="draft-fixed-select" aria-label="查看固定结构" value={fixed.some(item=>item.group===selectedGroup)?selectedGroup:''}

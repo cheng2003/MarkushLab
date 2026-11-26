@@ -115,7 +115,7 @@ function Workspace({ user, onLogout }) {
   const [projectFormError, setProjectFormError] = useState('')
   const [feedback, setFeedback] = useState(false)
   const projectSelection = useRef(null)
-  const csvInput = useRef(null)
+  const moleculeInput = useRef(null)
 
   const run = useCallback(async (task, success) => {
     setBusy(true); setMessage(null)
@@ -308,12 +308,12 @@ function Workspace({ user, onLogout }) {
           <div className="page-title"><div><div className="eyebrow"><span/> {data.batch ? data.batch.filename : '等待导入分子'}</div>
             <h1>{data.project.name}</h1>{data.project.description && <p>{data.project.description}</p>}</div>
             {view==='structure'&&phase===1&&<div className="title-actions">
-              <input ref={csvInput} type="file" hidden aria-label="CSV 分子文件" accept=".csv,text/csv" onChange={event=>{
+              <input ref={moleculeInput} type="file" hidden aria-label="Excel 或 CSV 分子文件" accept=".xlsx,.csv" onChange={event=>{
                 const file=event.target.files[0]
                 event.target.value=''
                 if (file) {const form=new FormData(); form.append('file',file); generateDraft(form)}
               }}/>
-              <button className="button primary" disabled={busy} onClick={() => csvInput.current.click()}><Upload size={17}/>{data.batch?'导入新批次':'导入分子'}</button></div>}
+              <button className="button primary" disabled={busy} onClick={() => moleculeInput.current.click()}><Upload size={17}/>{data.batch?'导入新批次':'导入分子'}</button></div>}
           </div>
           <div className="stage-track">{[1,2,3].map(i => <div key={i} className={'stage ' + stageStatus(i)}>
             <span className="stage-number">{i===3&&!hasPriorWork?'后续':i<progressPhase?<CircleCheck size={18}/>:'0'+i}</span>
