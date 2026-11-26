@@ -115,7 +115,7 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
               {groupedReference?(current?'当前基础稿':'历史基础稿'):tried?(preferred?'优先方案':'待核对'):result?'未找到':'优先试算'}</Badge>
               {viewingUnique&&ready&&<Badge tone="good">当前查看</Badge>}</span>
           </span>
-          <span className="total-option-description">整批分子共用一套通式，R 位和 X 位按 CSV 中出现的整组取值限定。</span>
+          <span className="total-option-description">整批分子共用一套通式，R 位和 X 位按输入中出现的整组取值限定。</span>
           {ready&&<span className="scheme-metrics">
             <span><strong>1</strong> 套带变量通式</span>
             <span className="scheme-coverage">精确覆盖 {uniqueVerified} / {uniqueCount}</span>

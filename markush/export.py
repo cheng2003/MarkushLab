@@ -708,7 +708,7 @@ def add_stage1_claims(doc, draft, content, draw, dedupe=False):
 def add_coverage_summary(doc, result):
     stereo_ids = result.get("unspecified_stereo_ids", [])
     if result.get("exact"):
-        label = "按 CSV 结构表示精确覆盖" if stereo_ids else "精确覆盖"
+        label = "按输入结构表示精确覆盖" if stereo_ids else "精确覆盖"
     elif not result:
         label = "核算尚未完成"
     elif result.get("scope") == "open" or result.get("truncated"):
@@ -722,7 +722,7 @@ def add_coverage_summary(doc, result):
                           f"与输入集合相比的新增结构：{len(result['extras'])}。")
     if stereo_ids:
         doc.add_paragraph(f"以下 {len(stereo_ids)} 个编号按输入保留未指定的立体信息。"
-                          "覆盖核算以 CSV 中的结构表示为单位。")
+                          "覆盖核算以输入文件中的结构表示为单位。")
         doc.add_paragraph("、".join(stereo_ids))
 
 
@@ -766,12 +766,12 @@ def add_stage1_document(doc, project, revision, rules, result, draw):
             detail = "、".join(reasons.get(reason, reason) for reason in item["reason"].split(", "))
             doc.add_paragraph(f"待人工核对 · {item['id'] or '无编号'}：{detail}。")
     doc.add_heading("输入编号与结构", level=2)
-    text_table(doc, ("结构编号", "CSV 编号", "SMILES"),
+    text_table(doc, ("结构编号", "输入编号", "SMILES"),
                [(draft["structures"][group["name"]]["label"], "、".join(group["assignments"]) or "无", group["core"])
                for group in rules["groups"]], (1.15, 1.45, 3.4), split_rows=True, compact=True)
     if inputs:
         doc.add_heading("限定组与输入编号", level=2)
-        text_table(doc, ("权利要求", "式号", "限定组", "CSV 编号"), inputs,
+        text_table(doc, ("权利要求", "式号", "限定组", "输入编号"), inputs,
                    (0.8, 0.95, 0.65, 3.6), split_rows=True, compact=True)
     if mappings:
         doc.add_heading("取代基连接位置对照", level=2)
@@ -827,9 +827,9 @@ def add_layered_document(doc, revision, rules, result, comparison, refs, draw=ad
     if stage3:
         retained = result.get("covered_ids", [])
         missing = result.get("missing_ids", [])
-        doc.add_paragraph(f"本版覆盖 {len(retained)} 个 CSV 编号。当前范围之外的输入编号为{'、'.join(missing) or '无'}。")
+        doc.add_paragraph(f"本版覆盖 {len(retained)} 个输入编号。当前范围之外的输入编号为{'、'.join(missing) or '无'}。")
         if stereo := result.get("unspecified_stereo_ids"):
-            doc.add_paragraph(f"按 CSV 原样保留未指定立体信息的编号为{'、'.join(stereo)}。")
+            doc.add_paragraph(f"按输入原样保留未指定立体信息的编号为{'、'.join(stereo)}。")
     else:
         add_coverage_summary(doc, result)
     doc.add_paragraph("盐、立体异构体及自由文字限定未纳入结构核算，由 IP 复核。")
@@ -851,12 +851,12 @@ def add_layered_document(doc, revision, rules, result, comparison, refs, draw=ad
         doc.add_paragraph(f"{item.get('id', '结构组合')} · {item['reason']}")
     mappings, inputs = content["mappings"], content["inputs"]
     doc.add_heading("输入编号与结构", level=2)
-    text_table(doc, ("结构编号", "CSV 编号", "SMILES"),
+    text_table(doc, ("结构编号", "输入编号", "SMILES"),
                [(draft["structures"][group["name"]]["label"], "、".join(group["assignments"]) or "无", group["core"])
                 for group in rules["groups"]], (1.15, 1.45, 3.4), split_rows=True, compact=True)
     if inputs:
         doc.add_heading("限定组与输入编号", level=2)
-        text_table(doc, ("权利要求", "式号", "限定组", "CSV 编号"), inputs,
+        text_table(doc, ("权利要求", "式号", "限定组", "输入编号"), inputs,
                    (0.8, 0.95, 0.65, 3.6), split_rows=True, compact=True)
     if mappings:
         doc.add_heading("取代基连接位置对照", level=2)
@@ -873,7 +873,7 @@ def add_layered_document(doc, revision, rules, result, comparison, refs, draw=ad
                     ids = "、".join(comparison["input_ids"].get(smiles, [])) or "—"
                     rows.append((str(numbers[item["claim_id"]]), label, ids, smiles))
         if rows:
-            text_table(doc, ("权利要求", "变化", "CSV 编号", "结构 SMILES"), rows, (0.9, 0.6, 1.0, 3.5))
+            text_table(doc, ("权利要求", "变化", "输入编号", "结构 SMILES"), rows, (0.9, 0.6, 1.0, 3.5))
         for item in result["claim_ranges"]:
             if item.get("parent_excluded_smiles"):
                 number = numbers[item["claim_id"]]
