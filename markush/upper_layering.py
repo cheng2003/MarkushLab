@@ -163,7 +163,7 @@ def double_branch_options(singles):
 
 
 def option_values(option):
-    return option["values"] if "values" in option else [option["value"]]
+    return option["values"] if option.get("values") is not None else [option["value"]]
 
 
 def named_definition(candidate, offset=0):

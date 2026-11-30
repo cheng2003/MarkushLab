@@ -909,4 +909,90 @@ test('结构编辑弹窗支持拖动、缩放、最大化，且支持从历史�
   await expect(page.getByRole('button', {name:'确认本版本', exact:true})).toBeEnabled()
 })
 
+test('正文片段可拆分为多个子 R 位，预览匹配并生成专利层级草稿与 Word', async ({ page }, testInfo) => {
+  const name = '合成案例 · 片段拆分子 R 位'
+  await openProject(page, name)
+  const project = await page.getByRole('option', {name, exact:true}).getAttribute('data-project')
+  const root = '/api/projects/' + project
+  const headers = {'X-Markush-Request': '1'}
+  const csv = [
+    'id,SMILES',
+    'M1,COc1ccc(-c2ccccc2)cc1F',
+    'M2,CCOc1ccc(-c2ccccc2)cc1Cl',
+    'M3,COc1ccc(-c2ccccc2)cc1',
+    'M4,Clc1cccc(-c2ccccc2)c1',
+    'M5,c1ccc(-c2ccccc2)cc1',
+    'M6,Brc1ccccc1',
+  ].join('\n') + '\n'
+  const upload = await page.request.post(root + '/imports', {headers, multipart: {file: {
+    name: 'subsplit.csv', mimeType: 'text/csv', buffer: Buffer.from(csv),
+  }}})
+  expect(upload.ok()).toBe(true)
+  const {batch_id} = await upload.json()
+  const groups = [{
+    name: 'series',
+    core: 'c1ccccc1[*:2]',
+    assignments: {
+      M1: ['COc1ccc([*:2])cc1F'],
+      M2: ['CCOc1ccc([*:2])cc1Cl'],
+      M3: ['COc1ccc([*:2])cc1'],
+      M4: ['c1ccc([*:2])cc1Cl'],
+      M5: ['c1ccc([*:2])cc1'],
+      M6: ['Br[*:2]'],
+    },
+    combinations: null,
+  }]
+  const saved = await page.request.post(root + '/revisions', {headers, data: {batch_id, stage: 1, title: name, groups}})
+  expect(saved.ok()).toBe(true)
+  await page.reload()
+
+  const draft = page.getByRole('region', {name: /基础.*权利要求草稿/})
+  await expect(draft.getByText('回拼一致 6 / 6', {exact:true})).toBeVisible({timeout:15000})
+
+  // Open the first aromatic fragment and switch to split mode
+  await draft.locator('.draft-line button[data-fragment="片段 A1"]').click()
+  const editor = page.getByRole('dialog', {name: '编辑结构 · 片段 A1', exact:true})
+  await expect(editor.getByRole('button', {name: '保存并重新核算'})).toBeEnabled({timeout:30000})
+  await editor.getByRole('tab', {name: '拆分为子 R 位', exact:true}).click()
+  await expect(editor.getByRole('button', {name: '预览拆分效果', exact:true})).toBeEnabled()
+
+  // Load a 2-sub-R template via the SMILES helper (R2 = wavy mother attachment, R1 & R3 = new sub-R sites)
+  await editor.getByText('通过 SMILES 载入结构', {exact:true}).click()
+  await editor.getByLabel('结构 SMILES').fill('[*:2]c1ccc([*:1])c([*:3])c1')
+  await editor.getByRole('button', {name: '载入画布', exact:true}).click()
+
+  // Verify the original R2 stays wavy while new R1/R3 remain visible text labels
+  const canvas = editor.getByTestId('canvas')
+  await expect(canvas.locator('path[data-fragment-attachment="R2"]')).toBeVisible()
+  await expect(canvas.getByText('R1', {exact:true})).toBeVisible()
+  await expect(canvas.getByText('R3', {exact:true})).toBeVisible()
+
+  await editor.getByRole('button', {name: '预览拆分效果', exact:true}).click()
+  const preview = editor.getByRole('region', {name: '子 R 位拆分预览'})
+  await expect(preview).toContainText('已匹配同组 5 / 6 种 R2 片段（覆盖 5 个分子）')
+  await expect(preview).toContainText('R2a 取值')
+  await expect(preview).toContainText('R2b 取值')
+  await editor.screenshot({path: testInfo.outputPath('fragment-split-preview.png')})
+
+  await editor.getByRole('button', {name: '保存拆分方案', exact:true}).click()
+  await expect(editor).toHaveCount(0)
+  await expect(draft.getByText('回拼一致 6 / 6', {exact:true})).toBeVisible({timeout:15000})
+  await expect(draft.getByText('成文核对通过', {exact:true})).toBeVisible()
+  await expect(draft.locator('.draft-line').filter({hasText: /其中 R2a 选自.*；R2b 选自/})).toHaveCount(1)
+  await expect(draft.locator('.draft-line').filter({hasText: /上述含R2a和R2b的R2基团具体选自/})).toHaveCount(1)
+  await expect(draft.getByLabel('已拆分的子 R 位')).toContainText('R2 → R2a、R2b（覆盖 5 种片段）')
+  await draft.screenshot({path: testInfo.outputPath('fragment-split-draft.png')})
+
+  const download = page.waitForEvent('download')
+  await draft.getByRole('link', {name: '导出 Word', exact:true}).click()
+  await (await download).saveAs(testInfo.outputPath('fragment-split.docx'))
+
+  // Undo split cleanly from the draft strip
+  await draft.getByRole('button', {name: '撤销 R2 的 R2a、R2b 拆分', exact:true}).click()
+  await expect(page.getByText('已撤销该子 R 位拆分并生成新版本。')).toBeVisible({timeout:15000})
+  await expect(draft.getByLabel('已拆分的子 R 位')).toHaveCount(0)
+  await expect(draft.getByText('回拼一致 6 / 6', {exact:true})).toBeVisible()
+})
+
+
 

@@ -30,8 +30,9 @@ function attachmentWave(start, end) {
     `C${point(span/3,-bend)} ${point(span*2/3,-bend)} ${point(span)}`
 }
 
-function showFragmentAttachments(render) {
+function showFragmentAttachments(render, attachmentSites) {
   const update=render.update
+  const allowed=attachmentSites?.length ? new Set(attachmentSites.map(site=>`R${site}`)) : null
   let attachments=[]
 
   function clear() {
@@ -48,6 +49,7 @@ function showFragmentAttachments(render) {
     const {molecule,visibleAtoms,visibleBonds}=ctab
     visibleAtoms.forEach(({a,label,color})=>{
       if (a.label!=='R#'||!/^R\d+$/.test(label?.text)||a.neighbors.length!==1) return
+      if (allowed&&!allowed.has(label.text)) return
       const terminal=molecule.halfBonds.get(a.neighbors[0])
       const other=molecule.halfBonds.get(terminal?.contra)
       if (!terminal?.p||!other?.p||!visibleBonds.has(terminal.bid)) return
@@ -79,21 +81,37 @@ function showFragmentAttachments(render) {
 
 export default function StructureEditor({ value, onSave, onClose, title = 'Ketcher 结构编辑',
                                           hint, submitLabel = '使用此结构', direct = false, cdxmlUrl,
-                                          formulaXSites = null, fragmentSites = null }) {
+                                          formulaXSites = null, fragmentSites = null, splitConfig = null,
+                                          outputMolfile = false }) {
   const instance = useRef(null)
   const [ready, setReady] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [smilesInput, setSmilesInput] = useState(value || '')
+  const [mode, setMode] = useState('replace')
+  const [displayMode, setDisplayMode] = useState('independent')
+  const [splitPreview, setSplitPreview] = useState(null)
+  const [previewing, setPreviewing] = useState(false)
   const isFormula = formulaXSites !== null
   const isFragment = fragmentSites !== null
-  const useMolfile = isFormula || isFragment
-  const close = () => { if (!saving) onClose() }
+  const useMolfile = isFormula || isFragment || outputMolfile
+  const canSplit = Boolean(splitConfig && isFragment && fragmentSites.length === 1)
+  const splitSite = canSplit ? fragmentSites[0] : null
+  const suggestedLabels = splitSite ? [1, 2, 3, 4].filter(n => n !== splitSite).slice(0, 2).map(n => `R${n}`).join('、') : 'R1、R2'
+  const close = () => { if (!saving && !previewing) onClose() }
 
   useEffect(()=>{
     if (!ready||!isFragment||!instance.current) return
-    return showFragmentAttachments(instance.current.editor.render)
-  },[ready,isFragment])
+    return showFragmentAttachments(instance.current.editor.render, mode==='split' ? fragmentSites : null)
+  },[ready,isFragment,fragmentSites,mode])
+
+  useEffect(() => {
+    const ketcher = instance.current
+    if (!ready || !canSplit || !ketcher) return
+    const clearPreview = () => setSplitPreview(null)
+    ketcher.changeEvent.add(clearPreview)
+    return () => ketcher.changeEvent.remove(clearPreview)
+  }, [ready, canSplit])
 
   useEffect(() => {
     const ketcher = instance.current
@@ -136,18 +154,43 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
   }
 
   async function save() {
-    if (saving) return
+    if (saving || previewing) return
     setSaving(true); setError('')
     try {
       const structure = useMolfile ? await instance.current.getMolfile('v3000') : await instance.current.getSmiles()
       if (!structure) { setError('请先绘制结构。'); return }
-      await onSave(structure)
+      if (mode === 'split' && canSplit) {
+        await splitConfig.onApplySplit(structure, displayMode)
+        onClose()
+      } else {
+        await onSave(structure)
+      }
     } catch (error) { setError(error.message || '无法保存当前结构，请检查连接位置。') }
     finally { setSaving(false) }
   }
 
+  async function previewSplit() {
+    if (saving || previewing || !canSplit) return
+    setPreviewing(true); setError('')
+    try {
+      const structure = await instance.current.getMolfile('v3000')
+      if (!structure) { setError('请先在画布上编辑拆分模板。'); return }
+      setSplitPreview(await splitConfig.onPreviewSplit(structure, displayMode))
+    } catch (error) {
+      setSplitPreview(null)
+      setError(error.message || '无法匹配当前模板，请检查骨架与新放置的 R 位。')
+    } finally { setPreviewing(false) }
+  }
+
+  function switchMode(next) {
+    if (saving || previewing) return
+    setMode(next)
+    setError('')
+    setSplitPreview(null)
+  }
+
   async function loadSmiles() {
-    setReady(false); setError('')
+    setReady(false); setError(''); setSplitPreview(null)
     try { await setMolecule(smilesInput.trim()) }
     catch (error) { setError(error.message || 'SMILES 无法载入画布，请检查输入。') }
     finally { setReady(true) }
@@ -167,7 +210,16 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
   </div>
 
   return <Modal title={title} onClose={close} wide captureEscape adjustable>
-    {hint&&<p className="drawing-hint">{hint}</p>}
+    {canSplit&&<div className="chips editor-mode-tabs" role="tablist" aria-label="片段编辑方式">
+      <button type="button" role="tab" className={'chip '+(mode==='replace'?'selected':'')} aria-selected={mode==='replace'}
+        disabled={saving||previewing} onClick={()=>switchMode('replace')}>修改此片段</button>
+      <button type="button" role="tab" className={'chip '+(mode==='split'?'selected':'')} aria-selected={mode==='split'}
+        disabled={saving||previewing} onClick={()=>switchMode('split')}>拆分为子 R 位</button>
+    </div>}
+    {mode === 'split' && canSplit ? <div className="split-mode-guide">
+      <p>把当前大片段拆成<strong>「共同骨架 + 1～4 个子 R 位」</strong>，系统会自动批量拆分同组中共享此骨架的全部 R{splitSite} 片段，并按专利层级写法生成草稿与 Word。</p>
+      <p className="muted">操作方法：保留原来的波浪线连接端（R{splitSite}），删掉要提取的支链，用左侧「R-Group」工具在切口放上新 R 位（避开 R{splitSite}，可选 {suggestedLabels} 等）。系统会自动命名为 R{splitSite}a、R{splitSite}b…</p>
+    </div> : hint&&<p className="drawing-hint">{hint}</p>}
     {isFormula&&value&&<details className="drawing-input formula-reference">
       <summary>对照编辑前的通式</summary>
       <Mol smiles={value} xSites={formulaXSites} monochrome alt="编辑前的通式结构图"/>
@@ -179,9 +231,37 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
         <p>{fragmentSites.length>1
           ? `图中波浪线端自左至右依次连接 ${fragmentSites.map(site=>`R${site}`).join('、')}。`
           : `波浪线处接回 R${fragmentSites[0]}。`}</p>
+        {mode==='split'&&canSplit&&<Field label="多子位点写法">
+          <select aria-label="多子位点写法" value={displayMode} disabled={saving||previewing}
+            onChange={event=>{setDisplayMode(event.target.value); setSplitPreview(null)}}>
+            <option value="independent">按子位点分别列举（专利常规写法）</option>
+            <option value="paired">按实际配对组合列举</option>
+          </select>
+        </Field>}
       </aside>
       {canvas}
     </div> : canvas}
+    {mode==='split'&&splitPreview&&<section className="fragment-split-preview" aria-label="子 R 位拆分预览">
+      <div className="split-preview-head">
+        <strong>拆分匹配结果</strong>
+        <span role="status">已匹配同组 {splitPreview.matched_count} / {splitPreview.total_site_fragments} 种 R{splitPreview.site} 片段（覆盖 {splitPreview.matched_molecule_count} 个分子）
+          {splitPreview.unmatched_count>0?`，其余 ${splitPreview.unmatched_count} 种保留为具体基团`:''}。</span>
+      </div>
+      <div className="split-preview-grid">
+        <div className="split-preview-card">
+          <strong>R{splitPreview.site} 骨架（含 {splitPreview.variables.join('、')}）</strong>
+          <Mol smiles={splitPreview.figure} compact monochrome substituent alt="拆分后的子位点骨架"/>
+        </div>
+        {splitPreview.per_variable_values.map(entry=><div className="split-preview-card" key={entry.name}>
+          <strong>{entry.name} 取值（{entry.values.length} 种）</strong>
+          <div className="split-value-thumbs">
+            {entry.values.map((val, idx)=>val
+              ? <Mol key={val} smiles={val} compact monochrome substituent alt={`${entry.name} 取值 ${idx+1}`}/>
+              : <span key="H" className="chip">氢 (H)</span>)}
+          </div>
+        </div>)}
+      </div>
+    </section>}
     {formulaXSites>0&&<p className="drawing-hint">X 位标在基准原子旁。各位点允许的取值见草稿正文。</p>}
     {direct&&<details className="drawing-input">
       <summary>通过 SMILES 载入结构</summary>
@@ -189,16 +269,19 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       <div className="input-action">
         <Field label="结构 SMILES"><input className="mono" maxLength={4000} value={smilesInput}
           onChange={event=>setSmilesInput(event.target.value)}/></Field>
-        <button type="button" className="button secondary" disabled={!ready||saving||!smilesInput.trim()}
+        <button type="button" className="button secondary" disabled={!ready||saving||previewing||!smilesInput.trim()}
           onClick={loadSmiles}>载入画布</button>
       </div>
     </details>}
     <div className="modal-footer">
       {error&&<span className="field-error" role="alert">{error}</span>}
-      {cdxmlUrl&&<a className="button secondary" href={cdxmlUrl}>下载当前版本 CDXML</a>}
-      <button className="button secondary" disabled={saving} onClick={close}>取消</button>
-      <button className="button primary" disabled={!ready||saving} onClick={save}>{saving?'正在保存…':submitLabel}</button>
+      {cdxmlUrl&&mode!=='split'&&<a className="button secondary" href={cdxmlUrl}>下载当前版本 CDXML</a>}
+      <button type="button" className="button secondary" disabled={saving||previewing} onClick={close}>取消</button>
+      {mode==='split'&&canSplit&&<button type="button" className="button secondary" disabled={!ready||saving||previewing}
+        onClick={previewSplit}>{previewing?'正在匹配…':'预览拆分效果'}</button>}
+      <button className="button primary" disabled={!ready||saving||previewing} onClick={save}>
+        {saving?'正在保存…':mode==='split'?'保存拆分方案':submitLabel}
+      </button>
     </div>
   </Modal>
 }
-
