@@ -320,10 +320,12 @@ def validate_draft_structure(original, replacement, *, core=False, x_sites=0, at
     updated_sites = draft_attachment_atoms(after)
     if not core and not sites:
         raise ValueError("取代基缺少与原通式连接的 R 位。")
-    if missing := sites.keys() - updated_sites.keys():
+    if not core and (missing := sites.keys() - updated_sites.keys()):
         names = "、".join(f"R{site}" for site in sorted(missing))
         raise ValueError(f"修改后的结构必须保留原有的连接端点编号。当前缺少 {names}。")
     for site, atom in sites.items():
+        if site not in updated_sites:
+            continue
         if atom.GetDegree() == 1 and atom.GetBonds()[0].GetBondType() not in {
                 bond.GetBondType() for bond in updated_sites[site].GetBonds()}:
             raise ValueError(f"请保留 R{site} 原有连接端点的键型。")

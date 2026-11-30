@@ -217,3 +217,58 @@ def test_reindex_hides_old_ocr_from_search_and_keeps_historical_citation(tmp_pat
         assert len(rows) == 2 and manual in {row["id"] for row in rows}
         assert not good(client.get(root + "/evidence", params={"q": "wrongtoken"}))
         assert good(client.get(root + "/evidence/" + historical))["excerpt"] == "wrongtoken"
+
+
+def test_core_r_removal_acknowledged_review_and_linked_r_upper_layering(tmp_path, monkeypatch):
+    monkeypatch.setattr(review, "workbuddy_api_available", lambda *_: True)
+    monkeypatch.setattr(review, "request_suggestions", lambda prompt, _: {"suggestions": []})
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("reviewer", PASSWORD)
+        login(client, "reviewer")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "护栏与相连R位上位测试"}))["id"]
+        # 1) Removing an R-site directly on the formula core re-decomposes cleanly
+        imported = good(client.post(project + "/imports", files={
+            "file": ("mols.csv", b"id,SMILES\n1,Fc1ccc(OC)cc1\n2,Fc1ccc(OCC#N)cc1\n3,Fc1ccc(COC)cc1\n", "text/csv"),
+        }))
+        saved = good(client.post(project + "/revisions", json={
+            "stage": 1, "batch_id": imported["batch_id"], "title": "基础稿",
+            "groups": [{"name": "式 I", "core": "[*:1]c1ccc([*:3])cc1", "assignments": {
+                "1": ["F[*:1]", "CO[*:3]"], "2": ["F[*:1]", "N#CCO[*:3]"], "3": ["F[*:1]", "COC[*:3]"],
+            }}],
+        }))
+        assert wait_job(client, project, saved["job_id"])["exact"]
+        edited = good(client.post(project + f"/revisions/{saved['revision_id']}/core", json={
+            "group": "式 I", "replacement": "Fc1ccc([*:3])cc1", "format": "smiles",
+        }))
+        cov = wait_job(client, project, edited["job_id"])
+        assert cov["exact"] and set(cov["verified_ids"]) == {"1", "2", "3"}
+
+        # 2) Linked R-site (R1-R6) + independent R3 still allows upper layering on R3,
+        #    and partial Stage 1 draft can be confirmed with acknowledge_differences=True
+        linked_saved = good(client.post(project + "/revisions", json={
+            "stage": 1, "batch_id": imported["batch_id"], "parent_id": edited["revision_id"], "title": "含相连R位",
+            "groups": [{"name": "式 I", "core": "[*:6][*:1]c1ccc([*:3])cc1", "assignments": {
+                "1": ["R1=[*:1]C[*:2]", "R6=[H][*:2]", "CO[*:3]"],
+                "2": ["R1=[*:1]C[*:2]", "R6=[H][*:2]", "N#CCO[*:3]"],
+                "3": ["R1=[*:1]C[*:2]", "R6=[H][*:2]", "COC[*:3]"],
+            }}],
+        }))
+        partial_cov = wait_job(client, project, linked_saved["job_id"])
+        assert not partial_cov["exact"]
+        rev_id = linked_saved["revision_id"]
+        assert client.post(project + f"/revisions/{rev_id}/review", json={}).status_code == 409
+        good(client.post(project + f"/revisions/{rev_id}/review", json={"acknowledge_differences": True, "note": "已知悉差异"}))
+
+        upload(client, project, "case", "Claim 1. R3 is selected from C1-C3 alkoxy optionally substituted by R3a.")
+        upper = project + "/layering/upper"
+        created = good(client.post(upper, json={"revision_id": rev_id}))
+        preview = good(client.get(upper + "/" + created["ids"][0]))
+        assert len(preview["upper"]["definitions"]) == 1
+        assert preview["upper"]["definitions"][0]["site"] == 3
+        assert "覆盖差异" in preview["upper"]["notice"]
+        word = client.get(upper + "/" + created["ids"][0] + "/word")
+        assert word.is_success
+        docx = Document(io.BytesIO(word.content))
+        assert any("其中 R3a 选自" in p.text for p in docx.paragraphs)
+        assert any("上述含R3a的R3基团具体选自" in p.text for p in docx.paragraphs)

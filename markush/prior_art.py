@@ -122,8 +122,8 @@ def install_prior_art(api, store, current):
         if head["head_id"] != plan.base_revision_id:
             raise HTTPException(409, "当前版本已更新，请打开最新草稿重新对照。")
         row = scoped(db, "revisions", project, plan.base_revision_id)
-        if row["stage"] == 1 or (row["stage"] == 2 and not row["reviewed_at"]):
-            raise HTTPException(409, "请由 IP 确认分层稿后再开始现有技术对照。")
+        if row["stage"] in (1, 2) and not row["reviewed_at"]:
+            raise HTTPException(409, "请先确认当前基础稿或分层稿，再开始现有技术对照。")
         return row
 
     def context(db, project, plan, user, review=False):

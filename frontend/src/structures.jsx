@@ -272,7 +272,7 @@ function useTotalResponse(path, job) {
   return response?.id===job?.id ? response : null
 }
 
-export default function StructureWorkspace({ project,data,version,selectedRefs,reviewable,run,refresh,openEditor,onLatest,onLayering,onPrior }) {
+export default function StructureWorkspace({ project,data,version,selectedRefs,reviewable,run,refresh,openEditor,onLatest,onLayering,onPrior,onRestore }) {
   const root='/projects/'+project
   const batch=data.batch
   const [selected,setSelected]=useState(null)
@@ -402,7 +402,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     const variant = fromTotal ? '唯一通式' : '基础草稿'
     const hint = fragment
       ? `请保留 ${item.sites.map(site=>`R${site}`).join('、')} 的连接端点和键型。`
-      : item.x_sites ? '请保留图中已有的 R 位和 X 位编号。' : '请保留图中已有的连接位编号。'
+      : item.x_sites ? '请保留图中已有的 X 位编号。' : ''
     const cdxml = new URLSearchParams({smiles:item.smiles, x_sites:String(item.x_sites || 0), substituent:String(fragment)})
     openEditor(item.smiles, async replacement=>{
       const query = fromTotal ? '?'+new URLSearchParams({
@@ -415,7 +415,9 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       onLatest(); await refresh()
     }, {
       title:`编辑结构 · ${item.label}`,
-      hint:hint+`可以新增 R 位或连接多个 R 位。保存时会从${variant}生成新版本。新变量的取值或连接未定义时，草稿会提示待核对。`,
+      hint:hint+(fragment
+        ? `可以新增 R 位或连接多个 R 位。保存时会从${variant}生成新版本。`
+        : `可以新增、相连或删除 R 位（删除 R 位时会自动清理旧分配并重算）。保存时会从${variant}生成新版本。`),
       cdxmlUrl:'/api/structure/cdxml?'+cdxml,
       submitLabel:'保存并重新核算', direct:true, formulaXSites:fragment?null:item.x_sites || 0,
       fragmentSites:fragment?(item.end_order || item.sites):null,
@@ -469,9 +471,11 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     return {...dialog.initial,groups:dialog.initial.groups.map(item=>item.name===group.name?group:item)}
   }
   const linkedGroup=dialog?.focusedLinked ? dialog.initial.groups.find(item=>item.name===dialog.initialGroup) : null
+  const canRestore=old&&version.revision.batch_id===batch?.id&&Boolean(onRestore)
   return <>
-    {old&&<div className="alert warn">正在查看历史版本 {shortId(version.revision.id)}。
-      {!latestDeferred&&<button className="text-button" onClick={onLatest}>返回当前版本</button>}</div>}
+    {old&&<div className="alert warn"><span>正在查看历史版本 {shortId(version.revision.id)}。</span>
+      {canRestore&&<button type="button" className="button secondary small" onClick={()=>onRestore(version.revision)}>恢复为此版本</button>}
+      {!latestDeferred&&<button type="button" className="text-button" onClick={onLatest}>返回当前版本</button>}</div>}
     {processingJob&&<GenerationProgress job={processingJob} onRetry={()=>run(async()=>{
       await api(root+'/jobs/'+processingJob.id+'/retry',{method:'POST'});await refresh()
     })}/>}
@@ -594,19 +598,23 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       </div>}
       {version && !old && !previewingTotal && !viewingGroupedReference && <div className="panel-bottom">
         {version.revision.reviewed_at ? <Badge tone="good">{version.revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge> : !reviewable ? <span className="muted">由项目审核人确认本版本。</span> : <>
-          {stage1ReviewBlock&&<span className="muted">{canRecheckListed?'基础稿只包含已列组合时，重算通过后即可确认。':version.job.status==='done'?'完整精确覆盖后可确认，请查看下方差异。':'核算完成后可确认本版本。'}</span>}
-          {savedDraft?.text_audit?.ok===false&&<span className="muted">请先查看正文中的成文核对差异。</span>}
-          {canRecheckListed ?
-            <button type="button" className="button secondary small" onClick={()=>edit(1,'finite')}>按已列组合重算</button> :
-            <button className="button secondary small"
-          disabled={version.job.status!=='done'||stage1ReviewBlock||savedDraft?.text_audit?.ok===false||
-            (version.revision.stage===2&&outcome?.scope==='finite'&&(!outcome.complete||outcome.claim_issues.length>0||outcome.missing_ids.length>0))} onClick={()=>setDialog({review:true})}><Check size={16}/>确认本版本</button>}
+          {stage1ReviewBlock&&<span className="muted">{canRecheckListed?'基础稿只包含已列组合时，重算通过后即可确认；也可直接带差异确认继续。':version.job.status==='done'?'当前存在覆盖或回拼差异，可核对差异或带差异确认继续。':'核算完成后可确认本版本。'}</span>}
+          {!stage1ReviewBlock&&savedDraft?.text_audit?.ok===false&&<span className="muted">当前有成文待核对项，可核对或带差异确认继续。</span>}
+          {canRecheckListed&&<button type="button" className="button secondary small" onClick={()=>edit(1,'finite')}>按已列组合重算</button>}
+          <button className="button secondary small"
+            disabled={version.job.status!=='done'||
+              (version.revision.stage===2&&outcome?.scope==='finite'&&(!outcome.complete||outcome.claim_issues.length>0||outcome.missing_ids.length>0))}
+            onClick={()=>setDialog({review:true,differences:version.revision.stage===1&&(stage1ReviewBlock||savedDraft?.text_audit?.ok===false)})}>
+            <Check size={16}/>{version.revision.stage===1&&(stage1ReviewBlock||savedDraft?.text_audit?.ok===false)?'带差异确认':'确认本版本'}</button>
         </>}
         {reviewable&&version.revision.reviewed_at&&version.revision.stage===1&&<>
           <button type="button" className="button primary small" disabled={!onLayering} onClick={onLayering}
             aria-describedby={onLayering?undefined:'layering-development-notice'}>
             {onLayering?'进入分层拓展':'进入分层撰写'}<ArrowRight size={15}/>
           </button>
+          {onPrior&&<button type="button" className="button secondary small" onClick={onPrior}>
+            进入{stageName[3]}<ArrowRight size={15}/>
+          </button>}
           {!onLayering&&<span className="muted layering-development-notice" id="layering-development-notice">分层撰写功能开发中。</span>}
         </>}
         {reviewable&&version.revision.reviewed_at&&version.revision.stage===2&&onPrior&&
@@ -687,11 +695,22 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       firstDraft={!dialog.baseId&&dialog.stage===1} batchId={dialog.batchId} records={dialog.records}
       existingRefs={version?.references||[]} candidates={proposal} {...{data,root,selectedRefs,openEditor,refresh}} onClose={()=>setDialog(null)}
       onSubmit={submitRules}/>}
-    {dialog?.review&&<Modal title="记录人工复核" onClose={()=>setDialog(null)}><form className="dialog-form" onSubmit={e=>{
-      e.preventDefault();const note=new FormData(e.currentTarget).get('note');run(async()=>{
-        await api(root+'/revisions/'+version.revision.id+'/review',{method:'POST',body:{note}})
+    {dialog?.review&&<Modal title={dialog.differences?'带差异确认基础稿':'记录人工复核'} onClose={()=>setDialog(null)}><form className="dialog-form" onSubmit={e=>{
+      e.preventDefault()
+      const form=new FormData(e.currentTarget)
+      const note=form.get('note')
+      const acknowledge_differences=Boolean(dialog.differences && form.get('acknowledge_differences'))
+      run(async()=>{
+        await api(root+'/revisions/'+version.revision.id+'/review',{method:'POST',body:{note,acknowledge_differences}})
         setDialog(null);await refresh()
       },'已记录人工复核。')}}>
+      {dialog.differences&&<div className="alert warn" role="status">
+        当前草稿存在待复核差异（回拼一致 {outcome?.verified_ids?.length??0} / {source?.records.length??'—'}，漏覆盖 {outcome?.missing_ids?.length??0}，额外覆盖 {outcome?.extras?.length??0}{savedDraft?.text_audit?.ok===false?'，含成文待核对项':''}）。确认后仍可进入分层或导出 Word，核对记录中会保留差异提示。
+      </div>}
+      {dialog.differences&&<label className="check-inline">
+        <input type="checkbox" name="acknowledge_differences" required/>
+        <span>已知悉以上差异，继续确认本版本</span>
+      </label>}
       {!!retainedStereo.length&&<p>本版有 {retainedStereo.length} 条按输入原样保留为立体信息未指定，请核对后确认。</p>}
       <Field label={version.revision.stage===3?'复核依据或处理结论':'复核说明（选填）'}><textarea name="note" rows={4} required={version.revision.stage===3}/></Field>
       <button className="button primary">确认版本</button></form></Modal>}

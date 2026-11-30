@@ -5,7 +5,7 @@ import re
 from rdkit import Chem
 
 from .case_retrieval import normal_text
-from .chemistry import atom_variable_positions, linked_r_layout, molecule
+from .chemistry import LINKED_R_VALUE, atom_variable_positions, linked_r_layout, molecule
 from .ocr import render_pages
 from .pdf_quality import PDF_TEXT_VERSION
 from .storage import decode
@@ -95,23 +95,28 @@ def category_for(base):
 
 def observed_sites(group):
     core = molecule(group["core"])
-    if core is None or linked_r_layout(core):
+    if core is None:
+        return
+    try:
+        linked_sites = {int(site[1:]) for site in linked_r_layout(core)}
+    except ValueError:
         return
     port_neighbors = {atom.GetAtomMapNum(): atom.GetNeighbors()[0].GetIdx()
                       for atom in core.GetAtoms() if atom.GetAtomicNum() == 0
-                      and atom.GetAtomMapNum() and atom.GetDegree() == 1}
+                      and atom.GetAtomMapNum() and atom.GetDegree() == 1
+                      and atom.GetAtomMapNum() not in linked_sites}
     by_atom = {atom.GetIdx(): f"X{site}" for site, atom in
                atom_variable_positions(core, group.get("x_sites") or int(group.get("x1", False)),
                                        atom_choices=group.get("atom_choices")).items()}
     by_site = defaultdict(lambda: defaultdict(dict))
-    mixed_sites = set()
+    mixed_sites = set(linked_sites)
     allowed = group["combinations"]
     allowed = {tuple(sorted(parts)) for parts in allowed} if allowed is not None else None
     for identifier, combination in group["assignments"].items():
         if allowed is not None and tuple(sorted(combination)) not in allowed:
             continue
         for part in combination:
-            if part.startswith("X"):
+            if part.startswith("X") or LINKED_R_VALUE.fullmatch(part):
                 continue
             mol = molecule(part)
             ports = [atom.GetAtomMapNum() for atom in mol.GetAtoms() if not atom.GetAtomicNum()] if mol else []

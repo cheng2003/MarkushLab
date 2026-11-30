@@ -212,8 +212,9 @@ def install_review(api, store, current):
             rules = decode(base["data"])
             records = decode(batch["records"])
             coverage = coverage_snapshot(db, project, base, records)
-            if not coverage or not coverage["exact"]:
-                raise HTTPException(409, "请先完成基础稿的结构核算。")
+            if not coverage:
+                raise HTTPException(409, "请先等待基础稿完成结构核算。")
+            partial_base = not coverage["exact"]
             approved = approved_documents(batch, store.root) if provider == "deepseek" else None
             if provider == "deepseek" and not deepseek_available(batch, store.root):
                 raise HTTPException(409, "分层模型尚未配置，或当前批次未获准使用 DeepSeek。")
@@ -268,6 +269,8 @@ def install_review(api, store, current):
             definitions = []
             notice = "本批片段暂未形成可验证的上位定义，草稿保留基础稿的逐位点结构。"
 
+        if partial_base:
+            notice = (notice + " 当前基础稿含待复核的覆盖差异，以下上位定义仅基于已可识别的片段归纳。").strip()
         if image_refs and not images and not notice.startswith("图文模型未能"):
             notice = (notice + " 该次模型未读取案例原图，图式可打开原件核对。").strip()
         stored_model = model or (FLASH if provider == "deepseek" else None)

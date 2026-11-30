@@ -263,6 +263,7 @@ class PublishGuidance(Strict):
 
 class Review(Strict):
     note: str = Field("", max_length=1800)
+    acknowledge_differences: bool = False
 
 
 class FeedbackNote(Strict):

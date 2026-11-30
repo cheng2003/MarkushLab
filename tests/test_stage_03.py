@@ -39,8 +39,10 @@ def test_prior_workbench_binds_selected_evidence_and_review(tmp_path):
         record_structure(client, project, unselected, kept, "本次未指定的结构")
 
         endpoints = project + "/prior-art"
+        # Confirmed Stage 1 base can directly preview prior art
         plan = {"base_revision_id": base, "document_ids": [selected, text]}
-        assert client.post(endpoints + "/preview", json=plan).status_code == 409
+        stage1_preview = good(client.post(endpoints + "/preview", json=plan))
+        assert {row["document_id"] for row in stage1_preview["before"]} == {selected, text}
         next_version = good(client.post(project + "/revisions", json=layered_rule(data, base, case, support)))
         layered = next_version["revision_id"]
         wait_job(client, project, next_version["job_id"])
