@@ -103,7 +103,9 @@ def read_choices(text, required, fragments, *, pair_connections=False):
         covered.update(sites)
         choices.append(parts)
     if covered != required:
-        raise ValueError("限定组中的 X、R 位与通式图不一致。")
+        if missing := required - covered:
+            raise ValueError(f"限定组缺少 {'、'.join(sorted(missing))} 的取值定义。")
+        raise ValueError(f"限定组包含通式图未定义的变量 {'、'.join(sorted(covered - required))}。")
     return choices
 
 

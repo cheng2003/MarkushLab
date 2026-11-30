@@ -1,8 +1,11 @@
 import io
+from threading import Event
 
 from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
 from pypdf import PdfReader, PdfWriter
 
+from markush import ocr
 from markush.app import create_app
 from test_workflow import HEADERS, good, pdf
 
@@ -62,3 +65,61 @@ def test_ocr_retry_keeps_original_pages_manual_evidence_and_native_text(tmp_path
         assert [row["id"] for row in rows] == [native["id"], hit["id"], manual["id"]]
         assert rows[-1]["text_source"] == "manual" and rows[-1]["smiles"] == "CC"
         assert client.get(document + "/original").content == raw
+
+
+def test_english_fallback_replaces_failed_page_and_keeps_native_ocr(monkeypatch):
+    line = "Cycloalkyldiamine derivatives are disclosed as chemical compounds in the published reference patent"
+    header = "level\tblock_num\tpar_num\tline_num\tconf\ttext\n"
+
+    def tsv(confidence):
+        return header + "\n".join(f"5\t1\t1\t1\t{confidence}\t{word}" for word in line.split())
+
+    assert ocr.readable_tsv(tsv(90)) == line
+    assert not ocr.readable_tsv(tsv(40))
+    low_confidence_column = "\n".join(f"5\t2\t1\t1\t35\t{word}" for word in line.split())
+    assert ocr.readable_tsv(tsv(90) + "\n" + low_confidence_column) == line
+    assert not ocr.readable_tsv(header + "5\t1\t1\t1\t94\tC")
+
+    def recognize(path, pages, progress, stop, *, languages):
+        assert languages == {"2": "en-US", "3": "en-US"}
+        return {1: "Windows OCR 中文条款"}, [2, 3]
+
+    def render(path, pages, *, long_edge):
+        assert pages == [2, 3] and long_edge == 3000
+        return {2: "d29yZA==", 3: "bm9pc2U="}
+
+    def run(args, *, input, **kwargs):
+        assert args[1:3] == ["stdin", "stdout"]
+        assert args[-5:] == ["-l", "eng", "--psm", "3", "tsv"]
+        return type("Reply", (), {"stdout": tsv(90 if input == b"word" else 40).encode("utf-8")})()
+
+    monkeypatch.setattr(ocr, "recognize_windows_pages", recognize)
+    monkeypatch.setattr(ocr, "tesseract_program", lambda: "tesseract")
+    monkeypatch.setattr(ocr, "tesseract_languages", lambda program: {"eng"})
+    monkeypatch.setattr(ocr, "render_pages", render)
+    monkeypatch.setattr(ocr.subprocess, "run", run)
+    result, failed = ocr.recognize_pages("case.pdf", [1, 2, 3], lambda _: None, Event(),
+                                         languages={"2": "en-US", "3": "en-US"})
+    assert result == {1: "Windows OCR 中文条款", 2: line}
+    assert failed == [3]
+
+
+def test_finds_gutters_by_layout_and_ignores_continuous_single_column():
+    for width, height, left_end, right_start in ((600, 800, 260, 288), (920, 1120, 438, 473)):
+        image = Image.new("L", (width, height), 255)
+        draw = ImageDraw.Draw(image)
+        for top in range(height // 6, height * 3 // 4, 24):
+            draw.rectangle((width // 8, top, left_end - 1, top + 6), fill=0)
+            draw.rectangle((right_start, top, width * 7 // 8, top + 6), fill=0)
+        found = ocr.column_divider(image)
+        assert found and left_end <= found[0] < found[1] <= right_start
+        for top in range(height // 6, height * 3 // 4, 24):
+            draw.rectangle((width // 8, top, width * 7 // 8, top + 6), fill=0)
+        assert ocr.column_divider(image) is None
+
+
+def test_requires_multiple_lines_to_detect_column_mixing():
+    tsv = "level\tblock_num\tpar_num\tline_num\tleft\twidth\ttext\n"
+    rows = [f"5\t1\t1\t{line}\t{x}\t50\tCompound" for line in range(1, 4) for x in (110, 400)]
+    assert ocr.merged_ocr_lines(tsv + "\n".join(rows), 260, 280)
+    assert not ocr.merged_ocr_lines(tsv + "\n".join(rows[:4]), 260, 280)

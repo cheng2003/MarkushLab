@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { Field, Mol } from './common'
+import { linkedRValue } from './LinkedRChoices'
 
 const sitePattern = /\[(?:\d+)?\*:(\d+)\]/g
 const atomVariablePattern = /^X\d+=/
@@ -20,7 +21,10 @@ export default function FormulaSubstituents({ combinations, assignment, molecule
   const comboLabel = xSites?'查看整组组合':'查看取代基组合'
   const atomLabels = Array.from({length:xSites}, (_, index) => 'X' + (index + 1))
   const atomValues = new Map(parts.filter(part=>atomVariablePattern.test(part)).map(part=>part.split('=')))
-  const fragments = parts.filter(part=>!atomVariablePattern.test(part)).map(smiles=>{
+  const fragments = parts.filter(part=>!atomVariablePattern.test(part)).map(part=>{
+    const linked=part.match(linkedRValue)
+    if (linked) return {smiles:linked[2],sites:[Number(linked[1].slice(1))],linked:true}
+    const smiles=part
     const sites = [...smiles.matchAll(sitePattern)].map(match=>Number(match[1])).sort((a,b)=>a-b)
     return {smiles,sites,name:simpleFragments.get(smiles.replace(sitePattern,'[*]'))}
   }).sort((a,b)=>(a.sites[0]??Infinity)-(b.sites[0]??Infinity))
@@ -40,9 +44,9 @@ export default function FormulaSubstituents({ combinations, assignment, molecule
         {xSites>0&&<p><strong>{atomLabels.map(label=>label+' = '+(atomValues.get(label)||'待核对')).join('，')}</strong></p>}
         {fragments.length ? <>
           <ul className="substituent-grid">
-            {fragments.map(({smiles,sites,name},index)=>{
+            {fragments.map(({smiles,sites,name,linked},index)=>{
               const position = sites.map(site=>`R${site}`).join('、') || '待核对'
-              const endOrder = endOrders.get(smiles) || (sites.length === 2 ? sites : null)
+              const endOrder = linked ? null : endOrders.get(smiles) || (sites.length === 2 ? sites : null)
               return <li key={index} className={'substituent'+(name?'':' with-structure')+(sites.length>1?' bridge':'')}>
                 <strong>{position}</strong>
                 {name ? <span>{name}</span> : <>
@@ -52,7 +56,8 @@ export default function FormulaSubstituents({ combinations, assignment, molecule
               </li>
             })}
           </ul>
-          {hasFragmentDrawing&&<small className="muted">波浪线标出片段接回通式的位置。</small>}
+          {hasFragmentDrawing&&<small className="muted">{fragments.some(fragment=>fragment.linked)
+            ? '相连 R 位的每个波浪线端对应的连接位置见草稿正文。' : '波浪线标出片段接回通式的位置。'}</small>}
           <details className="structure-smiles">
             <summary>取代基 SMILES</summary>
             {fragments.map(({smiles},index)=><code className="smiles" key={index}>{smiles}</code>)}

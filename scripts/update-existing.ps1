@@ -15,9 +15,16 @@ $python = Join-Path $installed '.venv\Scripts\python.exe'
 $database = Join-Path $data 'lab.sqlite3'
 $wheels = Join-Path $PSScriptRoot 'wheels'
 $xlsxRequirements = Join-Path $payload 'requirements-xlsx.txt'
+$ocrRuntime = Join-Path $payload 'dist\ocr-runtime'
 foreach ($path in @($python, $database, (Join-Path $installed 'markush\app.py'),
-        (Join-Path $payload 'markush\case_retrieval.py'), (Join-Path $payload 'frontend\dist\index.html'), $xlsxRequirements)) {
+        (Join-Path $payload 'markush\case_retrieval.py'), (Join-Path $payload 'frontend\dist\index.html'), $xlsxRequirements,
+        (Join-Path $ocrRuntime 'tesseract.exe'), (Join-Path $ocrRuntime 'tessdata\eng.traineddata'),
+        (Join-Path $ocrRuntime 'tessdata\chi_sim.traineddata'), (Join-Path $ocrRuntime 'tessdata\configs\tsv'))) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required file not found: $path" }
+}
+$ocrLanguages = & (Join-Path $ocrRuntime 'tesseract.exe') --tessdata-dir (Join-Path $ocrRuntime 'tessdata') --list-langs
+if ($LASTEXITCODE -ne 0 -or 'eng' -notin $ocrLanguages -or 'chi_sim' -notin $ocrLanguages) {
+    throw 'Bundled OCR runtime could not load both languages. No program files were modified.'
 }
 if (!(Test-Path -LiteralPath $wheels -PathType Container)) { throw "Offline wheels not found: $wheels" }
 foreach ($root in @($installed, $data, $payload)) {

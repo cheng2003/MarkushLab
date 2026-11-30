@@ -13,7 +13,8 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from rdkit import Chem
 from rdkit.Chem import rdDepictor
 
-from .chemistry import FRAGMENT_CUT_FRACTION, atom_variable_positions, prepare_formula_layout, prepare_substituent_depiction
+from .chemistry import (FRAGMENT_CUT_FRACTION, atom_variable_positions, linked_scaffold_notes,
+                        prepare_formula_layout, prepare_substituent_depiction)
 
 
 PROG_ID = "ChemDraw.Document.6.0"
@@ -24,10 +25,11 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend=""):
     """Export an editable drawing with the same variable and connection marks as the draft."""
     depiction = Chem.Mol(mol)
     if substituent:
-        layout, _ = prepare_substituent_depiction(mol)
+        layout, cuts = prepare_substituent_depiction(mol)
         depiction.RemoveAllConformers()
         depiction.AddConformer(layout.GetConformer(), assignId=True)
     else:
+        cuts = ()
         prepare_formula_layout(depiction, x_sites)
         if not depiction.GetNumConformers():
             rdDepictor.Compute2DCoords(depiction)
@@ -52,20 +54,25 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend=""):
     def label(text, x, y):
         ET.SubElement(point(page, "t", x, y), "s", font="3", size="10").text = text
 
-    attachments = sorted((atom.GetAtomMapNum(), atom.GetIdx(), atom.GetNeighbors()[0].GetIdx())
-                         for atom in depiction.GetAtoms() if atom.GetAtomicNum() == 0
-                         and atom.GetAtomMapNum() and atom.GetDegree() == 1)
-    for site, index, neighbor in attachments:
+    cut_indices = {index for _, index, _ in cuts}
+    for atom in depiction.GetAtoms():
+        if atom.GetAtomicNum() or not (site := atom.GetAtomMapNum()):
+            continue
+        index = atom.GetIdx()
         dummy = atom_nodes[index]
-        dummy_id, neighbor_id = dummy.get("id"), atom_nodes[neighbor].get("id")
+        dummy_id = dummy.get("id")
         x, y = coords[dummy_id]
+        dummy.attrib.pop("Element", None)
+        dummy.attrib.pop("Isotope", None)
+        if atom.GetDegree() != 1:
+            label(f"R{site}", x, y + 3)
+            continue
+        neighbor_id = atom_nodes[atom.GetNeighbors()[0].GetIdx()].get("id")
         nx, ny = coords[neighbor_id]
         dx, dy = x - nx, y - ny
         length = (dx * dx + dy * dy) ** 0.5 or 1
         ux, uy = dx / length, dy / length
-        dummy.attrib.pop("Element", None)
-        dummy.attrib.pop("Isotope", None)
-        if not substituent:
+        if index not in cut_indices:
             label(f"R{site}", x + 2 * ux, y + 2 * uy + 3)
             continue
         bond = next(bond for bond in bonds if {bond.get("B"), bond.get("E")} == {dummy_id, neighbor_id})
@@ -82,6 +89,10 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend=""):
     for site, atom in atom_variable_positions(depiction, x_sites, drawing=True).items():
         x, y = coords[atom_nodes[atom.GetIdx()].get("id")]
         label(f"X{site}", x - 5, y + 3)
+    if not substituent:
+        for index, text in linked_scaffold_notes(depiction).items():
+            x, y = coords[atom_nodes[index].get("id")]
+            label(text, x - 5, y + 13)
 
     # RDKit may center structures at negative coordinates or use a sentinel for
     # a single atom. Move the complete drawing onto an ordinary positive page.

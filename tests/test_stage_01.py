@@ -16,10 +16,10 @@ from PIL import Image, ImageChops
 from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
 
-from markush import candidate_comparison
+from markush import candidate_comparison, routes
 from markush.app import create_app
 from markush.chemistry import (FRAGMENT_CUT_FRACTION, atom_variable_count, draft_figure_molfile, draw_substituent,
-                               fragment_endpoint_order, identity, labels, molecule, validate_draft_structure)
+                               fragment_endpoint_order, identity, labels, molecule, rebuild, validate_draft_structure)
 from markush.export import draft_docx, stage1_claim_body, stage1_draft, stage1_formula_content
 from markush.stage1_text import CHOICE_INTRO, audit_formula_text
 from scripts import stage1_atom_benchmark
@@ -486,6 +486,159 @@ def test_fragment_molfile_keeps_absolute_stereochemistry_and_attachment_labels()
         validate_draft_structure(original, block, replacement_format="molfile")
 
 
+def test_added_and_linked_r_sites_can_be_saved_without_claiming_coverage(project_client):
+    client, project = project_client
+    imported = good(client.post(project + "/imports", files={"file": (
+        "sites.csv", b"id,SMILES\nA,CCC\nB,CCO\n", "text/csv")}))
+    batch = imported["batch_id"]
+    group = {"name": "series", "core": "CC[*:3]", "combinations": None,
+             "assignments": {"A": ["C[*:3]"], "B": ["O[*:3]"]}}
+    revision, result = save_rules(client, project, batch, [group])
+    assert result["exact"]
+
+    molfile = client.get("/api/structure/molfile", params={"smiles": "CC([R3])[R6]"})
+    assert molfile.status_code == 200
+    route = f"{project}/revisions/{revision}"
+    added = good(client.post(route + "/core", json={"group": "series", "format": "molfile", "replacement": molfile.text}))
+    result = wait_job(client, project, added["job_id"])
+    assert not result["exact"] and any("缺少 R6 的取代基定义" in item["reason"] for item in result["issues"])
+    added_route = f"{project}/revisions/{added['revision_id']}"
+    saved = good(client.get(added_route))
+    assert not saved["stage1_draft"]["text_audit"]["ok"]
+    assert client.post(added_route + "/review", json={}).status_code == 409
+
+    group = saved["revision"]["data"]["groups"][0]
+    for parts in group["assignments"].values():
+        parts.append("[H][*:6]")
+    revision, result = save_rules(client, project, batch, [group], parent=added["revision_id"])
+    assert result["exact"]
+
+    molfile = client.get("/api/structure/molfile", params={"smiles": "CC** |$;;_R3;_R6$|"})
+    assert molfile.status_code == 200
+    linked = good(client.post(f"{project}/revisions/{revision}/core", json={
+        "group": "series", "format": "molfile", "replacement": molfile.text}))
+    result = wait_job(client, project, linked["job_id"])
+    assert not result["exact"] and any("联合结构" in item["reason"] for item in result["issues"])
+    detail = good(client.get(f"{project}/revisions/{linked['revision_id']}"))
+    core = detail["revision"]["data"]["groups"][0]["core"]
+    assert core == "CC[*:3][*:6]"
+    assert not detail["stage1_draft"]["text_audit"]["ok"]
+    drawing = client.get("/api/structure/cdxml", params={"smiles": core})
+    assert drawing.status_code == 200
+    assert {"R3", "R6"} <= {node.text for node in ElementTree.fromstring(drawing.content).iter("s")}
+
+
+def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_client, monkeypatch):
+    client, project = project_client
+    data = b"id,SMILES\nA,CCc1ccccc1\nB,CCOc1ccccc1\n"
+    imported = good(client.post(project + "/imports", files={"file": ("linked.csv", data, "text/csv")}))
+    batch = imported["batch_id"]
+    core = "c1ccccc1[*:3][*:6]"
+    group = {"name": "series", "core": core, "combinations": None,
+             "assignments": {"A": ["CC[*:3]"], "B": ["CCO[*:3]"]}}
+    draft, result = save_rules(client, project, batch, [group])
+    assert not result["exact"]
+
+    sites = good(client.get("/api/structure/linked-r", params={"smiles": core}))["sites"]
+    assert len(sites["R3"]) == 2 and len(sites["R6"]) == 1
+    join = sites["R6"][0]["port"]
+    assert {item["port"]: item["target"] for item in sites["R3"]} == {3: "骨架", join: "R6"}
+    first = [f"R3=[*:3]C[*:{join}]", f"R6=C[*:{join}]"]
+    second = [f"R3=[*:3]O[*:{join}]", f"R6=CC[*:{join}]"]
+    group["assignments"] = {"A": first, "B": second}
+    version, result = save_rules(client, project, batch, [group], parent=draft)
+    assert result["exact"] and result["verified_ids"] == ["A", "B"]
+    path = f"{project}/revisions/{version}"
+    preview = good(client.get(path))["stage1_draft"]
+    assert preview["text_audit"]["ok"]
+    assert [block["smiles"] for block in preview["body"] if block["kind"] == "formula"] == [core]
+    assert all(figure["linked_value"] and figure["input_ids"] for figure in preview["fragments"])
+    assert len(preview["fragments"]) == 4
+    response = client.get(path + "/word")
+    assert response.status_code == 200, response.text
+    exported = Document(io.BytesIO(response.content))
+    assert len(exported.inline_shapes) == 5  # Symbolic formula and four independently defined fragments.
+    choices = [read_claim_paragraph(paragraph) for paragraph in exported.paragraphs if "R3为" in paragraph.text]
+    assert len(choices) == 2 and all("R6为片段" in choice and "接R3" in choice for choice in choices)
+
+    monkeypatch.setattr(routes, "word_available", lambda: False)
+    editable_path = path + "/word?chemdraw=true"
+    unavailable = client.get(editable_path)
+    assert unavailable.status_code == 409 and "Word 和 ChemDraw" in unavailable.json()["detail"]
+    assert client.get(path + "/word").status_code == 200
+
+    def embed(figures, template):
+        assert len(figures.files) == len(exported.inline_shapes)
+        template_text = "\n".join(p.text for p in Document(io.BytesIO(template)).paragraphs)
+        assert all(marker in template_text for marker, _, _, _ in figures.files)
+        assert all(b'Wavy' in data for _, data, _, _ in figures.files[1:])
+        return b"test-embedded-document"
+
+    monkeypatch.setattr(routes, "word_available", lambda: True)
+    monkeypatch.setattr(routes.EditableFigures, "embed", embed)
+    editable = client.get(editable_path)
+    assert editable.content == b"test-embedded-document"
+    assert "-chemdraw.docx" in editable.headers["Content-Disposition"]
+
+    group["combinations"] = [first, second, [first[0], second[1]]]
+    _, result = save_rules(client, project, batch, [group], parent=version)
+    assert not result["exact"] and len(result["extras"]) == 1 and not result["missing_ids"]
+
+
+def test_linked_r_batch_preview_accepts_hydrogen_and_keeps_bridge_anchors(project_client):
+    client, project = project_client
+    original_core = "C([*:2])C[*:3]"
+    original = {"A": ["C[*:2]", "C[*:3]"], "B": ["[*:2]CC[*:3]"],
+                "C": ["C[*:2]", "O[*:3]"], "D": ["C[*:2]", "CCC[*:3]"]}
+    csv = "id,SMILES\n" + "".join(f"{identifier},{rebuild(original_core, parts)}\n" for identifier, parts in original.items())
+    batch = good(client.post(project + "/imports", files={"file": ("split.csv", csv.encode(), "text/csv")}))["batch_id"]
+    core = "C([*:2])C[*:3][*:6]"
+    assignments = {**original, "D": ["C[*:2]", "R3=[*:3]C[*:1]", "R6=CC[*:1]"]}
+    group = {"name": "split", "core": core, "combinations": None, "assignments": assignments}
+    revision, result = save_rules(client, project, batch, [group])
+    assert result["verified_ids"] == ["D"]
+    path = f"{project}/revisions/{revision}/linked-r-splits"
+    choices = good(client.post(path, json={"group": "split"}))
+    choice = choices["options"][0]
+    assert choice["matching"] == 2 and choice["hydrogen"] == 1 and choice["other_sites"] == ["R2"]
+    preview = good(client.post(path, json={"group": "split", "retained_fragment": choice["retained_fragment"]}))
+    assert set(preview["assignments"]) == {"A", "B"} and preview["preserved"] == 1
+    assert [row["id"] for row in preview["pending"]] == ["C"]
+    assert good(client.get(project))["project"]["head_id"] == revision
+    group["assignments"] = {**assignments, **preview["assignments"]}
+    version, result = save_rules(client, project, batch, [group], parent=revision)
+    assert set(result["verified_ids"]) == {"A", "B", "D"} and result["missing_ids"] == ["C"] and not result["extras"]
+    path = f"{project}/revisions/{version}"
+    word = client.get(path + "/word")
+    assert word.status_code == 200
+    paragraphs = [read_claim_paragraph(p) for p in Document(io.BytesIO(word.content)).paragraphs]
+    assert any("R6为氢" in paragraph for paragraph in paragraphs)
+    assert any("R6为片段" in paragraph and "R2" in paragraph for paragraph in paragraphs)
+
+
+@pytest.mark.parametrize(("core", "parts", "expected"), [
+    ("c1ccccc1[*:3][*:6][*:7]", ["R3=[*:3]C[*:1]", "R6=[*:1]O[*:2]", "R7=C[*:2]"], "COCc1ccccc1"),
+    ("c1ccccc1[*:3]([*:6])[*:7]", ["R3=[*:3]C([*:1])[*:2]", "R6=F[*:1]", "R7=F[*:2]"], "FC(F)c1ccccc1"),
+    ("C[*:3]C", ["R3=[*:1]O[*:2]"], "COC"),
+    ("C[*:3]=[*:6]", ["R3=[*:3]C=[*:1]", "R6=C=[*:1]"], "C=CC"),
+])
+def test_linked_r_rebuild_preserves_all_connection_ends(core, parts, expected):
+    assert rebuild(core, parts) == identity(molecule(expected))
+
+
+def test_linked_r_rebuild_reports_mislabeled_connection():
+    with pytest.raises(ValueError, match=r"R6 的片段须各有一个 \[\*:1\]"):
+        rebuild("CC[*:3][*:6]", ["R3=[*:3]C[*:1]", "R6=F[*:6]"])
+    with pytest.raises(ValueError, match="键型与通式不一致"):
+        rebuild("C[*:3]=[*:6]", ["R3=[*:3]C[*:1]", "R6=C=[*:1]"])
+
+
+def test_linked_r_can_rebuild_alongside_x_sites_and_keep_stereochemistry():
+    assert rebuild("[cH:1]1cccc([*:3][*:6])c1", ["X1=CH", "R3=[*:3]C[*:2]", "R6=C[*:2]"], x_sites=1) == "CCc1ccccc1"
+    expected = rebuild("F[C@H](Cl)[*:3]", ["CC[*:3]"])
+    assert rebuild("F[C@H](Cl)[*:3][*:6]", ["R3=[*:3]C[*:1]", "R6=C[*:1]"]) == expected
+
+
 def test_r4_claim_fragment_shows_a_cut_without_a_variable_label(monkeypatch):
     group = {"name": "R4片段", "core": "c1ccc([*:4])cc1", "combinations": None,
              "assignments": {"sample": ["COC[*:4]"]}}
@@ -885,7 +1038,7 @@ def test_total_formula_reports_ring_role_changes_despite_exact_reconstruction():
     assert summary["reference_id"] == "A" and summary["review_ids"] == ["B"]
 
 
-def test_total_formula_element_changes_round_trip_through_api_word_and_drawing(project_client):
+def test_total_formula_element_changes_round_trip_through_api_word_and_drawing(project_client, monkeypatch):
     client, project = project_client
     data = (b"id,SMILES\nA,CN1CCN(C(=O)c2c(Cl)c3ccccc3n2C)CC1\n"
             b"B,CN1CCN(C(=S)c2c(Cl)n3ccccc3n2)CC1\n")
@@ -907,6 +1060,18 @@ def test_total_formula_element_changes_round_trip_through_api_word_and_drawing(p
     assert cdxml.status_code == 200 and "X1" in cdxml.text
     word = Document(io.BytesIO(client.get(route+"/word").content))
     assert {block["text"] for block in draft["body"] if block["kind"] == "text"} <= {read_claim_paragraph(p) for p in word.paragraphs}
+
+    def embed(figures, template):
+        assert len(figures.files) == len(word.inline_shapes)
+        assert b"X1" in figures.files[0][1]
+        return b"test-embedded-total-formula"
+
+    monkeypatch.setattr(routes, "word_available", lambda: True)
+    monkeypatch.setattr(routes.EditableFigures, "embed", embed)
+    editable = client.get(route + "/word?chemdraw=true")
+    assert editable.content == b"test-embedded-total-formula"
+    assert "-total-formula-chemdraw.docx" in editable.headers["Content-Disposition"]
+
     core = result["group"]["core"]
     assert "Cl" in core
     change = {"group": result["group"]["name"], "replacement": core.replace("Cl", "F", 1)}

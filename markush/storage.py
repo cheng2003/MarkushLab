@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS documents(
 CREATE TABLE IF NOT EXISTS evidence(
     id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id),
     page INTEGER NOT NULL, section TEXT NOT NULL, label TEXT NOT NULL, excerpt TEXT NOT NULL, smiles TEXT,
-    text_source TEXT
+    text_source TEXT, superseded INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS evidence_document_page ON evidence(document_id,page);
 CREATE VIRTUAL TABLE IF NOT EXISTS evidence_search USING fts5(evidence_id UNINDEXED, tokens);
@@ -158,6 +158,8 @@ class Store:
                 db.execute('ALTER TABLE batches ADD COLUMN source_batch_id TEXT REFERENCES batches(id)')
             if "text_source" not in {row["name"] for row in db.execute("PRAGMA table_info(evidence)")}:
                 db.execute("ALTER TABLE evidence ADD COLUMN text_source TEXT")
+            if "superseded" not in {row["name"] for row in db.execute("PRAGMA table_info(evidence)")}:
+                db.execute("ALTER TABLE evidence ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0")
             if "timing" not in {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}:
                 db.execute("ALTER TABLE jobs ADD COLUMN timing TEXT")
 
@@ -232,8 +234,9 @@ def add_evidence(db, document, page, section, label, excerpt, smiles=None, *, te
     identifier = uid()
     db.execute("""INSERT INTO evidence(id,document_id,page,section,label,excerpt,smiles,text_source)
                   VALUES(?,?,?,?,?,?,?,?)""", (identifier, document, page, section, label, excerpt, smiles, text_source))
-    db.execute("INSERT INTO evidence_search(evidence_id,tokens) VALUES(?,?)",
-               (identifier, " ".join(tokens(f"{label} {excerpt} {smiles or ''}"))))
+    if text_source != "page_image":
+        db.execute("INSERT INTO evidence_search(evidence_id,tokens) VALUES(?,?)",
+                   (identifier, " ".join(tokens(f"{label} {excerpt} {smiles or ''}"))))
     return identifier
 
 

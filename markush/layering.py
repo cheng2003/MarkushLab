@@ -1,9 +1,10 @@
 import re
 
 from fastapi import Depends, HTTPException
+from fastapi.responses import Response
 
 from . import contracts as c
-from .export import fragment_sites, stage1_claim_body, stage1_draft
+from .export import DraftRenderingError, fragment_sites, stage1_claim_body, stage1_draft, upper_draft_docx
 from .routes import access, evidence_rows, scoped
 from .storage import audit, decode, now, save_revision
 from .work import calculate, coverage_snapshot, groups_for_claim, independent_expanded, range_comparison
@@ -279,6 +280,41 @@ def add_layers(rules, root, layers, refs):
 
 
 def install_layering(api, store, current):
+    def read_upper(project, opinion, user):
+        with store.connection() as db:
+            head = dict(access(db, project, user))
+            row = scoped(db, "opinions", project, opinion)
+            packet = scoped(db, "packets", project, row["packet_id"])
+            if packet["task"] != "upper_layering":
+                raise HTTPException(404, "上位分层稿不存在。")
+            base = dict(scoped(db, "revisions", project, row["revision_id"]))
+            suggestion = decode(row["body"])
+            upper = {**suggestion["upper_draft"], "model": suggestion["model"], "source": row["source"]}
+            refs = evidence_rows(db, project, suggestion["evidence_ids"], allow_withdrawn=True)
+        rules = decode(base["data"])
+        draft = stage1_draft(rules)
+        content = stage1_claim_body(rules, draft, upper=upper["definitions"])
+        if not content["text_audit"]["ok"]:
+            raise HTTPException(409, "分层稿正文尚未通过结构图核对。")
+        return head, base, {**draft, **content}, upper, refs
+
+    @api.get("/api/projects/{project}/layering/upper/{opinion}")
+    def preview_upper(project: str, opinion: str, user=Depends(current)):
+        _, base, draft, upper, refs = read_upper(project, opinion, user)
+        return {"draft": draft, "upper": upper, "references": refs, "revision_id": base["id"]}
+
+    @api.get("/api/projects/{project}/layering/upper/{opinion}/word")
+    def export_upper(project: str, opinion: str, user=Depends(current)):
+        head, base, draft, upper, refs = read_upper(project, opinion, user)
+        try:
+            data = upper_draft_docx(head, base, draft, upper, refs)
+        except DraftRenderingError as error:
+            raise HTTPException(409, str(error)) from error
+        with store.connection(write=True) as db:
+            audit(db, project, user["id"], "upper_layering.export", opinion)
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        headers={"Content-Disposition": f"attachment; filename=markush-upper-{opinion[:12]}.docx"})
+
     def preview(project, opinion, user):
         with store.connection() as db:
             head = access(db, project, user)

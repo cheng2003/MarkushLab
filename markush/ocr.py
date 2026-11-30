@@ -1,18 +1,247 @@
+import base64
+import csv
+import io
 import json
 import os
-import re
+import shutil
 import subprocess
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 from time import monotonic
 
+from PIL import Image
 
-def recognize_pages(path, pages, progress, stop):
-    if os.name != "nt":
-        raise ValueError("本机 OCR 需要 Windows 和已安装的 OCR 语言包。")
+from .pdf_quality import usable_body
+
+
+def pdf_command():
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     script = Path(__file__).resolve().parents[1] / "scripts" / "pdf_ocr.ps1"
+    return [str(powershell), "-NoProfile", "-NonInteractive", "-File", str(script)]
+
+
+def render_pages(path, pages, *, long_edge=2000):
+    if os.name != "nt" or not pages:
+        return {}
+    try:
+        request = {"path": str(path), "pages": pages, "render": True, "long_edge": long_edge}
+        response = subprocess.run(
+            pdf_command(), input=json.dumps(request) + "\n",
+            capture_output=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW, timeout=25, check=True,
+        )
+        entries = [json.loads(line) for line in response.stdout.splitlines()]
+        return {item["page"]: item["png"] for item in entries if item.get("png", "").startswith("iVBOR")
+                and len(item["png"]) < (5_000_000 if long_edge <= 2000 else 12_000_000)}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def tesseract_program():
+    configured = os.environ.get("MARKUSH_TESSERACT", "").strip()
+    if configured:
+        return shutil.which(configured)
+    portable = Path(__file__).resolve().parents[1] / "dist" / "ocr-runtime" / "tesseract.exe"
+    if os.name == "nt" and portable.is_file():
+        return str(portable)
+    installed = shutil.which("tesseract")
+    program_files = os.environ.get("ProgramFiles")
+    if not installed and program_files:
+        candidate = Path(program_files) / "Tesseract-OCR" / "tesseract.exe"
+        if candidate.is_file():
+            installed = str(candidate)
+    return installed
+
+
+def tesseract_data_args(program):
+    data = Path(program).with_name("tessdata")
+    return ["--tessdata-dir", str(data)] if data.is_dir() else []
+
+
+def tesseract_languages(program):
+    try:
+        result = subprocess.run([program, *tesseract_data_args(program), "--list-langs"], capture_output=True, encoding="utf-8",
+                                errors="replace", timeout=8, check=True,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return set(result.stdout.splitlines()) & {"eng", "chi_sim"}
+    except (OSError, subprocess.SubprocessError):
+        return set()
+
+
+def language_hint(languages, page):
+    return (languages or {}).get(str(page)) or (languages or {}).get(page)
+
+
+def ocr_body(text):
+    body = usable_body(text.replace("\x00", "").strip())
+    return body if sum(character.isalpha() for character in body) >= 60 else ""
+
+
+def readable_tsv(tsv, *, include_partial=True):
+    blocks = {}
+    try:
+        reader = csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE)
+        for row in reader:
+            word = row["text"].strip()
+            if row["level"] != "5" or not word:
+                continue
+            confidence = float(row["conf"])
+            if not 0 <= confidence <= 100:
+                continue
+            count = sum(char.isalpha() for char in word)
+            block = blocks.setdefault(row["block_num"], {"lines": {}, "letters": 0, "confidence": 0.0})
+            block["letters"] += count
+            block["confidence"] += confidence * count
+            key = row["par_num"], row["line_num"]
+            block["lines"].setdefault(key, []).append(word)
+    except (KeyError, ValueError, TypeError, AttributeError, csv.Error):
+        return ""
+    letters = sum(block["letters"] for block in blocks.values())
+    if not letters:
+        return ""
+    score = sum(block["confidence"] for block in blocks.values()) / letters
+    if score < 75 and not include_partial:
+        return ""
+    selected = list(blocks.values()) if score >= 75 else [
+        block for block in blocks.values() if block["letters"] >= 40
+        and block["confidence"] / block["letters"] >= 78
+    ]
+    return ocr_body("\n\n".join("\n".join(" ".join(line) for line in block["lines"].values())
+                                  for block in selected))
+
+
+def column_divider(image):
+    """Look for a sustained vertical gutter with body ink on both sides."""
+    width = 640
+    preview = image.convert("L").resize((width, max(1, round(width * image.height / image.width))))
+    ink = preview.point(lambda pixel: 0 if pixel < 155 else 255).tobytes()
+    columns = [ink[x::width].count(0) for x in range(width)]
+    left = columns[width * 28 // 100:width * 42 // 100]
+    right = columns[width * 58 // 100:width * 72 // 100]
+    body_ink = min(sum(left) / len(left), sum(right) / len(right))
+    if body_ink < preview.height * .008:
+        return None
+    gaps = []
+    start = last = None
+    for x in range(width * 35 // 100, width * 65 // 100):
+        if columns[x] > body_ink * .34:
+            continue
+        # Small page-number or line-number marks may interrupt a gutter.
+        if last is None or x - last > 3:
+            start = x
+        last = x
+        gaps.append((start, last + 1))
+    if not gaps:
+        return None
+    start, end = max(gaps, key=lambda pair: (pair[1] - pair[0], -abs(sum(pair) - width)))
+    if end - start < width * .018:
+        return None
+    middle = (start + end) // 2
+    return (round(image.width * (middle - 2) / width),
+            round(image.width * (middle + min(8, (end - start) // 3)) / width))
+
+
+def merged_ocr_lines(tsv, left_end, right_start):
+    """Detect repeated OCR lines spanning a detected blank gutter."""
+    sides = {}
+    try:
+        for row in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
+            if row["level"] != "5" or sum(char.isalpha() for char in row["text"]) < 3:
+                continue
+            left = int(row["left"])
+            side = 1 if left + int(row["width"]) < left_end else 2 if left > right_start else 0
+            key = row["block_num"], row["par_num"], row["line_num"]
+            sides[key] = sides.get(key, 0) | side
+    except (KeyError, ValueError, TypeError, csv.Error):
+        return False
+    return sum(side == 3 for side in sides.values()) >= 3
+
+
+def tesseract_tsv(program, png, language, layout):
+    reply = subprocess.run([program, "stdin", "stdout", *tesseract_data_args(program),
+                            "-l", language, "--psm", str(layout), "tsv"],
+                           input=png, capture_output=True, timeout=45, check=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return reply.stdout.decode("utf-8")
+
+
+def tesseract_page(program, png, language):
+    full_page = tesseract_tsv(program, png, language, 3)
+    body = readable_tsv(full_page, include_partial=False)
+    try:
+        with Image.open(io.BytesIO(png)) as image:
+            if divider := column_divider(image):
+                left_end, right_start = divider
+                if not body or merged_ocr_lines(full_page, left_end, right_start):
+                    columns = []
+                    for bounds in ((0, 0, left_end, image.height),
+                                   (right_start, 0, image.width, image.height)):
+                        with io.BytesIO() as stream:
+                            image.crop(bounds).save(stream, "PNG")
+                            text = readable_tsv(tesseract_tsv(program, stream.getvalue(), language, 6))
+                        if text:
+                            columns.append(text)
+                    if columns:
+                        return "\n\n".join(columns)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return body or readable_tsv(full_page)
+
+
+def recognize_tesseract(path, pages, progress, stop, languages):
+    program = tesseract_program()
+    available = tesseract_languages(program) if program else set()
+    plan = {}
+    for page in pages:
+        hint = (language_hint(languages, page) or "").split("-", 1)[0]
+        if hint == "en" and "eng" in available:
+            plan[page] = "eng"
+        elif hint == "zh" and "chi_sim" in available:
+            plan[page] = "chi_sim+eng" if "eng" in available else "chi_sim"
+        elif not hint and available == {"eng", "chi_sim"}:
+            plan[page] = "chi_sim+eng"
+    recognized = {}
+    selected = list(plan)
+    for start in range(0, len(selected), 3):
+        if stop.is_set():
+            raise InterruptedError
+        pages = selected[start:start + 3]
+        pictures = render_pages(path, pages, long_edge=3000)
+        for page in pages:
+            if stop.is_set():
+                raise InterruptedError
+            if page not in pictures:
+                continue
+            try:
+                png = base64.b64decode(pictures[page], validate=True)
+                body = tesseract_page(program, png, plan[page])
+                if body:
+                    recognized[page] = body
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+        progress(f"Tesseract OCR {start + len(pages)}/{len(selected)} 页")
+    return recognized, set(plan)
+
+
+def recognize_pages(path, pages, progress, stop, *, languages=None):
+    try:
+        recognized, failed = recognize_windows_pages(path, pages, progress, stop, languages=languages)
+        windows_error = None
+    except ValueError as error:
+        recognized, failed, windows_error = {}, list(pages), error
+    pending = [page for page in pages if page not in recognized]
+    if not pending:
+        return recognized, failed
+    recovered, tried = recognize_tesseract(path, pending, progress, stop, languages)
+    if windows_error and not tried:
+        raise windows_error
+    recognized.update(recovered)
+    return recognized, sorted((set(failed) | tried) - recognized.keys())
+
+
+def recognize_windows_pages(path, pages, progress, stop, *, languages=None):
+    if os.name != "nt":
+        raise ValueError("本机 OCR 需要 Windows 和已安装的 OCR 语言包。")
     pending = set(pages)
     recognized = {}
     failed = []
@@ -28,14 +257,14 @@ def recognize_pages(path, pages, progress, stop):
             output.put(None)
 
     with subprocess.Popen(
-        [str(powershell), "-NoProfile", "-NonInteractive", "-File", str(script)],
+        pdf_command(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
     ) as process:
         reader = Thread(target=read_output, args=(process.stdout,), daemon=True)
         reader.start()
         try:
-            process.stdin.write(json.dumps({"path": str(path), "pages": pages}) + "\n")
+            process.stdin.write(json.dumps({"path": str(path), "pages": pages, "languages": languages or {}}) + "\n")
             process.stdin.close()
             deadline = monotonic() + 45
             while True:
@@ -55,11 +284,13 @@ def recognize_pages(path, pages, progress, stop):
                 if entry["failed"]:
                     failed.append(page)
                 else:
-                    text = entry["text"].replace("\x00", "").strip()
-                    # WinRT sometimes inserts spaces between neighboring Han characters.
-                    text = re.sub(r"(?<=[\u3400-\u9fff]) +(?=[\u3400-\u9fff])", "", text)
-                    # Keep pages with just running headers or sparse figure labels in manual review.
-                    if sum(character.isalpha() for character in text) >= 60:
+                    text = ocr_body(entry["text"])
+                    expected = language_hint(languages, page)
+                    actual = entry.get("language", "").split("-", 1)[0]
+                    if expected and actual != expected.split("-", 1)[0]:
+                        failed.append(page)
+                        text = ""
+                    if text:
                         recognized[page] = text
                 done = len(pages) - len(pending)
                 if done % 10 == 0 or not pending:

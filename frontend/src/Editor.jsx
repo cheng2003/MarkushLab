@@ -51,6 +51,8 @@ function showFragmentAttachments(render) {
       const terminal=molecule.halfBonds.get(a.neighbors[0])
       const other=molecule.halfBonds.get(terminal?.contra)
       if (!terminal?.p||!other?.p||!visibleBonds.has(terminal.bid)) return
+      const neighbor=molecule.atoms.get(terminal.end)
+      if (neighbor?.label==='R#'&&neighbor.neighbors.length>1) return
       const wave=attachmentWave(other.p,terminal.p)
       if (!wave||!label.path?.node?.isConnected) return
 
@@ -124,8 +126,13 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     const response = await fetch('/api/structure/molfile?'+new URLSearchParams({
       smiles, x_sites:formulaXSites || 0, substituent:isFragment,
     }))
-    if (!response.ok) throw new Error('无法在画布上载入带原子编号的结构。')
-    await instance.current.setMolecule(await response.text())
+    if (!response.ok) {
+      const {detail}=await response.json().catch(()=>({}))
+      throw new Error(typeof detail==='string' ? detail : '无法转换当前结构，请检查 SMILES。')
+    }
+    const molfile=await response.text()
+    try { await instance.current.setMolecule(molfile) }
+    catch { throw new Error('SMILES 已解析，但画布无法载入转换后的结构。请检查变量标记和键型。') }
   }
 
   async function save() {
@@ -142,7 +149,7 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
   async function loadSmiles() {
     setReady(false); setError('')
     try { await setMolecule(smilesInput.trim()) }
-    catch { setError('SMILES 无法载入画布，请检查输入。') }
+    catch (error) { setError(error.message || 'SMILES 无法载入画布，请检查输入。') }
     finally { setReady(true) }
   }
 
@@ -178,6 +185,7 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     {formulaXSites>0&&<p className="drawing-hint">X 位标在基准原子旁。各位点允许的取值见草稿正文。</p>}
     {direct&&<details className="drawing-input">
       <summary>通过 SMILES 载入结构</summary>
+      <p className="drawing-hint">R3 可写作 [*:3] 或 [R3]。请沿用原结构的 X 位原子映射编号。</p>
       <div className="input-action">
         <Field label="结构 SMILES"><input className="mono" maxLength={4000} value={smilesInput}
           onChange={event=>setSmilesInput(event.target.value)}/></Field>

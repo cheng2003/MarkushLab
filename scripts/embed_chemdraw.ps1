@@ -7,6 +7,9 @@ $wordWasOpen = [bool](Get-Process -Name WINWORD -ErrorAction SilentlyContinue)
 $word = $null
 $document = $null
 $chemDraw = $null
+$missing = [Type]::Missing
+$displayAlerts = $null
+$automationSecurity = $null
 
 try {
     $chemDraw = New-Object -ComObject ChemDraw.Application
@@ -23,10 +26,11 @@ try {
     }
 
     $word = New-Object -ComObject Word.Application
+    $displayAlerts = $word.DisplayAlerts
+    $automationSecurity = $word.AutomationSecurity
     $word.DisplayAlerts = 0
     $word.AutomationSecurity = 3
     $document = $word.Documents.Open((Join-Path $folder 'draft.docx'), $false, $false, $false)
-    $document.Activate()
     foreach ($item in $items) {
         $range = $document.Content
         $find = $range.Find
@@ -35,16 +39,15 @@ try {
         $find.Wrap = 0
         $find.MatchWildcards = $false
         if (!$find.Execute()) { throw 'The document is missing a structure location.' }
-        $start = $range.Start
+        $position = $range.Start
         [void]$range.Delete()
-        $document.Range($start, $start).Select()
-        $word.Selection.Collapse(1)
+        $anchor = $document.Range($position, $position)
         $cdx = [IO.Path]::ChangeExtension((Join-Path $folder $item.source), '.cdx')
         if ($cdx -match '[^\x00-\x7F]') {
             $filesystem = New-Object -ComObject Scripting.FileSystemObject
             $cdx = $filesystem.GetFile($cdx).ShortPath
         }
-        $ole = $word.Selection.InlineShapes.AddOLEObject('ChemDraw.Document.6.0', $cdx, $false, $false)
+        $ole = $document.InlineShapes.AddOLEObject($missing, $cdx, $false, $false, $missing, $missing, $missing, $anchor)
         $ole.LockAspectRatio = -1
         $maxWidth = 72 * $item.width
         $maxHeight = 72 * $item.height
@@ -55,6 +58,8 @@ try {
 } finally {
     if ($document) { $document.Close(0) }
     if ($word) {
+        if ($null -ne $displayAlerts) { $word.DisplayAlerts = $displayAlerts }
+        if ($null -ne $automationSecurity) { $word.AutomationSecurity = $automationSecurity }
         if (!$wordWasOpen -and $word.Documents.Count -eq 0) { $word.Quit(0) }
         [void][Runtime.InteropServices.Marshal]::ReleaseComObject($word)
     }

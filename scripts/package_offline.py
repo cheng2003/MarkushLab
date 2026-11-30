@@ -5,9 +5,9 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 if __package__:
-    from .package_update import DEFAULT_XLSX_WHEELS, xlsx_wheels
+    from .package_update import DEFAULT_XLSX_WHEELS, ocr_runtime_files, xlsx_wheels
 else:
-    from package_update import DEFAULT_XLSX_WHEELS, xlsx_wheels
+    from package_update import DEFAULT_XLSX_WHEELS, ocr_runtime_files, xlsx_wheels
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,6 +17,7 @@ def build(source: Path, destination: Path, wheel_directory: Path = DEFAULT_XLSX_
     if not (frontend / "index.html").is_file():
         raise ValueError("Build the frontend before packaging.")
     wheels = {"wheels/" + wheel.name: wheel for wheel in xlsx_wheels(wheel_directory)}
+    ocr_files = ocr_runtime_files()
     with ZipFile(source) as previous:
         dependencies = [
             entry for entry in previous.namelist()
@@ -53,6 +54,7 @@ def build(source: Path, destination: Path, wheel_directory: Path = DEFAULT_XLSX_
                     if not entry.startswith("app/frontend/dist/"):
                         files.add(entry.removeprefix("app/"))
             files.update(path.relative_to(ROOT).as_posix() for path in frontend.rglob("*") if path.is_file())
+            files.update(path.relative_to(ROOT).as_posix() for path in ocr_files)
             for name in sorted(files):
                 bundle.write(ROOT / name, "app/" + name)
 

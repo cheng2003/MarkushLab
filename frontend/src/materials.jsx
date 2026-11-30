@@ -80,14 +80,16 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
   const current=data.documents.find(item=>item.id===docId)
   const ocrPending=current?.ocr_status==='queued'||current?.ocr_status==='running'
   const missingPages=current?.pages_without_text||[]
+  const uncertainPages=current?.embedded_ocr_pages||[]
   const ocrError=current?.ocr_error||(current?.ocr_failed_page_count>0?`有 ${current.ocr_failed_page_count} 页识别出错，可重试。`:'')
-  const canQueueOcr=current?.project_id===project&&missingPages.length>0&&!ocrPending&&
-    (!current.ocr_status||current.ocr_status==='failed'||current.ocr_failed_page_count>0)
+  const canQueueOcr=current?.project_id===project&&!current.indexing&&!ocrPending&&
+    (uncertainPages.length>0||missingPages.length>0&&
+      (!current.ocr_status||current.ocr_status==='failed'||current.ocr_failed_page_count>0))
   const visible = category => priorOnly ? category==='prior' : !layering || category!=='prior'
   const categories=Object.entries(kindName).filter(([id])=>visible(id))
   const documents=data.documents.filter(doc=>visible(doc.kind))
   const ready=(current?[current]:documents).filter(item=>item.status==='ready')
-    .map(item=>item.id+':'+item.ocr_page_count).join('|')
+    .map(item=>item.id+':'+item.indexing+':'+item.parser_version+':'+item.ocr_page_count).join('|')
   const displayedRows=rows.filter(row=>!row.kind||visible(row.kind))
   async function submit(action) {
     setFormError('');setSaving(true)
@@ -150,17 +152,17 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
       </div>
       {current.status==='failed'&&<div className="alert error" role="alert">解析失败。{current.message} 可上传可读的 PDF 重试。</div>}
       {ocrPending&&<div className="panel-padding" role="status">
-        {current.ocr_status==='queued'?`有 ${missingPages.length} 页等待本地 OCR。`:current.ocr_progress}
+        {current.ocr_status==='queued'?'有 '+new Set([...missingPages,...uncertainPages]).size+' 页等待本地 OCR。':current.ocr_progress}
       </div>}
-      {!ocrPending&&missingPages.length>0&&<div className="alert warn scan-notice">
-        <div><strong>以下原件页缺少可检索文字</strong>
+      {!ocrPending&&(missingPages.length>0||uncertainPages.length>0)&&<div className="alert warn scan-notice">
+        <div><strong>{missingPages.length?'以下原件页缺少可检索文字':'以下原件页的文字层待核对'}</strong>
           {ocrError&&<p>{ocrError}</p>}
           <p>{current.project_id===project?'请打开对应页核对图式或文字，再补录证据。':'请由案例所属项目补录证据。'}</p>
           {canQueueOcr&&<button className="button secondary small" onClick={()=>run(async()=>{
             await api(root+'/documents/'+current.id+'/ocr',{method:'POST'})
             await refresh()
           })}>{current.ocr_status?'重试本地 OCR':'对缺文字页补做 OCR'}</button>}
-          <MissingPages {...{pages:missingPages,project,document:current,addEvidence}}/>
+          <MissingPages {...{pages:[...new Set([...missingPages,...uncertainPages])].sort((a,b)=>a-b),project,document:current,addEvidence}}/>
         </div>
       </div>}</>:<form className="search-form panel-padding" onSubmit={e=>{e.preventDefault();getRows(null)}}>
         <div className="search-input"><Search size={17}/><input aria-label="检索条款" value={q} onChange={e=>setQ(e.target.value)} placeholder="搜索条款、实施例或关键词"/></div>
@@ -177,6 +179,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
             onChange={()=>select(row)}/><strong>{row.label}</strong></label>}
             <Badge>{sectionName[row.section]||row.section}</Badge>
             {row.text_source==='ocr'&&<Badge tone="warn">OCR 摘录，需回查原件</Badge>}
+            {row.text_source==='embedded_ocr'&&<Badge tone="warn">原件隐藏文字层，需回查原件</Badge>}
             <span>{row.title||current?.title}</span>
             <a target="_blank" rel="noreferrer" href={fileUrl(project,row.document_id,row.page)}>原件第 {row.page} 页 <ExternalLink size={13}/></a></div>
           <p>{row.excerpt}</p>

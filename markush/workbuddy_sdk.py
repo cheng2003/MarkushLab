@@ -20,7 +20,7 @@ def available():
             and (RUNNER.parent / "node_modules" / "@tencent-ai" / "agent-sdk" / "package.json").is_file())
 
 
-def complete(prompt, system_prompt=SYSTEM, timeout=240, model=None):
+def complete(prompt, system_prompt=SYSTEM, timeout=240, model=None, *, images=None):
     node = shutil.which("node")
     key = os.environ.get("WORKBUDDY_API_KEY", "").strip()
     requested = model or MODEL
@@ -33,9 +33,11 @@ def complete(prompt, system_prompt=SYSTEM, timeout=240, model=None):
            if not name.upper().startswith(("WORKBUDDY_", "CODEBUDDY_", "DEEPSEEK_", "ANTHROPIC_", "OPENAI_"))}
     env["MARKUSH_STAGE1_SDK_KEY"] = key
     try:
+        payload = {"prompt": prompt, "systemPrompt": system_prompt, "model": requested}
+        if images:
+            payload["images"] = images
         reply = subprocess.run(
-            [node, str(RUNNER)], input=json.dumps(
-                {"prompt": prompt, "systemPrompt": system_prompt, "model": requested}, ensure_ascii=False),
+            [node, str(RUNNER)], input=json.dumps(payload, ensure_ascii=False),
             cwd=RUNNER.parent, env=env, text=True, encoding="utf-8", errors="replace",
             capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False, timeout=timeout,
         )

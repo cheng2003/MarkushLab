@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { ArrowRight, Atom, Check, ChevronDown, CircleAlert, Code2, Download, FileText, FlaskConical, Layers, Pencil, Plus, Trash2 } from 'lucide-react'
 import { api, fileUrl, issueName, kindName, shortId, stageName } from './api'
 import { Badge, Busy, Empty, Field, Modal, Mol } from './common'
 import FormulaSubstituents from './FormulaSubstituents'
 import ScopedDecomposition from './ScopedDecomposition'
 import GenerationProgress from './GenerationProgress'
+import { LinkedRCombo, LinkedRDialog, LinkedRGuide, linkedROptions, useLinkedRSites } from './LinkedRChoices'
 import Stage1ClaimPreview from './Stage1ClaimPreview'
 import TotalFormulaComparison, { AssistedFormulaControls } from './TotalFormulaComparison'
 
@@ -15,16 +16,23 @@ const copy = value => JSON.parse(JSON.stringify(value))
 const atomSiteCount = group => group?.x_sites ?? (group?.x1 ? 1 : 0)
 const hasVariables = group => atomSiteCount(group) > 0 || /\[(?:\d+)?\*:\d+\]/.test(group.core)
 
-export function RuleEditor({ initial, data, stage, firstDraft, root, batchId, records, candidates, selectedRefs, existingRefs, onClose, onSubmit, openEditor, refresh }) {
+export function RuleEditor({ initial, initialGroup, data, stage, firstDraft, root, batchId, records, candidates, selectedRefs, existingRefs, onClose, onSubmit, openEditor, refresh }) {
   const [form,setForm] = useState(() => copy(initial))
   const [advanced,setAdvanced] = useState(false)
   const [raw,setRaw] = useState('')
-  const [active,setActive] = useState(() => stage===1 ? Math.max(0,initial.groups.findIndex(hasVariables)) : 0)
+  const [active,setActive] = useState(() => {
+    const index=initial.groups.findIndex(group=>group.name===initialGroup)
+    return index>=0 ? index : stage===1 ? Math.max(0,initial.groups.findIndex(hasVariables)) : 0
+  })
   const [error,setError] = useState('')
   const [saving,setSaving] = useState(false)
   const [candidateMessage,setCandidateMessage] = useState('')
   const comparableCandidates = candidates.filter(item=>item.alternatives?.length)
   const group = form.groups[active]
+  const linked = useLinkedRSites(group?.core)
+  const sites = linked?.sites && Object.keys(linked.sites).length ? linked.sites : null
+  const linkedListId = useId()
+  const [anchor,setAnchor] = useState(null)
   const xSites = atomSiteCount(group)
   const coreLabel = xSites?'带 X 位和 R 位映射的骨架 SMILES':group?.core&&!hasVariables(group)?'固定结构 SMILES':'带 R 位映射的骨架 SMILES'
   const groupEntries = form.groups.map((item,index) => ({item,index}))
@@ -141,17 +149,24 @@ export function RuleEditor({ initial, data, stage, firstDraft, root, batchId, re
           }}><Plus size={14}/>新增通式</button>
         </div>
         {group && <div className="group-form">
-          {stage===1&&group.core&&<Mol smiles={group.core} xSites={xSites} compact monochrome alt={group.name+'的结构'}/>}
+          {stage===1&&group.core&&<Mol smiles={group.core} xSites={xSites} compact monochrome alt={group.name+'的结构'}
+            atoms={anchor?.core===group.core?[anchor.index]:null}/>}
           <div className="two-col"><Field label="通式名称"><input value={group.name} onChange={e=>changeGroup({name:e.target.value})} required/></Field>
             <Field label={coreLabel}><div className="input-action"><input aria-label={coreLabel} className="mono" value={group.core} onChange={e=>changeGroup({core:e.target.value})} required placeholder="[*:1]c1ccccc1"/>
               {!xSites&&<button type="button" className="button secondary small" onClick={()=>openEditor(group.core, core=>changeGroup({core}))}><Pencil size={14}/>绘制</button>}</div></Field></div>
           {xSites>0&&<p className="muted">{group.atom_choices
             ? '各 X 位按已定义的元素选项填写：'+Object.entries(group.atom_choices).map(([site,values])=>site+'='+values.join('/')).join('，')+'。'
             : '骨架中的 [cH:1] 对应 X1'+(xSites===2?'，[cH:2] 对应 X2':'')+'。每组填写各 X 位的 CH 或 N 取值。'}各 R 位片段用 | 分隔。</p>}
-          <details className="inline-details"><summary>逐编号分配 · {Object.keys(group.assignments).length} 条</summary>
+          {linked?.error&&<small className="field-error">{linked.error}</small>}
+          {sites&&<LinkedRGuide sites={sites} options={linkedROptions(group)} listId={linkedListId}
+            onHighlight={index=>setAnchor({core:group.core,index})}/>}
+          <details className="inline-details" open={sites?true:undefined}><summary>逐编号分配 · {Object.keys(group.assignments).length} 条</summary>
             <div className="assignment-list">
-              {Object.entries(group.assignments).map(([id,combo])=><div key={JSON.stringify([id,combo])} className="assignment">
-                <Badge>{id}</Badge><input aria-label={'分子 '+id+' 的取代基'} defaultValue={combo.join(' | ')} onBlur={e=>changeGroup({assignments:{...group.assignments,[id]:parts(e.target.value)}})}/>
+              {Object.entries(group.assignments).map(([id,combo])=><div key={sites?id:JSON.stringify([id,combo])}
+                className={'assignment'+(sites?' linked-assignment':'')}>
+                <Badge>{id}</Badge>{sites ? <LinkedRCombo combo={combo} sites={sites} listId={linkedListId} label={'分子 '+id}
+                  onChange={value=>changeGroup({assignments:{...group.assignments,[id]:value}})}/> :
+                  <input aria-label={'分子 '+id+' 的取代基'} defaultValue={combo.join(' | ')} onBlur={e=>changeGroup({assignments:{...group.assignments,[id]:parts(e.target.value)}})}/>}
                 <button type="button" className="icon-button" aria-label={'删除分配 '+id} onClick={()=>{
                   const values={...group.assignments}; delete values[id]; changeGroup({assignments:values})
                 }}><Trash2 size={16}/></button></div>)}
@@ -166,14 +181,16 @@ export function RuleEditor({ initial, data, stage, firstDraft, root, batchId, re
             combinations:e.target.value==='observed'?null:uniqueCombos(group),
           })}><option value="observed">保留逐编号出现的组合</option><option value="custom">编辑允许组合</option></select></Field>
           {group.combinations!==null&&<div className="assignment-list">
-            {group.combinations.map((combo,index)=><div className="assignment" key={index}><Badge>{index+1}</Badge>
-              <input aria-label={'允许组合 '+(index+1)} value={combo.join(' | ')} onChange={e=>{
+            {group.combinations.map((combo,index)=><div className={'assignment'+(sites?' linked-assignment':'')} key={index}><Badge>{index+1}</Badge>
+              {sites ? <LinkedRCombo combo={combo} sites={sites} listId={linkedListId} label={'允许组合 '+(index+1)} onChange={value=>{
+                const values=[...group.combinations];values[index]=value;changeGroup({combinations:values})
+              }}/> : <input aria-label={'允许组合 '+(index+1)} value={combo.join(' | ')} onChange={e=>{
                 const values=[...group.combinations];values[index]=e.target.value.split('|').map(item=>item.trimStart());changeGroup({combinations:values})
-              }} onBlur={e=>{const values=[...group.combinations];values[index]=parts(e.target.value);changeGroup({combinations:values})}}/>
+              }} onBlur={e=>{const values=[...group.combinations];values[index]=parts(e.target.value);changeGroup({combinations:values})}}/>}
               <button type="button" className="icon-button" aria-label={'移除组合 '+(index+1)} onClick={()=>changeGroup({combinations:group.combinations.filter((_,i)=>i!==index)})}><Trash2 size={16}/></button>
             </div>)}
-            <div className="input-action"><input aria-label="新组合片段" value={newCombo} onChange={e=>setNewCombo(e.target.value)} placeholder="例如：Cl[*:1] | CC[*:2]"/>
-              <button type="button" className="button secondary small" onClick={()=>{changeGroup({combinations:[...group.combinations,parts(newCombo)]});setNewCombo('')}}>添加组合</button></div>
+            <div className="input-action">{!sites&&<input aria-label="新组合片段" value={newCombo} onChange={e=>setNewCombo(e.target.value)} placeholder="例如：Cl[*:1] | CC[*:2]"/>}
+              <button type="button" className="button secondary small" onClick={()=>{changeGroup({combinations:[...group.combinations,sites?[]:parts(newCombo)]});setNewCombo('')}}>添加组合</button></div>
           </div>}
           {form.groups.length>1&&<button type="button" className="text-button danger" onClick={()=>{
             update({groups:form.groups.filter((_,i)=>i!==active)});setActive(0)
@@ -398,7 +415,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       onLatest(); await refresh()
     }, {
       title:`编辑结构 · ${item.label}`,
-      hint:hint+`保存时会从${variant}生成新版本并重新核算。`,
+      hint:hint+`可以新增 R 位或连接多个 R 位。保存时会从${variant}生成新版本。新变量的取值或连接未定义时，草稿会提示待核对。`,
       cdxmlUrl:'/api/structure/cdxml?'+cdxml,
       submitLabel:'保存并重新核算', direct:true, formulaXSites:fragment?null:item.x_sites || 0,
       fragmentSites:fragment?(item.end_order || item.sites):null,
@@ -431,7 +448,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       },'已将唯一通式设为基础稿。')
     } finally { setBatchAction(false) }
   }
-  function edit(stage, scope) {
+  function edit(stage, scope, initialGroup) {
     const prior=version?.revision.data
     const initial=prior?copy(prior):{title:'基础 Markush 草稿',scope:'finite',groups:copy(groups),claims:[defaultClaim()],
       case_evidence_ids:[],support_evidence_ids:[],prior_document_ids:[],reason:''}
@@ -442,8 +459,16 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     if (stage!==version?.revision.stage) { initial.title=stageName[stage]+'草稿';initial.reason='' }
     initial.case_evidence_ids=[...new Set([...initial.case_evidence_ids,...selectedRefs.filter(item=>item.kind==='case').map(item=>item.id)])]
     initial.support_evidence_ids=[...new Set([...initial.support_evidence_ids,...selectedRefs.filter(item=>item.kind==='support').map(item=>item.id)])]
-    setDialog({stage,initial,baseId:version?.revision.id||null,batchId:batch.id,records:batch.records})
+    setDialog({stage,initial,initialGroup,focusedLinked:Boolean(initialGroup),baseId:version?.revision.id||null,batchId:batch.id,records:batch.records})
   }
+  async function submitRules(rules) {
+    await api(root+'/revisions',{method:'POST',body:{...rules,stage:dialog.stage,batch_id:dialog.batchId,parent_id:dialog.baseId}})
+    setDialog(null);onLatest();await refresh()
+  }
+  function withLinkedGroup(group) {
+    return {...dialog.initial,groups:dialog.initial.groups.map(item=>item.name===group.name?group:item)}
+  }
+  const linkedGroup=dialog?.focusedLinked ? dialog.initial.groups.find(item=>item.name===dialog.initialGroup) : null
   return <>
     {old&&<div className="alert warn">正在查看历史版本 {shortId(version.revision.id)}。
       {!latestDeferred&&<button className="text-button" onClick={onLatest}>返回当前版本</button>}</div>}
@@ -547,6 +572,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         {...{draft,source}} version={previewVersion} outcome={previewVersion.job.result}
         selectedGroup={group?.name} onSelectGroup={selectDraftGroup}
         onEditFigure={editVisibleFigures ? (item,fragment)=>openDraftFigure(item,fragment,previewingTotal) : undefined}
+        onEditLinked={!previewingTotal&&editSavedFigures ? name=>edit(1,undefined,name) : undefined}
         schemeLabel={schemeLabel}
         comparing={compareFormulas}
         totalCheck={previewingTotal?total.check:null}
@@ -653,12 +679,14 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
           <button className="button secondary small" disabled={!candidate}>重新拆分</button></form>}
       </section>}
     </div>}
-    {dialog?.initial&&<RuleEditor initial={dialog.initial} stage={dialog.stage} firstDraft={!dialog.baseId&&dialog.stage===1} batchId={dialog.batchId} records={dialog.records}
+    {linkedGroup&&<LinkedRDialog group={linkedGroup} splitPath={root+'/revisions/'+dialog.baseId+'/linked-r-splits'}
+      hasClaimRestrictions={dialog.initial.claims.some(claim=>Object.hasOwn(claim.combinations||{},linkedGroup.name))}
+      onClose={()=>setDialog(null)} onSave={group=>submitRules(withLinkedGroup(group))}
+      onFullRules={group=>setDialog({...dialog,initial:withLinkedGroup(group),focusedLinked:false})}/>}
+    {dialog?.initial&&!linkedGroup&&<RuleEditor initial={dialog.initial} initialGroup={dialog.initialGroup} stage={dialog.stage}
+      firstDraft={!dialog.baseId&&dialog.stage===1} batchId={dialog.batchId} records={dialog.records}
       existingRefs={version?.references||[]} candidates={proposal} {...{data,root,selectedRefs,openEditor,refresh}} onClose={()=>setDialog(null)}
-      onSubmit={async rules=>{
-        await api(root+'/revisions',{method:'POST',body:{...rules,stage:dialog.stage,batch_id:dialog.batchId,parent_id:dialog.baseId}})
-        setDialog(null);onLatest();await refresh()
-      }}/>}
+      onSubmit={submitRules}/>}
     {dialog?.review&&<Modal title="记录人工复核" onClose={()=>setDialog(null)}><form className="dialog-form" onSubmit={e=>{
       e.preventDefault();const note=new FormData(e.currentTarget).get('note');run(async()=>{
         await api(root+'/revisions/'+version.revision.id+'/review',{method:'POST',body:{note}})

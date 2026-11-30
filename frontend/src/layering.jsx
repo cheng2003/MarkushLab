@@ -10,7 +10,6 @@ const relation = {independent:'独立项',subset:'母项的真子集',equal:'与
 const evidenceRole = {case:'参考案例',support:'本案依据'}
 const changes = [['added','新增'],['retained','保留'],['removed','移除']]
 const referenceCategories = [['case',kindName.case],['support',kindName.support]]
-const draftingLanguage = '请用简体中文写建议、分层理由和复核缺口，引用保留原文。'
 
 function Reference({project, item, expanded=false}) {
   if (!item?.document_id) return <p className="muted">{item?.title||'原件引用不可用'}</p>
@@ -26,22 +25,6 @@ function Reference({project, item, expanded=false}) {
       <p>{item.excerpt}</p>
     </details>}
   </div>
-}
-
-function CasePreview({project, result}) {
-  const {mode,interpretation,matches,figure_review}=result
-  return <section className="layer-case-preview" aria-label="案例条款预览">
-    <p>{interpretation}</p>
-    {matches.length>0?<div aria-label="检索结果">
-      {matches.map(item=><Reference key={item.id} project={project} item={item} expanded/>)}
-    </div>:mode!=='clarify'&&<p className="muted">
-      {mode==='exact'||mode==='carbon'?'已索引的案例条款中未找到满足条件的原文。':'未找到可预览的参考条款。'}
-    </p>}
-    {figure_review.length>0&&<details className="layer-excerpt">
-      <summary>可能含图式的条款</summary>
-      {figure_review.map(item=><Reference key={item.id} project={project} item={item}/>)}
-    </details>}
-  </section>
 }
 
 function ProgramDraftNotice({explanation, model}) {
@@ -103,13 +86,46 @@ function DraftPaper({draft}) {
   </div>
 }
 
-function DraftDetails({draft}) {
+function DraftDetails({draft,upper=false}) {
   if (!draft?.body?.length) return null
   return <details className="layer-draft-details" open>
-    <summary>权利要求正文与结构图</summary>
-    <p className="draft-scope-note">正文按位点列举片段。分层结果依据已记录的结构，位点搭配范围待 IP 复核。</p>
+    <summary>{upper?'实施方案正文与结构图':'权利要求正文与结构图'}</summary>
+    <p className="draft-scope-note">{upper?'逐图核对以基础稿片段为准。上位类别及完整化合物范围供 IP 复核。':
+      '正文按位点列举片段。分层结果依据已记录的结构，位点搭配范围待 IP 复核。'}</p>
     <DraftPaper draft={draft}/>
   </details>
+}
+
+function UpperDraft({project,root,identifier,value}) {
+  const {draft,upper,references}=value
+  const refs=new Map(references.map(ref=>[ref.id,ref]))
+  const used=new Set(upper.definitions.flatMap(item=>[...item.case_ids,...(item.support_ids||[])]))
+  return <>
+    <div className="form-strip">
+      <h3>上位取代基实施方案草稿</h3>
+      <a className="button secondary small" href={'/api'+root+'/layering/upper/'+identifier+'/word'}>
+        <Download size={16}/>导出 Word
+      </a>
+    </div>
+    {upper.notice&&<p className="alert warn" role="status">{upper.notice}</p>}
+    {upper.definitions.map(item=><details className="layer-claim" key={item.id}>
+      <summary>{draft.structures[item.group].label} R{item.site} · 核对 {item.options.length} 种片段与案例</summary>
+      <p>{item.reason}</p>
+      {item.category_max>0&&<p className="muted">上位类别的文字范围待核对本案支持。</p>}
+      {[...item.case_ids,...(item.support_ids||[])].map(id=><Reference key={id} project={project} item={refs.get(id)}/>)}
+      <div className="layer-molecules upper-fragment-grid">{item.options.flatMap(option=>option.fragments.map(fragment=>
+        <div className="layer-molecule" key={fragment.smiles}>
+          <Mol compact monochrome substituent smiles={fragment.smiles} alt={'R'+item.site+' 具体结构'}/>
+          <span>输入编号 {fragment.input_ids.join('、')}</span>
+        </div>))}
+      </div>
+    </details>)}
+    <DraftDetails draft={draft} upper/>
+    {references.some(ref=>!used.has(ref.id))&&<details className="layer-general-references">
+      <summary>检索到的参考页</summary>
+      {references.filter(ref=>!used.has(ref.id)).map(item=><Reference key={item.id} {...{project,item}}/>)}
+    </details>}
+  </>
 }
 
 function LayerResults({project, comparison, result, draft, layerNotes, refs=[]}) {
@@ -180,45 +196,41 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const [progress,setProgress]=useState(null)
-  const [guidance,setGuidance]=useState('')
-  const [casePreview,setCasePreview]=useState(null)
-  const [caseLoading,setCaseLoading]=useState(false)
   const materials=useRef(null)
   const revision=version?.revision
   const result=version?.job.result
   const current=revision?.id===data.project.head_id
   const active=current&&revision&&(revision.stage===2||revision.stage===1&&revision.reviewed_at)
-  const selected=data.opinions.find(row=>row.task==='layering'&&row.status==='open'&&row.revision_id===revision?.id)
+  const selected=data.opinions.find(row=>(row.task==='layering'||row.task==='upper_layering')&&
+    row.status==='open'&&row.revision_id===revision?.id)
+  const isUpper=selected?.task==='upper_layering'
   const application=revision?.data.layering_application
   const selectedCase=selectedRefs.filter(ref=>ref.kind==='case')
   const selectedSupport=selectedRefs.filter(ref=>ref.kind==='support')
   const generateAvailable=(data.layering_auto||data.deepseek_layering)&&revision?.stage===1
-  const casePreviewAvailable=data.layering_case_preview&&revision?.stage===1
   const referenceDocuments=data.documents.filter(doc=>doc.kind==='case')
-  const hasCase=referenceDocuments.some(doc=>doc.status==='ready')
-  const relevantPreview=casePreview?.revision===revision?.id&&casePreview?.guidance===guidance.trim()?casePreview:null
+  const hasCase=referenceDocuments.some(doc=>doc.status==='ready'&&!doc.indexing)
   const models=data.layering_models||[]
-  const defaultModel=data.layering_default_model||models[0]?.id||''
   const [model,setModel]=useState(()=>{
-    try {return localStorage.getItem('markush.layering.model')||defaultModel} catch {return defaultModel}
+    try {return localStorage.getItem('markush.upper.model')||''} catch {return ''}
   })
   const modelName=id=>models.find(item=>item.id===id)?.name||({'deepseek-flash':'DeepSeek Flash'}[id])||id
 
   useEffect(()=>{
     let alive=true
     setPreview(null);setPreviewError('')
-    if (active&&selected) api(root+'/layering/'+selected.id+'/preview')
+    if (active&&selected) api(root+(isUpper?'/layering/upper/'+selected.id:'/layering/'+selected.id+'/preview'))
       .then(value=>{if(alive)setPreview({id:selected.id,value})})
       .catch(error=>{if(alive)setPreviewError(error.message)})
     return()=>{alive=false}
-  },[root,active,selected?.id,retry])
+  },[root,active,selected?.id,isUpper,retry])
 
   useEffect(()=>{
-    if (models.length&&!models.some(item=>item.id===model)) setModel(defaultModel)
-  },[data.project.id,defaultModel,models.length])
+    if (model&&!models.some(item=>item.id===model)) setModel('')
+  },[model,models])
 
   useEffect(()=>{
-    try {if (model) localStorage.setItem('markush.layering.model',model)} catch {}
+    try {localStorage.setItem('markush.upper.model',model)} catch {}
   },[model])
 
   function showMaterials() {
@@ -236,20 +248,6 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
     finally {setBusy(false)}
   }
 
-  async function previewCases() {
-    const request={revision:revision.id,guidance:guidance.trim()}
-    setCasePreview(null);setCaseLoading(true)
-    try {
-      const result=await api(root+'/layering/case-preview',{method:'POST',
-        body:{revision_id:request.revision,guidance:request.guidance}})
-      setCasePreview({...request,result})
-    } catch (error) {
-      setCasePreview({...request,error:error.message})
-    } finally {
-      setCaseLoading(false)
-    }
-  }
-
   function generateDraft() {
     return submit(async()=>{
       const began=Date.now()
@@ -261,10 +259,9 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
         setProgress({elapsed,phase:elapsed>2?(label?`正在让 ${label} 看参考案例并组织分层`:'正在让模型看参考案例并组织分层'):'正在挑选依据'})
       },1000)
       try {
-        const payload={task:'layering',revision_id:revision.id,evidence_ids:[]}
-        if (data.layering_auto) payload.question=[draftingLanguage,guidance.trim()].filter(Boolean).join('\n')
+        const payload={revision_id:revision.id}
         if (chosenModel) payload.model=chosenModel.id
-        await api(root+'/layering/auto',{method:'POST',body:payload})
+        await api(root+'/layering/upper',{method:'POST',body:payload})
         setProgress({elapsed:Math.floor((Date.now()-began)/1000),phase:'正在解析建议并试算'})
       } finally {
         clearInterval(timer)
@@ -337,18 +334,13 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
             {referenceDocuments.length>0&&<ul className="layer-document-status" aria-label="参考专利解析状态">
               {referenceDocuments.map(doc=><li key={doc.id}><span>{doc.filename||doc.title}</span>
                 <Badge tone={doc.status==='ready'?'good':'warn'}>
-                  {doc.status==='ready'?(doc.ocr_status==='running'||doc.ocr_status==='queued'?'可用 · 正在补充 OCR':'解析完成'):
+                  {doc.indexing?'正在更新索引':doc.status==='ready'?(doc.ocr_status==='running'||doc.ocr_status==='queued'?'可用 · 正在补充 OCR':'解析完成'):
                     doc.status==='failed'?'解析失败':'正在解析'}</Badge></li>)}
             </ul>}
-            {(data.layering_auto||casePreviewAvailable)&&<Field label="人工指导（选填）"><textarea rows={2}
-              maxLength={1600-draftingLanguage.length-1} disabled={busy||caseLoading} value={guidance}
-              onChange={event=>{setGuidance(event.target.value);setCasePreview(null)}}
-              placeholder="例如：找 X1 固定成 N 的从属项"/></Field>}
             <div className="toolbar layer-generate">
-              {casePreviewAvailable&&<button type="button" className="button secondary small" disabled={busy||caseLoading||!hasCase}
-                onClick={previewCases}>{caseLoading?'正在检索…':'预览案例条款'}</button>}
               {generateAvailable&&models.length>0&&<select className="layer-model"
                 value={model} onChange={event=>setModel(event.target.value)} disabled={busy} aria-label="分层生成模型">
+                <option value="">自动选择模型</option>
                 {[...new Set(models.map(item=>item.vendor))].map(vendor=><optgroup key={vendor} label={vendor}>
                   {models.filter(item=>item.vendor===vendor).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
                 </optgroup>)}
@@ -356,8 +348,6 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
               <button className="button primary small" disabled={!generateAvailable||busy||!hasCase} onClick={generateDraft}>
                 {busy?'正在生成分层稿…':selected?'重新生成分层稿':'生成分层稿'} <ArrowRight size={15}/></button>
             </div>
-            {relevantPreview?.error&&<p className="alert error" role="alert">{relevantPreview.error}</p>}
-            {relevantPreview?.result&&<CasePreview project={project} result={relevantPreview.result}/>}
           </div>}
           {progress&&<div className="form-strip" role="status"><Busy>{progress.phase}</Busy>
             <span className="muted">{progress.elapsed} 秒</span></div>}
@@ -367,7 +357,8 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
           {selected&&<>
             {previewError?<div className="alert error" role="alert">{previewError}
               <button className="text-button" onClick={()=>setRetry(value=>value+1)}>重新核算建议</button></div>:
-              !tested?<Busy>正在生成分层稿…</Busy>:<>
+              !tested?<Busy>正在生成分层稿…</Busy>:isUpper?
+                <UpperDraft {...{project,root}} identifier={selected.id} value={tested}/>:<>
                 <h3>分层稿（待采纳）</h3>
                 {selected.source==='program'&&<ProgramDraftNotice explanation={selected.body.fallback}
                   model={modelName(selected.body.fallback?.model)}/>}

@@ -8,8 +8,9 @@ from rdkit import Chem, DataStructs, rdBase
 from rdkit.Chem import rdFMCS, rdFingerprintGenerator
 
 from .chemistry import (
-    ATOM_VALUES, ELEMENT_VALUES, atom_variable_count, coverage, fold_constant_substituents,
-    is_atom_variable, labels, molecule, rebuild, ring_atom_systems, scaffold,
+    ATOM_VALUES, ELEMENT_VALUES, atom_variable_count, coverage, draft_attachment_atoms,
+    fold_constant_substituents, is_atom_variable, labels, linked_r_layout, molecule, rebuild,
+    ring_atom_systems, scaffold,
 )
 
 
@@ -553,7 +554,7 @@ def formula_metrics(groups):
         if not combos:
             continue
         core = molecule(group["core"])
-        sites = len(labels(core))
+        sites = len(draft_attachment_atoms(core))
         formulas += bool(sites or group.get("x1") or group.get("x_sites"))
         sizes.append(core.GetNumHeavyAtoms())
         total_sites += sites
@@ -568,6 +569,17 @@ def same_formula(first, second):
     a, b = cores
     if a.GetNumAtoms() != b.GetNumAtoms() or a.GetNumBonds() != b.GetNumBonds():
         return False
+    if linked_r_layout(a) or linked_r_layout(b):
+        if (first["core"] != second["core"] or atom_variable_count(first) != atom_variable_count(second)
+                or first.get("atom_choices") != second.get("atom_choices")):
+            return False
+        combinations = []
+        for group in (first, second):
+            allowed = group.get("combinations")
+            if allowed is None:
+                allowed = group["assignments"].values()
+            combinations.append({tuple(sorted(parts)) for parts in allowed})
+        return combinations[0] == combinations[1]
 
     def terms(group, r_sites, x_sites):
         result = set()
