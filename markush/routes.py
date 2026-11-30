@@ -13,6 +13,7 @@ from .chemistry import (LINKED_R_VALUE, atom_variable_count, coverage, decompose
                         import_csv, linked_r_layout, molecule, validate_draft_structure)
 from .deepseek_layering import available as deepseek_available
 from .export import DraftRenderingError, claim_content, draft_docx, fragment_sites, stage1_claim_body, stage1_draft
+from .fragment_split import preview_fragment_split, prune_group_sub_definitions
 from .linked_r_batch import batch_split
 from .managed_agents import available as workbuddy_api_available
 from .spreadsheet import import_xlsx
@@ -50,7 +51,7 @@ def job_view(row, full=True):
 def stage1_preview(rules, *, inherit=False):
     draft = stage1_draft(rules)
     content = stage1_claim_body(rules, draft, inherit=inherit)
-    return {**draft, **{key: content[key] for key in ("body", "fragments", "text_audit")}}
+    return {**draft, **{key: content[key] for key in ("body", "fragments", "sub_definitions", "text_audit")}}
 
 
 def grouped_stage1_reference(db, revision):
@@ -680,6 +681,8 @@ def install_routes(api, store, worker, current):
             fragments = stage1_claim_body(rules, stage1_draft(rules))["fragments"]
             if any(item["smiles"] == body.original and item.get("linked_value") for item in fragments):
                 raise HTTPException(409, "请在「设置相连 R 位」中修改该片段的取值。")
+            if any(item["smiles"] == body.original and item.get("sub_role") for item in fragments):
+                raise HTTPException(409, "该图属于已拆分的子 R 位定义。如需调整，请先撤销对应拆分或修改具体基团。")
             if not any(item["smiles"] == body.original for item in fragments):
                 raise HTTPException(404, "当前基础草稿未引用该片段。")
             replacement = validate_draft_structure(body.original, body.replacement, replacement_format=body.format)
@@ -691,11 +694,62 @@ def install_routes(api, store, worker, current):
                 group["assignments"] = {identifier: replace(combo) for identifier, combo in group["assignments"].items()}
                 if group["combinations"] is not None:
                     group["combinations"] = [replace(combo) for combo in group["combinations"]]
+                prune_group_sub_definitions(group)
             for claim in rules["claims"]:
                 claim["combinations"] = {name: [replace(combo) for combo in combos]
                                          for name, combos in claim.get("combinations", {}).items()}
             rules.update(parent_id=revision, reason="修改总通式备选的片段结构" if total_job else "修改基础稿片段结构")
             result = save_revision(db, project, user["id"], rules, records, [], "revision.fragment_edit")
+        worker.wake.set()
+        return result
+
+    @api.post("/api/projects/{project}/revisions/{revision}/fragment-split/preview")
+    def preview_split_fragment(project: str, revision: str, body: c.FragmentSplitEdit, total_job: str | None = None,
+                               assisted: bool = False, user=Depends(current)):
+        with store.connection() as db:
+            rules, _ = editable_figure_rules(db, project, revision, user, total_job, assisted)
+        return preview_fragment_split(
+            rules, body.original, body.template,
+            replacement_format=body.format, group_name=body.group, display_mode=body.display_mode,
+        )
+
+    @api.post("/api/projects/{project}/revisions/{revision}/fragment-split", status_code=202)
+    def apply_split_fragment(project: str, revision: str, body: c.FragmentSplitEdit, total_job: str | None = None,
+                             assisted: bool = False, user=Depends(current)):
+        with store.connection(write=True) as db:
+            rules, records = editable_figure_rules(db, project, revision, user, total_job, assisted)
+            preview = preview_fragment_split(
+                rules, body.original, body.template,
+                replacement_format=body.format, group_name=body.group, display_mode=body.display_mode,
+            )
+            target = next((item for item in rules["groups"] if item["name"] == preview["group"]), None)
+            if target is None:
+                raise HTTPException(404, "当前基础草稿未找到对应的通式系列。")
+            target.setdefault("sub_definitions", []).append(preview["definition"])
+            label = "、".join(preview["variables"])
+            rules.update(
+                parent_id=revision,
+                reason=f"将 R{preview['site']} 片段拆分为子变量 {label}",
+            )
+            result = save_revision(db, project, user["id"], rules, records, [], "revision.fragment_split")
+        worker.wake.set()
+        return result
+
+    @api.post("/api/projects/{project}/revisions/{revision}/fragment-split/remove", status_code=202)
+    def remove_split_fragment(project: str, revision: str, body: c.FragmentSplitRemove, user=Depends(current)):
+        with store.connection(write=True) as db:
+            rules, records = editable_stage1_rules(db, project, revision, user)
+            target = next((item for item in rules["groups"] if item["name"] == body.group), None)
+            if target is None:
+                raise HTTPException(404, "当前基础草稿未找到对应的通式系列。")
+            existing = target.get("sub_definitions", [])
+            updated = [item for item in existing if item.get("id") != body.split_id]
+            if len(updated) == len(existing):
+                raise HTTPException(404, "未找到要撤销的子 R 位拆分。")
+            target["sub_definitions"] = updated
+            prune_group_sub_definitions(target)
+            rules.update(parent_id=revision, reason="撤销片段子 R 位拆分")
+            result = save_revision(db, project, user["id"], rules, records, [], "revision.fragment_split_remove")
         worker.wake.set()
         return result
 
@@ -744,6 +798,7 @@ def install_routes(api, store, worker, current):
                         claim["combinations"][group["name"]] = [
                             [p for p in combo if keep_part(p)] for combo in claim["combinations"][group["name"]]
                         ]
+            prune_group_sub_definitions(group)
             rules.update(parent_id=revision, reason="修改总通式备选的结构" if total_job else "修改基础稿结构")
             result = save_revision(db, project, user["id"], rules, records, [], "revision.core_edit")
         worker.wake.set()

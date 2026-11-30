@@ -36,6 +36,31 @@ class Candidate(Strict):
     input_ids: list[str] | None = Field(None, min_length=1, max_length=1000)
 
 
+class SubDefinitionFragment(Strict):
+    smiles: str = Field(min_length=1, max_length=4000)
+    input_ids: list[str] = Field(default_factory=list, max_length=1000)
+
+
+class SubDefinitionOption(Strict):
+    value: str | None = Field(None, max_length=4000)
+    values: list[str | None] | None = Field(None, max_length=6)
+    fragments: list[SubDefinitionFragment] = Field(min_length=1, max_length=1000)
+
+
+class SubDefinition(Strict):
+    id: str = Field(min_length=1, max_length=64)
+    group: str = Field(min_length=1, max_length=100)
+    site: int = Field(ge=1, le=99)
+    scaffold: str = Field(min_length=1, max_length=4000)
+    figure: str = Field(min_length=1, max_length=4000)
+    variables: list[str] = Field(min_length=1, max_length=6)
+    category: dict | None = None
+    category_max: int = Field(default=0, ge=0, le=6)
+    options: list[SubDefinitionOption] = Field(min_length=1, max_length=1000)
+    source: Literal["manual", "upper"] = "manual"
+    display_mode: Literal["independent", "paired"] = "independent"
+
+
 class Group(Strict):
     name: str = Field(min_length=1, max_length=100)
     core: str = Field(min_length=1, max_length=4000)
@@ -44,6 +69,7 @@ class Group(Strict):
     x1: bool = False
     x_sites: int | None = Field(None, ge=1, le=12)
     atom_choices: dict[str, list[Literal["CH", "C", "N", "O", "S"]]] | None = None
+    sub_definitions: list[SubDefinition] = Field(default_factory=list, max_length=40)
 
     @model_validator(mode="after")
     def fragments(self):
@@ -66,6 +92,23 @@ class FragmentEdit(Strict):
     original: str = Field(min_length=1, max_length=4000)
     replacement: str = Field(min_length=1, max_length=100000)
     format: Literal["smiles", "molfile"] = "smiles"
+
+
+class FragmentSplitEdit(Strict):
+    original: str = Field(min_length=1, max_length=4000)
+    template: str = Field(min_length=1, max_length=100000)
+    format: Literal["smiles", "molfile"] = "molfile"
+    group: str | None = Field(None, max_length=100)
+    display_mode: Literal["independent", "paired"] = "independent"
+
+
+class FragmentSplitRemove(Strict):
+    split_id: str = Field(min_length=1, max_length=64)
+    group: str = Field(min_length=1, max_length=100)
+
+
+class MolfileToSmiles(Strict):
+    molfile: str = Field(min_length=1, max_length=100000)
 
 
 class CoreEdit(Strict):

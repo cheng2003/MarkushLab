@@ -483,15 +483,23 @@ def upper_definition_paragraphs(definition, labels):
     term = labels.setdefault(figure, f"片段 A{len(labels)+1}")
     terms = [["H" if not value else labels.setdefault(value, f"片段 A{len(labels)+1}")
               for value in option_values(option)] for option in definition["options"]]
+
+    def format_choices(variable, raw_choices):
+        choices = sorted(dict.fromkeys(raw_choices), key=lambda label: label != "H")
+        if len(choices) == 1:
+            return f"{variable} 为{choices[0]}"
+        return f"{variable} 选自" + "、".join(choices[:-1]) + "或" + choices[-1]
+
     if len(variables) == 1:
-        variable, = variables
-        choices = sorted((row[0] for row in terms), key=lambda label: label != "H")
-        limit = f"{variable} 选自" + "、".join(choices[:-1]) + "或" + choices[-1]
+        limit = format_choices(variables[0], [row[0] for row in terms])
+    elif definition.get("display_mode") == "independent":
+        limit = "；".join(format_choices(variable, [row[index] for row in terms])
+                         for index, variable in enumerate(variables))
     else:
         pairs = ["（" + "，".join(row) + "）" for row in terms]
         limit = f"{'和'.join(variables)} 依次按以下组合取值" + "、".join(pairs)
     out = []
-    if maximum := definition["category_max"]:
+    if maximum := definition.get("category_max"):
         carbons = f"C1–C{maximum}" if maximum > 1 else "C1"
         out.append({"text": f"{start}{carbons} {definition['category']['name']}，"
                             f"所述基团任选被一个下文所列的 {variables[0]} 取代。", "role": "limit"})
@@ -626,7 +634,48 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
     matched_formulas = []
     fragment_inputs = defaultdict(dict)
     linked_figures = set()
+    sub_figure_meta = {}
+    active_sub_definitions = []
     issues = []
+
+    def definitions_for(group, name, reference, claim):
+        if claim.get("parent"):
+            return []
+        upper_for_group = [item for item in upper if item["group"] == name]
+        upper_sites = {item["site"] for item in upper_for_group}
+        manual_for_group = [item for item in group.get("sub_definitions", []) if item["site"] not in upper_sites]
+        combined = [*upper_for_group, *manual_for_group]
+        for defn in combined:
+            variables = defn.get("variables", [f"R{defn['site']}a"])
+            meta_base = {
+                "sub_definition_id": defn.get("id"),
+                "sub_group": name,
+                "sub_site": defn["site"],
+                "sub_variables": variables,
+                "sub_manual": defn.get("source") == "manual",
+            }
+            sub_figure_meta[defn["figure"]] = {**meta_base, "sub_role": "template"}
+            for option in defn["options"]:
+                ids = [identifier for frag in option["fragments"] for identifier in frag.get("input_ids", [])]
+                for identifier in ids:
+                    fragment_inputs[defn["figure"]][identifier] = None
+                for value in option_values(option):
+                    if value:
+                        sub_figure_meta.setdefault(value, {**meta_base, "sub_role": "value"})
+                        for identifier in ids:
+                            fragment_inputs[value][identifier] = None
+            if defn.get("source") == "manual" and defn.get("id"):
+                active_sub_definitions.append({
+                    "id": defn["id"],
+                    "group": name,
+                    "formula_label": reference["label"],
+                    "site": defn["site"],
+                    "variables": variables,
+                    "figure": defn["figure"],
+                    "matched_count": sum(len(option["fragments"]) for option in defn["options"]),
+                    "display_mode": defn.get("display_mode", "independent"),
+                })
+        return combined
     for claim, content in zip(rules["claims"], draft["claims"]):
         groups = {group["name"]: group for group in groups_for_claim(rules, claim)}
         number = content["number"]
@@ -662,11 +711,12 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
                 continue
             if layout:
                 formula["linked_r"] = True
+                formula["linked_sites"] = list(layout.keys())
                 combos = list(dict.fromkeys(tuple(sorted(combo)) for combo in allowed_combinations(group)))
                 if any(LINKED_R_VALUE.fullmatch(part) for combo in combos for part in combo):
                     paragraphs, matches, entries, errors = linked_formula_content(combos, core, layout, fragment_labels, linked_figures)
                     body.extend({"kind": "text", **paragraph} for paragraph in paragraphs)
-                    definitions = [item for item in upper if item["group"] == name and not claim.get("parent")]
+                    definitions = definitions_for(group, name, reference, claim)
                     if definitions:
                         defined_sites = {item["site"] for item in definitions}
                         ordinary_combos = [[part for part in combo if not LINKED_R_VALUE.fullmatch(part)
@@ -680,7 +730,7 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
                     issues.extend(f"权利要求 {number} · {reference['label']} · {error}" for error in errors)
                     continue
             fragments, combinations, paragraphs = stage1_formula_content(group, audit_labels)
-            definitions = [item for item in upper if item["group"] == name and not claim.get("parent")]
+            definitions = definitions_for(group, name, reference, claim)
             body.extend({"kind": "text", **paragraph} for paragraph in
                         site_definition_paragraphs(combinations, fragment_labels, definitions))
             formulas_to_check.append((number, reference, group, fragments, combinations, paragraphs))
@@ -726,6 +776,8 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
     for figure in figures.values():
         if figure["smiles"] in linked_figures:
             figure["linked_value"] = True
+        if meta := sub_figure_meta.get(figure["smiles"]):
+            figure.update(meta)
         figure["input_ids"] = list(fragment_inputs[figure["smiles"]])
         figure["size"] = claim_fragment_size_class(molecule(figure["smiles"]), figure["sites"])
     for block in body:
@@ -745,6 +797,7 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
             else:
                 block["display_parts"] = parts
     return {"body": body, "fragments": list(figures.values()), "mappings": mappings, "inputs": inputs,
+            "sub_definitions": active_sub_definitions,
             "text_audit": {"ok": not issues, "issues": issues}}
 
 

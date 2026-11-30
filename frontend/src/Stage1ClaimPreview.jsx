@@ -3,15 +3,46 @@ import { Download, FileText } from 'lucide-react'
 import { shortId, structureUrl } from './api'
 import { Badge, Modal, Mol } from './common'
 
-function FragmentDialog({ fragment, onClose }) {
+function FragmentDialog({ fragment, onClose, onRemoveSplit }) {
+  const [removing, setRemoving] = useState(false)
+  const [error, setError] = useState('')
   const endpoints = fragment.sites.map(site=>`R${site}`).join('、')
-  return <Modal title={fragment.label} onClose={onClose}>
+  const isSubTemplate = fragment.sub_role === 'template'
+  const isSubValue = fragment.sub_role === 'value'
+  const title = isSubTemplate
+    ? `R${fragment.sub_site} 子位点骨架（${(fragment.sub_variables || []).join('、')}）`
+    : isSubValue
+      ? `${(fragment.sub_variables || []).join(' / ')} 的取值片段`
+      : fragment.label
+
+  async function undoSplit() {
+    if (!onRemoveSplit || !fragment.sub_definition_id || removing) return
+    setRemoving(true); setError('')
+    try {
+      await onRemoveSplit({ id: fragment.sub_definition_id, group: fragment.sub_group })
+      onClose()
+    } catch (err) {
+      setError(err.message || '撤销失败，请重试。')
+    } finally {
+      setRemoving(false)
+    }
+  }
+
+  return <Modal title={title} onClose={()=>{if (!removing) onClose()}}>
     <div className="dialog-form">
       <Mol smiles={fragment.smiles} monochrome substituent alt={fragment.label+'结构'}/>
-      {fragment.linked_value ? <p className="muted">各波浪线端接到哪里，见正文该取值旁的说明。</p> : fragment.sites.length>1 ?
-        <p className="muted">图中波浪线端自左至右依次连接 {(fragment.end_order || fragment.sites).map(site=>`R${site}`).join('、')}。</p> :
-        <p className="muted">波浪线处接回 {endpoints || '对应 R 位'}。</p>}
+      {isSubTemplate ? <p className="muted">波浪线端接回 R{fragment.sub_site}，图中标注的子 R 位（{(fragment.sub_variables || []).join('、')}）已在下文定义。</p>
+        : isSubValue ? <p className="muted">该片段由 R{fragment.sub_site} 的具体取代基自动拆分得到，波浪线端接回子位点骨架。</p>
+        : fragment.linked_value ? <p className="muted">各波浪线端接到哪里，见正文该取值旁的说明。</p>
+        : fragment.sites.length>1 ? <p className="muted">图中波浪线端自左至右依次连接 {(fragment.end_order || fragment.sites).map(site=>`R${site}`).join('、')}。</p>
+        : <p className="muted">波浪线处接回 {endpoints || '对应 R 位'}。</p>}
       <FragmentInputs fragment={fragment}/>
+      {error&&<p className="field-error" role="alert">{error}</p>}
+      {fragment.sub_manual&&fragment.sub_definition_id&&onRemoveSplit&&<div className="modal-footer">
+        <button type="button" className="button secondary" disabled={removing} onClick={undoSplit}>
+          {removing?'正在撤销…':'撤销此子 R 位拆分'}
+        </button>
+      </div>}
     </div>
   </Modal>
 }
@@ -25,8 +56,9 @@ function FragmentInputs({ fragment }) {
 }
 
 export default function Stage1ClaimPreview({ draft, version, outcome, source, selectedGroup, onSelectGroup,
-                                             onEditFigure, onEditLinked, wordPath, schemeLabel, comparing, totalCheck, positionReview }) {
+                                             onEditFigure, onEditLinked, onRemoveSplit, wordPath, schemeLabel, comparing, totalCheck, positionReview }) {
   const [fragment, setFragment] = useState(null)
+  const [removingSplitId, setRemovingSplitId] = useState(null)
   const wordReady = version.job.status === 'done'
   const exact = Boolean(totalCheck || outcome?.exact)
   const needsReview = !exact || !draft.text_audit?.ok || positionReview
@@ -35,11 +67,19 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   const verified = totalCheck?.verified ?? outcome?.verified_ids.length
   const figures = new Map(draft.fragments.map(item=>[item.label,item]))
   const fixed = [...new Map(draft.body.flatMap(block=>block.figures || []).map(item=>[item.group,item])).values()]
+  const subDefinitions = draft.sub_definitions || []
 
   function editFigure(item, isFragment = false) {
-    if (isFragment&&item.linked_value) setFragment(item)
+    if (isFragment&&(item.linked_value || item.sub_role)) setFragment(item)
     else if (onEditFigure) onEditFigure(item, isFragment)
     else if (isFragment) setFragment(item)
+  }
+
+  async function removeSplit(split) {
+    if (!onRemoveSplit || removingSplitId) return
+    setRemovingSplitId(split.id)
+    try { await onRemoveSplit(split) }
+    finally { setRemovingSplitId(null) }
   }
 
   function definition(block) {
@@ -48,10 +88,15 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       <span className={'draft-structure-options'+(part.multiline?' multiline':'')} key={index}>
         {part.structures.map(({label,separator}, option)=>{
           const fragment = figures.get(label)
-          const description = fragment.linked_value ? '相连 R 位的取值结构式' : fragment.sites.map(site=>`R${site}`).join('、')+'的片段结构式'
+          const editable = Boolean(onEditFigure && !fragment.linked_value && !fragment.sub_role)
+          const description = fragment.sub_role === 'template'
+            ? `R${fragment.sub_site} 子位点骨架结构式`
+            : fragment.sub_role === 'value'
+              ? `${(fragment.sub_variables || []).join('、')} 的取值结构式`
+              : fragment.linked_value ? '相连 R 位的取值结构式' : fragment.sites.map(site=>`R${site}`).join('、')+'的片段结构式'
           return <span className="draft-structure-option" key={option}>
             <button type="button" className="draft-structure-button" data-fragment={label} data-size={fragment.size}
-              aria-label={(onEditFigure&&!fragment.linked_value?'编辑':'查看')+description} onClick={()=>editFigure(fragment,true)}>
+              aria-label={(editable?'编辑':'查看')+description} onClick={()=>editFigure(fragment,true)}>
               <img src={structureUrl(fragment.smiles, null, true, 0, true)} alt={description} loading="lazy"/>
             </button>
             {separator&&<span>{separator}</span>}
@@ -76,7 +121,19 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         <a className="button secondary small" href={'/api'+wordPath}><Download size={16}/>{comparing?'导出当前方案 Word':'导出 Word'}</a>
       </div>}
     </div>
-    <p className="draft-scope-note">正文按位点列举片段。回拼与覆盖数量依据已记录的结构，位点搭配范围待 IP 复核。</p>
+    <p className="draft-scope-note">正文按位点列举片段。点击任意具体片段图可修改结构，或选择「拆分为子 R 位」将大基团批量拆成专利层级定义。</p>
+    {subDefinitions.length>0&&<div className="draft-sub-definitions" aria-label="已拆分的子 R 位">
+      <strong>已拆分的子 R 位：</strong>
+      <div className="chips">
+        {subDefinitions.map(split=><span className="chip split-summary-chip" key={split.id}>
+          <span>{split.formula_label} · R{split.site} → {split.variables.join('、')}（覆盖 {split.matched_count} 种片段）</span>
+          {onRemoveSplit&&<button type="button" className="text-button" disabled={Boolean(removingSplitId)}
+            onClick={()=>removeSplit(split)} aria-label={`撤销 R${split.site} 的 ${split.variables.join('、')} 拆分`}>
+            {removingSplitId===split.id?'撤销中…':'撤销'}
+          </button>}
+        </span>)}
+      </div>
+    </div>}
     <div className="draft-paper">
       {draft.text_audit?.issues.map(issue=><p className="draft-audit-issue" key={issue}>{issue}</p>)}
       {draft.body.map((block,index)=>{
@@ -89,6 +146,9 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
               aria-pressed={selectedGroup===block.group} onClick={()=>onSelectGroup(block.group)}>{block.label}</button>
             {block.linked_r&&onEditLinked&&<button type="button" className="button secondary small"
               onClick={()=>onEditLinked(block.group)}>设置相连 R 位</button>}
+            {block.linked_r&&block.linked_sites?.length>0&&<small className="muted linked-r-inline-note">
+              （通式中 {block.linked_sites.join('—')} 直接相连，点击按钮可按图示拆分）
+            </small>}
           </figcaption>
         </figure>
         return <div className="draft-figure-grid" key={index}>
@@ -112,6 +172,6 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         {fixed.map(item=><option key={item.group} value={item.group}>{item.label}</option>)}
       </select>}
     </div>
-    {fragment&&<FragmentDialog fragment={fragment} onClose={()=>setFragment(null)}/>}
+    {fragment&&<FragmentDialog fragment={fragment} onClose={()=>setFragment(null)} onRemoveSplit={onRemoveSplit}/>}
   </section>
 }

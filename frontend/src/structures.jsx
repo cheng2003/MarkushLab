@@ -400,14 +400,29 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   }
   function openDraftFigure(item, fragment = false, fromTotal = false) {
     const variant = fromTotal ? '唯一通式' : '基础草稿'
+    const query = fromTotal ? '?'+new URLSearchParams({
+      total_job:totalFormulaJob.id, ...(showingAssisted?{assisted:'true'}:{}),
+    }) : ''
     const hint = fragment
-      ? `请保留 ${item.sites.map(site=>`R${site}`).join('、')} 的连接端点和键型。`
+      ? `请保留 ${item.sites.map(site=>`R${site}`).join('、')} 的连接端点（波浪线）和键型。`
       : item.x_sites ? '请保留图中已有的 X 位编号。' : ''
     const cdxml = new URLSearchParams({smiles:item.smiles, x_sites:String(item.x_sites || 0), substituent:String(fragment)})
+    const canSplitHere = fragment && item.sites?.length === 1 && !item.linked_value && !item.sub_role
+    const splitConfig = canSplitHere ? {
+      site: item.sites[0],
+      onPreviewSplit: (template, displayMode) => api(
+        root+'/revisions/'+revisionId+'/fragment-split/preview'+query,
+        {method:'POST', body:{original:item.smiles, template, format:'molfile', display_mode:displayMode}},
+      ),
+      onApplySplit: async (template, displayMode) => {
+        await api(
+          root+'/revisions/'+revisionId+'/fragment-split'+query,
+          {method:'POST', body:{original:item.smiles, template, format:'molfile', display_mode:displayMode}},
+        )
+        onLatest(); await refresh()
+      },
+    } : null
     openEditor(item.smiles, async replacement=>{
-      const query = fromTotal ? '?'+new URLSearchParams({
-        total_job:totalFormulaJob.id, ...(showingAssisted?{assisted:'true'}:{}),
-      }) : ''
       const kind = fragment ? 'fragment' : 'core'
       const body = fragment ? {original:item.smiles,replacement,format:'molfile'} :
         {group:item.group,replacement,format:'molfile'}
@@ -416,12 +431,23 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     }, {
       title:`编辑结构 · ${item.label}`,
       hint:hint+(fragment
-        ? `可以新增 R 位或连接多个 R 位。保存时会从${variant}生成新版本。`
-        : `可以新增、相连或删除 R 位（删除 R 位时会自动清理旧分配并重算）。保存时会从${variant}生成新版本。`),
+        ? canSplitHere
+          ? `仅修改当前这一个片段。若想把大基团拆成多个子 R 位并批量归类同组片段，请切换到上方「拆分为子 R 位」。保存时会从${variant}生成新版本。`
+          : `保存时会从${variant}生成新版本。`
+        : `可以新增、相连或删除 R 位（删除 R 位时会自动清理旧分配并重算）。若只是想把某个大取代基写成 R1a/R1b 子位点层级，无需改通式，直接点击正文里的片段图选「拆分为子 R 位」即可。保存时会从${variant}生成新版本。`),
       cdxmlUrl:'/api/structure/cdxml?'+cdxml,
       submitLabel:'保存并重新核算', direct:true, formulaXSites:fragment?null:item.x_sites || 0,
       fragmentSites:fragment?(item.end_order || item.sites):null,
+      splitConfig,
     })
+  }
+  async function removeFragmentSplit(split) {
+    await run(async()=>{
+      await api(root+'/revisions/'+revisionId+'/fragment-split/remove', {
+        method:'POST', body:{split_id:split.id, group:split.group},
+      })
+      onLatest(); await refresh()
+    }, '已撤销该子 R 位拆分并生成新版本。')
   }
   function openGroupFigure(item, label, fromTotal = false) {
     openDraftFigure({label, group:item.name, smiles:item.core, x_sites:atomSiteCount(item)}, false, fromTotal)
@@ -577,6 +603,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         selectedGroup={group?.name} onSelectGroup={selectDraftGroup}
         onEditFigure={editVisibleFigures ? (item,fragment)=>openDraftFigure(item,fragment,previewingTotal) : undefined}
         onEditLinked={!previewingTotal&&editSavedFigures ? name=>edit(1,undefined,name) : undefined}
+        onRemoveSplit={!previewingTotal&&editSavedFigures ? removeFragmentSplit : undefined}
         schemeLabel={schemeLabel}
         comparing={compareFormulas}
         totalCheck={previewingTotal?total.check:null}
@@ -689,6 +716,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     </div>}
     {linkedGroup&&<LinkedRDialog group={linkedGroup} splitPath={root+'/revisions/'+dialog.baseId+'/linked-r-splits'}
       hasClaimRestrictions={dialog.initial.claims.some(claim=>Object.hasOwn(claim.combinations||{},linkedGroup.name))}
+      openEditor={openEditor}
       onClose={()=>setDialog(null)} onSave={group=>submitRules(withLinkedGroup(group))}
       onFullRules={group=>setDialog({...dialog,initial:withLinkedGroup(group),focusedLinked:false})}/>}
     {dialog?.initial&&!linkedGroup&&<RuleEditor initial={dialog.initial} initialGroup={dialog.initialGroup} stage={dialog.stage}

@@ -1750,7 +1750,7 @@ FRAGMENT_CUT_FRACTION = 0.76
 def substituent_variable_label(atom):
     if atom.GetAtomicNum() == 0 and atom.HasProp("atomLabel"):
         label = atom.GetProp("atomLabel")
-        if re.fullmatch(r"R[1-9]\d*[a-z]", label):
+        if re.fullmatch(r"R[1-9]\d*[a-z]\d*", label):
             return label
     return ""
 
