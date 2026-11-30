@@ -102,7 +102,7 @@ function Login({ onLogin }) {
   </form></div>
 }
 
-function HistoryPanel({ versions, onVersion, onReview, layeringEnabled }) {
+function HistoryPanel({ versions, headId, onVersion, onReview, layeringEnabled }) {
   return <section className="panel">
     <div className="panel-head"><h2>草稿版本</h2>
       {versions.length>0?<button type="button" className="button secondary small" onClick={onReview}>审核意见</button>:<History size={18}/>}
@@ -111,7 +111,10 @@ function HistoryPanel({ versions, onVersion, onReview, layeringEnabled }) {
     {versions.map(v => <button key={v.id} type="button" className="list-link" disabled={v.stage>1&&!layeringEnabled}
       onClick={() => onVersion(v.id)}>
       <div><strong>{v.title}</strong><small>{stageName[v.stage]} · {shortId(v.id)} · {dateTime(v.created)}</small></div>
-      <Badge tone={v.reviewed_at ? 'good' : ''}>{v.reviewed_at ? '已确认' : '待审核'}</Badge>
+      <div className="chips">
+        {v.id === headId && <Badge tone="good">当前</Badge>}
+        <Badge tone={v.reviewed_at ? 'good' : ''}>{v.reviewed_at ? '已确认' : '待审核'}</Badge>
+      </div>
     </button>)}
   </section>
 }
@@ -131,6 +134,7 @@ function Workspace({ user, onLogout }) {
   const [loading, setLoading] = useState(true)
   const [projectSaving, setProjectSaving] = useState(false)
   const [projectFormError, setProjectFormError] = useState('')
+  const [restoreTarget, setRestoreTarget] = useState(null)
   const [feedback, setFeedback] = useState(false)
   const projectSelection = useRef(null)
   const moleculeInput = useRef(null)
@@ -233,7 +237,7 @@ function Workspace({ user, onLogout }) {
   const progressPhase = latestAvailable?.stage ?? 1
   const view = tab || stageWorkspace[phase]
   const hasPriorWork = layeringEnabled &&
-    Boolean(data?.documents.some(item=>item.kind==='prior') || data?.versions.some(item=>item.stage===3))
+    Boolean(data?.documents.some(item=>item.kind==='prior') || data?.versions.some(item=>item.stage===3 || item.reviewed_at))
   const openPrior = hasPriorWork ? ()=>setTab('prior') : undefined
   const stageStatus = i => i < progressPhase ? 'complete' : i === progressPhase ? 'active' : ''
 
@@ -285,6 +289,25 @@ function Workspace({ user, onLogout }) {
     run(async () => {
       await api(`/projects/${project}/imports?auto_draft=true`, {method:'POST',body})
       setVersionId(null); setTab('structure'); await refresh()
+    })
+  }
+
+  function requestRestore(target) {
+    if (!target || target.id === data?.project.head_id || target.batch_id !== data?.batch?.id) return
+    setProjectFormError('')
+    setRestoreTarget(target)
+  }
+
+  function confirmRestore(event) {
+    event.preventDefault()
+    if (!restoreTarget) return
+    const targetId = restoreTarget.id
+    saveProjectChange(async () => {
+      await api(`/projects/${project}/revisions/${targetId}/restore`, {method:'POST'})
+      setRestoreTarget(null)
+      openLatest()
+      await refresh()
+      setMessage({type:'good',text:`已将历史版本 ${shortId(targetId)} 恢复为当前版本。`})
     })
   }
 
@@ -350,18 +373,18 @@ function Workspace({ user, onLogout }) {
               <small>{['','通式 · R 位 · 覆盖核算',layeringEnabled?'案例 · 本案依据 · 分层建议':'功能开发中','指定材料 · 对照 · 修订'][i]}</small></div>
             {i < 3 && <ChevronRight className="stage-arrow" size={18}/>}</div>)}</div>
           {view === 'structure' && <StructureWorkspace key={project} {...{project,data,version,versionId,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
-            onLatest={openLatest} onLayering={layeringEnabled?()=>openStage(2):undefined} onPrior={openPrior}/>}
+            onLatest={openLatest} onRestore={requestRestore} onLayering={layeringEnabled?()=>openStage(2):undefined} onPrior={openPrior}/>}
           {layeringEnabled&&view === 'layering' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
             <Layering key={project} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}
-              onLatest={openLatest} onStructure={()=>openStage(1)} onHistory={()=>setTab('history')}
+              onLatest={openLatest} onRestore={requestRestore} onStructure={()=>openStage(1)} onHistory={()=>setTab('history')}
               onPrior={openPrior}/>)}
           {layeringEnabled&&view === 'prior' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
             <PriorArt key={project+':'+currentVersion} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}
-              onLatest={openLatest} onLayering={()=>openStage(2)} onHistory={()=>setTab('history')}
+              onLatest={openLatest} onRestore={requestRestore} onLayering={()=>openStage(2)} onHistory={()=>setTab('history')}
               onStructure={()=>setTab('structure')}/>)}
           {view === 'materials' && <Materials key={project} {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}/>}
           {view === 'review' && <Reviews key={project} {...{project,data,version,selectedRefs,reviewable,run,refresh}} onMaterials={() => setTab('materials')}/>}
-          {view === 'history' && <HistoryPanel versions={data.versions} layeringEnabled={layeringEnabled}
+          {view === 'history' && <HistoryPanel versions={data.versions} headId={data.project.head_id} layeringEnabled={layeringEnabled}
             onVersion={selectVersion} onReview={()=>setTab('review')}/>}
         </>}
       </div>
@@ -381,6 +404,17 @@ function Workspace({ user, onLogout }) {
         <div className="modal-footer">
           <button type="button" className="button secondary" autoFocus disabled={projectSaving} onClick={() => setDialog(null)}>取消</button>
           <button type="submit" className="button destructive" disabled={projectSaving}>{projectSaving?'正在删除…':'确认删除'}</button>
+        </div>
+      </form>
+    </Modal>}
+    {restoreTarget && <Modal title="恢复历史版本" onClose={() => {if (!projectSaving) setRestoreTarget(null)}}>
+      <form className="dialog-form" onSubmit={confirmRestore}>
+        <p>确定将历史版本 <strong>{shortId(restoreTarget.id)}</strong>（{stageName[restoreTarget.stage]}）恢复为当前版本？</p>
+        <p className="muted">系统会将该版本的通式、R 位规则和设置复制为新版本并重新核算，原有所有版本都会保留在版本记录中。</p>
+        {projectFormError&&<div className="alert error" role="alert">{projectFormError}</div>}
+        <div className="modal-footer">
+          <button type="button" className="button secondary" autoFocus disabled={projectSaving} onClick={() => setRestoreTarget(null)}>取消</button>
+          <button type="submit" className="button primary" disabled={projectSaving}>{projectSaving?'正在恢复…':'确认恢复'}</button>
         </div>
       </form>
     </Modal>}

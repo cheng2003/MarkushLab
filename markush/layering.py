@@ -294,7 +294,7 @@ def install_layering(api, store, current):
         rules = decode(base["data"])
         draft = stage1_draft(rules)
         content = stage1_claim_body(rules, draft, upper=upper["definitions"])
-        if not content["text_audit"]["ok"]:
+        if any("片段插图或顺序与文字不一致" in issue for issue in content["text_audit"]["issues"]):
             raise HTTPException(409, "分层稿正文尚未通过结构图核对。")
         return head, base, {**draft, **content}, upper, refs
 

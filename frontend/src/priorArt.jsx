@@ -50,13 +50,13 @@ function PriorFindings({project, before, after, number, title}) {
   </section>
 }
 
-export default function PriorArt({project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLatest,onLayering,onHistory,onStructure}) {
+export default function PriorArt({project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLatest,onLayering,onHistory,onStructure,onRestore}) {
   const root='/projects/'+project
   const revision=version?.revision
   const result=version?.job.result
   const current=revision?.id===data.project.head_id
   const saved=revision?.stage===3
-  const editing=current&&(saved||revision?.stage===2&&revision.reviewed_at)
+  const editing=current&&(saved||(revision?.stage===1||revision?.stage===2)&&revision.reviewed_at)
   const [documents,setDocuments]=useState(revision?.data.prior_document_ids||[])
   const [excluded,setExcluded]=useState([])
   const [dependent,setDependent]=useState({})
@@ -115,14 +115,14 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
   }
 
   if (!editing&&!saved) return <section className="panel"><div className="panel-head">
-    <div><h2>现有技术对照与修订</h2><p>请打开当前分层稿，由 IP 确认后进入本阶段。</p></div>
-    <button className="button secondary small" onClick={()=>{onLatest();onLayering()}}>查看分层稿</button>
+    <div><h2>现有技术对照与修订</h2><p>请先确认当前基础稿或分层稿，再进入本阶段。</p></div>
+    <button className="button secondary small" onClick={()=>{onLatest();onLayering()}}>查看草稿</button>
   </div></section>
 
   return <div className="layer-workspace prior-workspace">
     <section className="panel">
       <div className="panel-head"><div><h2>现有技术对照与修订</h2>
-        <p>{saved?'修订版本':'已确认分层稿'} {shortId(revision.id)}
+        <p>{saved?'修订版本':revision.stage===1?'已确认基础稿':'已确认分层稿'} {shortId(revision.id)}
           {saved&&' · 改前版本 '+shortId(revision.parent_id)}</p></div>
         <div className="toolbar">
           {saved&&result&&<a className="button secondary small" href={'/api'+root+'/revisions/'+revision.id+'/word'}><Download size={16}/>导出 Word</a>}
@@ -212,6 +212,7 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
     <div className="toolbar">
       {saved&&<button className="text-button" onClick={onHistory}>查看版本记录</button>}
       {saved&&<button className="text-button" onClick={onStructure}>查看结构与编辑规则</button>}
+      {!current&&revision&&revision.batch_id===data.batch?.id&&onRestore&&<button type="button" className="button secondary small" onClick={()=>onRestore(revision)}>恢复为此版本</button>}
       {!current&&<button className="button secondary small" onClick={onLatest}>返回当前版本</button>}
     </div>
     {dialog&&<Modal title={dialog==='save'?'保存现有技术修订稿':'记录人工复核'} onClose={()=>{if(!busy)setDialog('')}}>

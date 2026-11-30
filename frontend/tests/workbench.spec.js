@@ -168,7 +168,9 @@ test('浏览器中编辑结构、核算并导出草稿', async ({ page }, testIn
   await page.getByRole('button', {name:'导入审核意见',exact:true}).click()
   await expect(page.getByText('请优先复核候选 C1。')).toBeVisible()
 
-  await nav.getByRole('button',{name:'基础通式',exact:true}).click()
+  await page.getByRole('button',{name:'新建项目',exact:true}).last().click()
+  await page.getByLabel('项目名称',{exact:true}).fill('合成案例 · 对齐核查')
+  await page.getByRole('button',{name:'创建项目',exact:true}).click()
   await uploadCsv(page, fixturePath('06_alignment_ambiguity.csv'))
   await expect(page.getByText('回拼一致 2 / 2',{exact:true})).toBeVisible()
   await page.getByRole('button',{name:'查看分组通式方案',exact:true}).click()
@@ -317,7 +319,7 @@ test('正文片段直接打开画布，编辑后用同一版本核算和导出',
   await expect(draft.locator('.version-meta code')).not.toHaveText(oldVersion)
   await expect(draft.getByText('回拼一致 2 / 3',{exact:true})).toBeVisible()
   await expect(draft.getByText('待核对稿',{exact:true})).toBeVisible()
-  await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeDisabled()
+  await expect(page.getByRole('button',{name:'带差异确认',exact:true})).toBeEnabled()
   const editedFigure = draft.locator('.draft-line button[data-fragment="片段 A1"]').getByRole('img')
   await expect(editedFigure).toBeVisible()
   const editedSource = await editedFigure.getAttribute('src')
@@ -398,7 +400,7 @@ test('载入相连的 R 位、逐编号设置取值并导出 Word', async ({page
     await expect(draft.getByText('待核对稿',{exact:true})).toBeVisible()
     await expect(draft.locator('.draft-audit-issue').filter({hasText:notice})).toBeVisible()
   }
-  await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeDisabled()
+  await expect(page.getByRole('button',{name:'带差异确认',exact:true})).toBeEnabled()
   await edit.click()
   await expect(canvas.getByText('R3',{exact:true})).toBeVisible()
   await expect(canvas.getByText('R6',{exact:true})).toBeVisible()
@@ -844,4 +846,67 @@ test('生成进度区分排队、实际阶段、预计时间及超时后继续�
   await expect(page.getByText('回拼一致 3 / 3',{exact:true})).toBeVisible()
   await expect(card).toHaveCount(0)
 })
+
+test('结构编辑弹窗支持拖动、缩放、最大化，且支持从历史版本一键恢复', async ({ page }) => {
+  await openProject(page, '合成案例 · 恢复与弹窗调整')
+  await uploadCsv(page, fixturePath('01_correlated_sites.csv'))
+  const version = page.locator('.version-meta')
+  await expect(version).toContainText('精确覆盖')
+  const initialId = (await version.locator('code').textContent()).trim()
+
+  // Open structure editor and verify drag-move, border-resize, and maximize/restore.
+  await page.getByRole('button', {name:/^编辑结构 /}).first().click()
+  const sketch = page.getByRole('dialog', {name:/编辑结构/})
+  await expect(sketch.getByRole('button', {name:'保存并重新核算'})).toBeEnabled({timeout:30000})
+
+  const beforeMove = await sketch.boundingBox()
+  const header = sketch.locator('header h2')
+  const headerBox = await header.boundingBox()
+  await page.mouse.move(headerBox.x + 20, headerBox.y + 8)
+  await page.mouse.down()
+  await page.mouse.move(headerBox.x + 70, headerBox.y + 48, {steps:4})
+  await page.mouse.up()
+  const afterMove = await sketch.boundingBox()
+  expect(afterMove.x).toBeGreaterThan(beforeMove.x + 20)
+  expect(afterMove.y).toBeGreaterThan(beforeMove.y + 15)
+
+  const se = sketch.locator('.modal-resize-se')
+  const seBox = await se.boundingBox()
+  await page.mouse.move(seBox.x + 6, seBox.y + 6)
+  await page.mouse.down()
+  await page.mouse.move(seBox.x + 66, seBox.y + 46, {steps:4})
+  await page.mouse.up()
+  const afterResize = await sketch.boundingBox()
+  expect(afterResize.width).toBeGreaterThan(afterMove.width + 20)
+  expect(afterResize.height).toBeGreaterThan(afterMove.height + 15)
+
+  await sketch.getByRole('button', {name:'最大化窗口'}).click()
+  const maximized = await sketch.boundingBox()
+  expect(maximized.width).toBeGreaterThan(afterResize.width)
+  await sketch.getByRole('button', {name:'还原窗口'}).click()
+  await sketch.getByRole('button', {name:'取消'}).click()
+  await expect(sketch).toBeHidden()
+
+  // Create a second version by switching scope to open, then restore the first version.
+  await page.getByRole('button', {name:'修改草稿', exact:true}).click()
+  const editor = page.getByRole('dialog', {name:'编辑基础 Markush规则', exact:true})
+  await editor.getByLabel('核算口径').selectOption('open')
+  await editor.getByRole('button', {name:'保存新版本并重算'}).click()
+  await expect(version.locator('code')).not.toHaveText(initialId)
+  await expect(page.getByRole('button', {name:'按已列组合重算', exact:true})).toBeVisible()
+
+  await page.getByRole('navigation', {name:'项目工作台'}).getByRole('button', {name:'版本记录', exact:true}).click()
+  const firstEntry = page.locator('.list-link').filter({hasText: initialId})
+  await expect(firstEntry).toHaveCount(1)
+  await firstEntry.click()
+  await expect(page.getByText(`正在查看历史版本 ${initialId}`)).toBeVisible()
+  await page.getByRole('button', {name:'恢复为此版本', exact:true}).click()
+  const confirmDialog = page.getByRole('dialog', {name:'恢复历史版本', exact:true})
+  await confirmDialog.getByRole('button', {name:'确认恢复', exact:true}).click()
+
+  await expect(page.getByText(`已将历史版本 ${initialId} 恢复为当前版本。`)).toBeVisible()
+  await expect(version).toContainText('精确覆盖')
+  await expect(page.getByRole('button', {name:'确认本版本', exact:true})).toBeEnabled()
+})
+
 

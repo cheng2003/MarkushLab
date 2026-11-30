@@ -1195,3 +1195,40 @@ def test_assisted_formula_can_compare_an_exact_result_with_unresolved_positions(
         db.execute("UPDATE jobs SET status='failed' WHERE id=?", (assisted_job,))
     retry = client.post(f"{project}/jobs/{assisted_job}/retry")
     assert retry.status_code == 409 and "无需再调用模型" in retry.json()["detail"]
+
+
+def test_restore_historical_revision_creates_new_head_and_rejects_current(project_client):
+    client, project = project_client
+    batch, candidates = import_batch(client, project, "01_correlated_sites.csv")
+    group = candidates[0]["groups"][0]
+    first_rev, first_result = save_rules(client, project, batch, [group])
+    assert first_result["exact"]
+
+    # Current head cannot be restored onto itself.
+    same = client.post(f"{project}/revisions/{first_rev}/restore")
+    assert same.status_code == 409
+
+    # Edit the formula core to create a second revision with a different core.
+    edited_core = group["core"].replace("[*:2]", "C")
+    edited = good(client.post(f"{project}/revisions/{first_rev}/core",
+                              json={"group": group["name"], "replacement": edited_core}))
+    wait_job(client, project, edited["job_id"])
+    second_rev = edited["revision_id"]
+    assert good(client.get(project))["project"]["head_id"] == second_rev
+
+    # Restore the first revision -> creates a third head revision preserving history.
+    restored = good(client.post(f"{project}/revisions/{first_rev}/restore"))
+    restored_result = wait_job(client, project, restored["job_id"])
+    third_rev = restored["revision_id"]
+    assert third_rev not in {first_rev, second_rev}
+    assert restored_result["exact"]
+
+    state = good(client.get(project))
+    assert state["project"]["head_id"] == third_rev
+    assert len(state["versions"]) == 3
+
+    view = good(client.get(f"{project}/revisions/{third_rev}"))
+    assert view["revision"]["parent_id"] == second_rev
+    assert view["revision"]["reviewed_at"] is None
+    assert view["revision"]["data"]["groups"][0]["core"] == group["core"]
+    assert f"恢复至版本 {first_rev[:8]}" in view["revision"]["data"]["reason"]

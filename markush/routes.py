@@ -9,9 +9,10 @@ from . import stage1_assist
 from . import workbuddy_sdk
 from .candidate_comparison import DEMO_CSV
 from .chemdraw import EditableFigures, word_available
-from .chemistry import atom_variable_count, coverage, import_csv, validate_draft_structure
+from .chemistry import (LINKED_R_VALUE, atom_variable_count, coverage, decompose, draft_attachment_atoms,
+                        import_csv, linked_r_layout, molecule, validate_draft_structure)
 from .deepseek_layering import available as deepseek_available
-from .export import DraftRenderingError, claim_content, draft_docx, stage1_claim_body, stage1_draft
+from .export import DraftRenderingError, claim_content, draft_docx, fragment_sites, stage1_claim_body, stage1_draft
 from .linked_r_batch import batch_split
 from .managed_agents import available as workbuddy_api_available
 from .spreadsheet import import_xlsx
@@ -706,11 +707,68 @@ def install_routes(api, store, worker, current):
             group = next((item for item in rules["groups"] if item["name"] == body.group), None)
             if group is None:
                 raise HTTPException(404, "当前基础草稿未引用该结构。")
-            group["core"] = validate_draft_structure(group["core"], body.replacement, core=True,
-                                                     x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices"),
-                                                     replacement_format=body.format)
+            old_core = group["core"]
+            x_sites = atom_variable_count(group)
+            new_core = validate_draft_structure(old_core, body.replacement, core=True,
+                                                x_sites=x_sites, atom_choices=group.get("atom_choices"),
+                                                replacement_format=body.format)
+            group["core"] = new_core
+            old_sites = set(draft_attachment_atoms(molecule(old_core)))
+            new_sites = set(draft_attachment_atoms(molecule(new_core)))
+            removed_sites = old_sites - new_sites
+            if removed_sites:
+                def keep_part(part):
+                    if match := LINKED_R_VALUE.fullmatch(part):
+                        return int(match[1][1:]) not in removed_sites
+                    sites = set(fragment_sites(part))
+                    return not sites or not (sites <= removed_sites)
+
+                decomposed = {}
+                if not x_sites and not linked_r_layout(molecule(new_core)):
+                    try:
+                        group_records = [row for row in records if row["id"] in group["assignments"] and not row["problems"]]
+                        split = decompose(group_records, new_core)
+                        for part_group in split["groups"]:
+                            if part_group["core"] == new_core:
+                                decomposed.update(part_group["assignments"])
+                    except (ValueError, RuntimeError):
+                        decomposed = {}
+                group["assignments"] = {
+                    identifier: decomposed[identifier] if identifier in decomposed else [p for p in combo if keep_part(p)]
+                    for identifier, combo in group["assignments"].items()
+                }
+                if group["combinations"] is not None:
+                    group["combinations"] = [[p for p in combo if keep_part(p)] for combo in group["combinations"]]
+                for claim in rules["claims"]:
+                    if group["name"] in claim.get("combinations", {}):
+                        claim["combinations"][group["name"]] = [
+                            [p for p in combo if keep_part(p)] for combo in claim["combinations"][group["name"]]
+                        ]
             rules.update(parent_id=revision, reason="修改总通式备选的结构" if total_job else "修改基础稿结构")
             result = save_revision(db, project, user["id"], rules, records, [], "revision.core_edit")
+        worker.wake.set()
+        return result
+
+    @api.post("/api/projects/{project}/revisions/{revision}/restore", status_code=202)
+    def restore_revision(project: str, revision: str, user=Depends(current)):
+        with store.connection(write=True) as db:
+            row = access(db, project, user)
+            target = scoped(db, "revisions", project, revision)
+            if target["batch_id"] != row["batch_id"]:
+                raise HTTPException(409, "该历史版本属于之前的分子批次，无法直接恢复到当前批次。")
+            if target["id"] == row["head_id"]:
+                raise HTTPException(409, "当前已处于该版本，无需恢复。")
+            batch = scoped(db, "batches", project, row["batch_id"])
+            records = decode(batch["records"])
+            rules = decode(target["data"])
+            previous_reason = (rules.get("reason") or "").strip()
+            restore_note = f"恢复至版本 {revision[:8]}"
+            rules["reason"] = f"{restore_note}（原说明：{previous_reason}）"[:2000] if previous_reason else restore_note
+            rules["batch_id"] = row["batch_id"]
+            rules["parent_id"] = row["head_id"]
+            rules["stage"] = target["stage"]
+            prior = prior_documents(db, project, rules.get("prior_document_ids") or []) if rules.get("prior_document_ids") else []
+            result = save_revision(db, project, user["id"], rules, records, prior, "revision.restore")
         worker.wake.set()
         return result
 
@@ -728,12 +786,14 @@ def install_routes(api, store, worker, current):
             if not task or task["status"] != "done":
                 raise HTTPException(409, "等待核算完成。")
             result = decode(task["result"])
+            acknowledged = False
             if version["stage"] == 1:
-                if not result["exact"]:
-                    raise HTTPException(409, "基础版本需完成精确覆盖并解决待确认项。")
                 rules = decode(version["data"])
-                if not stage1_preview(rules)["text_audit"]["ok"]:
-                    raise HTTPException(409, "请先处理草稿中的变量限定和片段引用差异。")
+                text_ok = stage1_preview(rules)["text_audit"]["ok"]
+                if not result["exact"] or not text_ok:
+                    if not body.acknowledge_differences:
+                        raise HTTPException(409, "基础版本存在覆盖差异、待确认项或成文待核对项。请核对差异，或勾选确认差异后继续。")
+                    acknowledged = True
             if version["stage"] > 1 and scope_blocked(result):
                 raise HTTPException(409, "请处理回拼、输入和有限条款范围问题后再确认。")
             if version["stage"] == 2:
@@ -754,7 +814,10 @@ def install_routes(api, store, worker, current):
             if version["stage"] == 3 and not body.note:
                 raise HTTPException(400, "请记录该阶段的人工复核依据。")
             db.execute("UPDATE revisions SET reviewed_by=?,reviewed_at=? WHERE id=?", (user["id"], now(), revision))
-            audit(db, project, user["id"], "revision.review", revision + (" " + body.note if body.note else ""))
+            audit_note = body.note.strip()
+            if acknowledged:
+                audit_note = (audit_note + " [已知悉差异并确认]").strip()
+            audit(db, project, user["id"], "revision.review", revision + (" " + audit_note if audit_note else ""))
         return {"ok": True}
 
     @api.get("/api/projects/{project}/revisions/{revision}/word")

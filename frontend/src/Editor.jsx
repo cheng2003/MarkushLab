@@ -166,7 +166,7 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       }}/>
   </div>
 
-  return <Modal title={title} onClose={close} wide captureEscape>
+  return <Modal title={title} onClose={close} wide captureEscape adjustable>
     {hint&&<p className="drawing-hint">{hint}</p>}
     {isFormula&&value&&<details className="drawing-input formula-reference">
       <summary>对照编辑前的通式</summary>

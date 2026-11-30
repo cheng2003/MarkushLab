@@ -666,6 +666,15 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
                 if any(LINKED_R_VALUE.fullmatch(part) for combo in combos for part in combo):
                     paragraphs, matches, entries, errors = linked_formula_content(combos, core, layout, fragment_labels, linked_figures)
                     body.extend({"kind": "text", **paragraph} for paragraph in paragraphs)
+                    definitions = [item for item in upper if item["group"] == name and not claim.get("parent")]
+                    if definitions:
+                        defined_sites = {item["site"] for item in definitions}
+                        ordinary_combos = [[part for part in combo if not LINKED_R_VALUE.fullmatch(part)
+                                            and not is_atom_variable(part)
+                                            and fragment_sites(part) in {(site,) for site in defined_sites}]
+                                           for combo in combos]
+                        body.extend({"kind": "text", **paragraph} for paragraph in
+                                    site_definition_paragraphs(ordinary_combos, fragment_labels, definitions))
                     mappings.extend((str(number), reference["label"], *entry) for entry in entries)
                     matched_formulas.append((number, reference, group, matches))
                     issues.extend(f"权利要求 {number} · {reference['label']} · {error}" for error in errors)

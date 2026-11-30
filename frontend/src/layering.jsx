@@ -187,7 +187,7 @@ export function Comparison({comparison,result,draft,project,layerNotes=[],refs=[
   </div>
 }
 
-export default function Layering({project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLatest,onStructure,onHistory,onPrior}) {
+export default function Layering({project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLatest,onStructure,onHistory,onPrior,onRestore}) {
   const root='/projects/'+project
   const [preview,setPreview]=useState(null)
   const [previewError,setPreviewError]=useState('')
@@ -201,8 +201,12 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const result=version?.job.result
   const current=revision?.id===data.project.head_id
   const active=current&&revision&&(revision.stage===2||revision.stage===1&&revision.reviewed_at)
-  const selected=data.opinions.find(row=>(row.task==='layering'||row.task==='upper_layering')&&
+  const openOpinions=data.opinions.filter(row=>(row.task==='layering'||row.task==='upper_layering')&&
     row.status==='open'&&row.revision_id===revision?.id)
+  const latestUpper=openOpinions.find(row=>row.task==='upper_layering')
+  const latestCombo=openOpinions.find(row=>row.task==='layering')
+  const [opinionTab,setOpinionTab]=useState(null)
+  const selected=(opinionTab==='upper_layering'&&latestUpper)||(opinionTab==='layering'&&latestCombo)||openOpinions[0]
   const isUpper=selected?.task==='upper_layering'
   const application=revision?.data.layering_application
   const selectedCase=selectedRefs.filter(ref=>ref.kind==='case')
@@ -354,6 +358,15 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
           {!isLayered&&!generateAvailable&&<p className="alert warn" role="status">分层模型当前不可用。请联系工作台管理员检查 WorkBuddy 配置。</p>}
           {generateAvailable&&!hasCase&&<p className="muted">上传参考专利并等解析完成后即可生成。</p>}
           {error&&generateAvailable&&!dialog&&<p className="alert error" role="alert">{error}</p>}
+          {confirmed&&current&&onPrior&&!isLayered&&<div className="toolbar">
+            <button type="button" className="button secondary small" onClick={onPrior}>进入现有技术对照 <ArrowRight size={15}/></button>
+          </div>}
+          {latestUpper&&latestCombo&&<div className="chips" role="tablist" aria-label="切换分层草稿类型">
+            <button type="button" className={'chip '+(isUpper?'selected':'')} aria-pressed={isUpper}
+              onClick={()=>setOpinionTab('upper_layering')}>上位取代基草稿</button>
+            <button type="button" className={'chip '+(!isUpper?'selected':'')} aria-pressed={!isUpper}
+              onClick={()=>setOpinionTab('layering')}>组合分层建议（待采纳）</button>
+          </div>}
           {selected&&<>
             {previewError?<div className="alert error" role="alert">{previewError}
               <button className="text-button" onClick={()=>setRetry(value=>value+1)}>重新核算建议</button></div>:
@@ -384,7 +397,10 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
         <Materials {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}
           layering automaticCase showUpload={isLayered}/>
       </details>}
-    {isLayered&&!current&&<button className="button secondary small" onClick={onLatest}>返回当前版本</button>}
+    {isLayered&&!current&&<div className="toolbar">
+      {revision&&revision.batch_id===data.batch?.id&&onRestore&&<button type="button" className="button secondary small" onClick={()=>onRestore(revision)}>恢复为此版本</button>}
+      <button type="button" className="button secondary small" onClick={onLatest}>返回当前版本</button>
+    </div>}
     {isLayered&&<button className="text-button layer-history" onClick={onHistory}>查看版本记录</button>}
     {dialog?.rules&&<RuleEditor initial={dialog.rules} stage={2} firstDraft={false} batchId={revision.batch_id}
       records={data.batch.records} existingRefs={version.references} candidates={[]} {...{data,root,selectedRefs,openEditor,refresh}}
