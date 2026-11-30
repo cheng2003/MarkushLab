@@ -16,6 +16,18 @@ RUNTIME_SCRIPTS = ("embed_chemdraw.ps1", "pdf_ocr.ps1", "setup-offline.ps1", "st
 RUNTIME_DOCS = ("offline-deployment.md",)
 SDK_FILES = ("query.mjs", "package.json", "package-lock.json")
 DEFAULT_XLSX_WHEELS = ROOT / "dist" / "xlsx-wheels"
+OCR_RUNTIME = ROOT / "dist" / "ocr-runtime"
+OCR_REQUIRED = ("tesseract.exe", "libtesseract-5.dll", "TESSERACT-LICENSE", "tessdata/eng.traineddata",
+                "tessdata/chi_sim.traineddata", "tessdata/configs/tsv", "tessdata/LICENSE")
+
+
+def ocr_runtime_files():
+    required = [OCR_RUNTIME / name for name in OCR_REQUIRED]
+    libraries = sorted(path for path in OCR_RUNTIME.glob("*.dll") if path.is_file())
+    missing = [str(path.relative_to(ROOT)) for path in required if not path.is_file()]
+    if missing or not libraries:
+        raise ValueError("Incomplete local OCR runtime: " + (", ".join(missing) or "DLLs missing"))
+    return sorted(set(required + libraries))
 
 
 def xlsx_wheels(directory: Path):
@@ -36,6 +48,7 @@ def runtime_files():
     files += [ROOT / "scripts" / name for name in RUNTIME_SCRIPTS]
     files += [ROOT / name for name in ROOT_FILES if (ROOT / name).is_file()]
     files += [ROOT / "docs" / name for name in RUNTIME_DOCS]
+    files += ocr_runtime_files()
     return sorted({path for path in files if path.is_file()})
 
 

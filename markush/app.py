@@ -12,7 +12,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import contracts as c
 from .chemdraw import cdxml
-from .chemistry import draft_figure_molfile, molecule, svg
+from .chemistry import draft_figure_molfile, draft_smiles_molecule, linked_r_layout, molecule, svg
 from .routes import install_routes
 from .storage import LOCAL_PREVIEW_USER, Store, audit, digest, instance_lock, make_secret, now, uid, verify_password
 from .work import Worker
@@ -212,9 +212,15 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     @api.get("/api/structure/molfile")
     def structure_molfile(smiles: str = Query(min_length=1, max_length=4000),
                           x_sites: int = Query(0, ge=0, le=12), substituent: bool = False, user=Depends(current)):
-        if (mol := molecule(smiles)) is None:
-            raise HTTPException(400, "无法载入结构。")
+        if (mol := draft_smiles_molecule(smiles)) is None:
+            raise HTTPException(400, "无法解析 SMILES。请检查原子和键的写法，R3 可写作 [*:3] 或 [R3]。")
         return Response(draft_figure_molfile(mol, x_sites, substituent=substituent), media_type="text/plain")
+
+    @api.get("/api/structure/linked-r")
+    def structure_linked_r(smiles: str = Query(min_length=1, max_length=4000), user=Depends(current)):
+        if (mol := molecule(smiles)) is None:
+            raise HTTPException(400, "请先填写有效的通式 SMILES。")
+        return {"sites": linked_r_layout(mol)}
 
     install_routes(api, store, worker, current)
     if static.is_dir():

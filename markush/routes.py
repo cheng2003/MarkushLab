@@ -12,6 +12,7 @@ from .chemdraw import EditableFigures, word_available
 from .chemistry import atom_variable_count, coverage, import_csv, validate_draft_structure
 from .deepseek_layering import available as deepseek_available
 from .export import DraftRenderingError, claim_content, draft_docx, stage1_claim_body, stage1_draft
+from .linked_r_batch import batch_split
 from .managed_agents import available as workbuddy_api_available
 from .spreadsheet import import_xlsx
 from .storage import LOCAL_PREVIEW_USER, audit, decode, digest, encode, enqueue, now, reusable_guidance, save_revision, uid
@@ -76,8 +77,13 @@ def grouped_stage1_reference(db, revision):
             "job": {"status": reference["coverage_status"], "result": {"exact": True, "verified_ids": verified_ids}}}
 
 
-def checked_draft_docx(*args, **kwargs):
+def checked_draft_docx(*args, chemdraw=False, **kwargs):
     try:
+        if chemdraw:
+            if not word_available():
+                raise HTTPException(409, "运行 MarkushLab 的电脑需要安装并注册 Word 和 ChemDraw，才能导出可编辑结构。")
+            figures = EditableFigures()
+            return figures.embed(draft_docx(*args, draw=figures.draw, **kwargs))
         return draft_docx(*args, **kwargs)
     except DraftRenderingError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -207,10 +213,10 @@ def install_routes(api, store, worker, current):
             jobs = [job_view(item, False) for item in db.execute(
                 "SELECT * FROM jobs WHERE project_id=? ORDER BY created DESC,rowid DESC LIMIT 40", (project,))]
             docs = [dict(item) for item in db.execute(
-                """SELECT d.*,p.result AS parsed,o.status AS ocr_status,o.progress AS ocr_progress,
+                """SELECT d.*,p.result AS parsed,p.status AS index_status,o.status AS ocr_status,o.progress AS ocr_progress,
                           o.error AS ocr_error,o.result AS ocr_result
                    FROM documents d
-                   LEFT JOIN jobs p ON p.project_id=d.project_id AND p.request_key='pdf:'||d.id AND p.status='done'
+                   LEFT JOIN jobs p ON p.project_id=d.project_id AND p.request_key='pdf:'||d.id
                    LEFT JOIN jobs o ON o.project_id=d.project_id AND o.request_key='pdf-ocr:'||d.id
                    WHERE d.project_id=? OR (d.kind='case' AND d.shared=1)
                    ORDER BY d.created DESC,d.rowid DESC""", (project,))]
@@ -218,13 +224,16 @@ def install_routes(api, store, worker, current):
                 parsed = decode(item.pop("parsed")) or {}
                 ocr = decode(item.pop("ocr_result")) or {}
                 item["pages_without_text"] = parsed.get("pages_without_text", [])
+                item["embedded_ocr_pages"] = parsed.get("embedded_ocr_pages", [])
+                item["indexing"] = item.pop("index_status") in ("queued", "running")
+                item["parser_version"] = parsed.get("parser_version", 0)
                 item["ocr_page_count"] = len(parsed.get("ocr_pages", []))
                 item["ocr_failed_page_count"] = len(ocr.get("failed_pages", []))
             opinions = [{**dict(item), "body": decode(item["body"])} for item in db.execute(
                 """SELECT o.*,p.task,(SELECT g.id FROM case_guidance g WHERE g.opinion_id=o.id AND g.withdrawn=0) AS guidance_id
                    FROM opinions o JOIN packets p ON p.id=o.packet_id WHERE o.project_id=? ORDER BY o.created DESC,o.rowid DESC LIMIT 200""", (project,))]
             for item in opinions:
-                if item["task"] == "layering":
+                if item["task"] in ("layering", "upper_layering"):
                     item["references"] = evidence_rows(db, project, item["body"]["evidence_ids"], allow_withdrawn=True)
             api_ready = workbuddy_api_available(store.root)
             sdk_ready = workbuddy_sdk.available()
@@ -631,7 +640,8 @@ def install_routes(api, store, worker, current):
         return saved
 
     @api.get("/api/projects/{project}/revisions/{revision}/total-formula/word")
-    def total_formula_word(project: str, revision: str, assisted: bool = False, user=Depends(current)):
+    def total_formula_word(project: str, revision: str, assisted: bool = False, chemdraw: bool = False,
+                           user=Depends(current)):
         with store.connection() as db:
             p = dict(access(db, project, user))
             base = scoped(db, "revisions", project, revision)
@@ -639,8 +649,10 @@ def install_routes(api, store, worker, current):
             candidate = total_formula_result(db, project, revision, assisted=assisted)
             alternative, check = verified_total_rules(revision, decode(base["data"]), decode(batch["records"]), candidate)
         data = checked_draft_docx({**p, "name": p["name"] + " · 唯一通式"},
-                                  {"id": revision + " · 比较稿", "stage": 1}, alternative, check, [])
+                                  {"id": revision + " · 比较稿", "stage": 1}, alternative, check, [], chemdraw=chemdraw)
         suffix = "assisted-total-formula" if assisted else "total-formula"
+        if chemdraw:
+            suffix += "-chemdraw"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                         headers={"Content-Disposition": f"attachment; filename=markush-{revision[:12]}-{suffix}.docx"})
 
@@ -650,12 +662,23 @@ def install_routes(api, store, worker, current):
             rules = total_formula_for_save(db, project, revision, rules, records, total_job, assisted=assisted)
         return rules, records
 
+    @api.post("/api/projects/{project}/revisions/{revision}/linked-r-splits")
+    def preview_linked_r_splits(project: str, revision: str, body: c.LinkedRSplit, user=Depends(current)):
+        with store.connection() as db:
+            rules, records = editable_stage1_rules(db, project, revision, user)
+            group = next((item for item in rules["groups"] if item["name"] == body.group), None)
+            if group is None:
+                raise HTTPException(404, "当前基础草稿未引用该通式。")
+        return batch_split(group, records, body.retained_fragment)
+
     @api.post("/api/projects/{project}/revisions/{revision}/fragment", status_code=202)
     def replace_fragment(project: str, revision: str, body: c.FragmentEdit, total_job: str | None = None,
                          assisted: bool = False, user=Depends(current)):
         with store.connection(write=True) as db:
             rules, records = editable_figure_rules(db, project, revision, user, total_job, assisted)
             fragments = stage1_claim_body(rules, stage1_draft(rules))["fragments"]
+            if any(item["smiles"] == body.original and item.get("linked_value") for item in fragments):
+                raise HTTPException(409, "请在「设置相连 R 位」中修改该片段的取值。")
             if not any(item["smiles"] == body.original for item in fragments):
                 raise HTTPException(404, "当前基础草稿未引用该片段。")
             replacement = validate_draft_structure(body.original, body.replacement, replacement_format=body.format)
@@ -747,17 +770,11 @@ def install_routes(api, store, worker, current):
                 raise HTTPException(409, "请等待草稿完成核算后再导出。")
             if chemdraw and (row["stage"] != 1 or not result or result["status"] != "done"):
                 raise HTTPException(409, "ChemDraw Word 可在基础草稿核算完成后导出。")
-            if chemdraw and not word_available():
-                raise HTTPException(409, "导出主机需要安装并注册 ChemDraw 和 Word。")
             outcome = (decode(result["result"]) or {}) if result else {}
             comparison = revision_comparison(db, project, row, outcome)
             note = review_note(db, project, row) if row["stage"] == 3 else ""
-        if chemdraw:
-            figures = EditableFigures()
-            template = checked_draft_docx(p, row, rules, outcome, refs, draw=figures.draw)
-            data = figures.embed(template)
-        else:
-            data = checked_draft_docx(p, row, rules, outcome, refs, comparison=comparison, review_note=note)
+        data = checked_draft_docx(p, row, rules, outcome, refs, comparison=comparison, review_note=note,
+                                  chemdraw=chemdraw)
         with store.connection(write=True) as db:
             audit(db, project, user["id"], "revision.export", revision)
         suffix = "-chemdraw" if chemdraw else ""

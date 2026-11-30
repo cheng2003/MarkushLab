@@ -79,7 +79,8 @@ export default function Reviews({project,data,version,selectedRefs,reviewable,ru
       {!data.opinions.length?<Empty title="尚无审核意见" Icon={MessageSquare}/>:<div className="opinion-list">
         {data.opinions.map(row=><article key={row.id} className="opinion">
           <div className="form-strip"><Badge tone={row.body.severity==='major'?'warn':''}>{({info:'提示',warning:'需核查',major:'重要'})[row.body.severity]}</Badge>
-            <strong>{row.source==='ollama_lab'?'本地模型实验':row.source==='deepseek'?'DeepSeek-V4.1-Flash-1017':SOURCE[row.source]}</strong><Badge tone={row.status==='accepted'?'good':''}>{STATUS[row.status]}</Badge></div>
+            <strong>{row.source==='ollama_lab'?'本地模型实验':row.source==='deepseek'?'DeepSeek-V4.1-Flash-1017':SOURCE[row.source]}</strong>
+            <Badge tone={row.status==='accepted'?'good':''}>{row.task==='upper_layering'?'上位取代基草稿':STATUS[row.status]}</Badge></div>
           <p>{row.body.text}</p>
           <div className="chips">{[row.body.claim_id,row.body.compound_id&&'分子 '+row.body.compound_id,row.body.site,row.body.candidate_id]
             .filter(Boolean).map(value=><Badge key={value}>{value}</Badge>)}</div>
@@ -87,7 +88,9 @@ export default function Reviews({project,data,version,selectedRefs,reviewable,ru
           <div className="form-strip">{row.body.evidence_ids.map(id=><button key={id} className="text-button"
             onClick={()=>run(async()=>setEvidence(await api(root+'/evidence/'+id)))}>证据 {shortId(id)}</button>)}</div>
           {row.resolution&&<small>{row.resolution} {row.applied_revision&&'· 版本 '+shortId(row.applied_revision)}</small>}
-          {reviewable&&<div className="form-strip opinion-actions">
+          {row.task==='upper_layering'&&<a className="button secondary small"
+            href={'/api'+root+'/layering/upper/'+row.id+'/word'}>导出 Word</a>}
+          {reviewable&&row.task!=='upper_layering'&&<div className="form-strip opinion-actions">
             <button className="button secondary small" onClick={()=>setResolve(row)}>记录处理</button>
             {row.status==='accepted'&&row.task==='layering'&&!row.guidance_id&&
               data.versions.some(item=>item.id===row.applied_revision&&item.reviewed_at)&&

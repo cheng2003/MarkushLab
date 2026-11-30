@@ -16,7 +16,7 @@ const result = { model, output: '' }
 const began = Date.now()
 
 try {
-  const { prompt, systemPrompt, model: requestedModel } = JSON.parse(readFileSync(0, 'utf8'))
+  const { prompt, systemPrompt, model: requestedModel, images } = JSON.parse(readFileSync(0, 'utf8'))
   if (requestedModel !== undefined) {
     if (typeof requestedModel !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(requestedModel)) {
       throw new Error('Invalid model id')
@@ -25,15 +25,22 @@ try {
     result.model = model
   }
   if (!key || typeof prompt !== 'string') throw new Error('Configuration not available')
+  async function* imagePrompt() {
+    const content = [{type: 'text', text: prompt}]
+    for (const image of images) {
+      content.push({type: 'text', text: image.label})
+      content.push({type: 'image', source: {type: 'base64', media_type: 'image/png', data: image.data}})
+    }
+    yield {type: 'user', session_id: '', parent_tool_use_id: null, message: {role: 'user', content}}
+  }
   const models = new Set()
   for await (const event of query({
-    prompt,
+    prompt: images?.length ? imagePrompt() : prompt,
     options: {
       cwd: directory,
       model,
       maxTurns: 1,
-      effort: 'low',
-      thinking: {type: 'enabled', budgetTokens: 2048},
+      ...(images?.length ? {} : {effort: 'low', thinking: {type: 'enabled', budgetTokens: 2048}}),
       persistSession: false,
       settingSources: [],
       tools: [],

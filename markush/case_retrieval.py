@@ -149,7 +149,7 @@ def claim_parts(db, project):
         SELECT e.document_id,e.page,e.excerpt,e.text_source,d.title,d.sha256
         FROM documents d JOIN evidence e ON e.document_id=d.id
         WHERE (d.project_id=? OR d.shared=1) AND d.kind='case' AND d.status='ready'
-          AND e.text_source IN ('pdf','ocr')
+          AND e.superseded=0 AND e.text_source IN ('pdf','ocr','embedded_ocr')
         ORDER BY (d.project_id=?) DESC,d.rowid DESC,e.page,e.rowid
     """, (project, project))
     for _, document in groupby(rows, key=lambda row: row["document_id"]):

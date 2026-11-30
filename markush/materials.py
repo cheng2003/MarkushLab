@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse
 
 from . import contracts as c
 from .chemistry import identity, molecule
+from .pdf_quality import PDF_TEXT_VERSION
 from .routes import access, evidence_rows, missing, scoped
 from .storage import add_evidence, audit, decode, enqueue, now, reusable_guidance, tokens, uid
 
@@ -56,10 +57,16 @@ def install_materials(api, store, worker, current):
                 if duplicate:
                     path.unlink(missing_ok=True)
                     return {"document_id": duplicate["id"], "duplicate": True}
-                source = db.execute("""SELECT id,pages,message,shared FROM documents
-                                       WHERE sha256=? AND status='ready' AND pages IS NOT NULL
-                                       ORDER BY (project_id=?) DESC,created,rowid LIMIT 1""",
-                                    (checksum.hexdigest(), project)).fetchone()
+                source = db.execute("""SELECT d.id,d.pages,d.message,d.shared,p.result,o.result AS ocr_result
+                                       FROM documents d JOIN jobs p ON p.project_id=d.project_id
+                                         AND p.request_key='pdf:'||d.id AND p.status='done'
+                                       LEFT JOIN jobs o ON o.project_id=d.project_id
+                                         AND o.request_key='pdf-ocr:'||d.id
+                                       WHERE d.sha256=? AND d.status='ready' AND d.pages IS NOT NULL
+                                         AND json_extract(p.result,'$.parser_version')=?
+                                         AND (o.id IS NULL OR o.status='done')
+                                       ORDER BY (d.project_id=?) DESC,d.created,d.rowid LIMIT 1""",
+                                    (checksum.hexdigest(), PDF_TEXT_VERSION, project)).fetchone()
                 if source and store.original(source["id"]).is_file():
                     path.unlink(missing_ok=True)
                     try:
@@ -71,12 +78,19 @@ def install_materials(api, store, worker, current):
                                (identifier, project, kind, (file.filename or "source.pdf")[:160], title.strip(),
                                 publication, published, tags, checksum.hexdigest(), now(), source["pages"],
                                 source["message"]))
-                    condition = "" if source["shared"] else " AND text_source IN ('pdf','ocr')"
+                    condition = "" if source["shared"] else " AND text_source IN ('pdf','ocr','embedded_ocr','page_image')"
                     for row in db.execute(f"""SELECT page,section,label,excerpt,smiles,text_source FROM evidence
-                                              WHERE document_id=?{condition}
+                                              WHERE document_id=? AND superseded=0{condition}
                                               ORDER BY page,rowid""", (source["id"],)).fetchall():
                         add_evidence(db, identifier, row["page"], row["section"], row["label"], row["excerpt"],
                                      row["smiles"], text_source=row["text_source"])
+                    parse_job = enqueue(db, project, "pdf", identifier, {}, "pdf:" + identifier)
+                    db.execute("UPDATE jobs SET status='done',result=?,progress='已完成' WHERE id=?",
+                               (source["result"], parse_job))
+                    if source["ocr_result"]:
+                        ocr_job = enqueue(db, project, "pdf_ocr", identifier, {}, "pdf-ocr:" + identifier)
+                        db.execute("UPDATE jobs SET status='done',result=?,progress='已完成' WHERE id=?",
+                                   (source["ocr_result"], ocr_job))
                     audit(db, project, user["id"], "document.reuse", identifier)
                     return {"document_id": identifier, "reused": True}
                 db.execute("""INSERT INTO documents(id,project_id,kind,filename,title,publication,published,tags,sha256,created,pages,status)
@@ -100,7 +114,8 @@ def install_materials(api, store, worker, current):
                 "SELECT result FROM jobs WHERE project_id=? AND request_key=? AND status='done'",
                 (project, "pdf:" + document),
             ).fetchone()
-            if material["status"] != "ready" or not parsed or not decode(parsed["result"])["pages_without_text"]:
+            pages = decode(parsed["result"]) if parsed else {}
+            if material["status"] != "ready" or not (pages.get("pages_without_text") or pages.get("embedded_ocr_pages")):
                 raise HTTPException(409, "该材料没有待识别的页面。")
             job = enqueue(db, project, "pdf_ocr", document, {}, "pdf-ocr:" + document)
             db.execute("""UPDATE jobs SET status='queued',error=NULL,progress='排队中'
@@ -124,7 +139,8 @@ def install_materials(api, store, worker, current):
         with store.connection() as db:
             access(db, project, user)
             material = read_document(db, project, document)
-            rows = [dict(row) for row in db.execute("SELECT * FROM evidence WHERE document_id=? ORDER BY page,rowid", (document,))]
+            rows = [dict(row) for row in db.execute(
+                "SELECT * FROM evidence WHERE document_id=? AND superseded=0 ORDER BY page,rowid", (document,))]
             if material["kind"] == "case":
                 for item in rows:
                     item["guidance"] = reusable_guidance(db, item["id"])
@@ -166,7 +182,7 @@ def install_materials(api, store, worker, current):
             base = """SELECT e.*,d.kind,d.title,d.publication,d.published,d.tags
                       FROM evidence e JOIN documents d ON d.id=e.document_id """
             conditions = """ WHERE (d.project_id=? OR (d.kind='case' AND d.shared=1)) AND d.status='ready' AND (?='' OR d.kind=?)
-                             AND (?='' OR instr(lower(d.tags),lower(?))>0) """
+                             AND e.superseded=0 AND (?='' OR instr(lower(d.tags),lower(?))>0) """
             args = [project, kind, kind, tag, tag]
             if terms:
                 base += " JOIN evidence_search ON evidence_search.evidence_id=e.id "

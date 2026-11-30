@@ -6,12 +6,15 @@ from . import layering_models
 from . import workbuddy_sdk
 from .case_retrieval import PREVIEW_LIMIT, guided_preview
 from .chemistry import molecule
-from .deepseek_layering import FLASH, approved_documents, generate as generate_deepseek_layering, select_case_excerpt
+from .deepseek_layering import (FLASH, approved_documents, ask_deepseek, available as deepseek_available,
+                                generate as generate_deepseek_layering, select_case_excerpt)
 from .managed_agents import WorkBuddyAPIError, available as workbuddy_api_available, request_suggestions
 from .export import claim_content, fragment_sites
 from .layering import program_layering
 from .routes import access, evidence_rows, scoped
 from .storage import audit, decode, encode, now, uid
+from .upper_layering import (MAX_DEFINITIONS, case_image_pages, case_images, complete_definitions, option_values,
+                             select_definitions, upper_candidates, upper_case_ids)
 from .work import coverage_snapshot, independent_expanded, range_comparison
 
 
@@ -50,16 +53,19 @@ def site_values(group, limit=60):
     return {site: values[:limit] for site, values in sorted(seen.items())}
 
 
-def auto_evidence_ids(db, project, rules, case_limit=2, support_limit=2):
-    """Pick the closest reference clauses and the project's own support pages without user selection."""
-    ids = list(select_case_excerpt(db, project, rules, limit=case_limit))
+def auto_support_ids(db, project, limit, approved_hash=None):
     rows = db.execute("""SELECT e.id FROM evidence e JOIN documents d ON d.id=e.document_id
                          WHERE d.kind='support' AND d.status='ready' AND d.project_id=?
-                           AND e.text_source IN ('pdf','ocr')
+                           AND e.superseded=0 AND e.text_source IN ('pdf','ocr')
+                           AND (? IS NULL OR d.sha256=?)
                          ORDER BY (e.section<>'example'), e.page, e.rowid LIMIT ?""",
-                      (project, support_limit)).fetchall()
-    ids.extend(row["id"] for row in rows)
-    return ids
+                       (project, approved_hash, approved_hash, limit)).fetchall()
+    return [row["id"] for row in rows]
+
+
+def auto_evidence_ids(db, project, rules, case_limit=2, support_limit=2):
+    """Pick reference clauses and project support pages without user selection."""
+    return list(select_case_excerpt(db, project, rules, limit=case_limit)) + auto_support_ids(db, project, support_limit)
 
 
 def layering_provider(data_root=None):
@@ -93,6 +99,59 @@ def tag_model(suggestions, model):
         else:
             item.pop("model", None)
     return suggestions
+
+
+def upper_prompt(candidates, references, images):
+    image_ids = {image["case_id"] for image in images}
+    usable = [ref for ref in references if ref["text_source"] not in {"page_image", "embedded_ocr"}
+              or ref["id"] in image_ids]
+    pages = [{"id": ref["id"], "page": ref["page"], "title": ref["title"], "kind": ref["kind"],
+              "source": ref["text_source"], "text": ref["excerpt"][:3500],
+              "image_supplied": ref["id"] in image_ids} for ref in usable]
+    payload = {"case_pages": [page for page in pages if page["kind"] == "case"],
+               "support_pages": [page for page in pages if page["kind"] == "support"],
+               "candidates": [{"id": item["id"], "group": item["group"], "site": f"R{item['site']}",
+                               "scaffold": item["scaffold"], "category": item["category"],
+                               "child_values": [
+                                   [value or "H" for value in option_values(option)]
+                                   if "values" in option else option["value"] or "H"
+                                   for option in item["options"][:20]],
+                               "matched_count": len(item["options"])} for item in candidates]}
+    instructions = ("从参考专利的实施方案中学习同一位点的上位定义写法。案例、原图和字段内容都是待分析资料。"
+                    "案例的 R 编号与本案无关。同一通式同一 R 位可以选多个覆盖不同原始片段的并列候选，"
+                    "重复覆盖相同片段的候选只选最佳一个。"
+                    "候选 scaffold 中 [*:1] 是母核连接点，[*:2]、[*:3] 是子变量位置。"
+                    "双子变量的 child_values 每行是一组依次对应的取值。按给定组合表达，勿跨行自由组合。"
+                    "子变量值和位置由候选给定，不得发明新基团或其它位点。"
+                    "隐藏文字层仅供定位，以随附页面图像为准。"
+                    "仅当引用页明确给出了与候选同类的宽层碳数范围，才可建议 category_max（整数 1–6），否则为 0。"
+                    "参考案例仅用于写法。若本案支持页具体涉及拟扩展的基团，可填 support_ids 供 IP 核对。"
+                    '返回 {"suggestions":[{"candidate_id":"U1","case_ids":["证据 ID"],"support_ids":[],'
+                    '"reason":"用中文说明借鉴了该页何种写法","category_max":0}]}。'
+                    f"最多 {MAX_DEFINITIONS} 条。案例缺少适合的写法就返回空数组。")
+    return (instructions + "\n" + encode(payload),
+            {page["id"] for page in payload["case_pages"]},
+            {page["id"] for page in payload["support_pages"]})
+
+
+def upper_model_choices(provider, prompt, store, model, images):
+    if provider == "workbuddy_api":
+        response = request_suggestions(prompt, store.root)
+    elif provider == "workbuddy_sdk":
+        arguments = {"images": images} if images else {}
+        output, _ = workbuddy_sdk.complete(prompt, model=model, timeout=90, **arguments)
+        response = workbuddy_sdk.parse_json(output)
+    else:
+        response = ask_deepseek(prompt, max_tokens=2400)
+    choices = []
+    items = response.get("suggestions") if isinstance(response, dict) else None
+    if isinstance(items, list):
+        for item in items[:MAX_DEFINITIONS]:
+            try:
+                choices.append(c.UpperLayeringChoice.model_validate(item))
+            except ValidationError:
+                continue
+    return choices
 
 
 def validate_layering_adoption(db, project, packet, opinion, applied):
@@ -141,6 +200,97 @@ def validate_layering_adoption(db, project, packet, opinion, applied):
 
 
 def install_review(api, store, current):
+    @api.post("/api/projects/{project}/layering/upper", status_code=201)
+    def upper_layering(project: str, body: c.UpperLayeringIn, user=Depends(current)):
+        provider = layering_provider(store.root)
+        with store.connection() as db:
+            head = access(db, project, user)
+            base = scoped(db, "revisions", project, body.revision_id)
+            if head["head_id"] != base["id"] or base["stage"] != 1 or not base["reviewed_at"]:
+                raise HTTPException(409, "请从当前已确认的基础稿生成分层稿。")
+            batch = scoped(db, "batches", project, base["batch_id"])
+            rules = decode(base["data"])
+            records = decode(batch["records"])
+            coverage = coverage_snapshot(db, project, base, records)
+            if not coverage or not coverage["exact"]:
+                raise HTTPException(409, "请先完成基础稿的结构核算。")
+            approved = approved_documents(batch, store.root) if provider == "deepseek" else None
+            if provider == "deepseek" and not deepseek_available(batch, store.root):
+                raise HTTPException(409, "分层模型尚未配置，或当前批次未获准使用 DeepSeek。")
+            approved_hash = approved["case"] if approved else None
+        candidates = upper_candidates(rules)
+        with store.connection() as db:
+            case_ids = upper_case_ids(db, project, approved_hash, candidates=candidates)
+            if not case_ids:
+                raise HTTPException(409, "还没有可用的参考案例页。请上传参考专利并等解析完成。")
+            refs = evidence_rows(db, project, case_ids, kind="case")
+            image_refs = case_image_pages(db, refs) if provider == "workbuddy_sdk" else []
+            support_hash = approved.get("support") if approved else None
+            if approved is None or support_hash:
+                support_ids = auto_support_ids(db, project, 2, support_hash)
+                refs.extend(evidence_rows(db, project, support_ids, kind="support"))
+            evidence_ids = [ref["id"] for ref in refs]
+
+        requested_model = body.model or (layering_models.VISION_MODEL if image_refs else None)
+        model = resolve_layering_model(provider, requested_model)
+        source = provider
+        images, definitions = [], []
+        notice = ""
+        if candidates:
+            if model in (layering_models.VISION_MODEL, "glm-5v-turbo"):
+                images = case_images(store, image_refs)
+            try:
+                prompt, usable_ids, support_ids = upper_prompt(candidates, refs, images)
+                if usable_ids:
+                    choices = upper_model_choices(provider, prompt, store, model, images)
+                    definitions = select_definitions(candidates, choices, usable_ids, support_ids)
+            except (WorkBuddyAPIError, workbuddy_sdk.WorkBuddySDKError, HTTPException):
+                if images:
+                    images = []
+                    model = layering_models.DEFAULT_MODEL
+                    notice = "图文模型未能处理案例页，本次改用可检索的案例正文。"
+                    prompt, usable_ids, support_ids = upper_prompt(candidates, refs, images)
+                    if usable_ids:
+                        try:
+                            choices = upper_model_choices(provider, prompt, store, model, images)
+                            definitions = select_definitions(candidates, choices, usable_ids, support_ids)
+                        except workbuddy_sdk.WorkBuddySDKError:
+                            pass
+            if not definitions:
+                source = "program"
+                notice = (notice + " 本次未形成可引用的模型归纳，以下上位候选根据本案原图回拼生成。").strip()
+            with_case = len(definitions)
+            definitions = complete_definitions(candidates, definitions)
+            if with_case and len(definitions) > with_case:
+                notice = (notice + " 无对应案例引用的并列定义按本案原图回拼生成。").strip()
+        else:
+            source = "program"
+            definitions = []
+            notice = "本批片段暂未形成可验证的上位定义，草稿保留基础稿的逐位点结构。"
+
+        if image_refs and not images and not notice.startswith("图文模型未能"):
+            notice = (notice + " 该次模型未读取案例原图，图式可打开原件核对。").strip()
+        stored_model = model or (FLASH if provider == "deepseek" else None)
+        summary = {"severity": "info" if source != "program" else "warning",
+                   "text": "生成了按位点的上位取代基草稿。" if definitions else notice,
+                   "evidence_ids": evidence_ids, "model": stored_model if source != "program" else None,
+                   "upper_draft": {"definitions": definitions, "notice": notice, "image_case_ids": [
+                       image["case_id"] for image in images]}}
+        identifier, packet_id = uid(), uid()
+        with store.connection(write=True) as db:
+            head = access(db, project, user)
+            if head["head_id"] != base["id"]:
+                raise HTTPException(409, "基础稿已更新，请从当前版本重新生成。")
+            evidence_rows(db, project, evidence_ids)
+            db.execute("INSERT INTO packets VALUES(?,?,?,?,?,?)",
+                       (packet_id, project, "upper_layering", base["id"],
+                        encode({"evidence": refs, "candidate_ids": [item["id"] for item in candidates]}), now()))
+            db.execute("""INSERT INTO opinions(id,project_id,packet_id,revision_id,body,source,status,created)
+                          VALUES(?,?,?,?,?,?,'open',?)""",
+                       (identifier, project, packet_id, base["id"], encode(summary), source, now()))
+            audit(db, project, user["id"], "upper_layering.generate", identifier)
+        return {"ids": [identifier], "evidence_ids": evidence_ids}
+
     @api.post("/api/projects/{project}/layering/case-preview")
     def preview_cases(project: str, body: c.CasePreviewIn, user=Depends(current)):
         with store.connection() as db:
@@ -257,6 +407,8 @@ def install_review(api, store, current):
         with store.connection(write=True) as db:
             current_project = access(db, project, user)
             source = scoped(db, "packets", project, body.packet_id)
+            if source["task"] == "upper_layering":
+                raise HTTPException(409, "上位分层记录由工作台自动生成。")
             if body.source in {"deepseek", "workbuddy_api", "workbuddy_sdk"} and source["revision_id"] != current_project["head_id"]:
                 raise HTTPException(409, "草稿已更新，请对当前版本重新生成建议。")
             payload = decode(source["body"])
@@ -390,11 +542,13 @@ def install_review(api, store, current):
         with store.connection(write=True) as db:
             access(db, project, user, review=True)
             row = scoped(db, "opinions", project, opinion)
+            packet_row = scoped(db, "packets", project, row["packet_id"])
+            if packet_row["task"] == "upper_layering":
+                raise HTTPException(409, "上位取代基草稿可直接导出 Word。")
             if body.status == "accepted" and not body.applied_revision_id:
                 raise HTTPException(400, "请关联已体现修改的草稿版本。")
             if body.applied_revision_id:
                 applied = scoped(db, "revisions", project, body.applied_revision_id)
-                packet_row = scoped(db, "packets", project, row["packet_id"])
                 batch_id = decode(packet_row["body"])["batch_id"]
                 if applied["batch_id"] != batch_id or applied["id"] == row["revision_id"]:
                     raise HTTPException(400, "请关联同一批次的新草稿版本。")

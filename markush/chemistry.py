@@ -5,7 +5,7 @@ import re
 import time
 from collections import Counter, defaultdict
 from functools import lru_cache
-from itertools import combinations
+from itertools import combinations, count
 from math import atan2, cos, hypot, pi, sin
 
 from rdkit import Chem, rdBase
@@ -29,6 +29,7 @@ PROBE_ISOTOPES = (65000, 65001)  # Alignment markers; never written to a draft.
 ATOM_VALUES = {"CH": 6, "N": 7}
 ELEMENT_VALUES = {**ATOM_VALUES, "C": 6, "O": 8, "S": 16}
 ATOM_VARIABLE = re.compile(r"^X(\d+)=(.*)$")
+LINKED_R_VALUE = re.compile(r"^(R[1-9][0-9]*)=(.+)$")
 DUMMY_ATOM = Chem.MolFromSmarts("[#0]")
 POLAR_ATOM = Chem.MolFromSmarts("[#7,#8,#15,#16]")
 ABLATION_PASSES = ("optional_site_candidates", "refine_weak_ring_groups", "add_variable_branch", "keep_distinct_aryl_structures")
@@ -114,11 +115,14 @@ def labels(mol, core=False):
     for atom in mol.GetAtoms():
         if atom.GetAtomicNum() != 0:
             continue
-        if atom.GetAtomMapNum() < 1 or atom.GetDegree() != 1:
-            raise ValueError("连接原子必须是单连接且带正整数 R 编号的虚原子。")
+        site = atom.GetAtomMapNum()
+        if site < 1:
+            raise ValueError("连接原子缺少 R 位编号，例如 R3 对应 [*:3]。")
+        if atom.GetDegree() != 1:
+            raise ValueError(f"R{site} 的连接尚未定义为可回拼的片段。请明确变量的联合结构和接回位置。")
         if core and atom.GetNeighbors()[0].GetAtomicNum() == 0:
-            raise ValueError("R 位必须与骨架原子相连。")
-        counts[atom.GetAtomMapNum()] += 1
+            raise ValueError(f"R{site} 直接连接另一个变量。请明确它们的联合结构及与骨架的连接位置。")
+        counts[site] += 1
     return counts
 
 
@@ -127,18 +131,170 @@ def attachment_bond_types(mol):
             for atom in mol.GetAtoms() if atom.GetAtomicNum() == 0}
 
 
+def draft_smiles_molecule(text):
+    """Read numbered R atoms in mapped SMILES and the R labels used in drawing exports."""
+    if len(text) > 4000:
+        return None
+    smiles, separator, annotations = text.partition("|")
+    mol = molecule(re.sub(r"\[R([1-9]\d*)\]", r"[*:\1]", smiles) + separator + annotations)
+    if mol is None:
+        return None
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() or not atom.HasProp("atomLabel"):
+            continue
+        match = re.fullmatch(r"_?R([1-9]\d*)", atom.GetProp("atomLabel"))
+        if match:
+            number = int(match[1])
+            if number > 2_147_483_647:
+                raise ValueError("R 位编号过大。")
+            if atom.GetAtomMapNum() not in (0, number):
+                raise ValueError(f"R{number} 的文本标签和原子映射编号不一致。")
+            atom.SetAtomMapNum(number)
+    return mol
+
+
+def draft_attachment_atoms(mol):
+    sites = {}
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() != 0:
+            continue
+        site = atom.GetAtomMapNum()
+        if site < 1:
+            raise ValueError("请给每个连接原子指定 R 位编号，例如 R3 对应 [*:3]。")
+        if site in sites:
+            raise ValueError(f"R{site} 重复出现。当前通式中每个 R 编号只能对应一个位置。")
+        if not atom.GetDegree():
+            raise ValueError(f"R{site} 尚未连接到结构上。")
+        sites[site] = atom
+    return sites
+
+
+def linked_r_layout(core):
+    """Identify the numbered attachment ends for each R symbol with explicit links."""
+    linked = {atom.GetIdx() for atom in core.GetAtoms() if atom.GetAtomicNum() == 0
+              and (atom.GetDegree() > 1 or any(neighbor.GetAtomicNum() == 0 for neighbor in atom.GetNeighbors()))}
+    if not linked:
+        return {}
+    draft_attachment_atoms(core)
+    if not any(atom.GetAtomicNum() for atom in core.GetAtoms()):
+        raise ValueError("相连 R 位的通式须包含接回的骨架原子。")
+    reserved = {atom.GetAtomMapNum() for atom in core.GetAtoms()}
+    unused = (number for number in count(1) if number not in reserved)
+    layout = defaultdict(list)
+    for bond in core.GetBonds():
+        ends = (bond.GetBeginAtom(), bond.GetEndAtom())
+        variables = [atom for atom in ends if atom.GetIdx() in linked]
+        if not variables:
+            continue
+        variable = variables[0]
+        # Keep the original R number for a sole connection back to the scaffold.
+        external = len(variables) == 1 and sum(a.GetAtomicNum() != 0 for a in variable.GetNeighbors()) == 1
+        port = variable.GetAtomMapNum() if external else next(unused)
+        for variable in variables:
+            other = bond.GetOtherAtom(variable)
+            layout[f"R{variable.GetAtomMapNum()}"].append({
+                "port": port, "bond_index": bond.GetIdx(), "bond_type": str(bond.GetBondType()),
+                "target": f"R{other.GetAtomMapNum()}" if not other.GetAtomicNum() else "骨架",
+                "atom_index": other.GetIdx() if other.GetAtomicNum() else None,
+            })
+    return dict(sorted(layout.items(), key=lambda item: int(item[0][1:])))
+
+
+def linked_scaffold_notes(core):
+    try:
+        layout = linked_r_layout(core)
+    except ValueError:
+        return {}
+    notes = defaultdict(list)
+    for ports in layout.values():
+        anchors = [port for port in ports if port["atom_index"] is not None]
+        if len(anchors) > 1:
+            for anchor in anchors:
+                notes[anchor["atom_index"]].append(str(anchor["port"]))
+    return {index: ",".join(numbers) for index, numbers in notes.items()}
+
+
+def split_linked_r_values(parts):
+    values, remaining = {}, []
+    for part in parts:
+        if match := LINKED_R_VALUE.fullmatch(part):
+            site, value = match.groups()
+            if site in values:
+                raise ValueError(f"同一整组组合中重复定义 {site}。")
+            values[site] = value
+        else:
+            remaining.append(part)
+    return values, remaining
+
+
+def linked_r_outer_bonds(core, layout):
+    return {atom.GetAtomMapNum(): str(atom.GetBonds()[0].GetBondType()) for atom in core.GetAtoms()
+            if not atom.GetAtomicNum() and atom.GetDegree() == 1 and f"R{atom.GetAtomMapNum()}" not in layout}
+
+
+def validate_linked_r_values(layout, values, outer_bonds):
+    if missing := layout.keys() - values.keys():
+        raise ValueError(f"请定义 {'、'.join(sorted(missing))} 的取值和连接端点。")
+    if extra := values.keys() - layout.keys():
+        raise ValueError(f"通式没有 {'、'.join(sorted(extra))} 的相连变量。")
+    fragments = {}
+    for site, ports in layout.items():
+        fragment = molecule(values[site])
+        if not fragment or len(Chem.GetMolFrags(fragment)) != 1:
+            raise ValueError(f"{site} 的取值须为一个有效的连续片段。")
+        expected = {entry["port"]: entry["bond_type"] for entry in ports}
+        atoms = draft_attachment_atoms(fragment)
+        if expected.keys() - atoms.keys() or any(atom.GetDegree() != 1 for atom in atoms.values()):
+            names = "、".join(f"[*:{port}]" for port in expected)
+            raise ValueError(f"{site} 的片段须各有一个 {names} 连接端点。")
+        for port, atom in atoms.items():
+            bond = expected.get(port, outer_bonds.get(port))
+            if bond is None:
+                raise ValueError(f"{site} 的 [*:{port}] 端点在通式中没有对应连接。")
+            if str(atom.GetBonds()[0].GetBondType()) != bond:
+                raise ValueError(f"{site} 的 [*:{port}] 端点键型与通式不一致。")
+        fragments[site] = fragment
+    return fragments
+
+
+def cut_linked_r_sites(core, layout):
+    cuts = {entry["bond_index"]: entry["port"] for ports in layout.values() for entry in ports}
+    # Cutting the existing bonds preserves stereochemistry around the scaffold atoms.
+    scaffold = Chem.RWMol(Chem.FragmentOnBonds(core, list(cuts), dummyLabels=[(port, port) for port in cuts.values()]))
+    linked_sites = {int(site[1:]) for site in layout}
+    remove = set()
+    for atom in core.GetAtoms():
+        if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() in linked_sites:
+            index = atom.GetIdx()
+            remove.add(index)
+            remove.update(neighbor.GetIdx() for neighbor in scaffold.GetAtomWithIdx(index).GetNeighbors())
+    for atom in scaffold.GetAtoms():
+        if atom.GetIdx() >= core.GetNumAtoms() and atom.GetIdx() not in remove:
+            atom.SetAtomMapNum(atom.GetIsotope())
+            atom.SetIsotope(0)
+    for index in sorted(remove, reverse=True):
+        scaffold.RemoveAtom(index)
+    result = scaffold.GetMol()
+    with rdBase.BlockLogs():
+        if Chem.SanitizeMol(result, catchErrors=True):
+            raise ValueError("相连 R 位切分后无法保留有效的骨架连接。")
+    return result
+
+
 def validate_draft_structure(original, replacement, *, core=False, x_sites=0, atom_choices=None,
                              replacement_format="smiles"):
-    """Validate an edited drawing without changing how it attaches to the other figures."""
+    """Keep existing attachment references and allow drawings with variable definitions pending."""
     before = molecule(original)
     if replacement_format == "molfile":
+        if re.search(r"\bRGROUPS=\(\s*(?:[2-9]|[1-9]\d+)\s", replacement):
+            raise ValueError("同一个连接位置只能指定一个 R 编号。请把相连的变量画成不同的 R 位。")
         with rdBase.BlockLogs():
             # Ketcher can remove the empty MOL title line on text round trips.
             lines = replacement.splitlines()
             header = next((index for index, line in enumerate(lines[:4]) if "V3000" in line or "V2000" in line), -1)
             after = Chem.MolFromMolBlock("\n" * (3 - header) + replacement + "\n") if header >= 0 else None
     else:
-        after = molecule(replacement) if len(replacement) <= 4000 else None
+        after = draft_smiles_molecule(replacement)
     if not before or not after or not after.GetNumAtoms():
         raise ValueError("请绘制有效的结构。")
     if replacement_format == "molfile":
@@ -160,12 +316,20 @@ def validate_draft_structure(original, replacement, *, core=False, x_sites=0, at
         atom_variable_positions(after, x_sites, atom_choices=atom_choices)
     elif len(Chem.GetMolFrags(after)) != 1:
         raise ValueError("取代基须为一个连续的片段。")
-    sites = labels(before, core=core)
-    if (not core and not sites) or any(count != 1 for count in sites.values()) or labels(after, core=core) != sites:
-        raise ValueError("修改后的结构必须保留原有的连接端点编号。")
-    if attachment_bond_types(before) != attachment_bond_types(after):
-        raise ValueError("请保留连接端点的键型。")
+    sites = draft_attachment_atoms(before)
+    updated_sites = draft_attachment_atoms(after)
+    if not core and not sites:
+        raise ValueError("取代基缺少与原通式连接的 R 位。")
+    if missing := sites.keys() - updated_sites.keys():
+        names = "、".join(f"R{site}" for site in sorted(missing))
+        raise ValueError(f"修改后的结构必须保留原有的连接端点编号。当前缺少 {names}。")
+    for site, atom in sites.items():
+        if atom.GetDegree() == 1 and atom.GetBonds()[0].GetBondType() not in {
+                bond.GetBondType() for bond in updated_sites[site].GetBonds()}:
+            raise ValueError(f"请保留 R{site} 原有连接端点的键型。")
     edited = Chem.MolToSmiles(after)
+    if len(edited) > 4000:
+        raise ValueError("修改后的结构超出 SMILES 长度限制。")
     if Chem.MolToSmiles(before) == edited:
         raise ValueError("修改前后是同一个结构。")
     return edited
@@ -231,6 +395,8 @@ def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
     if not core:
         raise ValueError("无法解析骨架。")
     validate_core_components(core)
+    values, fragments = split_linked_r_values(fragments)
+    layout = linked_r_layout(core) if values else {}
     count = x_sites or int(x1)
     if count:
         positions = atom_variable_positions(core, count, atom_choices=atom_choices)
@@ -254,6 +420,12 @@ def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
         fragments = substituents
     elif atom_choices:
         raise ValueError("原子选项缺少对应的 X 位。")
+    linked_fragments = {}
+    internal_ports = Counter()
+    if values:
+        linked_fragments = validate_linked_r_values(layout, values, linked_r_outer_bonds(core, layout))
+        internal_ports.update(entry["port"] for ports in layout.values() for entry in ports if entry["atom_index"] is None)
+        core = cut_linked_r_sites(core, layout)
     vacant = []
     connected = []
     for text in fragments:
@@ -280,11 +452,13 @@ def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
     required = labels(core, core=True)
     if any(count != 1 for count in required.values()):
         raise ValueError("骨架 R 位编号必须唯一。")
+    required.update(internal_ports)
     observed = Counter()
     bond_types = attachment_bond_types(core)
     combined = core
-    for text in fragments:
-        mol = molecule(text)
+    pieces = [molecule(text) for text in fragments]
+    pieces.extend(linked_fragments.values())
+    for mol in pieces:
         if not mol or len(Chem.GetMolFrags(mol)) != 1:
             raise ValueError("每个取代基需为一个有效的连接结构。")
         frag_labels = labels(mol)
@@ -298,8 +472,13 @@ def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
         observed.update(frag_labels)
         combined = Chem.CombineMols(combined, mol)
     if observed != required:
-        mismatches = sorted(k for k in required.keys() | observed.keys() if required[k] != observed[k])
-        raise ValueError("连接标签不匹配：" + "、".join(f"R{k}" for k in mismatches))
+        mismatches = {site for site in required.keys() | observed.keys() if required[site] != observed[site]}
+        names = "、".join(f"R{site}" for site in sorted(mismatches))
+        if mismatches == required.keys() - observed.keys():
+            raise ValueError(f"当前组合缺少 {names} 的取代基定义，请在整组组合中补充后重新核算。")
+        if mismatches == observed.keys() - required.keys():
+            raise ValueError(f"片段包含 {names}，请补充这些变量与通式的连接定义。")
+        raise ValueError(f"连接标签不匹配：{names}")
     try:
         with rdBase.BlockLogs():
             result = Chem.molzip(combined) if required else combined
@@ -1551,6 +1730,8 @@ def draft_figure_molfile(mol, x_sites, *, substituent=False):
 
 def draw_variable_labels(mol, options, *, x1=False, x_sites=0):
     prepare_formula_layout(mol, x_sites)
+    for index, number in linked_scaffold_notes(mol).items():
+        mol.GetAtomWithIdx(index).SetProp("atomNote", number)
     if x_sites > 2:
         options.maxFontSize = min(options.maxFontSize, 18)
     for atom in mol.GetAtoms():
@@ -1564,11 +1745,21 @@ def draw_variable_labels(mol, options, *, x1=False, x_sites=0):
 FRAGMENT_CUT_FRACTION = 0.76
 
 
+def substituent_variable_label(atom):
+    if atom.GetAtomicNum() == 0 and atom.HasProp("atomLabel"):
+        label = atom.GetProp("atomLabel")
+        if re.fullmatch(r"R[1-9]\d*[a-z]", label):
+            return label
+    return ""
+
+
 def prepare_substituent_depiction(mol):
     depiction = Chem.Mol(mol)
     attachments = sorted((atom.GetAtomMapNum(), atom.GetIdx(), atom.GetNeighbors()[0].GetIdx())
                          for atom in depiction.GetAtoms() if atom.GetAtomicNum() == 0
-                         and atom.GetAtomMapNum() > 0 and atom.GetDegree() == 1)
+                         and atom.GetAtomMapNum() > 0 and atom.GetDegree() == 1
+                         and not substituent_variable_label(atom)
+                         and (atom.GetNeighbors()[0].GetAtomicNum() != 0 or atom.GetNeighbors()[0].GetDegree() == 1))
     for atom in depiction.GetAtoms():
         atom.SetAtomMapNum(0)
     for _, index, _ in attachments:
@@ -1620,8 +1811,11 @@ def draw_substituent(drawer, mol, *, highlight=None):
     depiction, attachments = prepare_substituent_depiction(mol)
     options = drawer.drawOptions()
     options.padding = 0.17
-    for _, index, _ in attachments:
-        options.atomLabels[index] = ""
+    cuts = {index for _, index, _ in attachments}
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() == 0 and (site := atom.GetAtomMapNum()):
+            index = atom.GetIdx()
+            options.atomLabels[index] = "" if index in cuts else substituent_variable_label(atom) or f"R{site}"
     drawer.DrawMolecule(depiction, highlightAtoms=highlight or [])
     black = (0., 0., 0.)
     drawer.SetColour(black)

@@ -8,7 +8,7 @@ function FragmentDialog({ fragment, onClose }) {
   return <Modal title={fragment.label} onClose={onClose}>
     <div className="dialog-form">
       <Mol smiles={fragment.smiles} monochrome substituent alt={fragment.label+'结构'}/>
-      {fragment.sites.length>1 ?
+      {fragment.linked_value ? <p className="muted">各波浪线端接到哪里，见正文该取值旁的说明。</p> : fragment.sites.length>1 ?
         <p className="muted">图中波浪线端自左至右依次连接 {(fragment.end_order || fragment.sites).map(site=>`R${site}`).join('、')}。</p> :
         <p className="muted">波浪线处接回 {endpoints || '对应 R 位'}。</p>}
       <FragmentInputs fragment={fragment}/>
@@ -25,7 +25,7 @@ function FragmentInputs({ fragment }) {
 }
 
 export default function Stage1ClaimPreview({ draft, version, outcome, source, selectedGroup, onSelectGroup,
-                                             onEditFigure, wordPath, schemeLabel, comparing, totalCheck, positionReview }) {
+                                             onEditFigure, onEditLinked, wordPath, schemeLabel, comparing, totalCheck, positionReview }) {
   const [fragment, setFragment] = useState(null)
   const wordReady = version.job.status === 'done'
   const exact = Boolean(totalCheck || outcome?.exact)
@@ -37,7 +37,8 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   const fixed = [...new Map(draft.body.flatMap(block=>block.figures || []).map(item=>[item.group,item])).values()]
 
   function editFigure(item, isFragment = false) {
-    if (onEditFigure) onEditFigure(item, isFragment)
+    if (isFragment&&item.linked_value) setFragment(item)
+    else if (onEditFigure) onEditFigure(item, isFragment)
     else if (isFragment) setFragment(item)
   }
 
@@ -47,11 +48,11 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       <span className={'draft-structure-options'+(part.multiline?' multiline':'')} key={index}>
         {part.structures.map(({label,separator}, option)=>{
           const fragment = figures.get(label)
-          const positions = fragment.sites.map(site=>`R${site}`).join('、')
+          const description = fragment.linked_value ? '相连 R 位的取值结构式' : fragment.sites.map(site=>`R${site}`).join('、')+'的片段结构式'
           return <span className="draft-structure-option" key={option}>
             <button type="button" className="draft-structure-button" data-fragment={label} data-size={fragment.size}
-              aria-label={(onEditFigure?'编辑':'查看')+positions+'的片段结构式'} onClick={()=>editFigure(fragment,true)}>
-              <img src={structureUrl(fragment.smiles, null, true, 0, true)} alt={positions+'的片段结构式'} loading="lazy"/>
+              aria-label={(onEditFigure&&!fragment.linked_value?'编辑':'查看')+description} onClick={()=>editFigure(fragment,true)}>
+              <img src={structureUrl(fragment.smiles, null, true, 0, true)} alt={description} loading="lazy"/>
             </button>
             {separator&&<span>{separator}</span>}
           </span>
@@ -71,7 +72,9 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
           {verified!=null&&<small className="claim-scope">回拼一致 {verified} / {source?.records.length??'—'}</small>}
         </div>
       </div>
-      {wordReady&&<a className="button secondary small" href={'/api'+wordPath}><Download size={16}/>{comparing?'导出当前方案 Word':'导出 Word'}</a>}
+      {wordReady&&<div className="title-actions">
+        <a className="button secondary small" href={'/api'+wordPath}><Download size={16}/>{comparing?'导出当前方案 Word':'导出 Word'}</a>
+      </div>}
     </div>
     <p className="draft-scope-note">正文按位点列举片段。回拼与覆盖数量依据已记录的结构，位点搭配范围待 IP 复核。</p>
     <div className="draft-paper">
@@ -84,6 +87,8 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
           <figcaption>
             <button type="button" className={'chip '+(selectedGroup===block.group?'selected':'')}
               aria-pressed={selectedGroup===block.group} onClick={()=>onSelectGroup(block.group)}>{block.label}</button>
+            {block.linked_r&&onEditLinked&&<button type="button" className="button secondary small"
+              onClick={()=>onEditLinked(block.group)}>设置相连 R 位</button>}
           </figcaption>
         </figure>
         return <div className="draft-figure-grid" key={index}>

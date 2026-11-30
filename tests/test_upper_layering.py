@@ -1,0 +1,219 @@
+import io
+import json
+
+from docx import Document
+from fastapi.testclient import TestClient
+from rdkit import Chem
+
+from markush import review
+from markush.app import create_app
+from markush.chemistry import molecule, substituent_variable_label
+from markush.contracts import UpperLayeringChoice
+from markush.pdf_quality import PDF_TEXT_VERSION, usable_body
+from markush.storage import add_evidence
+from markush.upper_layering import case_image_pages, select_definitions, upper_case_ids
+from markush.work import reindex_case_documents
+from test_workflow import HEADERS, PASSWORD, good, login, pdf, upload, wait_job
+
+
+def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_path, monkeypatch):
+    def propose(prompt, _):
+        payload = json.loads(prompt.split("\n", 1)[1])
+        candidate, = payload["candidates"]
+        assert candidate["site"] == "R3"
+        assert candidate["child_values"] == ["H", "N#C[*:2]"]
+        assert "optionally substituted" in payload["case_pages"][0]["text"]
+        return {"suggestions": [{"candidate_id": candidate["id"], "case_ids": [payload["case_pages"][0]["id"]],
+                                 "support_ids": [payload["support_pages"][0]["id"]],
+                                 "reason": "按案例用子变量定义任选取代。", "category_max": 3}]}
+
+    monkeypatch.setattr(review, "workbuddy_api_available", lambda *_: True)
+    monkeypatch.setattr(review, "request_suggestions", propose)
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("reviewer", PASSWORD)
+        login(client, "reviewer")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "上位草稿技术验收"}))["id"]
+        imported = good(client.post(project + "/imports", files={
+            "file": ("test.csv", b"id,SMILES\n1,COc1ccccc1\n2,N#CCOc1ccccc1\n3,COCc1ccccc1\n", "text/csv"),
+        }))
+        saved = good(client.post(project + "/revisions", json={
+            "stage": 1, "batch_id": imported["batch_id"], "title": "基础稿",
+            "groups": [{"name": "式 I", "core": "c1ccccc1[*:3]", "assignments": {
+                "1": ["CO[*:3]"], "2": ["N#CCO[*:3]"], "3": ["COC[*:3]"],
+            }}],
+        }))
+        assert wait_job(client, project, saved["job_id"])["exact"]
+        base = saved["revision_id"]
+        good(client.post(project + f"/revisions/{base}/review", json={}))
+        upload(client, project, "case", "Claim 1. R3 is selected from C1-C3 alkoxy, optionally substituted by cyano.")
+        upload(client, project, "support", "Example 1 - Cyano-substituted methoxy at the test position.")
+
+        upper = project + "/layering/upper"
+        result = good(client.post(upper, json={"revision_id": base}))
+        path = upper + "/" + result["ids"][0]
+        preview = good(client.get(path))
+        definition, = preview["upper"]["definitions"]
+        assert definition["category_max"] == 3
+        assert definition["case_ids"] + definition["support_ids"] == result["evidence_ids"]
+        case_only = UpperLayeringChoice(candidate_id=definition["id"], case_ids=definition["case_ids"],
+                                        reason="借鉴案例写法。", category_max=3)
+        limited, = select_definitions([definition], [case_only], set(definition["case_ids"]), set())
+        assert limited["category_max"] == 0
+        assert {key for option in definition["options"] for fragment in option["fragments"]
+                for key in fragment["input_ids"]} == {"1", "2"}
+        assert any(atom.HasProp("atomLabel") and atom.GetProp("atomLabel") == "R3a"
+                   for atom in molecule(definition["figure"]).GetAtoms())
+        assert any(figure["smiles"] == "COC[*:3]" for figure in preview["draft"]["fragments"])
+        document = client.get(path + "/word")
+        assert document.is_success
+        docx = Document(io.BytesIO(document.content))
+        paragraphs = [paragraph.text for paragraph in docx.paragraphs]
+        wide = next(index for index, text in enumerate(paragraphs) if "C1–C3 烷氧基" in text)
+        assert "其中 R3a 选自" in paragraphs[wide + 1]
+        assert len(docx.paragraphs[wide + 1]._p.xpath(".//w:drawing")) == 2
+        assert "上述含R3a的R3基团具体选自" in paragraphs[wide + 2]
+        assert "在另一些实施方案中，R3选自" in paragraphs[wide + 3]
+        group_smiles = {entry["label"]: entry["smiles"] for entry in preview["draft"]["fragments"]}
+        for index, expected in ((wide + 2, {"CO[*:3]", "N#CCO[*:3]"}), (wide + 3, {"COC[*:3]"})):
+            shapes = docx.paragraphs[index]._p.xpath(".//wp:docPr")
+            assert {group_smiles[shape.get("descr")] for shape in shapes} == expected
+        assert any("待核对本案支持" in text for text in paragraphs)
+        assert good(client.get(project))["project"]["head_id"] == base
+
+
+def test_parallel_upper_definitions_keep_only_observed_pairs_and_distinct_word_figures(tmp_path, monkeypatch):
+    aromatic = [
+        "COc1ccc([*:3])cc1F", "CCOc1ccc([*:3])cc1Cl", "COc1ccc([*:3])cc1",
+        "c1ccc([*:3])cc1Cl", "c1ccc([*:3])cc1",
+    ]
+    heterocyclic = ["Cc1ncccc1[*:3]", "CCc1ncccc1[*:3]"]
+    fragments = aromatic + heterocyclic + ["Br[*:3]"]
+    core = molecule("c1ccccc1[*:3]")
+    assignments = {str(index): [fragment] for index, fragment in enumerate(fragments, 1)}
+    input_rows = ["id,SMILES"]
+    for key, (fragment,) in assignments.items():
+        mol = Chem.molzip(core, molecule(fragment))
+        Chem.SanitizeMol(mol)
+        input_rows.append(f"{key},{Chem.MolToSmiles(mol)}")
+
+    def propose(prompt, _):
+        payload = json.loads(prompt.split("\n", 1)[1])
+        candidate = payload["candidates"][0]
+        assert len(candidate["child_values"]) == 5
+        assert all(len(pair) == 2 for pair in candidate["child_values"])
+        assert ["H", "H"] in candidate["child_values"]
+        return {"suggestions": [{
+            "candidate_id": candidate["id"], "case_ids": [payload["case_pages"][0]["id"]],
+            "reason": "案例按两个子变量的组合写实施方案。",
+        }]}
+
+    monkeypatch.setattr(review, "workbuddy_api_available", lambda *_: True)
+    monkeypatch.setattr(review, "request_suggestions", propose)
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("reviewer", PASSWORD)
+        login(client, "reviewer")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "并列上位技术测试"}))["id"]
+        imported = good(client.post(project + "/imports", files={
+            "file": ("test.csv", "\n".join(input_rows).encode(), "text/csv"),
+        }))
+        saved = good(client.post(project + "/revisions", json={
+            "stage": 1, "batch_id": imported["batch_id"], "title": "基础稿",
+            "groups": [{"name": "式 I", "core": "c1ccccc1[*:3]", "assignments": assignments}],
+        }))
+        assert wait_job(client, project, saved["job_id"])["exact"]
+        base = saved["revision_id"]
+        good(client.post(project + f"/revisions/{base}/review", json={}))
+        upload(client, project, "case", "Claim 1. R is aryl, wherein R10a and R10b are selected in pairs.")
+        upper = project + "/layering/upper"
+        result = good(client.post(upper, json={"revision_id": base}))
+        path = upper + "/" + result["ids"][0]
+        preview = good(client.get(path))
+        first, second = preview["upper"]["definitions"]
+        assert first["case_ids"] and not second["case_ids"]
+        assert first["variables"] == ["R3a", "R3b"]
+        assert second["variables"] == ["R3c"]
+        assert {label for atom in molecule(first["figure"]).GetAtoms()
+                if (label := substituent_variable_label(atom))} == {"R3a", "R3b"}
+        assert len({tuple(option["values"]) for option in first["options"]}) == 5
+
+        response = client.get(path + "/word")
+        assert response.is_success
+        docx = Document(io.BytesIO(response.content))
+        assert any("R3a和R3b 依次按以下组合取值" in p.text for p in docx.paragraphs)
+        labels = {figure["label"]: figure["smiles"] for figure in preview["draft"]["fragments"]}
+        for prefix, expected in (
+            ("上述含R3a和R3b的R3基团具体选自", aromatic),
+            ("上述含R3c的R3基团具体选自", heterocyclic),
+        ):
+            paragraph, = [p for p in docx.paragraphs if prefix in p.text]
+            assert {labels[node.get("descr")] for node in paragraph._p.xpath(".//wp:docPr")} == set(expected)
+        assert any("在另一些实施方案中，R3选自" in p.text and
+                   any(labels[node.get("descr")] == "Br[*:3]" for node in p._p.xpath(".//wp:docPr"))
+                   for p in docx.paragraphs)
+
+
+def test_upper_retrieval_keeps_definition_adjacent_figure_and_standalone_figure(tmp_path):
+    app = create_app(tmp_path, run_worker=False)
+    with TestClient(app, headers=HEADERS) as client:
+        store = app.state.store
+        store.add_user("reviewer", PASSWORD)
+        login(client, "reviewer")
+        project = good(client.post("/api/projects", json={"name": "参考页定位技术测试"}))["id"]
+        root = "/api/projects/" + project
+        docs = []
+        for name in ("case", "other"):
+            docs.append(good(client.post(root + "/documents", data={"kind": "case", "title": name},
+                                         files={"file": (name + ".pdf", pdf(f"Claim 1. X is selected from H. {name}"),
+                                                         "application/pdf")})))
+            assert app.state.worker.once()
+        with store.connection(write=True) as db:
+            case, other = (doc["document_id"] for doc in docs)
+            anchor = add_evidence(db, case, 5, "description", "上位定义",
+                                  "在一些实施方案中，芳基任选被 R⁴ᵃ 取代，R⁴ᵃ 选自下述基团。", text_source="pdf")
+            adjacent = add_evidence(db, case, 6, "description", "后续结构图", "原件结构图", text_source="page_image")
+            standalone = add_evidence(db, other, 12, "description", "图页", "原件结构图", text_source="page_image")
+            for doc, page in zip(docs, (6, 12)):
+                db.execute("UPDATE jobs SET result=json_set(result, '$.figure_pages', json_array(?),"
+                           " '$.parser_version', ?) WHERE id=?", (page, PDF_TEXT_VERSION, doc["job_id"]))
+            ids = upper_case_ids(db, project, candidates=[{
+                "scaffold": "c1cc([*:2])ccc1[*:1]", "category": None,
+            }])
+            assert ids[0] == anchor
+            assert {adjacent, standalone} <= set(ids)
+            refs = review.evidence_rows(db, project, ids, kind="case")
+            assert {ref["id"] for ref in case_image_pages(db, refs)} == {adjacent, standalone}
+
+
+def test_body_quality_flags_folios_and_unmapped_text_without_dropping_terms():
+    assert not usable_body("权　利　要　求　书 8/23 页\n9\nCN 121991061 A\n9")
+    assert not usable_body("Claim 1. \ufffd\ufffd\ue002")
+    assert usable_body("CN 121991061 A\n在 一 些 实 施 方 案 中，R3 选 自 C1-C3 烷 氧 基。") == (
+        "在一些实施方案中，R3 选自 C1-C3 烷氧基。"
+    )
+
+
+def test_reindex_hides_old_ocr_from_search_and_keeps_historical_citation(tmp_path):
+    app = create_app(tmp_path, run_worker=False)
+    with TestClient(app, headers=HEADERS) as client:
+        store = app.state.store
+        store.add_user("reviewer", PASSWORD)
+        login(client, "reviewer")
+        project = good(client.post("/api/projects", json={"name": "旧案例重建索引"}))["id"]
+        root = "/api/projects/" + project
+        uploaded = good(client.post(root + "/documents", data={"kind": "case", "title": "旧材料"},
+                                    files={"file": ("old.pdf", pdf("Claim 1. A readable reference."), "application/pdf")}))
+        assert app.state.worker.once()
+        document = uploaded["document_id"]
+        with store.connection(write=True) as db:
+            historical = add_evidence(db, document, 1, "claim", "历史引用", "wrongtoken", text_source="ocr")
+            manual = add_evidence(db, document, 1, "description", "人工补录", "handchecked", text_source="manual")
+            db.execute("UPDATE jobs SET result=json_set(result,'$.parser_version',0) WHERE id=?", (uploaded["job_id"],))
+            reindex_case_documents(db)
+        assert good(client.get(root))["documents"][0]["indexing"]
+        assert app.state.worker.once()
+        rows = good(client.get(root + f"/documents/{document}/evidence"))
+        assert len(rows) == 2 and manual in {row["id"] for row in rows}
+        assert not good(client.get(root + "/evidence", params={"q": "wrongtoken"}))
+        assert good(client.get(root + "/evidence/" + historical))["excerpt"] == "wrongtoken"

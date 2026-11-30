@@ -1,8 +1,10 @@
 import logging
+from collections import Counter
 import re
 import threading
 
 from pypdf import PdfReader
+from pypdf.errors import PyPdfError
 from rdkit import Chem, rdBase
 
 from . import stage1_assist
@@ -10,6 +12,7 @@ from .candidate_comparison import compare_demo
 from .chemistry import coverage, decompose, identity, molecule, propose
 from .contracts import Revision
 from .ocr import recognize_pages
+from .pdf_quality import PDF_TEXT_VERSION, graphics_and_hidden_text, text_language, usable_body
 from .progress import start_timing, update_timing
 from .total_formula import ALIGNMENT_VERSION, checked_total_candidate, formula_metrics, propose_total_formula, same_formula
 from .storage import add_evidence, decode, encode, enqueue, save_revision, uid
@@ -95,18 +98,76 @@ def parse_document(store, document, progress):
         raise ValueError(f"PDF 必须有 1–{MAX_PAGES} 页。")
     sections = []
     empty = []
+    figures = []
+    hidden_pages = []
+    ocr_languages = {}
+    language_counts = Counter()
     for index, page in enumerate(reader.pages, 1):
         if index % 10 == 1:
             progress(f"解析 PDF {index}/{len(reader.pages)} 页")
         try:
-            text = (page.extract_text() or "").replace("\x00", "").strip()
-        except (ValueError, RuntimeError, KeyError):
+            text = usable_body((page.extract_text() or "").replace("\x00", "").strip())
+            if not text:
+                text = usable_body(page.extract_text(extraction_mode="layout") or "")
+        except (PyPdfError, ValueError, RuntimeError, KeyError):
             text = ""
+        try:
+            graphics, hidden = graphics_and_hidden_text(page)
+        except (PyPdfError, ValueError, RuntimeError, KeyError, AttributeError):
+            graphics = hidden = False
+        language = text_language(text)
+        if language:
+            language_counts[language] += 1
+        if graphics:
+            figures.append(index)
+        if graphics and hidden:
+            hidden_pages.append(index)
+            if text:
+                if language:
+                    ocr_languages[index] = language
+                sections.append((index, "figure", "原件页图", "本页带有 OCR 文字层，请结合页面图像核对。"))
         if not text:
             empty.append(index)
+            if graphics:
+                sections.append((index, "figure", "原件图页", "请查看该页原件中的图式或扫描正文。"))
             continue
         sections.extend((index, section, label, excerpt) for section, label, excerpt in page_sections(text) if excerpt)
-    return sections, {"pages": len(reader.pages), "sections": len(sections), "pages_without_text": empty}
+    if len(language_counts) == 1:
+        document_language = next(iter(language_counts))
+        for page in set(empty) | set(hidden_pages):
+            ocr_languages.setdefault(page, document_language)
+    return sections, {"pages": len(reader.pages), "sections": len(sections), "pages_without_text": empty,
+                      "figure_pages": figures, "embedded_ocr_pages": hidden_pages,
+                      "ocr_languages": ocr_languages, "parser_version": PDF_TEXT_VERSION}
+
+
+def reindex_case_documents(db):
+    rows = db.execute("""SELECT d.id,d.project_id,j.id AS job_id
+                         FROM documents d JOIN projects p ON p.id=d.project_id
+                         LEFT JOIN jobs j ON j.project_id=d.project_id AND j.request_key='pdf:'||d.id
+                         WHERE d.kind='case' AND d.status='ready' AND p.deleted_at IS NULL
+                           AND COALESCE(json_extract(j.result,'$.parser_version'),0)<?
+                           AND (j.status IS NULL OR j.status='done')""", (PDF_TEXT_VERSION,)).fetchall()
+    for row in rows:
+        if row["job_id"]:
+            db.execute("UPDATE jobs SET status='queued',error=NULL,progress='等待更新原件索引' WHERE id=?",
+                       (row["job_id"],))
+        else:
+            enqueue(db, row["project_id"], "pdf", row["id"], {}, "pdf:" + row["id"])
+        db.execute("""UPDATE jobs SET status='done' WHERE project_id=? AND request_key=? AND status='queued'""",
+                   (row["project_id"], "pdf-ocr:" + row["id"]))
+
+
+def replace_pdf_evidence(db, document, pages=None):
+    sql = """UPDATE evidence SET superseded=1 WHERE document_id=? AND superseded=0
+             AND text_source IN ('pdf','ocr','embedded_ocr','page_image')"""
+    params = [document]
+    if pages is not None:
+        sql += " AND text_source='embedded_ocr' AND page IN (SELECT value FROM json_each(?))"
+        params.append(encode(sorted(pages)))
+    db.execute(sql, params)
+    db.execute("""DELETE FROM evidence_search WHERE evidence_id IN
+                  (SELECT id FROM evidence WHERE document_id=? AND superseded=1)""", (document,))
 
 
 def groups_for_claim(rules, claim):
@@ -304,6 +365,7 @@ class Worker:
             db.execute("""UPDATE jobs SET status='failed',error='服务已重启，可手动重新发起模型请求。',progress='任务中断'
                           WHERE status='running' AND kind=?""", (stage1_assist.JOB_KIND,))
             db.execute("UPDATE jobs SET status='queued',timing=NULL,progress='服务重启后重新排队' WHERE status='running'")
+            reindex_case_documents(db)
             # Earlier automatic drafts treated an X position as open scope even when they listed only observed combinations.
             legacy_drafts = db.execute("""
                 SELECT r.id,r.project_id,r.author,r.data,b.records
@@ -416,14 +478,17 @@ class Worker:
                         (row["project_id"], "pdf:" + row["target"]),
                     ).fetchone()
                 scan = decode(source["result"])
-                pages = scan["pages_without_text"]
+                pages = sorted(set(scan["pages_without_text"]) | set(scan.get("embedded_ocr_pages", [])))
                 progress(f"本地 OCR 0/{len(pages)} 页")
-                recognized, failed = recognize_pages(self.store.original(row["target"]), pages, progress, self.stop)
+                options = {"languages": scan["ocr_languages"]} if scan.get("ocr_languages") else {}
+                recognized, failed = recognize_pages(self.store.original(row["target"]), pages, progress, self.stop,
+                                                    **options)
                 sections = [(page, section, label, excerpt)
                             for page, text in recognized.items()
                             for section, label, excerpt in page_sections(text)]
                 scan["ocr_pages"] = sorted(set(scan.get("ocr_pages", [])) | recognized.keys())
-                scan["pages_without_text"] = [page for page in pages if page not in recognized]
+                scan["pages_without_text"] = [page for page in scan["pages_without_text"] if page not in recognized]
+                scan["embedded_ocr_pages"] = [page for page in scan.get("embedded_ocr_pages", []) if page not in recognized]
                 scan["sections"] += len(sections)
                 result = {"ocr_pages": sorted(recognized), "failed_pages": sorted(failed)}
             else:
@@ -449,21 +514,29 @@ class Worker:
                     ).fetchone():
                         enqueue_total_formula(db, row["project_id"], row["target"], payload["records"], rules["groups"])
                 if sections is not None:
-                    for page, section, label, excerpt in sections:
-                        add_evidence(db, row["target"], page, section, label, excerpt,
-                                     text_source="ocr" if ocr else "pdf")
                     parsed = scan if ocr else result
+                    if ocr:
+                        replace_pdf_evidence(db, row["target"], recognized)
+                    else:
+                        replace_pdf_evidence(db, row["target"])
+                    for page, section, label, excerpt in sections:
+                        text_source = ("ocr" if ocr else "page_image" if section == "figure" else "embedded_ocr"
+                                       if page in parsed.get("embedded_ocr_pages", ()) else "pdf")
+                        add_evidence(db, row["target"], page, section, label, excerpt,
+                                     text_source=text_source)
                     message = "部分页面需要人工录入证据。" if parsed["pages_without_text"] else ""
                     db.execute("UPDATE documents SET status='ready',pages=?,message=? WHERE id=?",
                                (parsed["pages"], message, row["target"]))
                     if ocr:
                         db.execute("UPDATE jobs SET result=? WHERE id=?", (encode(scan), source["id"]))
-                    elif parsed["pages_without_text"]:
-                        enqueue(db, row["project_id"], "pdf_ocr", row["target"], {}, "pdf-ocr:" + row["target"])
+                    elif parsed["pages_without_text"] or parsed["embedded_ocr_pages"]:
+                        job = enqueue(db, row["project_id"], "pdf_ocr", row["target"], {}, "pdf-ocr:" + row["target"])
+                        db.execute("UPDATE jobs SET status='queued',result=NULL,error=NULL,progress='排队中' WHERE id=?",
+                                   (job,))
                 update_timing(timing, "已完成", finished=True)
                 db.execute("UPDATE jobs SET status='done',result=?,timing=?,error=NULL,progress='已完成' WHERE id=?",
                            (encode(result), encode(timing) if timing else None, job_id))
-            if row["kind"] == "pdf" and result["pages_without_text"]:
+            if row["kind"] == "pdf" and (result["pages_without_text"] or result["embedded_ocr_pages"]):
                 self.ocr_wake.set()
         except Exception as exc:
             if ocr and self.stop.is_set() and isinstance(exc, InterruptedError):
@@ -474,7 +547,8 @@ class Worker:
                 if not db.execute("SELECT 1 FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone():
                     return True
                 if row["kind"] == "pdf":
-                    db.execute("UPDATE documents SET status='failed',message=? WHERE id=?", (message, row["target"]))
+                    db.execute("""UPDATE documents SET status=CASE WHEN status='ready' THEN status ELSE 'failed' END,
+                                  message=? WHERE id=?""", (message, row["target"]))
                 update_timing(timing, "任务失败")
                 db.execute("UPDATE jobs SET status='failed',error=?,timing=?,progress='任务失败' WHERE id=?",
                            (message, encode(timing) if timing else None, job_id))

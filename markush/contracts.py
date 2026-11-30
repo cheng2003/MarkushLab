@@ -74,6 +74,11 @@ class CoreEdit(Strict):
     format: Literal["smiles", "molfile"] = "smiles"
 
 
+class LinkedRSplit(Strict):
+    group: str = Field(min_length=1, max_length=100)
+    retained_fragment: str | None = Field(None, min_length=1, max_length=4000)
+
+
 class Revision(Strict):
     parent_id: str | None = None
     batch_id: str
@@ -141,6 +146,19 @@ class PacketIn(Strict):
 class CasePreviewIn(Strict):
     revision_id: str
     guidance: str = Field("", max_length=1600)
+
+
+class UpperLayeringIn(Strict):
+    revision_id: str
+    model: str | None = Field(None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+
+
+class UpperLayeringChoice(Strict):
+    candidate_id: str = Field(pattern=r"^U[1-9]\d?$")
+    case_ids: list[str] = Field(min_length=1, max_length=4)
+    support_ids: list[str] = Field(default_factory=list, max_length=2)
+    reason: str = Field(min_length=1, max_length=500)
+    category_max: int = Field(default=0, ge=0, le=6)
 
 
 class CombinationEdit(Strict):
