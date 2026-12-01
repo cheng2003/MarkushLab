@@ -9,12 +9,20 @@ from . import stage1_assist
 from . import workbuddy_sdk
 from .candidate_comparison import DEMO_CSV
 from .chemdraw import EditableFigures, word_available
-from .chemistry import (LINKED_R_VALUE, atom_variable_count, coverage, decompose, draft_attachment_atoms,
-                        import_csv, linked_r_layout, molecule, validate_draft_structure)
+from .chemistry import (ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count, atom_variable_positions, coverage,
+                        decompose, draft_attachment_atoms, import_csv, is_atom_variable, linked_r_layout, molecule,
+                        normalize_markush_smiles, rebuild, validate_draft_structure)
 from .deepseek_layering import available as deepseek_available
 from .export import DraftRenderingError, claim_content, draft_docx, fragment_sites, stage1_claim_body, stage1_draft
 from .fragment_split import preview_fragment_split, prune_group_sub_definitions
-from .linked_r_batch import batch_split
+from .linked_r_batch import (
+    ai_split_linked_r,
+    apply_position_split,
+    apply_review_cut,
+    auto_split_linked_r,
+    batch_split,
+    remerge_linked_r_assignments,
+)
 from .managed_agents import available as workbuddy_api_available
 from .spreadsheet import import_xlsx
 from .storage import LOCAL_PREVIEW_USER, audit, decode, digest, encode, enqueue, now, reusable_guidance, save_revision, uid
@@ -349,11 +357,12 @@ def install_routes(api, store, worker, current):
 
     @api.post("/api/projects/{project}/batches/{batch}/decompose", status_code=202)
     def candidate(project: str, batch: str, body: c.Candidate, user=Depends(current)):
+        normalized_core = normalize_markush_smiles(body.core)
         with store.connection(write=True) as db:
             access(db, project, user)
             records = decode(scoped(db, "batches", project, batch)["records"])
             kind = "decompose"
-            parameters = body.model_dump()
+            parameters = {**body.model_dump(), "core": normalized_core}
             if body.input_ids is not None:
                 selected = set(body.input_ids)
                 if len(selected) != len(body.input_ids):
@@ -396,6 +405,18 @@ def install_routes(api, store, worker, current):
     @api.post("/api/projects/{project}/revisions", status_code=202)
     def create_revision(project: str, body: c.Revision, user=Depends(current)):
         rules = body.model_dump()
+        for group in rules["groups"]:
+            core_text = group["core"]
+            raw = molecule(core_text)
+            needs_norm = raw is None or any(
+                a.GetAtomicNum() == 0 and (not a.GetAtomMapNum() or a.HasProp("atomLabel"))
+                for a in raw.GetAtoms()
+            )
+            if needs_norm:
+                try:
+                    group["core"] = normalize_markush_smiles(core_text)
+                except ValueError:
+                    pass
         with store.connection(write=True) as db:
             row = access(db, project, user)
             if body.batch_id != row["batch_id"] or body.parent_id != row["head_id"]:
@@ -671,7 +692,22 @@ def install_routes(api, store, worker, current):
             group = next((item for item in rules["groups"] if item["name"] == body.group), None)
             if group is None:
                 raise HTTPException(404, "当前基础草稿未引用该通式。")
-        return batch_split(group, records, body.retained_fragment)
+            if body.assignments is not None:
+                group = {**group, "assignments": body.assignments}
+            merged = None
+            if body.remerge:
+                merged = remerge_linked_r_assignments(group)
+                group = {**group, "assignments": merged}
+        if body.review_cut is not None:
+            return apply_review_cut(group, records, body.review_cut)
+        if body.ai_assign:
+            result = ai_split_linked_r(group, records, instruction=body.instruction)
+            return {**result, **({"merged_assignments": merged} if merged is not None else {})}
+        if body.strategy is not None:
+            result = apply_position_split(group, records, body.strategy)
+            return {**result, **({"merged_assignments": merged} if merged is not None else {})}
+        result = batch_split(group, records, body.retained_fragment)
+        return {**result, **({"merged_assignments": merged} if merged is not None else {})}
 
     @api.post("/api/projects/{project}/revisions/{revision}/fragment", status_code=202)
     def replace_fragment(project: str, revision: str, body: c.FragmentEdit, total_job: str | None = None,
@@ -770,34 +806,85 @@ def install_routes(api, store, worker, current):
             old_sites = set(draft_attachment_atoms(molecule(old_core)))
             new_sites = set(draft_attachment_atoms(molecule(new_core)))
             removed_sites = old_sites - new_sites
-            if removed_sites:
+            added_sites = new_sites - old_sites
+            new_linked = bool(linked_r_layout(molecule(new_core)))
+            if removed_sites or (added_sites and not new_linked):
                 def keep_part(part):
+                    if not removed_sites:
+                        return True
                     if match := LINKED_R_VALUE.fullmatch(part):
                         return int(match[1][1:]) not in removed_sites
                     sites = set(fragment_sites(part))
                     return not sites or not (sites <= removed_sites)
 
                 decomposed = {}
-                if not x_sites and not linked_r_layout(molecule(new_core)):
-                    try:
-                        group_records = [row for row in records if row["id"] in group["assignments"] and not row["problems"]]
-                        split = decompose(group_records, new_core)
-                        for part_group in split["groups"]:
-                            if part_group["core"] == new_core:
-                                decomposed.update(part_group["assignments"])
-                    except (ValueError, RuntimeError):
-                        decomposed = {}
+                if not new_linked:
+                    group_records = [row for row in records if row["id"] in group["assignments"] and not row["problems"]]
+                    if not x_sites:
+                        try:
+                            split = decompose(group_records, new_core)
+                            for part_group in split["groups"]:
+                                if part_group["core"] == new_core:
+                                    decomposed.update(part_group["assignments"])
+                        except (ValueError, RuntimeError):
+                            decomposed = {}
+                    else:
+                        from rdkit import Chem
+                        by_x = {}
+                        for row in group_records:
+                            x_parts = tuple(sorted(p for p in group["assignments"][row["id"]] if is_atom_variable(p)))
+                            by_x.setdefault(x_parts, []).append(row)
+                        for x_parts, subset in by_x.items():
+                            if len(x_parts) != x_sites:
+                                continue
+                            try:
+                                concrete = molecule(new_core)
+                                positions = atom_variable_positions(concrete, x_sites, atom_choices=group.get("atom_choices"))
+                                for part in x_parts:
+                                    site_label, value = part.split("=", 1)
+                                    atom = positions[int(site_label[1:])]
+                                    atom.SetAtomicNum(ELEMENT_VALUES[value])
+                                    atom.SetAtomMapNum(0)
+                                    atom.SetNumExplicitHs(0)
+                                    atom.SetNoImplicit(False)
+                                Chem.SanitizeMol(concrete)
+                                concrete_smiles = Chem.MolToSmiles(concrete, isomericSmiles=True, canonical=True)
+                                split = decompose(subset, concrete_smiles)
+                                by_id = {row["id"]: row["key"] for row in subset}
+                                for part_group in split["groups"]:
+                                    for identifier, parts in part_group["assignments"].items():
+                                        candidate = [*x_parts, *parts]
+                                        if rebuild(new_core, candidate, x_sites=x_sites,
+                                                   atom_choices=group.get("atom_choices")) == by_id.get(identifier):
+                                            decomposed[identifier] = candidate
+                            except (ValueError, RuntimeError, KeyError):
+                                continue
+                if added_sites and not removed_sites and not new_linked:
+                    by_id = {row["id"]: row["key"] for row in records if not row["problems"]}
+                    for identifier, combo in group["assignments"].items():
+                        if identifier in decomposed or identifier not in by_id:
+                            continue
+                        candidate = [*combo, *(f"[H][*:{site}]" for site in sorted(added_sites))]
+                        try:
+                            if rebuild(new_core, candidate, x_sites=x_sites,
+                                       atom_choices=group.get("atom_choices")) == by_id[identifier]:
+                                decomposed[identifier] = candidate
+                        except ValueError:
+                            continue
                 group["assignments"] = {
                     identifier: decomposed[identifier] if identifier in decomposed else [p for p in combo if keep_part(p)]
                     for identifier, combo in group["assignments"].items()
                 }
-                if group["combinations"] is not None:
-                    group["combinations"] = [[p for p in combo if keep_part(p)] for combo in group["combinations"]]
-                for claim in rules["claims"]:
-                    if group["name"] in claim.get("combinations", {}):
-                        claim["combinations"][group["name"]] = [
-                            [p for p in combo if keep_part(p)] for combo in claim["combinations"][group["name"]]
-                        ]
+                if removed_sites:
+                    if group["combinations"] is not None:
+                        group["combinations"] = [[p for p in combo if keep_part(p)] for combo in group["combinations"]]
+                    for claim in rules["claims"]:
+                        if group["name"] in claim.get("combinations", {}):
+                            claim["combinations"][group["name"]] = [
+                                [p for p in combo if keep_part(p)] for combo in claim["combinations"][group["name"]]
+                            ]
+            if new_linked:
+                group["assignments"] = auto_split_linked_r(group, records)
             prune_group_sub_definitions(group)
             rules.update(parent_id=revision, reason="修改总通式备选的结构" if total_job else "修改基础稿结构")
             result = save_revision(db, project, user["id"], rules, records, [], "revision.core_edit")

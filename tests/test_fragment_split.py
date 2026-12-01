@@ -134,7 +134,8 @@ def test_fragment_split_preview_apply_word_export_and_remove(tmp_path):
         assert len(draft["sub_definitions"]) == 1
         split_id = draft["sub_definitions"][0]["id"]
         lines = [block["text"] for block in draft["body"] if block["kind"] == "text"]
-        assert any("其中 R2a 选自" in line and "；R2b 选自" in line for line in lines)
+        assert any("在一些实施方案中，R2a选自" in line for line in lines)
+        assert any("在一些实施方案中，R2b选自" in line for line in lines)
         assert any("上述含R2a和R2b的R2基团具体选自" in line for line in lines)
         assert any("在另一些实施方案中，R2选自" in line for line in lines)
 
@@ -143,7 +144,8 @@ def test_fragment_split_preview_apply_word_export_and_remove(tmp_path):
         assert word.is_success
         docx = Document(io.BytesIO(word.content))
         doc_lines = [p.text for p in docx.paragraphs]
-        assert any("其中 R2a 选自" in line and "；R2b 选自" in line for line in doc_lines)
+        assert any("在一些实施方案中，R2a选自" in line for line in doc_lines)
+        assert any("在一些实施方案中，R2b选自" in line for line in doc_lines)
         assert any("上述含R2a和R2b的R2基团具体选自" in line for line in doc_lines)
 
         # 4. Add a second parallel split on remaining heterocyclic R2 fragments -> named R2c
@@ -166,3 +168,106 @@ def test_fragment_split_preview_apply_word_export_and_remove(tmp_path):
         assert wait_job(client, project, removed["job_id"])["exact"]
         detail4 = good(client.get(f"{project}/revisions/{removed['revision_id']}"))
         assert [item["variables"] for item in detail4["stage1_draft"]["sub_definitions"]] == [["R2a"]]
+
+
+def test_hzx_146_r3_r5_multi_round_split_rewrites_clean_per_site_draft(tmp_path):
+    from pathlib import Path
+    from markush.chemistry import import_csv
+    from markush.total_formula import propose_total_formula
+
+    csv_bytes = Path("datasets/HZX_146.csv").read_bytes()
+    records = import_csv(csv_bytes)
+    for row in records:
+        if "unspecified_stereo" in row["problems"]:
+            row["problems"] = [p for p in row["problems"] if p != "unspecified_stereo"]
+            row.setdefault("warnings", []).append("unspecified_stereo")
+    total = propose_total_formula(records)
+    assert total["status"] == "verified"
+    group = dict(total["group"])
+    group["core"] = group["core"].replace("[*:3]", "[*:3][*:5]")
+
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "HZX R3-R5 重写验证"}))["id"]
+        imported = good(client.post(project + "/imports", files={"file": ("HZX_146.csv", csv_bytes, "text/csv")}))
+        saved = good(client.post(project + "/revisions", json={
+            "stage": 1, "batch_id": imported["batch_id"], "title": "HZX R3-R5",
+            "groups": [group],
+        }))
+        wait_job(client, project, saved["job_id"])
+        rev1 = saved["revision_id"]
+
+        # Multi-round cumulative batch split on HZX_146: round 1 (-NH-, 145 mols) + round 2 (-O-, 1 mol)
+        split_url = f"{project}/revisions/{rev1}/linked-r-splits"
+        working = dict(group["assignments"])
+        cat1 = good(client.post(split_url, json={"group": group["name"], "assignments": working}))
+        assert cat1["total"] == 146 and cat1["remaining"] == 146
+        top1 = cat1["options"][0]
+        assert top1["matching"] == 145
+        res1 = good(client.post(split_url, json={
+            "group": group["name"], "retained_fragment": top1["retained_fragment"], "assignments": working,
+        }))
+        working.update(res1["assignments"])
+
+        cat2 = good(client.post(split_url, json={"group": group["name"], "assignments": working}))
+        assert cat2["preserved"] == 145 and cat2["remaining"] == 1
+        top2 = cat2["options"][0]
+        assert top2["matching"] == 1
+        res2 = good(client.post(split_url, json={
+            "group": group["name"], "retained_fragment": top2["retained_fragment"], "assignments": working,
+        }))
+        working.update(res2["assignments"])
+        cat3 = good(client.post(split_url, json={"group": group["name"], "assignments": working}))
+        assert cat3["preserved"] == 146 and cat3["remaining"] == 0
+
+        # Save split revision -> verify 146/146 exact coverage + clean 7-paragraph per-site patent draft (NOT 146 rows!)
+        updated_group = {**group, "assignments": working}
+        rev2_res = good(client.post(project + "/revisions", json={
+            "stage": 1, "batch_id": imported["batch_id"], "parent_id": rev1, "title": "HZX R3-R5 已拆分",
+            "groups": [updated_group],
+        }))
+        outcome = wait_job(client, project, rev2_res["job_id"])
+        assert outcome["exact"] and len(outcome["verified_ids"]) == 146
+
+        detail = good(client.get(f"{project}/revisions/{rev2_res['revision_id']}"))
+        draft = detail["stage1_draft"]
+        assert draft["text_audit"]["ok"]
+        limit_lines = [block["text"] for block in draft["body"] if block.get("role") == "limit"]
+        assert len(limit_lines) == 7  # X1, X2, R1, R2, R3, R4, R5 — NOT 146 combination rows!
+        assert any(line.startswith("在一些实施方案中，X1") for line in limit_lines)
+        assert any(line.startswith("在一些实施方案中，R3选自") and "连接骨架、R5" in line for line in limit_lines)
+        assert any(line.startswith("在一些实施方案中，R4选自") for line in limit_lines)
+        assert any(line.startswith("在一些实施方案中，R5选自") and "连接R3" in line for line in limit_lines)
+
+        word = client.get(f"{project}/revisions/{rev2_res['revision_id']}/word")
+        assert word.is_success
+        docx = Document(io.BytesIO(word.content))
+        assert not any("相连 R 位按下列整组取值搭配" in p.text for p in docx.paragraphs)
+        assert any("R5选自" in p.text and "连接R3" in p.text for p in docx.paragraphs)
+
+        # Also test one-step core edit: saving R3->R3-R5 directly auto-splits all 146/146 and rewrites the draft immediately!
+        orig_group = dict(total["group"])
+        rev_orig = good(client.post(project + "/revisions", json={
+            "stage": 1, "batch_id": imported["batch_id"], "parent_id": rev2_res["revision_id"], "title": "HZX 原通式",
+            "groups": [orig_group],
+        }))
+        assert wait_job(client, project, rev_orig["job_id"])["exact"]
+        new_core_smiles = orig_group["core"].replace("[*:3]", "[*:3][*:5]")
+        core_edit = good(client.post(f"{project}/revisions/{rev_orig['revision_id']}/core", json={
+            "group": orig_group["name"], "replacement": new_core_smiles, "format": "smiles",
+        }))
+        auto_outcome = wait_job(client, project, core_edit["job_id"])
+        assert auto_outcome["exact"] and len(auto_outcome["verified_ids"]) == 146
+        auto_detail = good(client.get(f"{project}/revisions/{core_edit['revision_id']}"))
+        assert auto_detail["stage1_draft"]["text_audit"]["ok"]
+        auto_lines = [b["text"] for b in auto_detail["stage1_draft"]["body"] if b.get("role") == "limit"]
+        assert len(auto_lines) == 7
+        assert any(line.startswith("在一些实施方案中，R5选自") for line in auto_lines)
+
+        # And remerge=True lets the user switch to a different cut later!
+        remerged = good(client.post(f"{project}/revisions/{core_edit['revision_id']}/linked-r-splits", json={
+            "group": orig_group["name"], "remerge": True,
+        }))
+        assert remerged["remaining"] == 146 and len(remerged["options"]) > 5

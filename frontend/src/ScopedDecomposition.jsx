@@ -101,9 +101,9 @@ export default function ScopedDecomposition({ root, batchId, records, openEditor
       </fieldset>
       <Field label="重提骨架 SMILES"><div className="input-action">
         <input className="mono" maxLength={4000} value={core} disabled={working} onChange={e=>changeCore(e.target.value)}
-          onKeyDown={e=>{if(e.key==='Enter') e.preventDefault()}} placeholder="[*:1]c1ccccc1[*:2]"/>
+          onKeyDown={e=>{if(e.key==='Enter') e.preventDefault()}} placeholder="支持 [*:1]、[R1]、R1、* 或 ChemDraw SMILES"/>
         <button type="button" className="button secondary small" disabled={working}
-          aria-label="绘制重提骨架" onClick={()=>openEditor(core,changeCore)}><Pencil size={14}/>绘制</button>
+          aria-label="绘制重提骨架" onClick={()=>openEditor(core,changeCore,{formulaInput:true,title:'绘制重提骨架'})}><Pencil size={14}/>绘制</button>
       </div></Field>
       <div className="form-strip">
         <button type="button" className="button secondary small" disabled={working||!selected.length||!core.trim()}

@@ -3,14 +3,19 @@ import { Download, FileText } from 'lucide-react'
 import { shortId, structureUrl } from './api'
 import { Badge, Modal, Mol } from './common'
 
+function siteName(site, siteLabels) {
+  return siteLabels?.[String(site)] || `R${site}`
+}
+
 function FragmentDialog({ fragment, onClose, onRemoveSplit }) {
   const [removing, setRemoving] = useState(false)
   const [error, setError] = useState('')
-  const endpoints = fragment.sites.map(site=>`R${site}`).join('、')
+  const endpoints = fragment.sites.map(site=>siteName(site, fragment.site_labels)).join('、')
+  const subSiteLabel = siteName(fragment.sub_site, fragment.site_labels)
   const isSubTemplate = fragment.sub_role === 'template'
   const isSubValue = fragment.sub_role === 'value'
   const title = isSubTemplate
-    ? `R${fragment.sub_site} 子位点骨架（${(fragment.sub_variables || []).join('、')}）`
+    ? `${subSiteLabel} 子位点骨架（${(fragment.sub_variables || []).join('、')}）`
     : isSubValue
       ? `${(fragment.sub_variables || []).join(' / ')} 的取值片段`
       : fragment.label
@@ -31,11 +36,11 @@ function FragmentDialog({ fragment, onClose, onRemoveSplit }) {
   return <Modal title={title} onClose={()=>{if (!removing) onClose()}}>
     <div className="dialog-form">
       <Mol smiles={fragment.smiles} monochrome substituent alt={fragment.label+'结构'}/>
-      {isSubTemplate ? <p className="muted">波浪线端接回 R{fragment.sub_site}，图中标注的子 R 位（{(fragment.sub_variables || []).join('、')}）已在下文定义。</p>
-        : isSubValue ? <p className="muted">该片段由 R{fragment.sub_site} 的具体取代基自动拆分得到，波浪线端接回子位点骨架。</p>
+      {isSubTemplate ? <p className="muted">波浪线端接回 {subSiteLabel}，图中标注的子变量（{(fragment.sub_variables || []).join('、')}）已在下文定义。</p>
+        : isSubValue ? <p className="muted">该片段由 {subSiteLabel} 的具体取代基自动拆分得到，波浪线端接回子位点骨架。</p>
         : fragment.linked_value ? <p className="muted">各波浪线端接到哪里，见正文该取值旁的说明。</p>
-        : fragment.sites.length>1 ? <p className="muted">图中波浪线端自左至右依次连接 {(fragment.end_order || fragment.sites).map(site=>`R${site}`).join('、')}。</p>
-        : <p className="muted">波浪线处接回 {endpoints || '对应 R 位'}。</p>}
+        : fragment.sites.length>1 ? <p className="muted">图中波浪线端自左至右依次连接 {(fragment.end_order || fragment.sites).map(site=>siteName(site, fragment.site_labels)).join('、')}。</p>
+        : <p className="muted">波浪线处接回 {endpoints || '对应变量位'}。</p>}
       <FragmentInputs fragment={fragment}/>
       {error&&<p className="field-error" role="alert">{error}</p>}
       {fragment.sub_manual&&fragment.sub_definition_id&&onRemoveSplit&&<div className="modal-footer">
@@ -68,6 +73,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   const figures = new Map(draft.fragments.map(item=>[item.label,item]))
   const fixed = [...new Map(draft.body.flatMap(block=>block.figures || []).map(item=>[item.group,item])).values()]
   const subDefinitions = draft.sub_definitions || []
+  const pendingLinked = draft.body.filter(block=>block.kind==='formula' && block.linked_r && block.linked_r_pending)
 
   function editFigure(item, isFragment = false) {
     if (isFragment&&(item.linked_value || item.sub_role)) setFragment(item)
@@ -90,10 +96,10 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
           const fragment = figures.get(label)
           const editable = Boolean(onEditFigure && !fragment.linked_value && !fragment.sub_role)
           const description = fragment.sub_role === 'template'
-            ? `R${fragment.sub_site} 子位点骨架结构式`
+            ? `${siteName(fragment.sub_site, fragment.site_labels)} 子位点骨架结构式`
             : fragment.sub_role === 'value'
               ? `${(fragment.sub_variables || []).join('、')} 的取值结构式`
-              : fragment.linked_value ? '相连 R 位的取值结构式' : fragment.sites.map(site=>`R${site}`).join('、')+'的片段结构式'
+              : fragment.linked_value ? '相连变量的取值结构式' : fragment.sites.map(site=>siteName(site, fragment.site_labels)).join('、')+'的片段结构式'
           return <span className="draft-structure-option" key={option}>
             <button type="button" className="draft-structure-button" data-fragment={label} data-size={fragment.size}
               aria-label={(editable?'编辑':'查看')+description} onClick={()=>editFigure(fragment,true)}>
@@ -122,13 +128,22 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       </div>}
     </div>
     <p className="draft-scope-note">正文按位点列举片段。点击任意具体片段图可修改结构，或选择「拆分为子 R 位」将大基团批量拆成专利层级定义。</p>
+    {pendingLinked.length>0&&onEditLinked&&pendingLinked.map(block=><div className="linked-r-action-banner" key={block.group} role="status">
+      <div>
+        <strong>下一步：拆开 {block.linked_sites?.join('—') || '相连 R 位'} 并重写权利要求草稿</strong>
+        <p>你已在 {block.label} 中将 {block.linked_sites?.join(' 与 ') || '两个 R 位'} 相连。点击右侧按钮选好切分位置，保存后整份草稿会自动按位点重写，保留其他 R 位并新增 {block.linked_sites?.slice(1).join('、') || '新 R 位'} 段落。</p>
+      </div>
+      <button type="button" className="button primary small" onClick={()=>onEditLinked(block.group)}>
+        拆开 {block.linked_sites?.join('—') || '相连 R 位'}
+      </button>
+    </div>)}
     {subDefinitions.length>0&&<div className="draft-sub-definitions" aria-label="已拆分的子 R 位">
       <strong>已拆分的子 R 位：</strong>
       <div className="chips">
         {subDefinitions.map(split=><span className="chip split-summary-chip" key={split.id}>
-          <span>{split.formula_label} · R{split.site} → {split.variables.join('、')}（覆盖 {split.matched_count} 种片段）</span>
+          <span>{split.formula_label} · {split.site_label || `R${split.site}`} → {split.variables.join('、')}（覆盖 {split.matched_count} 种片段）</span>
           {onRemoveSplit&&<button type="button" className="text-button" disabled={Boolean(removingSplitId)}
-            onClick={()=>removeSplit(split)} aria-label={`撤销 R${split.site} 的 ${split.variables.join('、')} 拆分`}>
+            onClick={()=>removeSplit(split)} aria-label={`撤销 ${split.site_label || `R${split.site}`} 的 ${split.variables.join('、')} 拆分`}>
             {removingSplitId===split.id?'撤销中…':'撤销'}
           </button>}
         </span>)}
@@ -145,9 +160,11 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
             <button type="button" className={'chip '+(selectedGroup===block.group?'selected':'')}
               aria-pressed={selectedGroup===block.group} onClick={()=>onSelectGroup(block.group)}>{block.label}</button>
             {block.linked_r&&onEditLinked&&<button type="button" className="button secondary small"
-              onClick={()=>onEditLinked(block.group)}>设置相连 R 位</button>}
+              onClick={()=>onEditLinked(block.group)}>{block.linked_r_pending ? '设置相连 R 位' : '调整切分位置'}</button>}
             {block.linked_r&&block.linked_sites?.length>0&&<small className="muted linked-r-inline-note">
-              （通式中 {block.linked_sites.join('—')} 直接相连，点击按钮可按图示拆分）
+              {block.linked_r_pending
+                ? `（通式中 ${block.linked_sites.join('—')} 直接相连，点击按钮可按图示拆分）`
+                : `（已自动拆分 ${block.linked_sites.join('—')}，不满意切口时可点此调整）`}
             </small>}
           </figcaption>
         </figure>

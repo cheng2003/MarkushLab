@@ -9,10 +9,13 @@ from rdkit.Chem import rdqueries
 
 from .chemistry import (
     LINKED_R_VALUE,
+    core_site_labels,
+    custom_variable_label,
     draft_attachment_atoms,
     draft_smiles_molecule,
     is_atom_variable,
     molecule,
+    read_molfile_with_custom_labels,
 )
 from .storage import uid
 from .upper_layering import UPPER_PORT, canonical, join_branch, normalized_fragment
@@ -32,23 +35,11 @@ def sub_variable_name(site, offset):
 
 def _read_template_mol(template_input, replacement_format="molfile"):
     if replacement_format == "molfile":
-        if re.search(r"\bRGROUPS=\(\s*(?:[2-9]|[1-9]\d+)\s", template_input):
-            raise ValueError("同一个连接位置只能指定一个 R 编号。")
-        with rdBase.BlockLogs():
-            lines = template_input.splitlines()
-            header = next((index for index, line in enumerate(lines[:4]) if "V3000" in line or "V2000" in line), -1)
-            mol = Chem.MolFromMolBlock("\n" * (3 - header) + template_input + "\n") if header >= 0 else None
+        mol = read_molfile_with_custom_labels(template_input, auto_number=False)
         if mol is None or not mol.GetNumAtoms():
             raise ValueError("请绘制有效的片段模板结构。")
-        for atom in mol.GetAtoms():
-            if atom.GetAtomicNum() == 0 and (r_label := Chem.GetAtomRLabel(atom)):
-                if atom.GetAtomMapNum() not in (0, r_label):
-                    raise ValueError("请检查模板中的 R 位编号是否冲突。")
-                atom.SetAtomMapNum(r_label)
-                if atom.GetIsotope() == r_label:
-                    atom.SetIsotope(0)
         return mol
-    mol = draft_smiles_molecule(template_input)
+    mol = draft_smiles_molecule(template_input, auto_number=False)
     if mol is None or not mol.GetNumAtoms():
         raise ValueError("请提供有效的片段模板 SMILES。")
     return mol
@@ -67,7 +58,7 @@ def molfile_to_mapped_smiles(molfile):
     return canonical(cleaned)
 
 
-def parse_fragment_template(original_smiles, template_input, *, replacement_format="molfile"):
+def parse_fragment_template(original_smiles, template_input, *, replacement_format="molfile", return_labels=False):
     """Validate a user-edited fragment template containing 1..4 new sub-R positions."""
     before = molecule(original_smiles)
     if before is None or not before.GetNumAtoms():
@@ -116,7 +107,13 @@ def parse_fragment_template(original_smiles, template_input, *, replacement_form
         raise ValueError("模板中至少须保留 1 个骨架原子。")
 
     seen_labels = set()
-    for label, _ in sub_candidates:
+    seen_custom_names = set()
+    for label, sub_atom in sub_candidates:
+        custom = custom_variable_label(sub_atom)
+        if custom:
+            if custom in seen_custom_names:
+                raise ValueError(f"新增的子变量名 {custom} 重复，请为每个拆分支链使用不同的变量名。")
+            seen_custom_names.add(custom)
         if label > 0:
             if label in seen_labels:
                 raise ValueError(f"新增的子 R 位编号 R{label} 重复，请为每个拆分支链使用不同的 R 编号。")
@@ -124,6 +121,10 @@ def parse_fragment_template(original_smiles, template_input, *, replacement_form
 
     # Sort labeled sub-sites by R number first, then unlabeled dummies by atom index.
     sub_candidates.sort(key=lambda item: (item[0] == 0, item[0], item[1].GetIdx()))
+    custom_names = [
+        (lbl if (lbl := custom_variable_label(sub_atom)) and not re.fullmatch(r"R[1-9]\d*", lbl) else None)
+        for _, sub_atom in sub_candidates
+    ]
 
     editable = Chem.Mol(after)
     for atom in editable.GetAtoms():
@@ -139,6 +140,8 @@ def parse_fragment_template(original_smiles, template_input, *, replacement_form
     with rdBase.BlockLogs():
         if Chem.SanitizeMol(editable, catchErrors=True):
             raise ValueError("拆分模板的化学价态有误，请检查结构。")
+    if return_labels:
+        return site, canonical(Chem.RemoveHs(editable)), len(sub_candidates), custom_names
     return site, canonical(Chem.RemoveHs(editable)), len(sub_candidates)
 
 
@@ -399,16 +402,18 @@ def match_fragment_to_template(fragment_smiles, template_scaffold, sub_count, *,
     return best[1] if best is not None else None
 
 
-def named_sub_definition(group_name, site, scaffold, options, *, offset=0, definition_id=None, display_mode="independent"):
+def named_sub_definition(group_name, site, scaffold, options, *, offset=0, definition_id=None,
+                         display_mode="independent", custom_variables=None):
     drawn = molecule(scaffold)
     sub_count = len(options[0]["values"]) if "values" in options[0] else 1
-    variables = [sub_variable_name(site, offset + index) for index in range(sub_count)]
+    custom_list = list(custom_variables) if custom_variables and len(custom_variables) == sub_count else [None] * sub_count
+    variables = [custom_list[index] or sub_variable_name(site, offset + index) for index in range(sub_count)]
     for atom in drawn.GetAtoms():
         port = atom.GetAtomMapNum()
         if UPPER_PORT <= port < UPPER_PORT + sub_count:
             atom.SetProp("atomLabel", variables[port - UPPER_PORT])
     figure = Chem.MolToCXSmiles(drawn, Chem.SmilesWriteParams(), Chem.CXSmilesFields.CX_ATOM_LABELS)
-    return {
+    result = {
         "id": definition_id or uid(),
         "group": group_name,
         "site": site,
@@ -421,6 +426,9 @@ def named_sub_definition(group_name, site, scaffold, options, *, offset=0, defin
         "source": "manual",
         "display_mode": display_mode,
     }
+    if any(custom_list):
+        result["custom_variables"] = custom_list
+    return result
 
 
 def _site_fragments_in_group(group, site):
@@ -459,8 +467,8 @@ def _site_fragments_in_group(group, site):
 def preview_fragment_split(rules, original_smiles, template_input, *, replacement_format="molfile",
                            group_name=None, display_mode="independent"):
     """Match a user-drawn fragment template against all observed fragments at the same R site."""
-    site, scaffold, sub_count = parse_fragment_template(
-        original_smiles, template_input, replacement_format=replacement_format,
+    site, scaffold, sub_count, custom_names = parse_fragment_template(
+        original_smiles, template_input, replacement_format=replacement_format, return_labels=True,
     )
     target_group = None
     for group in rules["groups"]:
@@ -513,9 +521,10 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
 
     definition = named_sub_definition(
         target_group["name"], site, scaffold, options,
-        offset=offset, display_mode=display_mode,
+        offset=offset, display_mode=display_mode, custom_variables=custom_names,
     )
     variables = definition["variables"]
+    site_name = core_site_labels(target_group["core"]).get(site, f"R{site}")
     per_variable_values = []
     for index, var_name in enumerate(variables):
         seen = []
@@ -531,6 +540,7 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
     return {
         "group": target_group["name"],
         "site": site,
+        "site_label": site_name,
         "definition": definition,
         "variables": variables,
         "figure": definition["figure"],
@@ -573,6 +583,7 @@ def prune_group_sub_definitions(group):
             group["name"], site, item["scaffold"], updated_options,
             offset=offsets[site], definition_id=item.get("id"),
             display_mode=item.get("display_mode", "independent"),
+            custom_variables=item.get("custom_variables"),
         )
         offsets[site] += len(rebuilt["variables"])
         kept.append(rebuilt)

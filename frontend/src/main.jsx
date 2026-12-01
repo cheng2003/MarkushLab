@@ -134,6 +134,7 @@ function Workspace({ user, onLogout }) {
   const [loading, setLoading] = useState(true)
   const [projectSaving, setProjectSaving] = useState(false)
   const [projectFormError, setProjectFormError] = useState('')
+  const [projectFilter, setProjectFilter] = useState('')
   const [restoreTarget, setRestoreTarget] = useState(null)
   const [feedback, setFeedback] = useState(false)
   const projectSelection = useRef(null)
@@ -311,24 +312,44 @@ function Workspace({ user, onLogout }) {
     })
   }
 
+  const projectQuery = projectFilter.trim().toLowerCase()
+  const visibleProjects = projectQuery
+    ? projects.filter(item => item.name.toLowerCase().includes(projectQuery)
+        || (item.owner && item.owner.toLowerCase().includes(projectQuery)))
+    : projects
+
   return <div className="app-shell">
     <aside className="sidebar">
       <Brand/>
-      <div className="side-label">项目</div>
-      <div className="project-list" role="listbox" aria-label="选择项目">
-        {!projects.length && <p className="project-empty">尚无项目</p>}
-        {projects.map(item => <button key={item.id} type="button" role="option" aria-selected={item.id === project}
-          aria-label={item.name} data-project={item.id}
-          title={user.admin && item.owner ? '创建人：' + item.owner : undefined}
-          className={'project-item' + (item.id === project ? ' selected' : '')}
-          onClick={() => { setMessage(null); openProject(item.id) }}>
-          <Folder size={15}/>
-          <span className="project-text"><strong>{item.name}</strong>
-            {Boolean(user.admin) && item.owner && <small>{item.owner}</small>}</span>
-          {!user.admin && item.role === 'reviewer' && <em className="project-role">审核人</em>}
-        </button>)}
+      <div className="project-section">
+        <div className="side-label-row">
+          <span className="side-label">项目</span>
+          <span className="project-count" aria-label={`共 ${projects.length} 个项目`}>{projects.length}</span>
+        </div>
+        {projects.length >= 4 && <div className="project-search-box">
+          <input type="search" className="project-search" aria-label="搜索项目"
+            placeholder="搜索历史项目…" value={projectFilter}
+            onChange={event => setProjectFilter(event.target.value)}/>
+        </div>}
+        <div className="project-list" role="listbox" aria-label="选择项目">
+          {!projects.length && <p className="project-empty">尚无项目</p>}
+          {projects.length > 0 && !visibleProjects.length && <div className="project-empty">
+            <span>未找到匹配项目</span>
+            <button type="button" className="project-clear-search" onClick={() => setProjectFilter('')}>清空筛选</button>
+          </div>}
+          {visibleProjects.map(item => <button key={item.id} type="button" role="option" aria-selected={item.id === project}
+            aria-label={item.name} data-project={item.id}
+            title={[item.name, user.admin && item.owner ? '创建人：' + item.owner : '', item.created ? '创建于 ' + dateTime(item.created) : ''].filter(Boolean).join(' · ')}
+            className={'project-item' + (item.id === project ? ' selected' : '')}
+            onClick={() => { setMessage(null); openProject(item.id) }}>
+            <Folder size={15}/>
+            <span className="project-text"><strong>{item.name}</strong>
+              {Boolean(user.admin) && item.owner && <small>{item.owner}</small>}</span>
+            {!user.admin && item.role === 'reviewer' && <em className="project-role">审核人</em>}
+          </button>)}
+        </div>
+        <button className="side-new" disabled={loading} onClick={() => openProjectDialog('project')}><Plus size={16}/>新建项目</button>
       </div>
-      <button className="side-new" disabled={loading} onClick={() => openProjectDialog('project')}><Plus size={16}/>新建项目</button>
       <div className="side-label nav-label">工作台</div>
       <nav aria-label="项目工作台">
         {NAV.map(item => <button key={item.id} disabled={!activeData || (item.stage===2&&!layeringEnabled)}
@@ -336,7 +357,7 @@ function Workspace({ user, onLogout }) {
         className={'nav-item' + (item.stage?'':' nav-secondary') + (view === item.id ? ' selected' : '')}><item.icon size={18}/>{item.label}
         {item.stage===2&&!layeringEnabled&&<small className="nav-status">开发中</small>}
         {view === item.id && <ChevronRight size={14} className="nav-arrow"/>}</button>)}</nav>
-      <div className="side-footer"><span className="avatar"><UserRound size={17}/></span><div><strong>{user.username}</strong>
+      <div className="side-footer"><span className="avatar"><UserRound size={17}/></span><div><strong title={user.username}>{user.username}</strong>
         <small>{user.local_preview ? '仅本机访问' : user.admin ? '系统管理员' : '项目成员'}</small></div>
         <button type="button" className="icon-button" aria-label="意见反馈" title="意见反馈" onClick={() => setFeedback(true)}><MessageSquare size={17}/></button>
         {!user.local_preview&&<button className="icon-button" aria-label="退出登录" onClick={() => run(async () => {

@@ -153,7 +153,7 @@ export function RuleEditor({ initial, initialGroup, data, stage, firstDraft, roo
             atoms={anchor?.core===group.core?[anchor.index]:null}/>}
           <div className="two-col"><Field label="通式名称"><input value={group.name} onChange={e=>changeGroup({name:e.target.value})} required/></Field>
             <Field label={coreLabel}><div className="input-action"><input aria-label={coreLabel} className="mono" value={group.core} onChange={e=>changeGroup({core:e.target.value})} required placeholder="[*:1]c1ccccc1"/>
-              {!xSites&&<button type="button" className="button secondary small" onClick={()=>openEditor(group.core, core=>changeGroup({core}))}><Pencil size={14}/>绘制</button>}</div></Field></div>
+              {!xSites&&<button type="button" className="button secondary small" onClick={()=>openEditor(group.core, core=>changeGroup({core}), {formulaInput:stage===1})}><Pencil size={14}/>绘制</button>}</div></Field></div>
           {xSites>0&&<p className="muted">{group.atom_choices
             ? '各 X 位按已定义的元素选项填写：'+Object.entries(group.atom_choices).map(([site,values])=>site+'='+values.join('/')).join('，')+'。'
             : '骨架中的 [cH:1] 对应 X1'+(xSites===2?'，[cH:2] 对应 X2':'')+'。每组填写各 X 位的 CH 或 N 取值。'}各 R 位片段用 | 分隔。</p>}
@@ -545,8 +545,14 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         <p>{schemeLabel||version?.revision.title||'候选通式与实际取代组合'}</p></div>
         <div className="toolbar">
           {!draft&&version?.job.status==='done'&&<a className="button secondary small" href={'/api'+root+'/revisions/'+version.revision.id+'/word'}><Download size={16}/>导出 Word</a>}
-          {!old&&!previewingTotal&&!viewingGroupedReference&&!waitingForVersion&&(version||!buildingCandidates)&&<button className="button secondary small" disabled={batchAction||stage1CoverageBusy}
-            onClick={()=>edit(version?.revision.stage||1)}><Pencil size={16}/>{version?stage1Structure?'修改草稿':'编辑规则':'手动生成草稿'}</button>}
+          {!old&&!previewingTotal&&!viewingGroupedReference&&!waitingForVersion&&(version||!buildingCandidates)&&(
+            version&&stage1Structure ? <details className="inline-details">
+              <summary>更多操作</summary>
+              <button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy}
+                onClick={()=>edit(1)}>编辑完整规则</button>
+            </details> : <button className="button secondary small" disabled={batchAction||stage1CoverageBusy}
+              onClick={()=>edit(version?.revision.stage||1)}><Pencil size={16}/>{version?'编辑规则':'手动生成草稿'}</button>
+          )}
         </div></div>
       <div className={'structure-columns'+(draft?' with-draft-document':'')}>
         <div className="structure-card"><div className="card-heading"><h3>原始分子</h3>
@@ -570,7 +576,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
                 <summary>{fixedStructure?'结构 SMILES':'骨架 SMILES'}</summary><code className="smiles">{group.core}</code>
               </details>
               {groupCombos&&<FormulaSubstituents key={JSON.stringify([group.name,row?.id])} combinations={groupCombos} xSites={atomSiteCount(group)}
-                assignment={group.assignments[row?.id]} moleculeId={row?.id} draftFragments={draft?.fragments}/>}
+                assignment={group.assignments[row?.id]} moleculeId={row?.id} draftFragments={draft?.fragments} siteLabels={groupRef?.site_labels}/>}
             </> : <>
               <code className="smiles">{group.core}</code>
               <div className="chips">{group.assignments[row?.id]?.map((fragment,i)=><span className="chip fragment" key={i}>{fragment}</span>)}</div>
@@ -709,8 +715,9 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
           await api(root+'/batches/'+batch.id+'/decompose',{method:'POST',body:{core:candidate}})
           await refresh()
         },'指定骨架已排队。')}}>
-          <Field label="指定骨架"><div className="input-action"><input ref={coreInput} aria-label="指定骨架 SMILES" value={candidate} onChange={e=>setCandidate(e.target.value)} required placeholder="输入骨架 SMILES"/>
-            <button className="button secondary small" type="button" onClick={()=>openEditor(candidate,setCandidate)}><Pencil size={14}/>绘制</button></div></Field>
+          <Field label="指定骨架"><div className="input-action"><input ref={coreInput} aria-label="指定骨架 SMILES" value={candidate} onChange={e=>setCandidate(e.target.value)} required placeholder="支持 [*:1]、[R1]、R1、* 或 ChemDraw SMILES"/>
+            <button className="button secondary small" type="button" aria-label="绘制指定骨架"
+              onClick={()=>openEditor(candidate,setCandidate,{formulaInput:stage1Structure,title:'绘制指定骨架'})}><Pencil size={14}/>绘制</button></div></Field>
           <button className="button secondary small" disabled={!candidate}>重新拆分</button></form>}
       </section>}
     </div>}

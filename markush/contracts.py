@@ -109,6 +109,7 @@ class FragmentSplitRemove(Strict):
 
 class MolfileToSmiles(Strict):
     molfile: str = Field(min_length=1, max_length=100000)
+    formula: bool = False
 
 
 class CoreEdit(Strict):
@@ -120,6 +121,13 @@ class CoreEdit(Strict):
 class LinkedRSplit(Strict):
     group: str = Field(min_length=1, max_length=100)
     retained_fragment: str | None = Field(None, min_length=1, max_length=4000)
+    strategy: Literal["after_unit_1", "after_first_ring", "before_last_unit", "two_unit_exact"] | None = None
+    review_cut: tuple[Annotated[str, Field(min_length=1, max_length=4000)],
+                      Annotated[str, Field(min_length=1, max_length=4000)]] | None = None
+    ai_assign: bool = False
+    instruction: str = Field("", max_length=300)
+    assignments: dict[str, list[str]] | None = Field(None, max_length=1000)
+    remerge: bool = False
 
 
 class Revision(Strict):
