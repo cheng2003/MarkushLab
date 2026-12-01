@@ -12,7 +12,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
 
-from .chemistry import (LINKED_R_VALUE, atom_variable_count, draw_substituent, draw_variable_labels,
+from .chemistry import (LINKED_R_VALUE, atom_variable_count, core_site_labels, draw_substituent, draw_variable_labels,
                         fragment_endpoint_order, is_atom_variable, labels, linked_r_layout, linked_r_outer_bonds, molecule,
                         split_linked_r_values, validate_linked_r_values)
 from .stage1_text import CHOICE_INTRO, PAIR_CONNECTIONS, SHARED_SUFFIX, audit_formula_text
@@ -65,11 +65,16 @@ def structure_references(groups):
     references = {}
     for group in groups:
         sites = sorted(set(map(int, re.findall(r"\[(?:\d+)?\*:(\d+)\]", group["core"]))))
+        site_names = core_site_labels(group["core"])
         atom_sites = [f"X{site}" for site in range(1, atom_variable_count(group) + 1)]
         if sites or atom_sites:
             formula_index += 1
-            references[group["name"]] = {"label": f"式（I-{formula_index}）", "kind": "formula",
-                                        "sites": atom_sites + [f"R{site}" for site in sites]}
+            references[group["name"]] = {
+                "label": f"式（I-{formula_index}）", "kind": "formula",
+                "sites": atom_sites + [f"R{site}" for site in sites],
+                "display_sites": atom_sites + [site_names.get(site, f"R{site}") for site in sites],
+                "site_labels": {str(site): site_names.get(site, f"R{site}") for site in sites},
+            }
         else:
             fixed_index += 1
             references[group["name"]] = {"label": f"化合物（F{fixed_index}）", "kind": "fixed"}
@@ -475,8 +480,8 @@ def stage1_formula_content(group, fragment_labels):
     return fragments, combinations, paragraphs
 
 
-def upper_definition_paragraphs(definition, labels):
-    position = f"R{definition['site']}"
+def upper_definition_paragraphs(definition, labels, *, site_names=None):
+    position = (site_names or {}).get(definition["site"], f"R{definition['site']}")
     variables = definition.get("variables", [position + "a"])
     start = f"在一些实施方案中，{position}选自"
     figure = definition["figure"]
@@ -487,28 +492,41 @@ def upper_definition_paragraphs(definition, labels):
     def format_choices(variable, raw_choices):
         choices = sorted(dict.fromkeys(raw_choices), key=lambda label: label != "H")
         if len(choices) == 1:
-            return f"{variable} 为{choices[0]}"
-        return f"{variable} 选自" + "、".join(choices[:-1]) + "或" + choices[-1]
+            return f"{variable}为{choices[0]}"
+        return f"{variable}选自" + "、".join(choices[:-1]) + "或" + choices[-1]
+
+    out = []
+    if maximum := definition.get("category_max"):
+        carbons = f"C1–C{maximum}" if maximum > 1 else "C1"
+        out.append({"text": f"{start}{carbons} {definition['category']['name']}，"
+                            f"所述基团任选被一个下文所列的 {variables[0]} 取代。", "role": "limit"})
+
+    if definition.get("source") == "manual" and definition.get("display_mode") == "independent":
+        out.append({"text": f"{start}{term}。", "role": "limit"})
+        for index, variable in enumerate(variables):
+            out.append({"text": f"在一些实施方案中，{format_choices(variable, [row[index] for row in terms])}。",
+                        "role": "limit"})
+        return out
 
     if len(variables) == 1:
-        limit = format_choices(variables[0], [row[0] for row in terms])
+        choices = sorted(dict.fromkeys(row[0] for row in terms), key=lambda label: label != "H")
+        if len(choices) == 1:
+            limit = f"{variables[0]} 为{choices[0]}"
+        else:
+            limit = f"{variables[0]} 选自" + "、".join(choices[:-1]) + "或" + choices[-1]
     elif definition.get("display_mode") == "independent":
         limit = "；".join(format_choices(variable, [row[index] for row in terms])
                          for index, variable in enumerate(variables))
     else:
         pairs = ["（" + "，".join(row) + "）" for row in terms]
         limit = f"{'和'.join(variables)} 依次按以下组合取值" + "、".join(pairs)
-    out = []
-    if maximum := definition.get("category_max"):
-        carbons = f"C1–C{maximum}" if maximum > 1 else "C1"
-        out.append({"text": f"{start}{carbons} {definition['category']['name']}，"
-                            f"所述基团任选被一个下文所列的 {variables[0]} 取代。", "role": "limit"})
     out.append({"text": f"{start}{term}，其中 {limit}。", "role": "limit"})
     return out
 
 
-def site_definition_paragraphs(combinations, labels, upper=()):
-    """List each site's observed values, keeping a bridging fragment intact."""
+def _site_definition_entries(combinations, labels, upper=(), *, site_names=None):
+    """List each site's observed values as (kind, site_num, paragraph) entries."""
+    names = site_names or {}
     atoms, sites = defaultdict(dict), defaultdict(dict)
     for part in dict.fromkeys(part for combo in combinations for part in combo):
         if is_atom_variable(part):
@@ -529,55 +547,81 @@ def site_definition_paragraphs(combinations, labels, upper=()):
         values = list(values)
         return "、".join(values[:-1]) + "或" + values[-1] if len(values) > 1 else values[0]
 
+    def display(site):
+        return names.get(site, f"R{site}")
+
     lead = "在一些实施方案中，"
-    paragraphs = [{"text": f"{lead}X{position}为{alternatives(atoms[position])}。", "role": "limit"}
-                  for position in sorted(atoms)]
+    entries = [("x", position, {"text": f"{lead}X{position}为{alternatives(atoms[position])}。", "role": "limit"})
+               for position in sorted(atoms)]
     definitions = defaultdict(list)
     for definition in upper:
         definitions[definition["site"]].append(definition)
     for positions in sorted(sites, key=lambda value: (len(value), value)):
         options = sites[positions]
-        label = "、".join(f"R{site}" for site in positions)
+        label = "、".join(display(site) for site in positions)
         if len(positions) == 1 and definitions[positions[0]]:
+            site_num = positions[0]
             remaining = sorted(options, key=lambda option: option in {"H", "不存在"})
             partitioned = False
-            for definition in definitions[positions[0]]:
+            for definition in definitions[site_num]:
                 mapped = {row["smiles"] for option in definition["options"] for row in option["fragments"]}
                 matched = [term for term in remaining if options[term] <= mapped]
                 if not matched:
                     continue
                 variables = "和".join(definition.get("variables", [label + "a"]))
-                group = upper_definition_paragraphs(definition, labels)
+                group = upper_definition_paragraphs(definition, labels, site_names=names)
                 if partitioned:
                     group[0]["text"] = group[0]["text"].replace(lead, "在另一些实施方案中，", 1)
-                paragraphs.extend(group)
-                paragraphs.append({"text": f"{lead}上述含{variables}的{label}基团具体选自{alternatives(matched)}。",
-                                   "role": "limit"})
+                entries.extend(("r", site_num, para) for para in group)
+                entries.append(("r", site_num, {"text": f"{lead}上述含{variables}的{label}基团具体选自{alternatives(matched)}。",
+                                                "role": "limit"}))
                 remaining = [term for term in remaining if term not in matched]
                 partitioned = True
             if partitioned:
                 if remaining:
                     phrase = f"{label}不存在" if remaining == ["不存在"] else f"{label}选自{alternatives(remaining)}"
-                    paragraphs.append({"text": f"在另一些实施方案中，{phrase}。", "role": "limit"})
+                    entries.append(("r", site_num, {"text": f"在另一些实施方案中，{phrase}。", "role": "limit"}))
                 continue
         if not positions:
             phrase = f"{alternatives(options)}的连接位置待核对"
+            entries.append(("bridge", None, {"text": f"{lead}{phrase}。", "role": "limit"}))
         elif len(positions) > 1:
             phrase = f"连接{label}的基团选自{alternatives(options)}"
             phrase += f"（图中波浪线端自左至右依次连接{label}）"
+            entries.append(("bridge", None, {"text": f"{lead}{phrase}。", "role": "limit"}))
         elif len(options) == 1 and "不存在" in options:
             phrase = f"{label}不存在"
+            entries.append(("r", positions[0], {"text": f"{lead}{phrase}。", "role": "limit"}))
         else:
             values = sorted(options, key=lambda option: option in {"H", "不存在"})
             phrase = f"{label}选自{alternatives(values)}"
-        paragraphs.append({"text": f"{lead}{phrase}。", "role": "limit"})
-    return paragraphs
+            entries.append(("r", positions[0], {"text": f"{lead}{phrase}。", "role": "limit"}))
+    return entries
 
 
-def linked_formula_content(combinations, core, layout, fragment_labels, linked_figures):
+def site_definition_paragraphs(combinations, labels, upper=(), *, site_names=None):
+    """List each site's observed values, keeping a bridging fragment intact."""
+    return [para for _, _, para in _site_definition_entries(combinations, labels, upper, site_names=site_names)]
+
+
+def linked_formula_content(combinations, core, layout, fragment_labels, linked_figures, definitions=(), *, site_names=None):
+    names = site_names if site_names is not None else core_site_labels(core)
+
+    def display(site_num):
+        return names.get(site_num, f"R{site_num}")
+
+    def display_target(target):
+        if target.startswith("R") and target[1:].isdigit():
+            return display(int(target[1:]))
+        return target
+
     other_bonds = linked_r_outer_bonds(core, layout)
     other_sites = Counter(other_bonds.keys())
-    paragraphs, matches, mappings, issues = [], {}, [], []
+    matches, mappings, issues = {}, [], []
+    valid_ordinary = []
+    linked_hydrogen = defaultdict(bool)
+    linked_groups = defaultdict(lambda: defaultdict(dict))  # site_num -> (extra_sites, order) -> {label: None}
+
     for index, combo in enumerate(combinations, 1):
         try:
             values, ordinary = split_linked_r_values(combo)
@@ -589,37 +633,100 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
         except ValueError as exc:
             issues.append(f"第 {index} 组取值 · {exc}")
             continue
-        terms = []
+
         for site, ports in layout.items():
+            site_num = int(site[1:])
+            site_disp = display(site_num)
             value = values[site]
             fragment = molecules[site]
             if fragment.GetNumAtoms() == 2 and any(atom.GetAtomicNum() == 1 for atom in fragment.GetAtoms()):
-                terms.append(f"{site}为氢")
-                mappings.append((site, "氢", value))
+                linked_hydrogen[site_num] = True
+                mappings.append((site_disp, "氢", value))
                 continue
             label = fragment_labels.setdefault(value, f"片段 A{len(fragment_labels)+1}")
             linked_figures.add(value)
             multiple_anchors = sum(port["atom_index"] is not None for port in ports) > 1
             destinations = {port["port"]: f"骨架端点 {port['port']}" if multiple_anchors and port["atom_index"] is not None
-                            else port["target"] for port in ports}
-            destinations.update({number: f"R{number}" for number in fragment_sites(value) if number in other_bonds})
-            order = [destinations[port] for port in fragment_endpoint_order(value)]
-            direction = f"波浪线端接{order[0]}" if len(order) == 1 else "波浪线端自左至右接" + "、".join(order)
-            terms.append(f"{site}为{label}（{direction}）")
-            mappings.append((site, label, value))
+                            else display_target(port["target"]) for port in ports}
+            extra_sites = tuple(sorted(number for number in fragment_sites(value) if number in other_bonds))
+            destinations.update({number: display(number) for number in extra_sites})
+            order = tuple(destinations[port] for port in fragment_endpoint_order(value))
+            linked_groups[site_num][(extra_sites, order)][label] = None
+            mappings.append((site_disp, label, value))
+
+        valid_ordinary.append(ordinary)
         ordinary_fragments, _ = fragment_definitions([ordinary], fragment_labels)
         for part in ordinary:
-            if is_atom_variable(part):
-                site, value = part.split("=", 1)
-                terms.append(f"{site}为{value}")
-                continue
-            sites, label = ordinary_fragments[part]
-            terms.append(stage1_term(("R", *sites), [part], ordinary_fragments, {part: fragment_endpoint_order(part)}))
-            mappings.append(("、".join(f"R{site}" for site in sites), label, part))
+            if not is_atom_variable(part):
+                sites, label = ordinary_fragments[part]
+                mappings.append(("、".join(display(site) for site in sites), label, part))
         matches[combo] = str(index)
-        paragraphs.append({"text": f"{index}）" + "，".join(terms) + "。", "role": "choice"})
-    if paragraphs:
-        paragraphs.insert(0, {"text": "相连 R 位按下列整组取值搭配。", "role": "intro"})
+
+    def alternatives(values):
+        values = list(values)
+        return "、".join(values[:-1]) + "或" + values[-1] if len(values) > 1 else values[0]
+
+    def direction_note(order):
+        if len(order) == 1:
+            return f"（波浪线端连接{order[0]}）"
+        return "（图中波浪线端自左至右依次连接" + "、".join(order) + "）"
+
+    # Build clean per-site paragraphs: X sites first, then all single R sites (ordinary + linked) in numeric order, then bridges.
+    paragraphs = []
+    ordinary_entries = _site_definition_entries(valid_ordinary, fragment_labels, definitions, site_names=names) if valid_ordinary else []
+    ordinary_x = [para for kind, _, para in ordinary_entries if kind == "x"]
+    ordinary_single = defaultdict(list)
+    for kind, site_num, para in ordinary_entries:
+        if kind == "r" and site_num is not None:
+            ordinary_single[site_num].append(para)
+    ordinary_bridges = [para for kind, _, para in ordinary_entries if kind == "bridge"]
+
+    paragraphs.extend(ordinary_x)
+
+    linked_site_nums = sorted(int(site[1:]) for site in layout)
+    all_single_nums = sorted(set(ordinary_single) | set(linked_site_nums))
+    for site_num in all_single_nums:
+        if site_num in ordinary_single:
+            paragraphs.extend(ordinary_single[site_num])
+        if site_num not in linked_site_nums:
+            continue
+        site = display(site_num)
+        has_h = linked_hydrogen[site_num]
+        groups_here = linked_groups[site_num]
+        if not groups_here and not has_h:
+            continue
+        # Separate regular entries (no extra outer R sites) from bridged entries.
+        regular = [(order, list(lbls)) for (extra, order), lbls in groups_here.items() if not extra]
+        bridged = [(extra, order, list(lbls)) for (extra, order), lbls in groups_here.items() if extra]
+        emitted = False
+        if regular:
+            for idx, (order, lbls) in enumerate(regular):
+                lead = "在另一些实施方案中，" if emitted else "在一些实施方案中，"
+                items = list(lbls)
+                if has_h and idx == 0 and len(regular) == 1:
+                    items.append("H")
+                    has_h = False
+                verb = "选自" if len(items) > 1 else "为"
+                paragraphs.append({
+                    "text": f"{lead}{site}{verb}{alternatives(items)}{direction_note(order)}。",
+                    "role": "limit",
+                })
+                emitted = True
+        if has_h:
+            lead = "在另一些实施方案中，" if emitted else "在一些实施方案中，"
+            paragraphs.append({"text": f"{lead}{site}为H。", "role": "limit"})
+            emitted = True
+        for extra, order, lbls in bridged:
+            lead = "在另一些实施方案中，" if emitted else "在一些实施方案中，"
+            joint = "、".join(display(n) for n in sorted((site_num, *extra)))
+            verb = "选自" if len(lbls) > 1 else "为"
+            paragraphs.append({
+                "text": f"{lead}连接{joint}的基团{verb}{alternatives(lbls)}{direction_note(order)}。",
+                "role": "limit",
+            })
+            emitted = True
+
+    paragraphs.extend(ordinary_bridges)
     return paragraphs, matches, list(dict.fromkeys(mappings)), issues
 
 
@@ -665,11 +772,13 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
                         for identifier in ids:
                             fragment_inputs[value][identifier] = None
             if defn.get("source") == "manual" and defn.get("id"):
+                site_names = core_site_labels(group["core"])
                 active_sub_definitions.append({
                     "id": defn["id"],
                     "group": name,
                     "formula_label": reference["label"],
                     "site": defn["site"],
+                    "site_label": site_names.get(defn["site"], f"R{defn['site']}"),
                     "variables": variables,
                     "figure": defn["figure"],
                     "matched_count": sum(len(option["fragments"]) for option in defn["options"]),
@@ -700,10 +809,12 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
             if len(formulas) > 1 or fixed:
                 body.append({"kind": "text", "text": f"（{index}）{reference['label']}所示的化合物，", "role": "intro"})
             group = groups[name]
-            formula = {"kind": "formula", "group": name, "label": reference["label"],
-                       "smiles": group["core"], "x_sites": atom_variable_count(group)}
-            body.append(formula)
             core = molecule(group["core"])
+            site_names = core_site_labels(core) if core is not None else {}
+            formula = {"kind": "formula", "group": name, "label": reference["label"],
+                       "smiles": group["core"], "x_sites": atom_variable_count(group),
+                       "site_labels": {str(site): label for site, label in site_names.items()}}
+            body.append(formula)
             try:
                 layout = linked_r_layout(core) if core is not None else {}
             except ValueError as exc:
@@ -711,30 +822,29 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
                 continue
             if layout:
                 formula["linked_r"] = True
-                formula["linked_sites"] = list(layout.keys())
+                formula["linked_sites"] = [site_names.get(int(site[1:]), site) for site in layout.keys()]
                 combos = list(dict.fromkeys(tuple(sorted(combo)) for combo in allowed_combinations(group)))
                 if any(LINKED_R_VALUE.fullmatch(part) for combo in combos for part in combo):
-                    paragraphs, matches, entries, errors = linked_formula_content(combos, core, layout, fragment_labels, linked_figures)
-                    body.extend({"kind": "text", **paragraph} for paragraph in paragraphs)
                     definitions = definitions_for(group, name, reference, claim)
-                    if definitions:
-                        defined_sites = {item["site"] for item in definitions}
-                        ordinary_combos = [[part for part in combo if not LINKED_R_VALUE.fullmatch(part)
-                                            and not is_atom_variable(part)
-                                            and fragment_sites(part) in {(site,) for site in defined_sites}]
-                                           for combo in combos]
-                        body.extend({"kind": "text", **paragraph} for paragraph in
-                                    site_definition_paragraphs(ordinary_combos, fragment_labels, definitions))
+                    paragraphs, matches, entries, errors = linked_formula_content(
+                        combos, core, layout, fragment_labels, linked_figures,
+                        definitions=definitions, site_names=site_names,
+                    )
+                    if errors:
+                        formula["linked_r_pending"] = True
+                    body.extend({"kind": "text", **paragraph} for paragraph in paragraphs)
                     mappings.extend((str(number), reference["label"], *entry) for entry in entries)
                     matched_formulas.append((number, reference, group, matches))
                     issues.extend(f"权利要求 {number} · {reference['label']} · {error}" for error in errors)
                     continue
+                formula["linked_r_pending"] = True
             fragments, combinations, paragraphs = stage1_formula_content(group, audit_labels)
             definitions = definitions_for(group, name, reference, claim)
             body.extend({"kind": "text", **paragraph} for paragraph in
-                        site_definition_paragraphs(combinations, fragment_labels, definitions))
+                        site_definition_paragraphs(combinations, fragment_labels, definitions, site_names=site_names))
             formulas_to_check.append((number, reference, group, fragments, combinations, paragraphs))
-            mappings.extend((str(number), reference["label"], "、".join(f"R{site}" for site in sites),
+            mappings.extend((str(number), reference["label"],
+                             "、".join(site_names.get(site, f"R{site}") for site in sites),
                              fragment_labels.get(smiles, label), smiles) for smiles, (sites, label) in fragments.items())
         if fixed:
             if formulas:
@@ -758,7 +868,9 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
             issues.append(f"权利要求 {number} · {reference['label']} · {exc}")
             continue
         matched_formulas.append((number, reference, group, matches))
+    fragment_site_names = {}
     for number, reference, group, matches in matched_formulas:
+        group_site_names = {str(k): v for k, v in core_site_labels(group["core"]).items()}
         assignments = defaultdict(list)
         for identifier, combo in group["assignments"].items():
             key = tuple(sorted(combo))
@@ -768,6 +880,8 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
                     value = match[2] if (match := LINKED_R_VALUE.fullmatch(part)) else part
                     if value in fragment_labels:
                         fragment_inputs[value][identifier] = None
+                        if group_site_names and value not in fragment_site_names:
+                            fragment_site_names[value] = group_site_names
         by_clause = defaultdict(list)
         for combo, clause in matches.items():
             by_clause[clause].extend(assignments.get(combo, ()))
@@ -778,6 +892,8 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
             figure["linked_value"] = True
         if meta := sub_figure_meta.get(figure["smiles"]):
             figure.update(meta)
+        if names := fragment_site_names.get(figure["smiles"]):
+            figure["site_labels"] = names
         figure["input_ids"] = list(fragment_inputs[figure["smiles"]])
         figure["size"] = claim_fragment_size_class(molecule(figure["smiles"]), figure["sites"])
     for block in body:

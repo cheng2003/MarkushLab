@@ -1,18 +1,113 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { fromAtomsAttrs } from 'ketcher-core'
 import { Editor } from 'ketcher-react'
 import { StandaloneStructServiceProvider } from 'ketcher-standalone'
 import 'ketcher-react/dist/index.css'
 import { Field, Modal, Mol } from './common'
+import { api } from './api'
 
 const provider = new StandaloneStructServiceProvider()
+const CUSTOM_VAR_PATTERN = /^[A-Za-z][A-Za-z0-9'_-]{0,11}$/
+const CUSTOM_SITE_AAM_OFFSET = 1000
+const CORE_PRESETS = ['X', 'Y', 'Z', 'X1', 'X2', 'X3', 'Y1', 'Ra', 'Rb', 'R1a', 'R1b']
+const SPLIT_PRESETS = ['Ra', 'Rb', 'R1a', 'R1b', 'Y1', 'Y2', 'Z']
 
-function showXLabels(paper, count) {
+function formatAtomLabels(paper, count) {
   const drawText = paper.text.bind(paper)
   // Change the drawing label before Ketcher measures it. The atom map stays numeric.
   paper.text = (x, y, text) => drawText(x, y, typeof text === 'string'
-    ? text.replace(/(^|\n)\.(\d+)\.$/, (match, prefix, number) =>
-      Number(number) >= 1 && Number(number) <= count ? `${prefix}X${number}` : match)
+    ? text.replace(/(^|\n)\.(\d+)\.$/, (match, prefix, number) => {
+      const value = Number(number)
+      if (value > CUSTOM_SITE_AAM_OFFSET) return ''
+      if (count > 0 && value >= 1 && value <= count) return `${prefix}X${value}`
+      return match
+    })
     : text)
+}
+
+function rGroupNumberFromMask(rglabel) {
+  const mask = Number(rglabel)
+  if (!mask) return 0
+  for (let idx = 0; idx < 32; idx++) {
+    if (mask & (1 << idx)) return idx + 1
+  }
+  return 0
+}
+
+async function exportMolfileWithAliases(ketcher, customPorts = null) {
+  const molfile = await ketcher.getMolfile('v3000')
+  const struct = ketcher.editor?.struct?.()
+  if (!molfile || !struct?.atoms) return molfile
+
+  const customAtoms = []
+  let seq = 0
+  struct.atoms.forEach((atom, aid) => {
+    seq += 1
+    const alias = (atom.alias || '').trim()
+    const pseudo = atom.isPseudo?.() ? (atom.label || '').trim() : ''
+    const customLabel = CUSTOM_VAR_PATTERN.test(alias) ? alias : (CUSTOM_VAR_PATTERN.test(pseudo) ? pseudo : '')
+    if (customLabel) {
+      const savedPort = customPorts?.get(aid) || 0
+      const aam = savedPort ? CUSTOM_SITE_AAM_OFFSET + savedPort : (Number(atom.aam) || 0)
+      customAtoms.push({
+        seq,
+        label: customLabel,
+        aam,
+        x: Number(atom.pp?.x ?? 0),
+        y: -Number(atom.pp?.y ?? 0),
+      })
+    }
+  })
+  if (!customAtoms.length) return molfile
+
+  const lines = molfile.split(/\r?\n/)
+  const atomEntries = []
+  let inAtomBlock = false
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim()
+    if (trimmed === 'M  V30 BEGIN ATOM') { inAtomBlock = true; continue }
+    if (trimmed === 'M  V30 END ATOM') { inAtomBlock = false; continue }
+    if (!inAtomBlock) continue
+    const match = lines[i].match(/^(M  V30 )(\d+) ("[^"]+"|\S+)(\s+)(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(\d+)(.*)$/)
+    if (match) {
+      atomEntries.push({
+        lineIdx: i,
+        prefix: match[1],
+        idx: Number(match[2]),
+        token: match[3],
+        gap: match[4],
+        xStr: match[5],
+        yStr: match[6],
+        zStr: match[7],
+        x: parseFloat(match[5]),
+        y: parseFloat(match[6]),
+        aam: Number(match[8]),
+        tail: match[9] || '',
+      })
+    }
+  }
+
+  const matched = new Set()
+  for (const custom of customAtoms) {
+    let best = null
+    let bestDist = Infinity
+    for (const entry of atomEntries) {
+      if (matched.has(entry.lineIdx)) continue
+      const dist = Math.hypot(entry.x - custom.x, entry.y - custom.y)
+      if (dist < bestDist) {
+        bestDist = dist
+        best = entry
+      }
+    }
+    if (!best || bestDist > 0.25) {
+      best = atomEntries.find(entry => !matched.has(entry.lineIdx) && entry.idx === custom.seq) || best
+    }
+    if (!best) continue
+    matched.add(best.lineIdx)
+    const aam = custom.aam || best.aam || 0
+    lines[best.lineIdx] = `${best.prefix}${best.idx} "${custom.label}"${best.gap}${best.xStr} ${best.yStr} ${best.zStr} ${aam}${best.tail}`
+  }
+  return lines.join('\n')
 }
 
 function attachmentWave(start, end) {
@@ -82,8 +177,9 @@ function showFragmentAttachments(render, attachmentSites) {
 export default function StructureEditor({ value, onSave, onClose, title = 'Ketcher 结构编辑',
                                           hint, submitLabel = '使用此结构', direct = false, cdxmlUrl,
                                           formulaXSites = null, fragmentSites = null, splitConfig = null,
-                                          outputMolfile = false }) {
+                                          outputMolfile = false, formulaInput = false }) {
   const instance = useRef(null)
+  const customPortsRef = useRef(new Map())
   const [ready, setReady] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -92,11 +188,21 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
   const [displayMode, setDisplayMode] = useState('independent')
   const [splitPreview, setSplitPreview] = useState(null)
   const [previewing, setPreviewing] = useState(false)
-  const isFormula = formulaXSites !== null
+  const [customVarInput, setCustomVarInput] = useState('')
+  const [customVarNotice, setCustomVarNotice] = useState('')
+  const isFormula = formulaInput || formulaXSites !== null
   const isFragment = fragmentSites !== null
   const useMolfile = isFormula || isFragment || outputMolfile
   const canSplit = Boolean(splitConfig && isFragment && fragmentSites.length === 1)
   const splitSite = canSplit ? fragmentSites[0] : null
+  const allowCustomVar = isFormula || (canSplit && mode === 'split')
+  const varPresets = (canSplit && mode === 'split')
+    ? SPLIT_PRESETS
+    : CORE_PRESETS.filter(name => {
+      if (!formulaXSites) return true
+      const m = name.match(/^X(\d+)$/)
+      return !m || Number(m[1]) > formulaXSites
+    })
   const suggestedLabels = splitSite ? [1, 2, 3, 4].filter(n => n !== splitSite).slice(0, 2).map(n => `R${n}`).join('、') : 'R1、R2'
   const close = () => { if (!saving && !previewing) onClose() }
 
@@ -149,21 +255,118 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       throw new Error(typeof detail==='string' ? detail : '无法转换当前结构，请检查 SMILES。')
     }
     const molfile=await response.text()
-    try { await instance.current.setMolecule(molfile) }
-    catch { throw new Error('SMILES 已解析，但画布无法载入转换后的结构。请检查变量标记和键型。') }
+    const customHeader = response.headers.get('X-Custom-Labels')
+    // RDKit can write numbered CXSMILES placeholders as "NOT [H]" query atoms.
+    // Ketcher accepts the same R-group records with an explicit R# atom type.
+    const compatibleMolfile = molfile.replace(/^(M  V30 \d+ )"NOT \[H\]"(?= [^\r\n]* RGROUPS=\(1 \d+\))/gm, '$1R#')
+    const editor = instance.current.editor
+    const previous = editor.struct()
+    await instance.current.setMolecule(compatibleMolfile)
+    const struct = editor.struct()
+    // Ketcher resolves the load promise even when its converter rejects a molecule.
+    if (struct===previous || !struct.atoms.size) {
+      throw new Error('SMILES 已解析，但画布未能载入结构。请检查变量标记和键型。')
+    }
+    customPortsRef.current.clear()
+    if (customHeader && instance.current?.editor) {
+      try {
+        const customMap = JSON.parse(customHeader)
+        struct.atoms.forEach((atom, aid) => {
+          const label = customMap[String(atom.aam)]
+          if (label) {
+            const siteNum = Number(atom.aam) > CUSTOM_SITE_AAM_OFFSET ? Number(atom.aam) - CUSTOM_SITE_AAM_OFFSET : 0
+            if (siteNum > 0) customPortsRef.current.set(aid, siteNum)
+            // Keep atom.aam = 0 in Ketcher so no invisible ".1003." AAM text inflates the selection box.
+            const action = fromAtomsAttrs(editor.render.ctab, aid, {
+              label: 'C', alias: label, rglabel: null, aam: 0,
+            }, true)
+            editor.update(action, true)
+          }
+        })
+      } catch { /* ignore malformed header */ }
+    }
+  }
+
+  function applyCustomVar(rawName) {
+    const label = (rawName ?? customVarInput).trim()
+    setError(''); setCustomVarNotice('')
+    if (!label) {
+      setError('请先输入自定义变量名（例如 X、Y、Z、X1、Y1、R1a、Ra、Rb）。')
+      return
+    }
+    if (!CUSTOM_VAR_PATTERN.test(label)) {
+      setError('变量名需以英文字母开头，仅限字母、数字、下划线或撇号（最多 12 位），如 X1、Y1、R1a、Ra。')
+      return
+    }
+    if (isFormula && formulaXSites > 0) {
+      const xMatch = label.match(/^X(\d+)$/)
+      if (xMatch && Number(xMatch[1]) >= 1 && Number(xMatch[1]) <= formulaXSites) {
+        setError(`${label} 已用作骨架原子变量，请换用其他变量名（例如 X${formulaXSites + 1}、Y1、Ra）。`)
+        return
+      }
+    }
+    const ketcher = instance.current
+    if (!ketcher?.editor) return
+    const sel = ketcher.editor.selection()
+    const selectedAtoms = sel?.atoms || []
+    if (!selectedAtoms.length) {
+      setError('请先在画布中点击选中 1 个原子或 R 位，再点击「应用到选中原子」。')
+      return
+    }
+    if (selectedAtoms.length > 1) {
+      setError('一次请只选中 1 个原子，避免多个位置重名。')
+      return
+    }
+    const aid = selectedAtoms[0]
+    const atom = ketcher.editor.struct().atoms.get(aid)
+    if (!atom) return
+    if (isFormula && formulaXSites > 0 && atom.aam >= 1 && atom.aam <= formulaXSites) {
+      setError(`该位置是骨架原子变量 X${atom.aam}，请选中其他原子或 R 位。`)
+      return
+    }
+    let siteNum = customPortsRef.current.get(aid) || 0
+    if (!siteNum && atom.label === 'R#' && atom.rglabel) {
+      siteNum = rGroupNumberFromMask(atom.rglabel)
+    } else if (!siteNum && atom.aam > CUSTOM_SITE_AAM_OFFSET) {
+      siteNum = atom.aam - CUSTOM_SITE_AAM_OFFSET
+    }
+    if (canSplit && mode === 'split' && siteNum === splitSite) {
+      setError('不能改写接回主通式的波浪线端点，请选中要拆出的新支链端点。')
+      return
+    }
+    const rMatch = label.match(/^R([1-9]\d*)$/)
+    const rNum = rMatch ? Number(rMatch[1]) : 0
+    const isNativeR = rNum >= 1 && rNum <= 32 && (siteNum === 0 || siteNum === rNum)
+    if (isNativeR) {
+      customPortsRef.current.delete(aid)
+    } else if (siteNum > 0) {
+      customPortsRef.current.set(aid, siteNum)
+    }
+    const attrs = isNativeR
+      ? { label: 'R#', rglabel: 1 << (rNum - 1), alias: null, aam: 0 }
+      : { label: 'C', alias: label, rglabel: null, aam: 0 }
+    const action = fromAtomsAttrs(ketcher.editor.render.ctab, aid, attrs, true)
+    ketcher.editor.update(action)
+    setCustomVarInput(label)
+    setCustomVarNotice(`已将选中位置设为 ${label}`)
   }
 
   async function save() {
     if (saving || previewing) return
     setSaving(true); setError('')
     try {
-      const structure = useMolfile ? await instance.current.getMolfile('v3000') : await instance.current.getSmiles()
+      const structure = useMolfile
+        ? await exportMolfileWithAliases(instance.current, customPortsRef.current)
+        : await instance.current.getSmiles()
       if (!structure) { setError('请先绘制结构。'); return }
       if (mode === 'split' && canSplit) {
         await splitConfig.onApplySplit(structure, displayMode)
         onClose()
       } else {
-        await onSave(structure)
+        const result = formulaInput ? await api('/structure/molfile-to-smiles', {
+          method:'POST', body:{molfile:structure, formula:true},
+        }) : null
+        await onSave(result?.smiles ?? structure)
       }
     } catch (error) { setError(error.message || '无法保存当前结构，请检查连接位置。') }
     finally { setSaving(false) }
@@ -173,7 +376,7 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     if (saving || previewing || !canSplit) return
     setPreviewing(true); setError('')
     try {
-      const structure = await instance.current.getMolfile('v3000')
+      const structure = await exportMolfileWithAliases(instance.current, customPortsRef.current)
       if (!structure) { setError('请先在画布上编辑拆分模板。'); return }
       setSplitPreview(await splitConfig.onPreviewSplit(structure, displayMode))
     } catch (error) {
@@ -202,9 +405,9 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       onInit={async ketcher => {
         instance.current = ketcher
         try {
-          if (formulaXSites) showXLabels(ketcher.editor.render.paper, formulaXSites)
+          formatAtomLabels(ketcher.editor.render.paper, formulaXSites || 0)
           if (value) await setMolecule(value)
-        } catch { setError('初始结构加载失败，可以重新绘制或修改 SMILES 后载入。') }
+        } catch (error) { setError(error.message || '初始结构加载失败，可以重新绘制或修改 SMILES 后载入。') }
         setReady(true)
       }}/>
   </div>
@@ -220,10 +423,43 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       <p>把当前大片段拆成<strong>「共同骨架 + 1～4 个子 R 位」</strong>，系统会自动批量拆分同组中共享此骨架的全部 R{splitSite} 片段，并按专利层级写法生成草稿与 Word。</p>
       <p className="muted">操作方法：保留原来的波浪线连接端（R{splitSite}），删掉要提取的支链，用左侧「R-Group」工具在切口放上新 R 位（避开 R{splitSite}，可选 {suggestedLabels} 等）。系统会自动命名为 R{splitSite}a、R{splitSite}b…</p>
     </div> : hint&&<p className="drawing-hint">{hint}</p>}
+    {(direct||formulaInput)&&<details className="drawing-input editor-entry-panel">
+      <summary>通过 SMILES 载入结构</summary>
+      <div className="editor-input-row">
+        <Field label="结构 SMILES"><input className="mono" maxLength={4000} value={smilesInput}
+          onChange={event=>setSmilesInput(event.target.value)}/></Field>
+        <button type="button" className="button secondary" disabled={!ready||saving||previewing||!smilesInput.trim()}
+          onClick={loadSmiles}>载入画布</button>
+      </div>
+      <p className="editor-input-hint">支持 [*:1]、[R1]、R1、*、[Y1] 及 ChemDraw SMILES（含 CXSMILES）。{formulaXSites>0?'请沿用原 X 位原子映射编号。':''}</p>
+    </details>}
     {isFormula&&value&&<details className="drawing-input formula-reference">
       <summary>对照编辑前的通式</summary>
       <Mol smiles={value} xSites={formulaXSites} monochrome alt="编辑前的通式结构图"/>
     </details>}
+    {allowCustomVar&&<div className="custom-var-bar editor-entry-panel" role="region" aria-label="自定义变量名">
+      <div className="editor-input-row">
+        <Field label="自定义变量名"><input className="mono" maxLength={12}
+          placeholder="自由输入，如 X、Y、Z、X1、Y1、R1a、Ra、Rb"
+          value={customVarInput} disabled={!ready||saving||previewing}
+          onChange={event=>{setCustomVarInput(event.target.value); setCustomVarNotice('')}}
+          onKeyDown={event=>{if (event.key==='Enter') { event.preventDefault(); applyCustomVar() }}}/></Field>
+        <button type="button" className="button secondary" disabled={!ready||saving||previewing}
+          onClick={()=>applyCustomVar()}>应用到选中原子</button>
+      </div>
+      {customVarNotice&&<span className="custom-var-notice" role="status">{customVarNotice}</span>}
+      <div className="custom-var-presets">
+        <small className="muted">常用速选（先点画布选中原子，再点标签即应用）：</small>
+        <div className="chips">
+          {varPresets.map(preset=><button type="button" key={preset} className="chip"
+            disabled={!ready||saving||previewing}
+            onClick={()=>{
+              setCustomVarInput(preset)
+              if (instance.current?.editor?.selection()?.atoms?.length === 1) applyCustomVar(preset)
+            }}>{preset}</button>)}
+        </div>
+      </div>
+    </div>}
     {isFragment ? <div className="fragment-edit-workspace">
       <aside className="fragment-edit-reference" aria-label="正文片段对照">
         <h3>正文片段原图</h3>
@@ -263,16 +499,6 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       </div>
     </section>}
     {formulaXSites>0&&<p className="drawing-hint">X 位标在基准原子旁。各位点允许的取值见草稿正文。</p>}
-    {direct&&<details className="drawing-input">
-      <summary>通过 SMILES 载入结构</summary>
-      <p className="drawing-hint">R3 可写作 [*:3] 或 [R3]。请沿用原结构的 X 位原子映射编号。</p>
-      <div className="input-action">
-        <Field label="结构 SMILES"><input className="mono" maxLength={4000} value={smilesInput}
-          onChange={event=>setSmilesInput(event.target.value)}/></Field>
-        <button type="button" className="button secondary" disabled={!ready||saving||previewing||!smilesInput.trim()}
-          onClick={loadSmiles}>载入画布</button>
-      </div>
-    </details>}
     <div className="modal-footer">
       {error&&<span className="field-error" role="alert">{error}</span>}
       {cdxmlUrl&&mode!=='split'&&<a className="button secondary" href={cdxmlUrl}>下载当前版本 CDXML</a>}

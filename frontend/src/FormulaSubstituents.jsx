@@ -15,7 +15,8 @@ const simpleFragments = new Map([
   ['FC(F)(F)[*]', '三氟甲基'], ['[*]C(F)(F)F', '三氟甲基'],
 ])
 
-export default function FormulaSubstituents({ combinations, assignment, moleculeId, xSites = 0, draftFragments = [] }) {
+export default function FormulaSubstituents({ combinations, assignment, moleculeId, xSites = 0, draftFragments = [], siteLabels = null }) {
+  const siteName = site => siteLabels?.[String(site)] || `R${site}`
   const [choice,setChoice] = useState(assignment ? 'assigned' : '0')
   const parts = (choice==='assigned' ? assignment : combinations[Number(choice)]) ?? []
   const comboLabel = xSites?'查看整组组合':'查看取代基组合'
@@ -45,13 +46,13 @@ export default function FormulaSubstituents({ combinations, assignment, molecule
         {fragments.length ? <>
           <ul className="substituent-grid">
             {fragments.map(({smiles,sites,name,linked},index)=>{
-              const position = sites.map(site=>`R${site}`).join('、') || '待核对'
+              const position = sites.map(siteName).join('、') || '待核对'
               const endOrder = linked ? null : endOrders.get(smiles) || (sites.length === 2 ? sites : null)
               return <li key={index} className={'substituent'+(name?'':' with-structure')+(sites.length>1?' bridge':'')}>
                 <strong>{position}</strong>
                 {name ? <span>{name}</span> : <>
                   <Mol smiles={smiles} compact monochrome substituent alt={`${position} 的取代基结构`}/>
-                  {sites.length>1&&endOrder&&<small className="muted">波浪线端自左至右连接 {endOrder.map(site=>`R${site}`).join('、')}</small>}
+                  {sites.length>1&&endOrder&&<small className="muted">波浪线端自左至右连接 {endOrder.map(siteName).join('、')}</small>}
                 </>}
               </li>
             })}

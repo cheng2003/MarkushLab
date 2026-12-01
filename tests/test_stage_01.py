@@ -496,33 +496,28 @@ def test_added_and_linked_r_sites_can_be_saved_without_claiming_coverage(project
     revision, result = save_rules(client, project, batch, [group])
     assert result["exact"]
 
+    # Adding R6 on a core carbon immediately re-decomposes matching molecules and rewrites the draft.
     molfile = client.get("/api/structure/molfile", params={"smiles": "CC([R3])[R6]"})
     assert molfile.status_code == 200
     route = f"{project}/revisions/{revision}"
     added = good(client.post(route + "/core", json={"group": "series", "format": "molfile", "replacement": molfile.text}))
     result = wait_job(client, project, added["job_id"])
-    assert not result["exact"] and any("缺少 R6 的取代基定义" in item["reason"] for item in result["issues"])
+    assert result["exact"]
     added_route = f"{project}/revisions/{added['revision_id']}"
     saved = good(client.get(added_route))
-    assert not saved["stage1_draft"]["text_audit"]["ok"]
-    assert client.post(added_route + "/review", json={}).status_code == 409
+    assert saved["stage1_draft"]["text_audit"]["ok"]
 
-    group = saved["revision"]["data"]["groups"][0]
-    for parts in group["assignments"].values():
-        parts.append("[H][*:6]")
-    revision, result = save_rules(client, project, batch, [group], parent=added["revision_id"])
-    assert result["exact"]
-
+    # Linking R6 onto R3 immediately auto-splits and rewrites the claim draft with both R3 and R6.
     molfile = client.get("/api/structure/molfile", params={"smiles": "CC** |$;;_R3;_R6$|"})
     assert molfile.status_code == 200
-    linked = good(client.post(f"{project}/revisions/{revision}/core", json={
+    linked = good(client.post(f"{project}/revisions/{added['revision_id']}/core", json={
         "group": "series", "format": "molfile", "replacement": molfile.text}))
     result = wait_job(client, project, linked["job_id"])
-    assert not result["exact"] and any("联合结构" in item["reason"] for item in result["issues"])
+    assert result["exact"]
     detail = good(client.get(f"{project}/revisions/{linked['revision_id']}"))
     core = detail["revision"]["data"]["groups"][0]["core"]
     assert core == "CC[*:3][*:6]"
-    assert not detail["stage1_draft"]["text_audit"]["ok"]
+    assert detail["stage1_draft"]["text_audit"]["ok"]
     drawing = client.get("/api/structure/cdxml", params={"smiles": core})
     assert drawing.status_code == 200
     assert {"R3", "R6"} <= {node.text for node in ElementTree.fromstring(drawing.content).iter("s")}
@@ -558,8 +553,9 @@ def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_
     assert response.status_code == 200, response.text
     exported = Document(io.BytesIO(response.content))
     assert len(exported.inline_shapes) == 5  # Symbolic formula and four independently defined fragments.
-    choices = [read_claim_paragraph(paragraph) for paragraph in exported.paragraphs if "R3为" in paragraph.text]
-    assert len(choices) == 2 and all("R6为片段" in choice and "接R3" in choice for choice in choices)
+    paragraphs = [read_claim_paragraph(paragraph) for paragraph in exported.paragraphs]
+    assert any("在一些实施方案中，R3选自片段" in p and "骨架" in p and "R6" in p for p in paragraphs)
+    assert any("在一些实施方案中，R6选自片段" in p and "连接R3" in p for p in paragraphs)
 
     monkeypatch.setattr(routes, "word_available", lambda: False)
     editable_path = path + "/word?chemdraw=true"
@@ -612,8 +608,8 @@ def test_linked_r_batch_preview_accepts_hydrogen_and_keeps_bridge_anchors(projec
     word = client.get(path + "/word")
     assert word.status_code == 200
     paragraphs = [read_claim_paragraph(p) for p in Document(io.BytesIO(word.content)).paragraphs]
-    assert any("R6为氢" in paragraph for paragraph in paragraphs)
-    assert any("R6为片段" in paragraph and "R2" in paragraph for paragraph in paragraphs)
+    assert any("R6" in paragraph and "H" in paragraph and "片段" in paragraph for paragraph in paragraphs)
+    assert any("连接R2、R6" in paragraph for paragraph in paragraphs)
 
 
 @pytest.mark.parametrize(("core", "parts", "expected"), [

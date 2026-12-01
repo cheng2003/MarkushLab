@@ -14,7 +14,8 @@ from rdkit import Chem
 from rdkit.Chem import rdDepictor
 
 from .chemistry import (FRAGMENT_CUT_FRACTION, atom_variable_positions, linked_scaffold_notes,
-                        prepare_formula_layout, prepare_substituent_depiction)
+                        prepare_formula_layout, prepare_substituent_depiction, site_display_name,
+                        substituent_variable_label)
 
 
 PROG_ID = "ChemDraw.Document.6.0"
@@ -64,8 +65,9 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend=""):
         x, y = coords[dummy_id]
         dummy.attrib.pop("Element", None)
         dummy.attrib.pop("Isotope", None)
+        display = (substituent_variable_label(atom) or f"R{site}") if substituent else site_display_name(atom)
         if atom.GetDegree() != 1:
-            label(f"R{site}", x, y + 3)
+            label(display, x, y + 3)
             continue
         neighbor_id = atom_nodes[atom.GetNeighbors()[0].GetIdx()].get("id")
         nx, ny = coords[neighbor_id]
@@ -73,7 +75,7 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend=""):
         length = (dx * dx + dy * dy) ** 0.5 or 1
         ux, uy = dx / length, dy / length
         if index not in cut_indices:
-            label(f"R{site}", x + 2 * ux, y + 2 * uy + 3)
+            label(display, x + 2 * ux, y + 2 * uy + 3)
             continue
         bond = next(bond for bond in bonds if {bond.get("B"), bond.get("E")} == {dummy_id, neighbor_id})
         mark = ET.SubElement(page, "fragment", id=str(next_id))

@@ -1,4 +1,5 @@
 import contextlib
+import json
 import os
 import secrets
 import time
@@ -12,7 +13,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import contracts as c
 from .chemdraw import cdxml
-from .chemistry import draft_figure_molfile, draft_smiles_molecule, linked_r_layout, molecule, svg
+from .chemistry import (core_site_labels, draft_figure_molfile_with_labels, draft_formula_molfile_to_smiles, draft_smiles_molecule,
+                        linked_r_layout, molecule, svg)
 from .fragment_split import molfile_to_mapped_smiles
 from .routes import install_routes
 from .storage import LOCAL_PREVIEW_USER, Store, audit, digest, instance_lock, make_secret, now, uid, verify_password
@@ -205,7 +207,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     @api.get("/api/structure/cdxml")
     def export_structure(smiles: str = Query(min_length=1, max_length=4000),
                          x_sites: int = Query(0, ge=0, le=12), substituent: bool = False, user=Depends(current)):
-        if (mol := molecule(smiles)) is None:
+        if (mol := molecule(smiles) or draft_smiles_molecule(smiles, auto_number=True)) is None:
             raise HTTPException(400, "无法导出结构。")
         return Response(cdxml(mol, x_sites=x_sites, substituent=substituent), media_type="application/octet-stream",
                         headers={"Content-Disposition": "attachment; filename=structure.cdxml"})
@@ -213,19 +215,24 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     @api.get("/api/structure/molfile")
     def structure_molfile(smiles: str = Query(min_length=1, max_length=4000),
                           x_sites: int = Query(0, ge=0, le=12), substituent: bool = False, user=Depends(current)):
-        if (mol := draft_smiles_molecule(smiles)) is None:
-            raise HTTPException(400, "无法解析 SMILES。请检查原子和键的写法，R3 可写作 [*:3] 或 [R3]。")
-        return Response(draft_figure_molfile(mol, x_sites, substituent=substituent), media_type="text/plain")
+        if (mol := draft_smiles_molecule(smiles, auto_number=True)) is None:
+            raise HTTPException(400, "无法解析 SMILES。请检查原子和键的写法，R 位可写作 [*:1]、[R1]、R1、* 或直接粘贴 ChemDraw SMILES。")
+        molfile, custom_labels = draft_figure_molfile_with_labels(mol, x_sites, substituent=substituent)
+        headers = {"X-Custom-Labels": json.dumps(custom_labels, ensure_ascii=True)} if custom_labels else {}
+        return Response(molfile, media_type="text/plain", headers=headers)
 
     @api.get("/api/structure/linked-r")
     def structure_linked_r(smiles: str = Query(min_length=1, max_length=4000), user=Depends(current)):
-        if (mol := molecule(smiles)) is None:
+        if (mol := molecule(smiles) or draft_smiles_molecule(smiles, auto_number=True)) is None:
             raise HTTPException(400, "请先填写有效的通式 SMILES。")
-        return {"sites": linked_r_layout(mol)}
+        layout = linked_r_layout(mol)
+        site_labels = {f"R{num}": name for num, name in core_site_labels(mol).items()}
+        return {"sites": layout, "site_labels": site_labels}
 
     @api.post("/api/structure/molfile-to-smiles")
     def structure_molfile_to_smiles(body: c.MolfileToSmiles, user=Depends(current)):
-        return {"smiles": molfile_to_mapped_smiles(body.molfile)}
+        convert = draft_formula_molfile_to_smiles if body.formula else molfile_to_mapped_smiles
+        return {"smiles": convert(body.molfile)}
 
     install_routes(api, store, worker, current)
     if static.is_dir():

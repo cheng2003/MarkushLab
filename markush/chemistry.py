@@ -131,26 +131,232 @@ def attachment_bond_types(mol):
             for atom in mol.GetAtoms() if atom.GetAtomicNum() == 0}
 
 
-def draft_smiles_molecule(text):
-    """Read numbered R atoms in mapped SMILES and the R labels used in drawing exports."""
-    if len(text) > 4000:
+FULLWIDTH_SMILES = str.maketrans("（）［］：＊＝＃｜　", "()[]:*=#| ")
+CUSTOM_VAR_LABEL = re.compile(r"^[A-Za-z][A-Za-z0-9'_-]{0,11}$")
+CUSTOM_SITE_AAM_OFFSET = 1000
+ELEMENT_SYMBOLS = frozenset(Chem.GetPeriodicTable().GetElementSymbol(z) for z in range(1, 119))
+CUSTOM_BRACKET_VAR = re.compile(
+    r"\[(R[1-9]\d*[a-zA-Z][A-Za-z0-9']*|R(?!(?:e|h|u|n|f|g)\])[a-z][a-z0-9']*|[XYZLQ]\d*|[AB][1-9]\d*|Ar\d*|Het\d*|Cy\d*)\]"
+)
+CUSTOM_CX_LABEL = re.compile(r"^_?([A-Za-z][A-Za-z0-9'_-]{0,11})$")
+V3000_ATOM_LINE = re.compile(r'^(M  V30 )(\d+) ("[^"]+"|\S+)(\s+.*)$')
+
+
+def custom_variable_label(atom):
+    if atom.GetAtomicNum() == 0 and atom.HasProp("atomLabel"):
+        raw = atom.GetProp("atomLabel").strip()
+        if raw.startswith("_"):
+            raw = raw[1:]
+        if CUSTOM_VAR_LABEL.fullmatch(raw):
+            return raw
+    return ""
+
+
+def site_display_name(atom):
+    return custom_variable_label(atom) or f"R{atom.GetAtomMapNum()}"
+
+
+def core_site_labels(core_or_smiles):
+    mol = molecule(core_or_smiles) if isinstance(core_or_smiles, str) else core_or_smiles
+    if mol is None:
+        return {}
+    return {
+        atom.GetAtomMapNum(): site_display_name(atom)
+        for atom in mol.GetAtoms()
+        if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() > 0
+    }
+
+
+def serialize_draft_mol(mol):
+    cleaned = Chem.Mol(mol)
+    has_custom = False
+    for atom in cleaned.GetAtoms():
+        if atom.GetAtomicNum() == 0 and atom.HasProp("atomLabel"):
+            label = custom_variable_label(atom)
+            site = atom.GetAtomMapNum()
+            if not label or (site > 0 and label == f"R{site}"):
+                atom.ClearProp("atomLabel")
+            else:
+                atom.SetProp("atomLabel", label)
+                has_custom = True
+    if has_custom:
+        return Chem.MolToCXSmiles(cleaned, Chem.SmilesWriteParams(), Chem.CXSmilesFields.CX_ATOM_LABELS)
+    return Chem.MolToSmiles(cleaned, isomericSmiles=True, canonical=True)
+
+
+def read_molfile_with_custom_labels(molfile, *, original_isotopes=None, auto_number=True):
+    """Parse V3000/V2000 molfiles preserving R-groups, custom variable labels, and encoded site ports."""
+    if re.search(r"\bRGROUPS=\(\s*(?:[2-9]|[1-9]\d+)\s", molfile):
+        raise ValueError("同一个连接位置只能指定一个 R 编号。请把相连的变量画成不同的 R 位。")
+    lines = molfile.splitlines()
+    header = next((index for index, line in enumerate(lines[:4]) if "V3000" in line or "V2000" in line), -1)
+    if header < 0:
         return None
-    smiles, separator, annotations = text.partition("|")
-    mol = molecule(re.sub(r"\[R([1-9]\d*)\]", r"[*:\1]", smiles) + separator + annotations)
+    normalized_lines = [""] * (3 - header) + lines
+    v3000_custom = {}
+    in_atom_block = False
+    rewritten = []
+    for line in normalized_lines:
+        stripped = line.strip()
+        if stripped == "M  V30 BEGIN ATOM":
+            in_atom_block = True
+            rewritten.append(line)
+            continue
+        if stripped == "M  V30 END ATOM":
+            in_atom_block = False
+            rewritten.append(line)
+            continue
+        if in_atom_block and (match := V3000_ATOM_LINE.match(line)):
+            prefix, idx_str, token, rest = match.groups()
+            custom = None
+            if token.startswith('"') and token.endswith('"'):
+                inner = token[1:-1].strip()
+                if inner and not inner.startswith("[") and not inner.upper().startswith("NOT"):
+                    if CUSTOM_VAR_LABEL.fullmatch(inner):
+                        custom = inner
+            elif (token not in ("*", "R", "R#", "A", "Q", "L", "LP")
+                  and not token.startswith("[")
+                  and not token.upper().startswith("NOT")
+                  and token not in ELEMENT_SYMBOLS
+                  and CUSTOM_VAR_LABEL.fullmatch(token)):
+                custom = token
+            if custom is not None:
+                v3000_custom[int(idx_str)] = custom
+                rewritten.append(f"{prefix}{idx_str} *{rest}")
+                continue
+        rewritten.append(line)
+
+    with rdBase.BlockLogs():
+        mol = Chem.MolFromMolBlock("\n".join(rewritten) + "\n")
+    if mol is None or not mol.GetNumAtoms():
+        return None
+
+    isotopes = original_isotopes or {}
+    for atom in mol.GetAtoms():
+        one_based = atom.GetIdx() + 1
+        if one_based in v3000_custom:
+            atom.SetProp("atomLabel", v3000_custom[one_based])
+        elif atom.GetAtomicNum() == 0 and atom.HasProp("molFileAlias"):
+            alias = atom.GetProp("molFileAlias").strip()
+            if CUSTOM_VAR_LABEL.fullmatch(alias):
+                atom.SetProp("atomLabel", alias)
+        if atom.GetAtomicNum() == 0 and (r_label := Chem.GetAtomRLabel(atom)):
+            if atom.GetAtomMapNum() not in (0, r_label):
+                raise ValueError("请保留原有的 R 位编号。")
+            atom.SetAtomMapNum(r_label)
+            if atom.GetIsotope() == r_label:
+                atom.SetIsotope(isotopes.get(r_label, 0))
+        elif atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() > CUSTOM_SITE_AAM_OFFSET:
+            site = atom.GetAtomMapNum() - CUSTOM_SITE_AAM_OFFSET
+            atom.SetAtomMapNum(site)
+            if atom.GetIsotope() == site:
+                atom.SetIsotope(isotopes.get(site, 0))
+
+    # If a newly added custom variable is literally "R<n>" with no assigned port yet, honor port <n> when unused.
+    used_ports = {atom.GetAtomMapNum() for atom in mol.GetAtoms() if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() > 0}
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() == 0 and (label := custom_variable_label(atom)):
+            if match := re.fullmatch(r"R([1-9]\d*)", label):
+                number = int(match[1])
+                if number not in used_ports and number <= 2_147_483_647:
+                    atom.SetAtomMapNum(number)
+                    atom.ClearProp("atomLabel")
+                    used_ports.add(number)
+
+    if auto_number:
+        next_port = 1
+        for atom in mol.GetAtoms():
+            if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() == 0 and custom_variable_label(atom):
+                while next_port in used_ports:
+                    next_port += 1
+                atom.SetAtomMapNum(next_port)
+                used_ports.add(next_port)
+    return mol
+
+
+def draft_smiles_molecule(text, *, auto_number=True):
+    """Read Markush SMILES from RDKit, ChemDraw, Ketcher, or hand-typed R/wildcard notations."""
+    if not text or len(text) > 4000:
+        return None
+    cleaned = text.strip().translate(FULLWIDTH_SMILES)
+    smiles_part, separator, annotations = cleaned.partition("|")
+    smiles = re.sub(r"\s+", "", smiles_part)
+    if not smiles:
+        return None
+
+    # 1. Preserve custom bracketed Markush labels like [X1], [Y1], [Z], [R1a] first.
+    custom_tokens = []
+
+    def replace_custom(match):
+        custom_tokens.append(match[1])
+        return f"[*:{900000 + len(custom_tokens)}]"
+
+    smiles = CUSTOM_BRACKET_VAR.sub(replace_custom, smiles)
+
+    # Bracketed atom tokens are atomic. Outside them, uppercase R followed by a
+    # number is a site even when it immediately follows another atom (e.g. CCR1).
+    def replace_r_site(match):
+        token = match[0]
+        if token == "[R]":
+            return "[*]"
+        site = re.fullmatch(r"R([1-9][0-9]*)", token.strip("[]"))
+        return f"[*:{site[1]}]" if site else token
+
+    smiles = re.sub(r"\[[^\[\]]*\]|R[1-9][0-9]*", replace_r_site, smiles)
+
+    rebuilt_input = f"{smiles} |{annotations}" if separator else smiles
+    mol = molecule(rebuilt_input)
     if mol is None:
         return None
+
+    # Restore custom bracketed variable labels.
+    if custom_tokens:
+        for atom in mol.GetAtoms():
+            if atom.GetAtomicNum() == 0 and 900001 <= atom.GetAtomMapNum() <= 900000 + len(custom_tokens):
+                label = custom_tokens[atom.GetAtomMapNum() - 900001]
+                atom.SetAtomMapNum(0)
+                atom.SetProp("atomLabel", label)
+
+    # Map ChemDraw/RDKit isotope-style dummy attachments ([1*], [2*]) when no map num is set.
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() == 0 and not atom.GetAtomMapNum() and 1 <= atom.GetIsotope() <= 999:
+            atom.SetAtomMapNum(atom.GetIsotope())
+            atom.SetIsotope(0)
+
+    # Read CXSMILES / drawing labels on dummy atoms (_R1, R1, R1a, X1, Y, etc.).
     for atom in mol.GetAtoms():
         if atom.GetAtomicNum() or not atom.HasProp("atomLabel"):
             continue
-        match = re.fullmatch(r"_?R([1-9]\d*)", atom.GetProp("atomLabel"))
-        if match:
+        raw_label = atom.GetProp("atomLabel").strip()
+        if match := re.fullmatch(r"_?R([1-9]\d*)", raw_label):
             number = int(match[1])
             if number > 2_147_483_647:
                 raise ValueError("R 位编号过大。")
             if atom.GetAtomMapNum() not in (0, number):
                 raise ValueError(f"R{number} 的文本标签和原子映射编号不一致。")
             atom.SetAtomMapNum(number)
+        elif match := CUSTOM_CX_LABEL.fullmatch(raw_label):
+            atom.SetProp("atomLabel", match[1])
+
+    # Auto-number any remaining unnumbered dummy atoms (*, [*], or custom-labeled dummies).
+    if auto_number:
+        used = {atom.GetAtomMapNum() for atom in mol.GetAtoms() if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() > 0}
+        next_number = 1
+        for atom in mol.GetAtoms():
+            if atom.GetAtomicNum() == 0 and not atom.GetAtomMapNum():
+                while next_number in used:
+                    next_number += 1
+                atom.SetAtomMapNum(next_number)
+                used.add(next_number)
     return mol
+
+
+def normalize_markush_smiles(text):
+    """Parse any supported Markush SMILES input into canonical mapped SMILES for RDKit operations."""
+    mol = draft_smiles_molecule(text, auto_number=True)
+    if mol is None or not mol.GetNumAtoms():
+        raise ValueError("无法解析通式 SMILES。请检查括号配对、环编号与键型；R 位可写作 [*:1]、[R1]、R1、* 或直接粘贴 ChemDraw SMILES。")
+    return serialize_draft_mol(mol)
 
 
 def draft_attachment_atoms(mol):
@@ -167,6 +373,30 @@ def draft_attachment_atoms(mol):
             raise ValueError(f"R{site} 尚未连接到结构上。")
         sites[site] = atom
     return sites
+
+
+def _validate_draft_site_names(sites, x_sites=0):
+    names = set()
+    reserved_x = {f"X{i}" for i in range(1, x_sites + 1)}
+    for atom in sites.values():
+        name = site_display_name(atom)
+        if name in reserved_x:
+            raise ValueError(f"变量 {name} 与通式中的原子变量 {name} 重复，请改用其他变量名（例如 X{x_sites + 1}、Y1、Ra）。")
+        if name in names:
+            raise ValueError(f"变量 {name} 重复出现。当前通式中每个变量名只能对应一个位置。")
+        names.add(name)
+
+
+def draft_formula_molfile_to_smiles(molfile):
+    mol = read_molfile_with_custom_labels(molfile)
+    if mol is None:
+        raise ValueError("请绘制有效的通式，检查原子、连接键和变量位置。")
+    validate_core_components(mol)
+    _validate_draft_site_names(draft_attachment_atoms(mol))
+    smiles = serialize_draft_mol(mol)
+    if len(smiles) > 4000:
+        raise ValueError("通式超出 SMILES 长度限制。")
+    return smiles
 
 
 def linked_r_layout(core):
@@ -286,28 +516,14 @@ def validate_draft_structure(original, replacement, *, core=False, x_sites=0, at
     """Keep existing attachment references and allow drawings with variable definitions pending."""
     before = molecule(original)
     if replacement_format == "molfile":
-        if re.search(r"\bRGROUPS=\(\s*(?:[2-9]|[1-9]\d+)\s", replacement):
-            raise ValueError("同一个连接位置只能指定一个 R 编号。请把相连的变量画成不同的 R 位。")
-        with rdBase.BlockLogs():
-            # Ketcher can remove the empty MOL title line on text round trips.
-            lines = replacement.splitlines()
-            header = next((index for index, line in enumerate(lines[:4]) if "V3000" in line or "V2000" in line), -1)
-            after = Chem.MolFromMolBlock("\n" * (3 - header) + replacement + "\n") if header >= 0 else None
+        original_isotopes = ({atom.GetAtomMapNum(): atom.GetIsotope()
+                              for atom in before.GetAtoms() if atom.GetAtomicNum() == 0}
+                             if before else {})
+        after = read_molfile_with_custom_labels(replacement, original_isotopes=original_isotopes, auto_number=core)
     else:
-        after = draft_smiles_molecule(replacement)
+        after = draft_smiles_molecule(replacement, auto_number=core)
     if not before or not after or not after.GetNumAtoms():
         raise ValueError("请绘制有效的结构。")
-    if replacement_format == "molfile":
-        original_isotopes = {atom.GetAtomMapNum(): atom.GetIsotope()
-                             for atom in before.GetAtoms() if atom.GetAtomicNum() == 0}
-        for atom in after.GetAtoms():
-            if atom.GetAtomicNum() == 0 and (r_label := Chem.GetAtomRLabel(atom)):
-                if atom.GetAtomMapNum() not in (0, r_label):
-                    raise ValueError("请保留原有的 R 位编号。")
-                atom.SetAtomMapNum(r_label)
-                # RDKit reads a native MOL R-group label into the dummy atom's isotope field.
-                if atom.GetIsotope() == r_label:
-                    atom.SetIsotope(original_isotopes.get(r_label, 0))
     if core:
         validate_core_components(after)
         mapped = [a.GetAtomMapNum() for a in after.GetAtoms() if a.GetAtomMapNum() and a.GetAtomicNum()]
@@ -323,16 +539,19 @@ def validate_draft_structure(original, replacement, *, core=False, x_sites=0, at
     if not core and (missing := sites.keys() - updated_sites.keys()):
         names = "、".join(f"R{site}" for site in sorted(missing))
         raise ValueError(f"修改后的结构必须保留原有的连接端点编号。当前缺少 {names}。")
+    if core:
+        _validate_draft_site_names(updated_sites, x_sites)
     for site, atom in sites.items():
         if site not in updated_sites:
             continue
         if atom.GetDegree() == 1 and atom.GetBonds()[0].GetBondType() not in {
                 bond.GetBondType() for bond in updated_sites[site].GetBonds()}:
-            raise ValueError(f"请保留 R{site} 原有连接端点的键型。")
-    edited = Chem.MolToSmiles(after)
+            raise ValueError(f"请保留 {site_display_name(atom)} 原有连接端点的键型。")
+    edited = serialize_draft_mol(after) if core else Chem.MolToSmiles(after)
     if len(edited) > 4000:
         raise ValueError("修改后的结构超出 SMILES 长度限制。")
-    if Chem.MolToSmiles(before) == edited:
+    before_text = serialize_draft_mol(before) if core else Chem.MolToSmiles(before)
+    if before_text == edited:
         raise ValueError("修改前后是同一个结构。")
     return edited
 
@@ -612,9 +831,9 @@ def scaffold(mols, seed=None):
 
 
 def decompose(records, core_text, name="系列", selected_ids=None):
-    core = molecule(core_text)
+    core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:
-        raise ValueError("无法解析候选骨架。")
+        raise ValueError("无法解析候选骨架 SMILES。请检查括号配对与键型，R 位可写作 [*:1]、[R1]、R1 或 *。")
     explicit = labels(core, core=True)
     if any(count != 1 for count in explicit.values()):
         raise ValueError("同一 R 位不可重复。")
@@ -672,8 +891,15 @@ def decompose(records, core_text, name="系列", selected_ids=None):
     if not engine.Process():
         raise ValueError("R 位分解失败或超时，可缩小分组后重试。")
     result = {}
+    custom_labels = core_site_labels(core)
     for row, parts in zip(accepted, engine.GetRGroupsAsRows(), strict=True):
-        core_text = Chem.MolToSmiles(parts["Core"], isomericSmiles=True)
+        part_core = parts["Core"]
+        if custom_labels:
+            for atom in part_core.GetAtoms():
+                if atom.GetAtomicNum() == 0 and (label := custom_labels.get(atom.GetAtomMapNum())):
+                    if label != f"R{atom.GetAtomMapNum()}":
+                        atom.SetProp("atomLabel", label)
+        core_text = serialize_draft_mol(part_core)
         fragments = sorted({Chem.MolToSmiles(part, isomericSmiles=True)
                             for key, part in parts.items() if key.startswith("R")})
         try:
@@ -1712,22 +1938,60 @@ def prepare_formula_layout(mol, x_sites):
         mol.AddConformer(alternative.GetConformer(), assignId=True)
 
 
-def draft_figure_molfile(mol, x_sites, *, substituent=False):
+def draft_figure_molfile_with_labels(mol, x_sites, *, substituent=False):
+    mol = Chem.Mol(mol)
     if substituent:
         depiction, _ = prepare_substituent_depiction(mol)
         mol.RemoveAllConformers()
         mol.AddConformer(depiction.GetConformer(), assignId=True)
     else:
         prepare_formula_layout(mol, x_sites)
+    custom_labels = {}
     for atom in mol.GetAtoms():
-        if atom.GetAtomicNum() == 0 and 1 <= atom.GetAtomMapNum() <= 32 and not atom.GetIsotope():
-            Chem.SetAtomRLabel(atom, atom.GetAtomMapNum())
+        if atom.GetAtomicNum() != 0:
+            continue
+        number = atom.GetAtomMapNum()
+        label = custom_variable_label(atom)
+        if number > 0 and ((label and label != f"R{number}") or number > 32):
+            encoded = CUSTOM_SITE_AAM_OFFSET + number
+            atom.SetAtomMapNum(encoded)
+            atom.SetIsotope(0)
+            atom.ClearProp("atomLabel")
+            custom_labels[str(encoded)] = label or f"R{number}"
+        elif 1 <= number <= 32 and not atom.GetIsotope():
+            Chem.SetAtomRLabel(atom, number)
             atom.SetAtomMapNum(0)
     if not mol.GetStereoGroups() and any(atom.GetChiralTag() in (
             Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW) for atom in mol.GetAtoms()):
         # A SMILES-specified stereocenter is absolute unless enhanced stereo says otherwise.
         mol.SetIntProp("_MolFileChiralFlag", 1)
-    return Chem.MolToMolBlock(mol, forceV3000=True)
+    block = Chem.MolToMolBlock(mol, forceV3000=True)
+    if custom_labels:
+        # RDKit serializes mapped dummy atoms as unquoted "R" in V3000; normalize to "*" for Ketcher.
+        out = []
+        in_atoms = False
+        for line in block.splitlines():
+            stripped = line.strip()
+            if stripped == "M  V30 BEGIN ATOM":
+                in_atoms = True
+            elif stripped == "M  V30 END ATOM":
+                in_atoms = False
+            elif in_atoms and (match := V3000_ATOM_LINE.match(line)) and match[3] == "R":
+                line = f"{match[1]}{match[2]} *{match[4]}"
+            out.append(line)
+        block = "\n".join(out) + ("\n" if block.endswith("\n") else "")
+    return block, custom_labels
+
+
+def draft_figure_molfile(mol, x_sites, *, substituent=False):
+    molfile, _ = draft_figure_molfile_with_labels(mol, x_sites, substituent=substituent)
+    return molfile
+
+
+def format_svg_variable_label(label, *, compact=False):
+    if compact and (match := re.fullmatch(r"([A-Za-z]+)(\d+)([a-zA-Z]*)", label)):
+        return f"{match[1]}<sub>{match[2]}{match[3]}</sub>"
+    return label
 
 
 def draw_variable_labels(mol, options, *, x1=False, x_sites=0):
@@ -1738,8 +2002,8 @@ def draw_variable_labels(mol, options, *, x1=False, x_sites=0):
         options.maxFontSize = min(options.maxFontSize, 18)
     for atom in mol.GetAtoms():
         if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum():
-            number = atom.GetAtomMapNum()
-            options.atomLabels[atom.GetIdx()] = f"R<sub>{number}</sub>" if x_sites > 2 else f"R{number}"
+            label = site_display_name(atom)
+            options.atomLabels[atom.GetIdx()] = format_svg_variable_label(label, compact=x_sites > 2)
     for number, atom in atom_variable_positions(mol, x_sites or int(x1), drawing=True).items():
         options.atomLabels[atom.GetIdx()] = f"X<sub>{number}</sub>" if x_sites > 2 else f"X{number}"
 
@@ -1749,8 +2013,8 @@ FRAGMENT_CUT_FRACTION = 0.76
 
 def substituent_variable_label(atom):
     if atom.GetAtomicNum() == 0 and atom.HasProp("atomLabel"):
-        label = atom.GetProp("atomLabel")
-        if re.fullmatch(r"R[1-9]\d*[a-z]\d*", label):
+        label = custom_variable_label(atom)
+        if label and not re.fullmatch(r"R[1-9]\d*", label):
             return label
     return ""
 
@@ -1839,7 +2103,7 @@ def draw_substituent(drawer, mol, *, highlight=None):
 
 def svg(smiles, highlight=None, width=340, height=205, *, monochrome=False, x1=False, x_sites=0,
         substituent=False):
-    mol = molecule(smiles)
+    mol = molecule(smiles) or draft_smiles_molecule(smiles, auto_number=True)
     if not mol:
         raise ValueError("无法绘制结构。")
     drawer = rdMolDraw2D.MolDraw2DSVG(width, height)
