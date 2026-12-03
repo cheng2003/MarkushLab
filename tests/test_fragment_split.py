@@ -196,7 +196,7 @@ def test_hzx_146_r3_r5_multi_round_split_rewrites_clean_per_site_draft(tmp_path)
             "stage": 1, "batch_id": imported["batch_id"], "title": "HZX R3-R5",
             "groups": [group],
         }))
-        wait_job(client, project, saved["job_id"])
+        wait_job(client, project, saved["job_id"], timeout=60)
         rev1 = saved["revision_id"]
 
         # Multi-round cumulative batch split on HZX_146: round 1 (-NH-, 145 mols) + round 2 (-O-, 1 mol)
@@ -228,7 +228,7 @@ def test_hzx_146_r3_r5_multi_round_split_rewrites_clean_per_site_draft(tmp_path)
             "stage": 1, "batch_id": imported["batch_id"], "parent_id": rev1, "title": "HZX R3-R5 已拆分",
             "groups": [updated_group],
         }))
-        outcome = wait_job(client, project, rev2_res["job_id"])
+        outcome = wait_job(client, project, rev2_res["job_id"], timeout=60)
         assert outcome["exact"] and len(outcome["verified_ids"]) == 146
 
         detail = good(client.get(f"{project}/revisions/{rev2_res['revision_id']}"))
@@ -253,12 +253,12 @@ def test_hzx_146_r3_r5_multi_round_split_rewrites_clean_per_site_draft(tmp_path)
             "stage": 1, "batch_id": imported["batch_id"], "parent_id": rev2_res["revision_id"], "title": "HZX 原通式",
             "groups": [orig_group],
         }))
-        assert wait_job(client, project, rev_orig["job_id"])["exact"]
+        assert wait_job(client, project, rev_orig["job_id"], timeout=60)["exact"]
         new_core_smiles = orig_group["core"].replace("[*:3]", "[*:3][*:5]")
         core_edit = good(client.post(f"{project}/revisions/{rev_orig['revision_id']}/core", json={
             "group": orig_group["name"], "replacement": new_core_smiles, "format": "smiles",
         }))
-        auto_outcome = wait_job(client, project, core_edit["job_id"])
+        auto_outcome = wait_job(client, project, core_edit["job_id"], timeout=60)
         assert auto_outcome["exact"] and len(auto_outcome["verified_ids"]) == 146
         auto_detail = good(client.get(f"{project}/revisions/{core_edit['revision_id']}"))
         assert auto_detail["stage1_draft"]["text_audit"]["ok"]

@@ -359,6 +359,9 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   const viewingUnique=previewingTotal||Boolean(groupedReference&&!viewingGroupedReference)
   const schemeLabel=viewingUnique||(alreadyUnique&&!compareFormulas)?'唯一通式':compareFormulas?'分组通式':undefined
   const previewVersion=viewingGroupedReference ? groupedReference : version
+  const chainAiJob=!old&&!previewingTotal&&!viewingGroupedReference&&data.jobs.find(
+    item=>item.kind==='linked_chain_ai'&&item.target===previewVersion?.revision.id)
+  const chainAiPending=['queued','running'].includes(chainAiJob?.status)
   const groups=previewingTotal?[total.group]:previewVersion?.revision.data.groups??savedGroups
   const draft=previewingTotal?total.draft:previewVersion?.stage1_draft
   const variableCount=groups.filter(hasVariables).length
@@ -544,7 +547,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       <div className="panel-head"><div><h2>结构与权利要求</h2>
         <p>{schemeLabel||version?.revision.title||'候选通式与实际取代组合'}</p></div>
         <div className="toolbar">
-          {!draft&&version?.job.status==='done'&&<a className="button secondary small" href={'/api'+root+'/revisions/'+version.revision.id+'/word'}><Download size={16}/>导出 Word</a>}
+          {!stage1Structure&&version?.job.status==='done'&&<a className="button secondary small" href={'/api'+root+'/revisions/'+version.revision.id+'/word'}><Download size={16}/>导出 Word</a>}
           {!old&&!previewingTotal&&!viewingGroupedReference&&!waitingForVersion&&(version||!buildingCandidates)&&(
             version&&stage1Structure ? <details className="inline-details">
               <summary>更多操作</summary>
@@ -608,12 +611,14 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         {...{draft,source}} version={previewVersion} outcome={previewVersion.job.result}
         selectedGroup={group?.name} onSelectGroup={selectDraftGroup}
         onEditFigure={editVisibleFigures ? (item,fragment)=>openDraftFigure(item,fragment,previewingTotal) : undefined}
-        onEditLinked={!previewingTotal&&editSavedFigures ? name=>edit(1,undefined,name) : undefined}
+        onEditLinked={!previewingTotal&&editSavedFigures&&!chainAiPending ? name=>edit(1,undefined,name) : undefined}
+        linkedSplitPath={!previewingTotal&&editSavedFigures&&!chainAiPending ? root+'/revisions/'+previewVersion.revision.id+'/linked-r-splits' : null}
+        chainAiJob={chainAiJob}
         onRemoveSplit={!previewingTotal&&editSavedFigures ? removeFragmentSplit : undefined}
         schemeLabel={schemeLabel}
         comparing={compareFormulas}
         totalCheck={previewingTotal?total.check:null}
-        positionReview={previewingTotal&&total.alignment?.status!=='consistent'}
+        alignment={previewingTotal?total.alignment:previewVersion.job.result?.alignment}
         wordPath={previewingTotal?totalFormulaPath+'/word'+assistedQuery:root+'/revisions/'+previewVersion.revision.id+'/word'}/>}
       {!viewingGroupedReference&&version?.references.length>0&&<details className="inline-details revision-evidence">
         <summary>引用与本案依据 · {version.references.length} 条</summary>
@@ -629,7 +634,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         {version.can_save_total_formula&&<button className="button primary small" type="button" disabled={batchAction||Boolean(total?.model_reason)}
           onClick={saveTotalFormula}>将唯一通式设为基础稿</button>}
       </div>}
-      {version && !old && !previewingTotal && !viewingGroupedReference && <div className="panel-bottom">
+      {version && !old && !previewingTotal && !viewingGroupedReference && !chainAiPending && <div className="panel-bottom">
         {version.revision.reviewed_at ? <Badge tone="good">{version.revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge> : !reviewable ? <span className="muted">由项目审核人确认本版本。</span> : <>
           {stage1ReviewBlock&&<span className="muted">{canRecheckListed?'基础稿只包含已列组合时，重算通过后即可确认；也可直接带差异确认继续。':version.job.status==='done'?'当前存在覆盖或回拼差异，可核对差异或带差异确认继续。':'核算完成后可确认本版本。'}</span>}
           {!stage1ReviewBlock&&savedDraft?.text_audit?.ok===false&&<span className="muted">当前有成文待核对项，可核对或带差异确认继续。</span>}
@@ -723,7 +728,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     </div>}
     {linkedGroup&&<LinkedRDialog group={linkedGroup} splitPath={root+'/revisions/'+dialog.baseId+'/linked-r-splits'}
       hasClaimRestrictions={dialog.initial.claims.some(claim=>Object.hasOwn(claim.combinations||{},linkedGroup.name))}
-      openEditor={openEditor}
+      openEditor={openEditor} automatic={data.chain_ai_auto}
       onClose={()=>setDialog(null)} onSave={group=>submitRules(withLinkedGroup(group))}
       onFullRules={group=>setDialog({...dialog,initial:withLinkedGroup(group),focusedLinked:false})}/>}
     {dialog?.initial&&!linkedGroup&&<RuleEditor initial={dialog.initial} initialGroup={dialog.initialGroup} stage={dialog.stage}
@@ -740,7 +745,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         setDialog(null);await refresh()
       },'已记录人工复核。')}}>
       {dialog.differences&&<div className="alert warn" role="status">
-        当前草稿存在待复核差异（回拼一致 {outcome?.verified_ids?.length??0} / {source?.records.length??'—'}，漏覆盖 {outcome?.missing_ids?.length??0}，额外覆盖 {outcome?.extras?.length??0}{savedDraft?.text_audit?.ok===false?'，含成文待核对项':''}）。确认后仍可进入分层或导出 Word，核对记录中会保留差异提示。
+        当前草稿存在待复核差异（回拼一致 {outcome?.verified_ids?.length??0} / {source?.records.length??'—'}，漏覆盖 {outcome?.missing_ids?.length??0}，额外覆盖 {outcome?.extras?.length??0}{savedDraft?.text_audit?.ok===false?'，含成文待核对项':''}）。确认后仍可进入分层或导出 Word，导出的 Word 首页会提示待核对。
       </div>}
       {dialog.differences&&<label className="check-inline">
         <input type="checkbox" name="acknowledge_differences" required/>

@@ -19,7 +19,7 @@ export function useLinkedRSites(core) {
     let active = true
     const timer = setTimeout(()=>{
       api('/structure/linked-r?'+new URLSearchParams({smiles:core}))
-        .then(({sites, site_labels})=>{if (active) setResponse({core,sites,siteLabels:site_labels||{}})})
+        .then(({sites, site_labels, chain})=>{if (active) setResponse({core,sites,siteLabels:site_labels||{},chain:chain||[]})})
         .catch(error=>{if (active) setResponse({core,error:error.message})})
     },170)
     return ()=>{active=false;clearTimeout(timer)}
@@ -27,14 +27,14 @@ export function useLinkedRSites(core) {
   return response?.core === core ? response : null
 }
 
-export function LinkedRGuide({sites, options, listId, onHighlight, compact=false}) {
+export function LinkedRGuide({sites, options, listId, onHighlight, compact=false, siteLabels={}}) {
   return <section className="linked-r-guide" aria-label="相连 R 位的连接端点">
     <strong>相连 R 位的连接端点</strong>
     {!compact&&<p className="muted">每个相连位点都有明确的接回方向。点选蓝色端点可在上方通式高亮对应骨架原子。</p>}
     <dl>{Object.entries(sites).map(([site,ports])=><React.Fragment key={site}>
-      <dt>{site}</dt>
+      <dt>{siteLabels[site]||site}</dt>
       <dd>{ports.map(({port, target, bond_type, atom_index})=>{
-        const text = `[*:${port}] 接${target}${atom_index==null?'':`原子 ${atom_index+1}`}（${bondNames[bond_type] || bond_type}）`
+        const text = `[*:${port}] 接${siteLabels[target]||target}${atom_index==null?'':`原子 ${atom_index+1}`}（${bondNames[bond_type] || bond_type}）`
         return atom_index==null ? <span key={port}>{text}</span> :
           <button key={port} type="button" className="text-button" onClick={()=>onHighlight(atom_index)}>{text}</button>
       })}</dd>
@@ -71,7 +71,7 @@ function LinkedSitePreview({value, site}) {
   return <div className="linked-site-preview"><Mol smiles={value} compact monochrome substituent alt={`${site} 片段预览`}/></div>
 }
 
-export function LinkedRCombo({combo, sites, label, listId, onChange, compact=false, options={}, openEditor=null}) {
+export function LinkedRCombo({combo, sites, label, listId, onChange, compact=false, options={}, openEditor=null, siteLabels={}}) {
   const {values, ordinary}=splitCombo(combo)
   const [ordinaryText,setOrdinaryText]=useState(null)
   const siteNames=Object.keys(sites)
@@ -87,12 +87,12 @@ export function LinkedRCombo({combo, sites, label, listId, onChange, compact=fal
     if (!openEditor) return
     const currentValue = values[site] || ''
     const portDesc = ports.map(({port, target, bond_type}) =>
-      `R${port}（接${target}，${bondNames[bond_type] || bond_type}）`).join('、')
+      `R${port}（接${siteLabels[target]||target}，${bondNames[bond_type] || bond_type}）`).join('、')
     openEditor(currentValue, async molfile => {
       const {smiles} = await api('/structure/molfile-to-smiles', {method:'POST', body:{molfile}})
       changeValue(site, smiles)
     }, {
-      title: `绘制 ${site} 片段`,
+      title: `绘制 ${siteLabels[site]||site} 片段`,
       hint: `请用左侧「R-Group」工具标出该片段的连接端点：${portDesc}。保存后会自动填入。`,
       submitLabel: '使用此片段',
       direct: true,
@@ -102,12 +102,13 @@ export function LinkedRCombo({combo, sites, label, listId, onChange, compact=fal
 
   return <div className="linked-r-combo" aria-label={label}>
     {Object.entries(sites).map(([site,ports])=>{
+      const display=siteLabels[site]||site
       const currentValue = values[site] || ''
       const singleBondPort = ports.length === 1 && ports[0].bond_type === 'SINGLE' ? ports[0].port : null
       const reusable = (options[site] || []).filter(item => item !== currentValue).slice(0, 6)
       return <div className="linked-r-site-card" key={site}>
         {compact&&<div className="linked-r-site-head">
-          <strong>{site}</strong>
+          <strong>{display}</strong>
           <div className="linked-r-site-actions">
             {singleBondPort!=null&&<button type="button" className="text-button"
               onClick={()=>changeValue(site, `[H][*:${singleBondPort}]`)}>设为氢 (H)</button>}
@@ -115,17 +116,17 @@ export function LinkedRCombo({combo, sites, label, listId, onChange, compact=fal
               onClick={()=>drawSite(site, ports)}><Pencil size={13}/>画布绘制</button>}
           </div>
         </div>}
-        {compact&&<LinkedSitePreview value={currentValue} site={site}/>}
+        {compact&&<LinkedSitePreview value={currentValue} site={display}/>}
         {compact&&reusable.length>0&&<div className="linked-reuse-row">
           <small className="muted">复用已填片段：</small>
           <div className="linked-reuse-thumbs">
             {reusable.map((item, idx)=><button type="button" key={item} className="linked-reuse-btn"
               title="点击直接复用此片段" onClick={()=>changeValue(site, item)}>
-              {isHydrogenSmiles(item) ? <span>氢 (H)</span> : <Mol smiles={item} compact monochrome substituent alt={`${site} 已有片段 ${idx+1}`}/>}
+              {isHydrogenSmiles(item) ? <span>氢 (H)</span> : <Mol smiles={item} compact monochrome substituent alt={`${display} 已有片段 ${idx+1}`}/>}
             </button>)}
           </div>
         </div>}
-        <Field label={compact?`${site} 取值`:`${label} · ${site} 取值`}>
+        <Field label={compact?`${display} 取值`:`${label} · ${display} 取值`}>
           <input className="mono" value={currentValue} maxLength={3980} list={listId+site}
             placeholder={ports.map(({port})=>`[*:${port}]`).join('、')}
             onChange={event=>changeValue(site,event.target.value)}/>
@@ -460,7 +461,114 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
   </section>
 }
 
-export function LinkedRDialog({group, splitPath, hasClaimRestrictions, openEditor=null, onClose, onSave, onFullRules}) {
+function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onBusy, automatic}) {
+  const [catalog,setCatalog]=useState(null)
+  const [error,setError]=useState('')
+  const [busy,setBusy]=useState(false)
+  const [message,setMessage]=useState('')
+  const [activeGroup,setActiveGroup]=useState(null)
+  const [instruction,setInstruction]=useState('')
+  const [proposal,setProposal]=useState(null)
+  useEffect(()=>{
+    let active=true
+    api(path,{method:'POST',body:{group:name,assignments}})
+      .then(result=>{if (active) setCatalog(result)})
+      .catch(err=>{if (active) setError(err.message)})
+    return ()=>{active=false}
+  },[path,name,assignments])
+
+  async function confirm(group, cut) {
+    setBusy(true);onBusy(true);setError('');setMessage('')
+    try {
+      const selected = Object.fromEntries(group.ids.map(id=>[id,assignments[id]]))
+      const result = await api(path,{method:'POST',body:{group:name,assignments:selected,review_cut:cut}})
+      onApply(result.assignments)
+      setProposal(null)
+      setMessage(`本组 ${Object.keys(result.assignments).length} / ${group.ids.length} 条通过回拼校验。`)
+    } catch (err) { setError(err.message) }
+    finally { setBusy(false);onBusy(false) }
+  }
+
+  async function suggest() {
+    setBusy(true);onBusy(true);setError('');setMessage('');setProposal(null)
+    try {
+      const result = await api(path,{method:'POST',body:{group:name,assignments,ai_assign:true,instruction:instruction.trim()}})
+      if (result.recommendations.length) setProposal(result)
+      else setMessage('WorkBuddy 本次没有给出可采用的切法。可以补充归属要求后重试。')
+    } catch (err) { setError(err.message) }
+    finally { setBusy(false);onBusy(false) }
+  }
+
+  if (!catalog) return error ? <p className="field-error" role="alert">{error}</p> : <Busy>正在检查串联切口…</Busy>
+  const choices = catalog.pending_groups.filter(group=>group.cuts.length)
+  const focusedGroup = choices.find(group=>group.ids[0]===activeGroup) || choices[0]
+  const manual = catalog.pending_groups.filter(group=>!group.cuts.length)
+  const choiceCount = choices.reduce((count,group)=>count+group.ids.length,0)
+  const manualCount = manual.reduce((count,group)=>count+group.ids.length,0)
+  const available = Object.keys(catalog.assignments).length
+  const suggested = new Map((proposal?.recommendations || []).map(group=>[group.ids[0],group.option]))
+  return <section className="linked-r-batch" aria-label="串联变量按位置拆分">
+    <p role="status">已拆完并回拼通过 {catalog.preserved} / {catalog.total} 条。</p>
+    {available>0&&<button type="button" className="button secondary small" disabled={busy||saving}
+      onClick={()=>onApply(catalog.assignments)}>应用 {available} 条唯一切法</button>}
+    {!automatic&&choices.length>0&&catalog.ai_available&&<div className="ai-linked-split-box" role="region" aria-label="AI 批量建议">
+      <strong>AI 批量建议</strong>
+      <small className="muted">WorkBuddy 会读取候选片段，并从已通过回拼的切法中选择。</small>
+      <div className="ai-linked-split-controls">
+        <input aria-label="串联变量归属要求" value={instruction} maxLength={300} disabled={busy||saving}
+          placeholder="可选，如让靠近母核的第一个环留在原变量"
+          onChange={event=>{setInstruction(event.target.value);setProposal(null)}}/>
+        <button type="button" className="button secondary small" disabled={busy||saving} onClick={suggest}>
+          {busy?'处理中…':'生成 AI 批量建议'}
+        </button>
+      </div>
+      {proposal&&<div className="linked-r-batch-report">
+        <p role="status">建议 {Object.keys(proposal.assignments).length} 条（{proposal.recommendations.length} 组），
+          仍有 {proposal.remaining_groups} 组有多种切法待确认。</p>
+        {proposal.summary&&<p>{proposal.summary}</p>}
+        <button type="button" className="button primary small" disabled={busy||saving} onClick={()=>{
+          const count = onApply(proposal.assignments)
+          setMessage(`已应用 ${count} 条 AI 建议，保存后更新草稿。`)
+          setProposal(null)
+        }}>应用这批建议</button>
+      </div>}
+    </div>}
+    {!automatic&&choices.length>0&&!catalog.ai_available&&<small className="muted">配置 WorkBuddy 后可生成 AI 批量建议。</small>}
+    {choiceCount>0&&<details className="inline-details">
+      <summary>待确认 {choiceCount} 条（{choices.length} 组）</summary>
+      <p className="muted">每组选择一次切法。</p>
+      {choices.map(group=>{
+        const opened = group===focusedGroup
+        const recommended = suggested.get(group.ids[0])
+        return <section className="linked-r-original-box" key={group.ids[0]}>
+          {choices.length===1 ? <p className="muted">{group.ids.join('、')}</p> :
+            <button type="button" className="text-button chain-group-toggle" aria-expanded={opened}
+              onClick={()=>setActiveGroup(group.ids[0])}>{group.ids.join('、')} · {group.cuts.length} 种切法</button>}
+          {recommended&&<small className="muted">AI 建议切法 {recommended}</small>}
+          {opened&&<>
+            {group.original&&<Mol smiles={group.original} compact monochrome substituent alt="本组原片段"/>}
+            {group.cuts.map((cut,index)=><div className="linked-r-split-preview" key={JSON.stringify(cut)}>
+              {cut.map((smiles,i)=><div key={group.sites[i]}>
+                <strong>{labels[group.sites[i]]||group.sites[i]}</strong>
+                <Mol smiles={smiles} compact monochrome substituent alt={`${labels[group.sites[i]]||group.sites[i]} 候选片段`}/>
+              </div>)}
+              <button type="button" className="button secondary small linked-r-review-action" disabled={saving||busy}
+                onClick={()=>confirm(group,cut)}>对此组采用切法 {index+1}</button>
+            </div>)}
+          </>}
+        </section>
+      })}
+    </details>}
+    {manualCount>0&&<details className="inline-details">
+      <summary>需单独检查 {manualCount} 条（{manual.length} 组）</summary>
+      <ul>{manual.map(group=><li key={group.ids[0]}>{group.ids.join('、')} · {group.reason}</li>)}</ul>
+    </details>}
+    {message&&<p role="status">{message}</p>}
+    {error&&<p className="field-error" role="alert">{error}</p>}
+  </section>
+}
+
+export function LinkedRDialog({group, splitPath, hasClaimRestrictions, openEditor=null, onClose, onSave, onFullRules, automatic=false}) {
   const [draft,setDraft]=useState(group)
   const [tab,setTab]=useState(splitPath ? 'position' : 'manual')
   const [batchBusy,setBatchBusy]=useState(false)
@@ -474,7 +582,11 @@ export function LinkedRDialog({group, splitPath, hasClaimRestrictions, openEdito
   const sites=layout?.sites
   const siteLabels=layout?.siteLabels || {}
   const siteNames=Object.keys(sites||{})
-  const displayNames=siteNames.map(s=>siteLabels[s] || s)
+  const chain=layout?.chain || []
+  const batchPath=chain.length ? splitPath : null
+  const multiChain=chain.length>2
+  const activeTab=batchPath ? tab : 'manual'
+  const displayNames=(chain.length ? chain : siteNames).map(s=>siteLabels[s] || s)
   const rows=Object.entries(allowed ? draft.combinations || [] : draft.assignments)
   const currentIndex=Math.max(0,rows.findIndex(([id])=>id===selected))
   const current=rows[currentIndex]
@@ -515,25 +627,28 @@ export function LinkedRDialog({group, splitPath, hasClaimRestrictions, openEdito
         <div className="linked-r-overview">
           <Mol smiles={group.core} atoms={anchor==null?null:[anchor]} xSites={group.x_sites??Number(Boolean(group.x1))}
             alt="当前通式" compact monochrome/>
-          <p className="linked-r-intro">通式中 <strong>{displayNames.join('—')}</strong> 直接相连。按位置拆分会汇总每个变量的取值，保存后更新草稿。</p>
+          <p className="linked-r-intro">通式中的相连变量为 <strong>{displayNames.join(chain.length ? '—' : '、')}</strong>。保存取值后会更新草稿。</p>
         </div>
-        {tab==='manual'&&<LinkedRGuide sites={sites} listId={listId} options={existingOptions} onHighlight={setAnchor} compact/>}
-        {splitPath&&<>
+        {activeTab==='manual'&&<LinkedRGuide sites={sites} siteLabels={siteLabels} listId={listId}
+          options={existingOptions} onHighlight={setAnchor} compact/>}
+        {batchPath&&<>
           <div className="chips" role="tablist" aria-label="相连变量拆分方式">
             <button type="button" role="tab" className={'chip '+(tab==='position'?'selected':'')} aria-selected={tab==='position'}
               disabled={saving||batchBusy} onClick={()=>setTab('position')}>按位置拆分（推荐）</button>
-            <button type="button" role="tab" className={'chip '+(tab==='exact'?'selected':'')} aria-selected={tab==='exact'}
-              disabled={saving||batchBusy} onClick={()=>setTab('exact')}>按相同片段拆分</button>
+            {!multiChain&&<button type="button" role="tab" className={'chip '+(tab==='exact'?'selected':'')} aria-selected={tab==='exact'}
+              disabled={saving||batchBusy} onClick={()=>setTab('exact')}>按相同片段拆分</button>}
             <button type="button" role="tab" className={'chip '+(tab==='manual'?'selected':'')} aria-selected={tab==='manual'}
               disabled={saving||batchBusy} onClick={()=>setTab('manual')}>单条微调</button>
           </div>
-          {tab!=='manual'&&<LinkedRBatch path={splitPath} name={group.name} assignments={draft.assignments}
+          {tab!=='manual'&&(multiChain ? <LinkedChainBatch path={batchPath} name={group.name} assignments={draft.assignments}
+            labels={siteLabels} saving={saving} onApply={applyAssignments} onBusy={setBatchBusy} automatic={automatic}/> :
+          <LinkedRBatch path={batchPath} name={group.name} assignments={draft.assignments}
             canReset={draft!==group} saving={saving} mode={tab}
             onApply={applyAssignments} onReplaceAll={merged=>setDraft(old=>({...old,assignments:merged}))}
-            onReset={()=>setDraft(group)} onBusy={setBatchBusy}/>}
+            onReset={()=>setDraft(group)} onBusy={setBatchBusy}/>)}
         </>}
-        {tab==='manual'&&<>
-        <p className="muted">通常无需逐条画图，请优先使用「按位置拆分」；此处仅用于微调个别特殊分子。</p>
+        {activeTab==='manual'&&<>
+        {batchPath&&<p className="muted">优先使用「按位置拆分」，个别特殊分子可在这里微调。</p>}
         {Array.isArray(draft.combinations)&&<Field label="填写范围"><select aria-label="填写范围" value={allowed?'allowed':'assigned'} onChange={event=>{
           setAllowed(event.target.value==='allowed');setSelected(null)
         }}><option value="assigned">逐分子取值</option><option value="allowed">自定义允许组合</option></select></Field>}
@@ -551,7 +666,7 @@ export function LinkedRDialog({group, splitPath, hasClaimRestrictions, openEdito
             </div>)}</div>
           </div>}
           <small className="muted">可点「画布绘制」直接画图、点击已有结构复用，或按上方端点编号填写 SMILES。</small>
-          <LinkedRCombo key={`${allowed}:${current[0]}`} combo={current[1]} sites={sites} listId={listId} label={label} compact
+          <LinkedRCombo key={`${allowed}:${current[0]}`} combo={current[1]} sites={sites} siteLabels={siteLabels} listId={listId} label={label} compact
             options={existingOptions} openEditor={openEditor}
             onChange={value=>setDraft(old=>allowed ? {...old,combinations:old.combinations.map((row,index)=>index===currentIndex?value:row)}
               : {...old,assignments:{...old.assignments,[current[0]]:value}})}/>

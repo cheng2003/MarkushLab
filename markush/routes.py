@@ -1,3 +1,4 @@
+import logging
 import os
 from pathlib import Path
 
@@ -16,12 +17,19 @@ from .deepseek_layering import available as deepseek_available
 from .export import DraftRenderingError, claim_content, draft_docx, fragment_sites, stage1_claim_body, stage1_draft
 from .fragment_split import preview_fragment_split, prune_group_sub_definitions
 from .linked_r_batch import (
+    CHAIN_AI_JOB,
+    CHAIN_AI_SETTING,
     ai_split_linked_r,
     apply_position_split,
     apply_review_cut,
     auto_split_linked_r,
     batch_split,
+    chain_review_summary,
+    chain_split_plan,
+    linked_r_chain,
     remerge_linked_r_assignments,
+    suggest_chain_cuts,
+    update_linked_chain,
 )
 from .managed_agents import available as workbuddy_api_available
 from .spreadsheet import import_xlsx
@@ -59,7 +67,15 @@ def job_view(row, full=True):
 def stage1_preview(rules, *, inherit=False):
     draft = stage1_draft(rules)
     content = stage1_claim_body(rules, draft, inherit=inherit)
-    return {**draft, **{key: content[key] for key in ("body", "fragments", "sub_definitions", "text_audit")}}
+    draft.update({key: content[key] for key in ("body", "fragments", "sub_definitions", "text_audit")})
+    if rules["stage"] == 1:
+        draft["structure_review"] = {
+            "groups": [(draft["structures"][group["name"]]["label"], "、".join(group["assignments"]) or "无", group["core"])
+                       for group in rules["groups"]],
+            "inputs": content["inputs"],
+            "mappings": content["mappings"],
+        }
+    return draft
 
 
 def grouped_stage1_reference(db, revision):
@@ -87,16 +103,29 @@ def grouped_stage1_reference(db, revision):
             "job": {"status": reference["coverage_status"], "result": {"exact": True, "verified_ids": verified_ids}}}
 
 
-def checked_draft_docx(*args, chemdraw=False, **kwargs):
-    try:
-        if chemdraw:
+def checked_draft_docx(*args, chemdraw=False, image_fallback=False, **kwargs):
+    if chemdraw:
+        try:
             if not word_available():
-                raise HTTPException(409, "运行 MarkushLab 的电脑需要安装并注册 Word 和 ChemDraw，才能导出可编辑结构。")
+                raise DraftRenderingError("当前无法生成包含可编辑 ChemDraw 对象的 Word。")
             figures = EditableFigures()
-            return figures.embed(draft_docx(*args, draw=figures.draw, **kwargs))
-        return draft_docx(*args, **kwargs)
+            return figures.embed(draft_docx(*args, draw=figures.draw, **kwargs)), "chemdraw"
+        except Exception as exc:
+            if not image_fallback:
+                if isinstance(exc, (ValueError, RuntimeError)):
+                    raise HTTPException(409, str(exc) if isinstance(exc, ValueError) else "ChemDraw Word 生成失败。") from exc
+                raise
+            logging.getLogger(__name__).warning("ChemDraw export used the image fallback (%s).", type(exc).__name__)
+    try:
+        return draft_docx(*args, **kwargs), "images"
     except DraftRenderingError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+def word_attachment(data, name, word_format):
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f"attachment; filename={name}.docx",
+                             "X-Markush-Word-Format": word_format})
 
 
 def version_view(row, full=True):
@@ -260,6 +289,7 @@ def install_routes(api, store, worker, current):
                     "layering_provider": provider,
                     "layering_models": layering_models.options() if provider == "workbuddy_sdk" else [],
                     "layering_default_model": layering_models.DEFAULT_MODEL if provider == "workbuddy_sdk" else None,
+                    "chain_ai_auto": sdk_ready and (store.root / CHAIN_AI_SETTING).is_file(),
                     "stage1_model_available": stage1_assist.available()}
 
     @api.get("/api/projects/{project}/batches/{batch}")
@@ -398,7 +428,7 @@ def install_routes(api, store, worker, current):
             if row["kind"] == "pdf":
                 db.execute("UPDATE documents SET status='queued',message='' WHERE id=?", (row["target"],))
             audit(db, project, user["id"], "job.retry", job)
-        wakes = {"pdf_ocr": worker.ocr_wake, stage1_assist.JOB_KIND: worker.assist_wake}
+        wakes = {"pdf_ocr": worker.ocr_wake, stage1_assist.JOB_KIND: worker.assist_wake, CHAIN_AI_JOB: worker.assist_wake}
         wakes.get(row["kind"], worker.wake).set()
         return {"job_id": job}
 
@@ -664,6 +694,7 @@ def install_routes(api, store, worker, current):
 
     @api.get("/api/projects/{project}/revisions/{revision}/total-formula/word")
     def total_formula_word(project: str, revision: str, assisted: bool = False, chemdraw: bool = False,
+                           image_fallback: bool = False,
                            user=Depends(current)):
         with store.connection() as db:
             p = dict(access(db, project, user))
@@ -671,13 +702,13 @@ def install_routes(api, store, worker, current):
             batch = scoped(db, "batches", project, base["batch_id"])
             candidate = total_formula_result(db, project, revision, assisted=assisted)
             alternative, check = verified_total_rules(revision, decode(base["data"]), decode(batch["records"]), candidate)
-        data = checked_draft_docx({**p, "name": p["name"] + " · 唯一通式"},
-                                  {"id": revision + " · 比较稿", "stage": 1}, alternative, check, [], chemdraw=chemdraw)
+        data, word_format = checked_draft_docx({**p, "name": p["name"] + " · 唯一通式"},
+                                               {"id": revision + " · 比较稿", "stage": 1}, alternative, check, [],
+                                               chemdraw=chemdraw, image_fallback=image_fallback)
         suffix = "assisted-total-formula" if assisted else "total-formula"
-        if chemdraw:
+        if chemdraw and not image_fallback:
             suffix += "-chemdraw"
-        return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        headers={"Content-Disposition": f"attachment; filename=markush-{revision[:12]}-{suffix}.docx"})
+        return word_attachment(data, f"markush-{revision[:12]}-{suffix}", word_format)
 
     def editable_figure_rules(db, project, revision, user, total_job, assisted=False):
         rules, records = editable_stage1_rules(db, project, revision, user)
@@ -694,11 +725,24 @@ def install_routes(api, store, worker, current):
                 raise HTTPException(404, "当前基础草稿未引用该通式。")
             if body.assignments is not None:
                 group = {**group, "assignments": body.assignments}
-            merged = None
-            if body.remerge:
-                merged = remerge_linked_r_assignments(group)
-                group = {**group, "assignments": merged}
+        edges = linked_r_chain(molecule(group["core"]))
+        if body.summary_only:
+            return chain_review_summary(group, records, edges) if len(edges) > 1 else None
+        if len(edges) > 1:
+            if body.remerge or body.strategy or body.retained_fragment:
+                raise ValueError("多个串联变量请按连接顺序拆分，并核对有歧义的分组。")
+            if body.ai_assign:
+                return suggest_chain_cuts(group, records, edges, body.instruction)
+            cut = tuple(body.review_cut) if body.review_cut is not None else None
+            return {**chain_split_plan(group, records, edges, review_cut=cut),
+                    "ai_available": workbuddy_sdk.available()}
+        merged = None
+        if body.remerge:
+            merged = remerge_linked_r_assignments(group)
+            group = {**group, "assignments": merged}
         if body.review_cut is not None:
+            if len(body.review_cut) != 2:
+                raise ValueError("请选择两个相连变量的片段。")
             return apply_review_cut(group, records, body.review_cut)
         if body.ai_assign:
             result = ai_split_linked_r(group, records, instruction=body.instruction)
@@ -804,10 +848,11 @@ def install_routes(api, store, worker, current):
                                                 replacement_format=body.format)
             group["core"] = new_core
             old_sites = set(draft_attachment_atoms(molecule(old_core)))
-            new_sites = set(draft_attachment_atoms(molecule(new_core)))
+            new_mol = molecule(new_core)
+            new_sites = set(draft_attachment_atoms(new_mol))
             removed_sites = old_sites - new_sites
             added_sites = new_sites - old_sites
-            new_linked = bool(linked_r_layout(molecule(new_core)))
+            new_linked = bool(linked_r_layout(new_mol))
             if removed_sites or (added_sites and not new_linked):
                 def keep_part(part):
                     if not removed_sites:
@@ -883,12 +928,24 @@ def install_routes(api, store, worker, current):
                             claim["combinations"][group["name"]] = [
                                 [p for p in combo if keep_part(p)] for combo in claim["combinations"][group["name"]]
                             ]
+            has_ambiguity = False
             if new_linked:
-                group["assignments"] = auto_split_linked_r(group, records)
+                edges = linked_r_chain(new_mol)
+                if len(edges) > 1:
+                    has_ambiguity = update_linked_chain(group, records, old_core, edges, rules["claims"])
+                elif len(edges) == 1:
+                    group["assignments"] = auto_split_linked_r(group, records)
             prune_group_sub_definitions(group)
             rules.update(parent_id=revision, reason="修改总通式备选的结构" if total_job else "修改基础稿结构")
             result = save_revision(db, project, user["id"], rules, records, [], "revision.core_edit")
+            if (has_ambiguity and added_sites and (store.root / CHAIN_AI_SETTING).is_file()
+                    and workbuddy_sdk.available()):
+                target = result["revision_id"]
+                result["chain_ai_job_id"] = enqueue(db, project, CHAIN_AI_JOB, target, {"group": group["name"]},
+                                                    CHAIN_AI_JOB + ":" + target)
         worker.wake.set()
+        if result.get("chain_ai_job_id"):
+            worker.assist_wake.set()
         return result
 
     @api.post("/api/projects/{project}/revisions/{revision}/restore", status_code=202)
@@ -963,7 +1020,7 @@ def install_routes(api, store, worker, current):
         return {"ok": True}
 
     @api.get("/api/projects/{project}/revisions/{revision}/word")
-    def word(project: str, revision: str, chemdraw: bool = False, user=Depends(current)):
+    def word(project: str, revision: str, chemdraw: bool = False, image_fallback: bool = False, user=Depends(current)):
         with store.connection() as db:
             p = dict(access(db, project, user))
             row = dict(scoped(db, "revisions", project, revision))
@@ -978,11 +1035,10 @@ def install_routes(api, store, worker, current):
             outcome = (decode(result["result"]) or {}) if result else {}
             comparison = revision_comparison(db, project, row, outcome)
             note = review_note(db, project, row) if row["stage"] == 3 else ""
-        data = checked_draft_docx(p, row, rules, outcome, refs, comparison=comparison, review_note=note,
-                                  chemdraw=chemdraw)
+        data, word_format = checked_draft_docx(p, row, rules, outcome, refs, comparison=comparison, review_note=note,
+                                               chemdraw=chemdraw, image_fallback=image_fallback)
         with store.connection(write=True) as db:
             audit(db, project, user["id"], "revision.export", revision)
-        suffix = "-chemdraw" if chemdraw else ""
-        return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        headers={"Content-Disposition": f"attachment; filename=markush-{revision[:12]}{suffix}.docx"})
+        suffix = "-chemdraw" if chemdraw and not image_fallback else ""
+        return word_attachment(data, f"markush-{revision[:12]}{suffix}", word_format)
 

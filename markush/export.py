@@ -15,6 +15,7 @@ from rdkit.Chem.Draw import rdMolDraw2D
 from .chemistry import (LINKED_R_VALUE, atom_variable_count, core_site_labels, draw_substituent, draw_variable_labels,
                         fragment_endpoint_order, is_atom_variable, labels, linked_r_layout, linked_r_outer_bonds, molecule,
                         split_linked_r_values, validate_linked_r_values)
+from .linked_r_batch import chain_sites, linked_r_chain
 from .stage1_text import CHOICE_INTRO, PAIR_CONNECTIONS, SHARED_SUFFIX, audit_formula_text
 from .upper_layering import option_values
 from .work import groups_for_claim
@@ -115,8 +116,8 @@ def allowed_combinations(group):
     return group["combinations"] if group["combinations"] is not None else group["assignments"].values()
 
 
-def add_structure_image(doc, mol, width, height, inches, *, monochrome=False, x_sites=0, substituent=False,
-                        paragraph=None, legend="", description=""):
+def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, substituent=False,
+                         inline_fragment=False, legend=""):
     legend_lines = legend.splitlines()
     drawing_height = height - (10 + 24 * len(legend_lines)) if legend_lines else height
     drawer = rdMolDraw2D.MolDraw2DCairo(width, drawing_height)
@@ -129,28 +130,38 @@ def add_structure_image(doc, mol, width, height, inches, *, monochrome=False, x_
         draw_variable_labels(mol, options, x_sites=x_sites)
         drawer.DrawMolecule(mol)
     drawer.FinishDrawing()
-    picture = io.BytesIO(drawer.GetDrawingText())
+    raw = drawer.GetDrawingText()
+    if not (monochrome or legend or inline_fragment):
+        return raw, width, height
+    prepared = io.BytesIO()
+    with Image.open(io.BytesIO(raw)) as source:
+        image = source.convert("L") if monochrome or legend else source.copy()
+        if legend:
+            combined = Image.new("L", (width, height), "white")
+            combined.paste(image, (0, 0))
+            caption = ImageDraw.Draw(combined)
+            font = ImageFont.load_default(size=24)
+            for index, line in enumerate(legend_lines):
+                caption.text((width // 2, drawing_height + 16 + index * 24), line, anchor="mm", fill=0, font=font)
+            image = combined
+        if inline_fragment:
+            bounds = ImageChops.invert(image.convert("L")).getbbox()
+            if bounds:
+                _, top, _, bottom = bounds
+                image = image.crop((0, max(0, top - 5), width, min(height, bottom + 5)))
+        final_width, final_height = image.size
+        image.save(prepared, format="PNG")
+    return prepared.getvalue(), final_width, final_height
+
+
+def add_structure_image(doc, mol, width, height, inches, *, monochrome=False, x_sites=0, substituent=False,
+                        paragraph=None, legend="", description=""):
     inline_fragment = substituent and paragraph is not None
-    if monochrome or legend or inline_fragment:
-        prepared = io.BytesIO()
-        with Image.open(picture) as source:
-            image = source.convert("L") if monochrome or legend else source.copy()
-            if legend:
-                combined = Image.new("L", (width, height), "white")
-                combined.paste(image, (0, 0))
-                caption = ImageDraw.Draw(combined)
-                font = ImageFont.load_default(size=24)
-                for index, line in enumerate(legend_lines):
-                    caption.text((width // 2, drawing_height + 16 + index * 24), line, anchor="mm", fill=0, font=font)
-                image = combined
-            if inline_fragment:
-                bounds = ImageChops.invert(image.convert("L")).getbbox()
-                if bounds:
-                    _, top, _, bottom = bounds
-                    image = image.crop((0, max(0, top - 5), width, min(height, bottom + 5)))
-            image.save(prepared, format="PNG")
-        prepared.seek(0)
-        picture = prepared
+    raw, _, _ = render_structure_png(
+        mol, width, height, monochrome=monochrome, x_sites=x_sites, substituent=substituent,
+        inline_fragment=inline_fragment, legend=legend,
+    )
+    picture = io.BytesIO(raw)
     if paragraph is None:
         paragraph = doc.add_paragraph()
         if monochrome:
@@ -215,7 +226,7 @@ def add_fixed_structures(doc, groups, references, *, draw=add_structure_image):
         if mol := molecule(group["core"]):
             draw(cell, mol, 380, 180, 2.65, monochrome=True)
         else:
-            cell.add_paragraph("结构式待核对。")
+            raise DraftRenderingError("Word 正文的固定结构式有误，无法导出。")
     return table
 
 
@@ -304,7 +315,7 @@ def combination_definition(combo, fragments):
     return "，".join(terms) + "。" if terms else "取代基限定待核对。"
 
 
-def add_formula_figure(doc, label, group, width, *, draw=add_structure_image):
+def add_formula_figure(doc, label, group, width, *, draw=add_structure_image, strict=False):
     try:
         mol = molecule(group["core"])
         if mol is None:
@@ -312,7 +323,9 @@ def add_formula_figure(doc, label, group, width, *, draw=add_structure_image):
         if atom_variable_count(group) > 2:
             width = max(width, 5.2)
         picture = draw(doc, mol, 670, 300, width, monochrome=True, x_sites=atom_variable_count(group))
-    except ValueError:
+    except ValueError as exc:
+        if strict:
+            raise DraftRenderingError(f"Word 正文缺少{label}的通式图，无法导出。{exc}") from exc
         picture = doc.add_paragraph("结构式待核对。")
     picture.paragraph_format.keep_with_next = True
     caption = doc.add_paragraph(label)
@@ -631,7 +644,8 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
             if occupied != other_sites:
                 raise ValueError("其余取代基须逐一对应未拆分的 R 位，请核对原来的整段片段是否已替换。")
         except ValueError as exc:
-            issues.append(f"第 {index} 组取值 · {exc}")
+            message = re.sub(r"\bR([1-9]\d*)\b", lambda match: display(int(match[1])), str(exc))
+            issues.append(f"第 {index} 组取值 · {message}")
             continue
 
         for site, ports in layout.items():
@@ -822,7 +836,9 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
                 continue
             if layout:
                 formula["linked_r"] = True
-                formula["linked_sites"] = [site_names.get(int(site[1:]), site) for site in layout.keys()]
+                edges = linked_r_chain(core)
+                formula["linked_chain"] = bool(edges)
+                formula["linked_sites"] = [site_names.get(int(site[1:]), site) for site in (chain_sites(edges) if edges else layout)]
                 combos = list(dict.fromkeys(tuple(sorted(combo)) for combo in allowed_combinations(group)))
                 if any(LINKED_R_VALUE.fullmatch(part) for combo in combos for part in combo):
                     definitions = definitions_for(group, name, reference, claim)
@@ -970,16 +986,15 @@ def add_claim_definition(doc, block, figures, draw):
             figure = figures[entry["label"]]
             fragment = molecule(figure["smiles"])
             if fragment is None:
-                paragraph.add_run(figure["label"] + "（结构式待核对）")
-            else:
-                inches, width, height = claim_fragment_size(fragment, figure["size"])
-                space = inches + 0.17
-                if part["multiline"] and occupied and occupied + space > row_width:
-                    paragraph.add_run().add_break()
-                    occupied = 0
-                draw(doc, fragment, width, height, inches, monochrome=True, substituent=True,
-                     paragraph=paragraph, description=figure["label"])
-                occupied += space
+                raise DraftRenderingError(f"Word 正文的{figure['label']}结构式有误，无法导出。")
+            inches, width, height = claim_fragment_size(fragment, figure["size"])
+            space = inches + 0.17
+            if part["multiline"] and occupied and occupied + space > row_width:
+                paragraph.add_run().add_break()
+                occupied = 0
+            draw(doc, fragment, width, height, inches, monochrome=True, substituent=True,
+                 paragraph=paragraph, description=figure["label"])
+            occupied += space
             if entry["separator"]:
                 paragraph.add_run(entry["separator"])
     return paragraph
@@ -992,7 +1007,8 @@ def add_stage1_claims(doc, draft, content, draw, dedupe=False):
         if block["kind"] == "formula":
             if dedupe and block["label"] in drawn:
                 continue
-            image = add_formula_figure(doc, block["label"], {"core": block["smiles"], "x_sites": block["x_sites"]}, 3.7, draw=draw)
+            image = add_formula_figure(doc, block["label"], {"core": block["smiles"], "x_sites": block["x_sites"]},
+                                       3.7, draw=draw, strict=True)
             drawn.add(block["label"])
             if draw is add_structure_image and len(image._p.xpath(".//w:drawing")) != 1:
                 raise DraftRenderingError(f"Word 正文缺少{block['label']}的通式图，无法导出。")
@@ -1084,60 +1100,24 @@ def add_coverage_summary(doc, result):
         doc.add_paragraph("、".join(stereo_ids))
 
 
-def add_stage1_document(doc, project, revision, rules, result, draw):
+def add_stage1_document(doc, rules, result, draw):
     draft = stage1_draft(rules)
     content = stage1_claim_body(rules, draft)
     alignment = result.get("alignment")
-    position_review = alignment and alignment.get("status") != "consistent"
-    if not result.get("exact") or not content["text_audit"]["ok"] or position_review:
+    review_items = [label for needs_review, label in (
+        (not result.get("exact"), "结构或覆盖情况"),
+        (not content["text_audit"]["ok"], "变量限定或片段引用"),
+        (alignment and alignment.get("status") != "consistent", "通式的参考连接位置"),
+    ) if needs_review]
+    if review_items:
         paragraph = doc.add_paragraph()
         paragraph.add_run("待核对稿").bold = True
+        doc.add_paragraph("、".join(review_items) + "待核对。请在 MarkushLab 查看本方案的核对详情。")
     if rules.get("scope") == "open":
         doc.add_paragraph("仅核算已列组合，完整范围待 IP 复核。")
-    if not result.get("exact"):
-        doc.add_paragraph("结构或覆盖情况待确认，详见文末核对记录。")
-    if not content["text_audit"]["ok"]:
-        doc.add_paragraph("草稿的变量限定或片段引用存在差异，详见文末成文核对记录。")
-    if position_review:
-        doc.add_paragraph("通式的参考连接位置待核对，详见文末结构核对记录。")
+    if stereo_ids := result.get("unspecified_stereo_ids"):
+        doc.add_paragraph(f"{len(stereo_ids)} 条输入按原样保留未指定的立体信息。")
     add_stage1_claims(doc, draft, content, draw)
-    mappings, inputs = content["mappings"], content["inputs"]
-    doc.add_heading("结构核对记录", level=1).paragraph_format.page_break_before = True
-    doc.add_paragraph(f"{project['name']} · 供 IP 审阅")
-    doc.add_paragraph(f"版本 {revision['id']} · {rules['title']}")
-    add_coverage_summary(doc, result)
-    if alignment:
-        doc.add_paragraph(alignment["message"])
-        for field, label in (("review_ids", "参考对齐待复核编号"), ("unassessed_ids", "参考匹配不足编号")):
-            if identifiers := alignment.get(field):
-                doc.add_paragraph(label + "：" + "、".join(identifiers))
-    doc.add_paragraph("正文按位点列举片段。回拼与覆盖数量依据系统记录的结构，位点之间的搭配范围由 IP 复核。")
-    if content["text_audit"]["ok"]:
-        doc.add_paragraph("成文核对通过。已核对记录的结构规则及正文片段插图。")
-    else:
-        for issue in content["text_audit"]["issues"]:
-            doc.add_paragraph(f"成文待核对 · {issue}")
-    if result:
-        doc.add_paragraph(f"逐编号回拼一致 {len(result['verified_ids'])} 条。")
-        for item in result.get("pending", []):
-            reasons = {"unspecified_stereo": "立体信息未指定"}
-            detail = "、".join(reasons.get(reason, reason) for reason in item["reason"].split(", "))
-            doc.add_paragraph(f"待人工核对 · {item['id'] or '无编号'}：{detail}。")
-    doc.add_heading("输入编号与结构", level=2)
-    text_table(doc, ("结构编号", "输入编号", "SMILES"),
-               [(draft["structures"][group["name"]]["label"], "、".join(group["assignments"]) or "无", group["core"])
-               for group in rules["groups"]], (1.15, 1.45, 3.4), split_rows=True, compact=True)
-    if inputs:
-        doc.add_heading("限定组与输入编号", level=2)
-        text_table(doc, ("权利要求", "式号", "限定组", "输入编号"), inputs,
-                   (0.8, 0.95, 0.65, 3.6), split_rows=True, compact=True)
-    if mappings:
-        doc.add_heading("取代基连接位置对照", level=2)
-        text_table(doc, ("权利要求", "式号", "连接位", "名称", "片段 SMILES"), mappings,
-                   (0.8, 0.95, 0.7, 1.15, 2.4), compact=True)
-    for number, claim in enumerate(rules["claims"], 1):
-        if claim.get("title"):
-            doc.add_paragraph(f"权利要求 {number} 的内部标题 · {claim['title']}")
 
 
 RELATIONS = {"independent": "独立项", "subset": "母项的真子集", "equal": "与母项范围相同",
@@ -1332,20 +1312,20 @@ def draft_docx(project, revision, rules, result, refs, *, comparison=None, revie
         heading = doc.add_heading("权 利 要 求 书", 0)
         heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
         heading.paragraph_format.keep_with_next = True
-        add_stage1_document(doc, project, revision, rules, result, draw)
+        add_stage1_document(doc, rules, result, draw)
     else:
         doc.add_heading(title[revision["stage"]], 0)
         doc.add_paragraph(project["name"])
         add_layered_document(doc, revision, rules, result, comparison, refs, draw)
-    if rules.get('reason'):
-        doc.add_heading('本版修改理由', level=1)
-        doc.add_paragraph(rules['reason'])
-    if refs:
-        doc.add_heading("引用与支持依据", level=1)
-        for ref in refs:
-            add_reference(doc, ref, revision["stage"])
-    if result.get("prior_comparison"):
-        add_prior_review(doc, rules, result, review_note)
+        if rules.get('reason'):
+            doc.add_heading('本版修改理由', level=1)
+            doc.add_paragraph(rules['reason'])
+        if refs:
+            doc.add_heading("引用与支持依据", level=1)
+            for ref in refs:
+                add_reference(doc, ref, revision["stage"])
+        if result.get("prior_comparison"):
+            add_prior_review(doc, rules, result, review_note)
     if stage1 and doc.element.body[-2].tag == qn("w:tbl"):
         # Word keeps a terminal paragraph after the last table even when it
         # has no authored text. Size it explicitly so it can fit on the page.

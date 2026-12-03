@@ -1,6 +1,7 @@
 import json
 import os
 from collections import Counter, defaultdict
+from functools import lru_cache
 from typing import NamedTuple
 
 import httpx
@@ -17,6 +18,9 @@ from .chemistry import (
     split_linked_r_values,
 )
 
+CHAIN_AI_JOB = "linked_chain_ai"
+CHAIN_AI_SETTING = "auto-linked-chain-ai"
+
 
 class SplitConnection(NamedTuple):
     near_site: str
@@ -26,18 +30,30 @@ class SplitConnection(NamedTuple):
     bond_type: str
 
 
-def split_connection(core):
+def linked_r_chain(core):
+    """Return the successive edges of a single chain attached at one scaffold position."""
     layout = linked_r_layout(core) if core is not None else {}
-    if len(layout) == 2:
-        for site, ports in layout.items():
-            if len(ports) != 2:
-                continue
-            anchors = [port for port in ports if port["atom_index"] is not None]
-            joins = [port for port in ports if port["atom_index"] is None]
-            if len(anchors) == len(joins) == 1:
-                anchor, join = anchors[0], joins[0]
-                if anchor["port"] == int(site[1:]) and len(layout[join["target"]]) == 1:
-                    return SplitConnection(site, join["target"], anchor["port"], join["port"], join["bond_type"])
+    anchors = [(site, port) for site, ports in layout.items() for port in ports if port["atom_index"] is not None]
+    if len(anchors) != 1:
+        return ()
+    (site, attachment), = anchors
+    anchor = attachment["port"]
+    visited = {site}
+    edges = []
+    while len(joins := [port for port in layout[site] if port["port"] != anchor]) == 1:
+        join, = joins
+        next_site = join["target"]
+        if next_site in visited:
+            return ()
+        edges.append(SplitConnection(site, next_site, anchor, join["port"], join["bond_type"]))
+        visited.add(next_site)
+        site, anchor = next_site, join["port"]
+    return tuple(edges) if not joins and len(visited) == len(layout) else ()
+
+
+def split_connection(core):
+    if len(edges := linked_r_chain(core)) == 1:
+        return edges[0]
     raise ValueError("批量拆分适用于从一个已有 R 位向外接一个新 R 位。")
 
 
@@ -56,7 +72,7 @@ def _cut_bond_pair(source, bond_idx, connection):
         return Chem.MolToSmiles(Chem.RemoveHs(near)), Chem.MolToSmiles(Chem.RemoveHs(far))
 
 
-def split_fragments(fragment, connection):
+def split_fragments(fragment, connection, *, allow_hydrogen=True):
     anchors = [atom for atom in fragment.GetAtoms() if not atom.GetAtomicNum()
                and atom.GetAtomMapNum() == connection.anchor and atom.GetDegree() == 1]
     if len(anchors) != 1 or len(Chem.GetMolFrags(fragment)) != 1:
@@ -65,7 +81,7 @@ def split_fragments(fragment, connection):
               if not bond.IsInRing() and str(bond.GetBondType()) == connection.bond_type
               and bond.GetBeginAtom().GetAtomicNum() > 1 and bond.GetEndAtom().GetAtomicNum() > 1]
     root = anchors[0].GetNeighbors()[0]
-    if fragment.GetNumHeavyAtoms() == 1 and connection.bond_type == "SINGLE" and root.GetTotalNumHs():
+    if allow_hydrogen and fragment.GetNumHeavyAtoms() == 1 and connection.bond_type == "SINGLE" and root.GetTotalNumHs():
         # A one-atom substituent can keep that atom and place H at the new variable.
         explicit = Chem.AddHs(fragment, onlyOnAtoms=[root.GetIdx()])
         for bond in explicit.GetAtomWithIdx(root.GetIdx()).GetBonds():
@@ -853,6 +869,255 @@ def remerge_linked_r_assignments(group):
             smiles = Chem.MolToSmiles(joined, isomericSmiles=True, canonical=True)
         merged[identifier] = [*ordinary, smiles]
     return merged
+
+
+def chain_sites(edges):
+    return [edges[0].near_site, *(edge.far_site for edge in edges)]
+
+
+def chain_candidates(original, edges):
+    """Enumerate successive cuts rooted at the incoming port, keeping each ring intact."""
+    budget = 256
+    stack = [((), original)]
+    candidates = []
+    while stack:
+        prefix, tail = stack.pop()
+        if len(prefix) == len(edges):
+            candidates.append((*prefix, tail))
+            continue
+        fragment = molecule(tail)
+        if fragment is None or fragment.GetNumHeavyAtoms() <= len(edges) - len(prefix):
+            continue
+        options = split_fragments(fragment, edges[len(prefix)], allow_hydrogen=False)
+        for near in sorted(options):
+            for far in sorted(options[near]):
+                budget -= 1
+                if budget < 0:
+                    return (), "可能的切口过多，请先核对该类结构的切分位置。"
+                stack.append(((*prefix, near), far))
+    return sorted(set(candidates)), ""
+
+
+def chain_split_plan(group, records, edges, *, review_cut=None):
+    """Apply only uniquely verified cuts, or one explicitly selected cut for a review group."""
+    sites = chain_sites(edges)
+    valid = {item["id"]: item["key"] for item in records if not item["problems"]}
+    assignments, pending = {}, defaultdict(list)
+    options_by_tail = lru_cache(maxsize=256)(chain_candidates)
+    preserved = 0
+
+    def verifies(parts, identifier):
+        if identifier not in valid or len(parts) > 100 or any(len(part) > 4000 for part in parts):
+            return False
+        try:
+            return rebuild(group["core"], parts, x_sites=atom_variable_count(group),
+                           atom_choices=group.get("atom_choices")) == valid[identifier]
+        except ValueError:
+            return False
+
+    for identifier, parts in group["assignments"].items():
+        try:
+            values, ordinary = split_linked_r_values(parts)
+        except ValueError as exc:
+            pending[None, (), (), str(exc)].append(identifier)
+            continue
+        if identifier not in valid:
+            pending[None, (), (), "该编号的输入仍待确认。"].append(identifier)
+        elif values and set(values) == set(sites):
+            if verifies(parts, identifier):
+                preserved += 1
+            else:
+                pending[None, (), (), "当前取值未能拼回原分子，请核对已有片段。"].append(identifier)
+        else:
+            if values and set(values) == set(sites[:len(values)]):
+                offset = len(values) - 1
+                tail = values[sites[offset]]
+                prefix = [*ordinary, *(f"{site}={values[site]}" for site in sites[:offset])]
+            elif not values:
+                offset = 0
+                attached = [part for part in ordinary if (mol := molecule(part)) is not None
+                            and any(not a.GetAtomicNum() and a.GetAtomMapNum() == edges[0].anchor for a in mol.GetAtoms())]
+                tail = attached[0] if len(attached) == 1 else None
+                prefix = [part for part in ordinary if part != tail]
+            else:
+                tail = None
+            fragment = molecule(tail)
+            if fragment is None:
+                pending[None, (), (), "找不到完整且唯一的起始片段，请核对已有取值。"].append(identifier)
+                continue
+            tail = Chem.MolToSmiles(fragment)
+            tail_sites = tuple(sites[offset:])
+            candidates, reason = options_by_tail(tail, edges[offset:])
+            verified = {}
+            for cut in candidates:
+                candidate = [*prefix, *(f"{site}={value}" for site, value in zip(tail_sites, cut, strict=True))]
+                if verifies(candidate, identifier):
+                    verified[cut] = candidate
+            chosen = review_cut
+            if chosen is None and len(verified) == 1:
+                chosen, = verified
+            if chosen in verified:
+                assignments[identifier] = verified[chosen]
+                continue
+            reason = reason or ("有多种可回拼的切法，请确认变量归属。" if verified else
+                                "没有找到能按通式键型切开并完整回拼的切法。")
+            pending[tail, tail_sites, tuple(verified), reason].append(identifier)
+
+    return {"assignments": assignments, "preserved": preserved, "total": len(group["assignments"]),
+            "pending_groups": [{"original": original, "sites": locations, "cuts": cuts, "reason": reason, "ids": ids}
+                               for (original, locations, cuts, reason), ids in pending.items()]}
+
+
+def chain_review_summary(group, records, edges):
+    plan = chain_split_plan(group, records, edges)
+    pending_ids = set(plan["assignments"])
+    choices = manual = 0
+    for pending in plan["pending_groups"]:
+        pending_ids.update(pending["ids"])
+        if pending["cuts"]:
+            choices += len(pending["ids"])
+        else:
+            manual += len(pending["ids"])
+    sites = chain_sites(edges)
+    site_keys = set(sites)
+    missing = set()
+    for identifier in pending_ids:
+        defined = {part.partition("=")[0] for part in group["assignments"][identifier]}
+        missing.update(site_keys - defined)
+    return {"pending": len(pending_ids), "choices": choices, "manual": manual,
+            "ready": len(plan["assignments"]), "missing_sites": [site for site in sites if site in missing]}
+
+
+def suggest_chain_cuts(group, records, edges, instruction=""):
+    if not workbuddy_sdk.available():
+        raise ValueError("当前工作台尚未配置 WorkBuddy，仍可在分组中选择切法。")
+    plan = chain_split_plan(group, records, edges)
+    ambiguous = [pending for pending in plan["pending_groups"] if len(pending["cuts"]) > 1]
+    sites = core_site_labels(molecule(group["core"]))
+    labels = {site: sites.get(int(site[1:]), site) for site in chain_sites(edges)}
+    submitted, lines, characters = {}, [], 0
+    for index, entry in enumerate(ambiguous, 1):
+        code = f"F{index}"
+        line = json.dumps({"group": code, "sites": [labels[site] for site in entry["sites"]],
+                           "candidates": entry["cuts"]}, ensure_ascii=False, separators=(",", ":"))
+        if characters + len(line) > 24000:
+            continue
+        submitted[code] = entry
+        lines.append(line)
+        characters += len(line)
+
+    selected, summary = {}, ""
+    if submitted:
+        prompt = (
+            "为同一批马库什通式的串联变量选择切法。变量从母核向外排列。"
+            "同类结构应在相同化学位置切开，优先遵循用户提供的归属要求。"
+            "各组 candidates 已通过结构回拼。数组中每个选项按该组的 sites 顺序列出片段。"
+            "只选已有选项，从 1 开始编号。若缺乏一致的化学依据或没有满足要求的选项，省略该组。"
+            "不要编写新结构或改动已有切口。只输出 JSON，choices 的值必须是整数。"
+            '\n格式 {"choices":{"F1":1},"summary":"用一句中文说明本批建议采用的归属依据"}'
+            + "\n变量顺序：" + "—".join(labels.values())
+            + "\n用户归属要求：" + (instruction.strip() or "无，按本批候选的共同结构位置判断")
+            + "\n" + "\n".join(lines)
+        )
+        try:
+            response, _ = workbuddy_sdk.complete(prompt, timeout=90)
+            parsed = workbuddy_sdk.parse_json(response)
+        except workbuddy_sdk.WorkBuddySDKError as exc:
+            raise ValueError(str(exc)) from exc
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("choices"), dict):
+            raise ValueError("WorkBuddy 未返回可核对的候选编号，请重新生成建议。")
+        selected = parsed["choices"]
+        if isinstance(parsed.get("summary"), str):
+            summary = parsed["summary"].strip()[:300]
+
+    assignments, recommendations = {}, []
+    for code, entry in submitted.items():
+        option = selected.get(code)
+        if type(option) is not int or not 1 <= option <= len(entry["cuts"]):
+            continue
+        cut = entry["cuts"][option - 1]
+        subset = {identifier: group["assignments"][identifier] for identifier in entry["ids"]}
+        verified = chain_split_plan({**group, "assignments": subset}, records, edges, review_cut=cut)["assignments"]
+        if verified.keys() != subset.keys():
+            continue
+        assignments.update(verified)
+        recommendations.append({"ids": entry["ids"], "sites": entry["sites"], "cut": cut, "option": option})
+
+    return {"assignments": assignments, "recommendations": recommendations, "summary": summary,
+            "remaining_groups": len(ambiguous) - len(recommendations)}
+
+
+def apply_chain_suggestions(group, claims, assignments):
+    replacements = defaultdict(set)
+    for identifier, parts in assignments.items():
+        replacements[tuple(sorted(group["assignments"][identifier]))].add(tuple(parts))
+
+    def translate(combos):
+        updated = []
+        for combo in combos:
+            candidates = replacements.get(tuple(sorted(combo)), ())
+            updated.append(list(next(iter(candidates))) if len(candidates) == 1 else combo)
+        return updated
+
+    group["assignments"].update(assignments)
+    if group.get("combinations") is not None:
+        group["combinations"] = translate(group["combinations"])
+    for claim in claims:
+        combos = claim.get("combinations", {})
+        if group["name"] in combos:
+            combos[group["name"]] = translate(combos[group["name"]])
+
+
+def remap_chain_prefix(parts, port_map):
+    updated = []
+    for part in parts:
+        site, equals, value = part.partition("=")
+        if equals and site.startswith("R") and (mol := molecule(value)) is not None:
+            for atom in mol.GetAtoms():
+                if not atom.GetAtomicNum() and atom.GetAtomMapNum() in port_map:
+                    atom.SetAtomMapNum(port_map[atom.GetAtomMapNum()])
+            part = f"{site}={Chem.MolToSmiles(mol)}"
+        updated.append(part)
+    return updated
+
+
+def update_linked_chain(group, records, old_core, edges, claims):
+    """Carry established cuts and explicitly allowed combinations to the edited chain."""
+    old_edges = linked_r_chain(molecule(old_core))
+    shared = edges[:len(old_edges)]
+    old_signature = [(edge.near_site, edge.far_site, edge.bond_type) for edge in old_edges]
+    shared_signature = [(edge.near_site, edge.far_site, edge.bond_type) for edge in shared]
+    port_map = {}
+    if old_signature == shared_signature:
+        port_map = {old.join: new.join for old, new in zip(old_edges, shared, strict=True) if old.join != new.join}
+
+    def remap(parts):
+        return remap_chain_prefix(parts, port_map) if port_map else parts
+
+    def translate(combinations):
+        original_assignments = {str(index): parts for index, parts in enumerate(combinations)}
+        inputs = []
+        for identifier, parts in original_assignments.items():
+            try:
+                key = rebuild(old_core, parts, x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices"))
+            except ValueError:
+                continue
+            inputs.append({"id": identifier, "key": key, "problems": []})
+        working = {identifier: remap(parts) for identifier, parts in original_assignments.items()}
+        result = chain_split_plan({**group, "assignments": working}, inputs, edges)
+        working.update(result["assignments"])
+        return list(working.values())
+
+    assignments = {identifier: remap(parts) for identifier, parts in group["assignments"].items()}
+    result = chain_split_plan({**group, "assignments": assignments}, records, edges)
+    group["assignments"] = {**assignments, **result["assignments"]}
+    if group.get("combinations") is not None:
+        group["combinations"] = translate(group["combinations"])
+    for claim in claims:
+        combinations = claim.get("combinations", {})
+        if group["name"] in combinations:
+            combinations[group["name"]] = translate(combinations[group["name"]])
+    return any(len(pending["cuts"]) > 1 for pending in result["pending_groups"])
 
 
 def auto_split_linked_r(group, records):

@@ -122,12 +122,13 @@ class LinkedRSplit(Strict):
     group: str = Field(min_length=1, max_length=100)
     retained_fragment: str | None = Field(None, min_length=1, max_length=4000)
     strategy: Literal["after_unit_1", "after_first_ring", "before_last_unit", "two_unit_exact"] | None = None
-    review_cut: tuple[Annotated[str, Field(min_length=1, max_length=4000)],
-                      Annotated[str, Field(min_length=1, max_length=4000)]] | None = None
+    review_cut: list[Annotated[str, Field(min_length=1, max_length=4000)]] | None = Field(
+        None, min_length=2, max_length=100)
     ai_assign: bool = False
     instruction: str = Field("", max_length=300)
     assignments: dict[str, list[str]] | None = Field(None, max_length=1000)
     remerge: bool = False
+    summary_only: bool = False
 
 
 class Revision(Strict):

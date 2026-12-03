@@ -56,7 +56,7 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   await page.getByRole('button',{name:'确认本版本',exact:true}).click()
   await page.getByRole('dialog').getByRole('button',{name:'确认版本',exact:true}).click()
   await expect(page.getByText('IP 已确认',{exact:true})).toBeVisible()
-  const [baseWord]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:'导出 Word'}).click()])
+  const [baseWord]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:'导出方案 Word'}).click()])
   await baseWord.saveAs(testInfo.outputPath('基础稿回读.docx'))
   await page.getByRole('button',{name:'进入分层拓展',exact:true}).click()
   await expect(page.getByText('分层模型当前不可用。',{exact:false})).toBeVisible()

@@ -1,4 +1,7 @@
-param([Parameter(Mandatory = $true)][string] $Directory)
+param(
+    [Parameter(Mandatory = $true)][string] $Directory,
+    [ValidateSet('ChemDraw.Application','ChemDraw_x64.Application')][string] $ChemDrawApplication = 'ChemDraw.Application'
+)
 
 $ErrorActionPreference = 'Stop'
 $folder = (Resolve-Path -LiteralPath $Directory).Path
@@ -12,7 +15,7 @@ $displayAlerts = $null
 $automationSecurity = $null
 
 try {
-    $chemDraw = New-Object -ComObject ChemDraw.Application
+    $chemDraw = New-Object -ComObject $ChemDrawApplication
     foreach ($item in $items) {
         $source = Join-Path $folder $item.source
         $cdx = [IO.Path]::ChangeExtension($source, '.cdx')

@@ -13,6 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import contracts as c
 from .chemdraw import cdxml
+from .linked_r_batch import chain_sites, linked_r_chain
 from .chemistry import (core_site_labels, draft_figure_molfile_with_labels, draft_formula_molfile_to_smiles, draft_smiles_molecule,
                         linked_r_layout, molecule, svg)
 from .fragment_split import molfile_to_mapped_smiles
@@ -227,7 +228,8 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
             raise HTTPException(400, "请先填写有效的通式 SMILES。")
         layout = linked_r_layout(mol)
         site_labels = {f"R{num}": name for num, name in core_site_labels(mol).items()}
-        return {"sites": layout, "site_labels": site_labels}
+        edges = linked_r_chain(mol)
+        return {"sites": layout, "site_labels": site_labels, "chain": chain_sites(edges) if edges else []}
 
     @api.post("/api/structure/molfile-to-smiles")
     def structure_molfile_to_smiles(body: c.MolfileToSmiles, user=Depends(current)):
