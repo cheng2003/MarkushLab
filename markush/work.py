@@ -11,6 +11,7 @@ from . import stage1_assist
 from .candidate_comparison import compare_demo
 from .chemistry import coverage, decompose, identity, molecule, propose
 from .contracts import Revision
+from .linked_r_batch import (CHAIN_AI_JOB, CHAIN_AI_SETTING, apply_chain_suggestions, linked_r_chain, suggest_chain_cuts)
 from .ocr import recognize_pages
 from .pdf_quality import PDF_TEXT_VERSION, graphics_and_hidden_text, text_language, usable_body
 from .progress import start_timing, update_timing
@@ -350,6 +351,12 @@ def calculate(records, rules, prior, progress):
     return result
 
 
+def active_chain_draft(db, task):
+    return db.execute("""SELECT r.author,r.batch_id,r.data FROM projects p JOIN revisions r ON r.id=p.head_id
+                         WHERE p.id=? AND r.id=? AND r.batch_id=p.batch_id AND p.deleted_at IS NULL
+                           AND r.stage=1 AND r.reviewed_at IS NULL""", (task["project_id"], task["target"])).fetchone()
+
+
 class Worker:
     def __init__(self, store):
         self.store = store
@@ -363,7 +370,10 @@ class Worker:
         self.stop.clear()
         with self.store.connection(write=True) as db:
             db.execute("""UPDATE jobs SET status='failed',error='服务已重启，可手动重新发起模型请求。',progress='任务中断'
-                          WHERE status='running' AND kind=?""", (stage1_assist.JOB_KIND,))
+                          WHERE status='running' AND kind IN (?,?)""", (stage1_assist.JOB_KIND, CHAIN_AI_JOB))
+            if not (self.store.root / CHAIN_AI_SETTING).is_file():
+                db.execute("""UPDATE jobs SET status='failed',error='自动归属已关闭。',progress='任务中断'
+                              WHERE status='queued' AND kind=?""", (CHAIN_AI_JOB,))
             db.execute("UPDATE jobs SET status='queued',timing=NULL,progress='服务重启后重新排队' WHERE status='running'")
             reindex_case_documents(db)
             # Earlier automatic drafts treated an X position as open scope even when they listed only observed combinations.
@@ -385,7 +395,7 @@ class Worker:
             threading.Thread(target=self.run, args=(False, self.wake), daemon=True, name="markush-worker"),
             threading.Thread(target=self.run, args=(True, self.ocr_wake), daemon=True, name="markush-ocr"),
         ]
-        if stage1_assist.available():
+        if stage1_assist.available() or (self.store.root / CHAIN_AI_SETTING).is_file():
             self.threads.append(threading.Thread(
                 target=self.run, args=(False, self.assist_wake, True), daemon=True, name="markush-stage1-assist",
             ))
@@ -410,11 +420,32 @@ class Worker:
             wake.wait(0.7)
             wake.clear()
 
+    def prepare_chain_draft(self, task, payload, progress):
+        if not (self.store.root / CHAIN_AI_SETTING).is_file():
+            raise ValueError("自动归属已关闭。")
+        with self.store.connection() as db:
+            source = active_chain_draft(db, task)
+            if not source:
+                return {"status": "stale", "assigned": 0}, None
+            batch = db.execute("SELECT records FROM batches WHERE id=?", (source["batch_id"],)).fetchone()
+            records = decode(batch["records"])
+        rules = decode(source["data"])
+        group = next(item for item in rules["groups"] if item["name"] == payload["group"])
+        progress("AI 正在按结构位置选择切法")
+        plan = suggest_chain_cuts(group, records, linked_r_chain(molecule(group["core"])))
+        assignments = plan["assignments"]
+        if not assignments:
+            return {"status": "unresolved", "assigned": 0}, None
+        apply_chain_suggestions(group, rules["claims"], assignments)
+        rules.update(parent_id=task["target"], reason="自动归属串联变量")
+        outcome = calculate(records, rules, [], progress)
+        return {"status": "applied", "assigned": len(assignments)}, (source["author"], rules, records, outcome)
+
     def once(self, ocr=False, assisted=False):
         with self.store.connection(write=True) as db:
-            row = db.execute("""SELECT * FROM jobs WHERE status='queued' AND (kind='pdf_ocr')=? AND (kind=?)=?
+            row = db.execute("""SELECT * FROM jobs WHERE status='queued' AND (kind='pdf_ocr')=? AND (kind IN (?,?))=?
                                 ORDER BY created,rowid LIMIT 1""",
-                             (int(ocr), stage1_assist.JOB_KIND, int(assisted))).fetchone()
+                             (int(ocr), stage1_assist.JOB_KIND, CHAIN_AI_JOB, int(assisted))).fetchone()
             if not row:
                 return False
             payload = decode(row["payload"])
@@ -432,6 +463,7 @@ class Worker:
         try:
             sections = None
             scan = None
+            chain_draft = None
             if row["kind"] == "scaffolds":
                 progress("正在提取通式与取代基")
                 candidates = propose(payload["records"], progress=progress)
@@ -462,6 +494,8 @@ class Worker:
                                   "model_call": result.get("model_call")}
                 else:
                     result = {"status": "stale", "message": "当前基础稿已更新，请从当前版本发起。"}
+            elif row["kind"] == CHAIN_AI_JOB:
+                result, chain_draft = self.prepare_chain_draft(row, payload, progress)
             elif row["kind"] in {"decompose", "decompose_selection"}:
                 result = decompose(payload["records"], payload["core"], selected_ids=payload["input_ids"])
                 if row["kind"] == "decompose_selection":
@@ -498,6 +532,13 @@ class Worker:
             with self.store.connection(write=True) as db:
                 if not db.execute("SELECT 1 FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone():
                     return True
+                if chain_draft:
+                    if active_chain_draft(db, row):
+                        author, rules, records, outcome = chain_draft
+                        saved = save_revision(db, row["project_id"], author, rules, records, [], "revision.chain_ai", outcome)
+                        result["revision_id"] = saved["revision_id"]
+                    else:
+                        result = {"status": "stale", "assigned": 0}
                 if row["kind"] == "scaffolds" and payload.get("draft_author"):
                     project = db.execute("SELECT batch_id,head_id FROM projects WHERE id=?", (row["project_id"],)).fetchone()
                     groups = [group for item in result["candidates"] for group in item["groups"]]

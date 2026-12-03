@@ -1,10 +1,62 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { Download, FileText } from 'lucide-react'
-import { shortId, structureUrl } from './api'
+import { api, shortId, structureUrl } from './api'
 import { Badge, Modal, Mol } from './common'
 
 function siteName(site, siteLabels) {
   return siteLabels?.[String(site)] || `R${site}`
+}
+
+function linkedNames(block) {
+  return block.linked_sites?.join(block.linked_chain ? '—' : '、') || '相连 R 位'
+}
+
+function LinkedReviewRow({ block, splitPath, onEdit }) {
+  const [counts, setCounts] = useState(null)
+  const chained = block.linked_chain && block.linked_sites.length > 2
+  useEffect(()=>{
+    if (!chained || !splitPath) return
+    let active = true
+    api(splitPath, {method:'POST', body:{group:block.group, summary_only:true}})
+      .then(summary=>{if (active) setCounts(summary)})
+      .catch(()=>{})
+    return ()=>{active = false}
+  },[chained, splitPath, block.group])
+
+  const target = counts?.missing_sites.length
+    ? counts.missing_sites.map(site=>siteName(Number(site.slice(1)), block.site_labels)).join('、')
+    : linkedNames(block)
+  const details = [counts?.choices && `${counts.choices} 条有多个可选切法`,
+    counts?.manual && `${counts.manual} 条需单独检查`, counts?.ready && `${counts.ready} 条可直接应用`].filter(Boolean)
+  return <div className="draft-review-row">
+    <div aria-live="polite">
+      <strong>{counts?.pending ? `${target} 有 ${counts.pending} 条待处理` : `${target} 的取值待核对`}</strong>
+      {details.length>0&&<p>{details.join('，')}。</p>}
+    </div>
+    {onEdit&&<button type="button" className="button primary small" onClick={()=>onEdit(block.group)}>
+      {block.linked_chain ? '查看分组' : '查看取值'}
+    </button>}
+  </div>
+}
+
+function AuditDetails({ issues }) {
+  const grouped = new Map()
+  for (const issue of issues) {
+    const boundary = issue.lastIndexOf(' · ')
+    const reason = boundary < 0 ? issue : issue.slice(boundary+3)
+    const locations = grouped.get(reason) || []
+    locations.push(boundary < 0 ? '' : issue.slice(0,boundary))
+    grouped.set(reason, locations)
+  }
+  return <details className="draft-review-details">
+    <summary>成文核对详情（{issues.length} 处）</summary>
+    <ul>{[...grouped].map(([reason, locations])=><li key={reason}>
+      <strong>{reason}{locations.length>1 && `（${locations.length} 处）`}</strong>
+      {locations.some(Boolean)&&<ul className="draft-review-locations">
+        {locations.map((location,index)=>location&&<li key={index}>{location}</li>)}
+      </ul>}
+    </li>)}</ul>
+  </details>
 }
 
 function FragmentDialog({ fragment, onClose, onRemoveSplit }) {
@@ -60,12 +112,26 @@ function FragmentInputs({ fragment }) {
   </details>
 }
 
+function StructureReviewTable({ title, columns, rows }) {
+  if (!rows?.length) return null
+  return <table className="draft-review-table">
+    <caption>{title}</caption>
+    <thead><tr>{columns.map(column=><th key={column} scope="col">{column}</th>)}</tr></thead>
+    <tbody>{rows.map((row,index)=><tr key={index}>{row.map((cell,column)=><td key={column}>{cell}</td>)}</tr>)}</tbody>
+  </table>
+}
+
 export default function Stage1ClaimPreview({ draft, version, outcome, source, selectedGroup, onSelectGroup,
-                                             onEditFigure, onEditLinked, onRemoveSplit, wordPath, schemeLabel, comparing, totalCheck, positionReview }) {
+                                             onEditFigure, onEditLinked, linkedSplitPath, onRemoveSplit, wordPath, schemeLabel,
+                                             comparing, totalCheck, alignment, chainAiJob }) {
   const [fragment, setFragment] = useState(null)
   const [removingSplitId, setRemovingSplitId] = useState(null)
-  const wordReady = version.job.status === 'done'
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
+  const assigning = ['queued','running'].includes(chainAiJob?.status)
+  const wordReady = version.job.status === 'done'&&!assigning
   const exact = Boolean(totalCheck || outcome?.exact)
+  const positionReview = (totalCheck || alignment) && alignment?.status !== 'consistent'
   const needsReview = !exact || !draft.text_audit?.ok || positionReview
   const coverageLabel = exact ? '精确覆盖' : outcome?.scope==='open' ? '部分核算' :
     outcome ? '待核对差异' : version.job.progress
@@ -73,7 +139,38 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   const figures = new Map(draft.fragments.map(item=>[item.label,item]))
   const fixed = [...new Map(draft.body.flatMap(block=>block.figures || []).map(item=>[item.group,item])).values()]
   const subDefinitions = draft.sub_definitions || []
-  const pendingLinked = draft.body.filter(block=>block.kind==='formula' && block.linked_r && block.linked_r_pending)
+  const pendingLinked = [...new Map(draft.body.filter(block=>block.kind==='formula' && block.linked_r_pending)
+    .map(block=>[block.group,block])).values()]
+  const auditIssues = draft.text_audit?.issues || []
+  const reviewCard = pendingLinked.length>0 || auditIssues.length>0
+  const coverageText = verified!=null ? `回拼一致 ${verified} / ${source?.records.length??'—'}` : ''
+  const structureReview = draft.structure_review
+  const wordUrl = new URL('/api'+wordPath, window.location.origin)
+  wordUrl.searchParams.set('chemdraw', 'true')
+  wordUrl.searchParams.set('image_fallback', 'true')
+
+  async function exportSchemeWord(event) {
+    event.preventDefault()
+    if (exporting) return
+    setExporting(true)
+    setExportError('')
+    try {
+      const response = await fetch(wordUrl)
+      if (!response.ok) {
+        const error = await response.json().catch(()=>({}))
+        throw new Error(error.detail || 'Word 导出失败，请稍后重试。')
+      }
+      const file = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = file
+      link.download = response.headers.get('Content-Disposition')?.match(/filename=([\w.-]+\.docx)/i)?.[1] || 'markush.docx'
+      document.body.append(link)
+      link.click()
+      link.remove()
+      window.setTimeout(()=>URL.revokeObjectURL(file), 1000)
+    } catch (error) { setExportError(error.message) }
+    finally { setExporting(false) }
+  }
 
   function editFigure(item, isFragment = false) {
     if (isFragment&&(item.linked_value || item.sub_role)) setFragment(item)
@@ -116,27 +213,33 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       <div><h3 id="stage1-word-heading"><FileText size={18}/>{comparing?schemeLabel+' · 基础权利要求草稿':'基础马库什权利要求草稿'}</h3>
         <div className="version-meta">
           {schemeLabel&&<Badge tone={totalCheck?'good':''}>{schemeLabel}</Badge>}
-          {wordReady&&needsReview&&<Badge tone="warn">待核对稿</Badge>}
-          <Badge tone={exact?'good':'warn'}>{coverageLabel}</Badge>
-          {draft.text_audit&&<Badge tone={draft.text_audit.ok?'good':'warn'}>{draft.text_audit.ok?'成文核对通过':'成文待核对'}</Badge>}
+          {!reviewCard&&wordReady&&needsReview&&<Badge tone="warn">待核对稿</Badge>}
+          {(!reviewCard||exact)&&<Badge tone={exact?'good':'warn'}>{coverageLabel}</Badge>}
+          {!reviewCard&&draft.text_audit&&<Badge tone={draft.text_audit.ok?'good':'warn'}>{draft.text_audit.ok?'成文核对通过':'成文待核对'}</Badge>}
           {!totalCheck&&<code>{shortId(version.revision.id)}</code>}
-          {verified!=null&&<small className="claim-scope">回拼一致 {verified} / {source?.records.length??'—'}</small>}
+          {!reviewCard&&coverageText&&<small className="claim-scope">{coverageText}</small>}
         </div>
       </div>
-      {wordReady&&<div className="title-actions">
-        <a className="button secondary small" href={'/api'+wordPath}><Download size={16}/>{comparing?'导出当前方案 Word':'导出 Word'}</a>
-      </div>}
+      {wordReady&&<div className="title-actions"><a className="button secondary small" href={wordUrl.pathname+wordUrl.search}
+        aria-disabled={exporting||undefined} onClick={exportSchemeWord}>
+        <Download size={16}/>{exporting?'正在导出…':'导出方案 Word'}
+      </a></div>}
     </div>
+    {exportError&&<p className="field-error" role="alert">{exportError}</p>}
     <p className="draft-scope-note">正文按位点列举片段。点击任意具体片段图可修改结构，或选择「拆分为子 R 位」将大基团批量拆成专利层级定义。</p>
-    {pendingLinked.length>0&&onEditLinked&&pendingLinked.map(block=><div className="linked-r-action-banner" key={block.group} role="status">
-      <div>
-        <strong>下一步：拆开 {block.linked_sites?.join('—') || '相连 R 位'} 并重写权利要求草稿</strong>
-        <p>你已在 {block.label} 中将 {block.linked_sites?.join(' 与 ') || '两个 R 位'} 相连。点击右侧按钮选好切分位置，保存后整份草稿会自动按位点重写，保留其他 R 位并新增 {block.linked_sites?.slice(1).join('、') || '新 R 位'} 段落。</p>
+    {assigning&&<div className="draft-review-card" role="status">通式已保存，正在自动归属并回拼。</div>}
+    {!assigning&&reviewCard&&<section className="draft-review-card" aria-label="草稿待核对">
+      <div className="draft-review-meta">
+        {!pendingLinked.length&&<strong>成文待核对</strong>}
+        {coverageText&&<span>{coverageText}</span>}
+        {outcome?.scope==='open'&&<span>部分核算</span>}
+        {!!outcome?.extras?.length&&<span>额外覆盖 {outcome.extras.length} 条</span>}
+        {positionReview&&<span>通式连接位置待核对</span>}
+        {chainAiJob?.status==='failed'&&<span>本次自动归属未完成，请查看待处理分组。</span>}
       </div>
-      <button type="button" className="button primary small" onClick={()=>onEditLinked(block.group)}>
-        拆开 {block.linked_sites?.join('—') || '相连 R 位'}
-      </button>
-    </div>)}
+      {pendingLinked.map(block=><LinkedReviewRow key={block.group} block={block} splitPath={linkedSplitPath} onEdit={onEditLinked}/>)}
+      {auditIssues.length>0&&<AuditDetails issues={auditIssues}/>}
+    </section>}
     {subDefinitions.length>0&&<div className="draft-sub-definitions" aria-label="已拆分的子 R 位">
       <strong>已拆分的子 R 位：</strong>
       <div className="chips">
@@ -150,7 +253,6 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       </div>
     </div>}
     <div className="draft-paper">
-      {draft.text_audit?.issues.map(issue=><p className="draft-audit-issue" key={issue}>{issue}</p>)}
       {draft.body.map((block,index)=>{
         if (block.kind==='text') return <p className={'draft-line '+block.role} key={index}>{definition(block)}</p>
         if (block.kind==='formula') return <figure className="draft-formula" key={index}>
@@ -159,13 +261,8 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
           <figcaption>
             <button type="button" className={'chip '+(selectedGroup===block.group?'selected':'')}
               aria-pressed={selectedGroup===block.group} onClick={()=>onSelectGroup(block.group)}>{block.label}</button>
-            {block.linked_r&&onEditLinked&&<button type="button" className="button secondary small"
-              onClick={()=>onEditLinked(block.group)}>{block.linked_r_pending ? '设置相连 R 位' : '调整切分位置'}</button>}
-            {block.linked_r&&block.linked_sites?.length>0&&<small className="muted linked-r-inline-note">
-              {block.linked_r_pending
-                ? `（通式中 ${block.linked_sites.join('—')} 直接相连，点击按钮可按图示拆分）`
-                : `（已自动拆分 ${block.linked_sites.join('—')}，不满意切口时可点此调整）`}
-            </small>}
+            {block.linked_r&&!block.linked_r_pending&&onEditLinked&&<button type="button" className="button secondary small"
+              onClick={()=>onEditLinked(block.group)}>{block.linked_chain&&block.linked_sites.length===2 ? '调整切分位置' : '核对相连变量'}</button>}
           </figcaption>
         </figure>
         return <div className="draft-figure-grid" key={index}>
@@ -176,12 +273,18 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
           </figure>)}
         </div>
       })}
-      {!!draft.fragments.length&&<details className="draft-fragment-inputs">
-        <summary>片段与原始分子对照</summary>
-        <ul className="draft-fragment-sources">{draft.fragments.map(item=><li key={item.label}>
+      {(structureReview||draft.fragments.length>0)&&<details className="draft-fragment-inputs">
+        <summary>结构核对记录</summary>
+        {alignment?.message&&<p>{alignment.message}</p>}
+        {!!alignment?.review_ids?.length&&<p>参考对齐待复核编号 · {alignment.review_ids.join('、')}</p>}
+        {!!alignment?.unassessed_ids?.length&&<p>参考匹配不足编号 · {alignment.unassessed_ids.join('、')}</p>}
+        <StructureReviewTable title="输入编号与结构" columns={['结构编号','输入编号','SMILES']} rows={structureReview?.groups}/>
+        <StructureReviewTable title="限定组与输入编号" columns={['权利要求','式号','限定组','输入编号']} rows={structureReview?.inputs}/>
+        <StructureReviewTable title="取代基连接位置对照" columns={['权利要求','式号','连接位','名称','片段 SMILES']} rows={structureReview?.mappings}/>
+        {draft.fragments.length>0&&<><h4>片段与原始分子对照</h4><ul className="draft-fragment-sources">{draft.fragments.map(item=><li key={item.label}>
           <button type="button" className="text-button" onClick={()=>editFigure(item,true)}>{item.label}</button>
           <span>{item.input_ids?.join('、') || '无对应输入编号'}</span>
-        </li>)}</ul>
+        </li>)}</ul></>}
       </details>}
       {!!fixed.length&&<select className="draft-fixed-select" aria-label="查看固定结构" value={fixed.some(item=>item.group===selectedGroup)?selectedGroup:''}
         onChange={event=>onSelectGroup(event.target.value||null)}>

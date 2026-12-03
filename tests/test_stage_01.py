@@ -18,6 +18,7 @@ from rdkit.Chem.Draw import rdMolDraw2D
 
 from markush import candidate_comparison, routes
 from markush.app import create_app
+from markush.chemdraw import verify_word
 from markush.chemistry import (FRAGMENT_CUT_FRACTION, atom_variable_count, draft_figure_molfile, draw_substituent,
                                fragment_endpoint_order, identity, labels, molecule, rebuild, validate_draft_structure)
 from markush.export import draft_docx, stage1_claim_body, stage1_draft, stage1_formula_content
@@ -358,7 +359,7 @@ def test_flash_automatically_compares_verified_demo_candidates(tmp_path, monkeyp
     ("11_panel_120.csv", 120, 6, 0, 120, []),
     ("12_double_bond_attachment.csv", 2, 0, 2, 2, []),
 ])
-def test_upload_and_calculate_stage1_csv(project_client, filename, record_count, variable_groups, fixed_groups,
+def test_upload_and_calculate_stage1_csv(project_client, monkeypatch, filename, record_count, variable_groups, fixed_groups,
                                          structure_count, pending):
     client, project = project_client
     batch, candidates = import_batch(client, project, filename)
@@ -399,6 +400,20 @@ def test_upload_and_calculate_stage1_csv(project_client, filename, record_count,
                     red, green, blue = image.convert("RGB").split()
                     assert ImageChops.difference(red, green).getbbox() is None
                     assert ImageChops.difference(red, blue).getbbox() is None
+
+        def embed(figures, template):
+            skeleton = Document(io.BytesIO(template))
+            assert not skeleton.inline_shapes and len(figures.files) == len(word.inline_shapes)
+            fixed_cell = next(table.cell(0, 0) for table in skeleton.tables
+                              if table.cell(0, 0).paragraphs[0].text == "化合物（F1）")
+            assert sum(marker in fixed_cell.text for marker, _, _, _ in figures.files) == 1
+            assert any(b"<curve " in data for _, data, _, _ in figures.files)
+            return b"fixture-editable-draft"
+
+        monkeypatch.setattr(routes, "word_available", lambda: True)
+        monkeypatch.setattr(routes.EditableFigures, "embed", embed)
+        editable = client.get(f"{project}/revisions/{revision}/word?chemdraw=true")
+        assert editable.content == b"fixture-editable-draft"
     if filename.startswith("09"):
         assert set(result["verified_ids"]) == {"0001", "0002", "组-03"}
     if filename.startswith("11"):
@@ -434,11 +449,11 @@ def test_correlated_csv_detects_equal_count_scope_error_and_exports_word(project
     response = client.get(f"{project}/revisions/{baseline}/word")
     assert response.status_code == 200
     exported = Document(io.BytesIO(response.content))
-    assert any(baseline in p.text for p in exported.paragraphs)
     assert exported.inline_shapes
     paragraphs = [p.text for p in exported.paragraphs]
     preview = good(client.get(f"{project}/revisions/{baseline}"))["stage1_draft"]
-    body = exported.paragraphs[paragraphs.index("1. 一种式（I-1）所示的化合物。"):paragraphs.index("结构核对记录")]
+    assert "结构核对记录" not in paragraphs
+    body = exported.paragraphs[paragraphs.index("1. 一种式（I-1）所示的化合物。"):]
     assert CHOICE_INTRO not in [p.text for p in body]
     assert "CSV" not in "\n".join(p.text for p in body)
     site_rows = [p for p in body if p.text.startswith("在一些实施方案中，")]
@@ -447,8 +462,7 @@ def test_correlated_csv_detects_equal_count_scope_error_and_exports_word(project
     assert [read_claim_paragraph(p) for p in site_rows] == [
         b["text"] for b in preview["body"] if b.get("role") == "limit"
     ]
-    linkage = exported.tables[1]
-    assert [row.cells[-1].text for row in linkage.rows] == ["输入编号", "R-01、R-02", "R-03"]
+    assert [row[-1] for row in preview["structure_review"]["inputs"]] == ["R-01、R-02", "R-03"]
 
     changed = {**group, "combinations": [
         group["assignments"]["R-01"], group["assignments"]["R-03"], ["Cl[*:1]", "CCO[*:2]"],
@@ -553,6 +567,8 @@ def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_
     assert response.status_code == 200, response.text
     exported = Document(io.BytesIO(response.content))
     assert len(exported.inline_shapes) == 5  # Symbolic formula and four independently defined fragments.
+    with pytest.raises(ValueError, match="缺少可编辑 ChemDraw 对象"):
+        verify_word(response.content, len(exported.inline_shapes))
     paragraphs = [read_claim_paragraph(paragraph) for paragraph in exported.paragraphs]
     assert any("在一些实施方案中，R3选自片段" in p and "骨架" in p and "R6" in p for p in paragraphs)
     assert any("在一些实施方案中，R6选自片段" in p and "连接R3" in p for p in paragraphs)
@@ -560,14 +576,14 @@ def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_
     monkeypatch.setattr(routes, "word_available", lambda: False)
     editable_path = path + "/word?chemdraw=true"
     unavailable = client.get(editable_path)
-    assert unavailable.status_code == 409 and "Word 和 ChemDraw" in unavailable.json()["detail"]
+    assert unavailable.status_code == 409 and "ChemDraw 对象" in unavailable.json()["detail"]
     assert client.get(path + "/word").status_code == 200
 
     def embed(figures, template):
         assert len(figures.files) == len(exported.inline_shapes)
         template_text = "\n".join(p.text for p in Document(io.BytesIO(template)).paragraphs)
         assert all(marker in template_text for marker, _, _, _ in figures.files)
-        assert all(b'Wavy' in data for _, data, _, _ in figures.files[1:])
+        assert all(b'<curve ' in data for _, data, _, _ in figures.files[1:])
         return b"test-embedded-document"
 
     monkeypatch.setattr(routes, "word_available", lambda: True)
@@ -575,6 +591,14 @@ def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_
     editable = client.get(editable_path)
     assert editable.content == b"test-embedded-document"
     assert "-chemdraw.docx" in editable.headers["Content-Disposition"]
+
+    with monkeypatch.context() as patch:
+        def fail_formula(*args, **kwargs):
+            raise ValueError("结构无法转换成 ChemDraw 图。")
+
+        patch.setattr(routes.EditableFigures, "draw", fail_formula)
+        failed = client.get(editable_path)
+        assert failed.status_code == 409 and "通式图" in failed.json()["detail"]
 
     group["combinations"] = [first, second, [first[0], second[1]]]
     _, result = save_rules(client, project, batch, [group], parent=version)
@@ -777,7 +801,10 @@ def test_empty_dependent_claim_cannot_make_an_exact_stage1_draft(project_client)
     response = client.get(path+"/word")
     assert response.is_success
     exported = Document(io.BytesIO(response.content))
-    assert any(p.text == "待核对稿" for p in exported.paragraphs)
+    paragraphs = [p.text for p in exported.paragraphs]
+    assert paragraphs[1] == "待核对稿"
+    assert "待核对。请在 MarkushLab 查看本方案的核对详情。" in paragraphs[2]
+    assert "结构核对记录" not in paragraphs
     assert client.post(path+"/review", json={}).status_code == 409
 
 
@@ -802,8 +829,7 @@ def test_csv_bridge_spans_two_r_sites_as_one_fragment(project_client):
     assert all(any(text.startswith(f"在一些实施方案中，R{site}选自") for text in body) for site in (1, 2))
     assert len(exported.inline_shapes) == 5
     assert all(shape.width.inches < 1.5 for shape in exported.inline_shapes if shape._inline.docPr.get("descr"))
-    record_title, = [p for p in exported.paragraphs if p.text == "结构核对记录"]
-    assert record_title.paragraph_format.page_break_before
+    assert "结构核对记录" not in body
     assert exported.sections[0].footer._element.xpath('.//w:fldSimple/@w:instr') == ["PAGE"]
     assert coverage["exact"]
 
@@ -927,11 +953,12 @@ def test_total_formula_is_exact_and_separate_until_saved(project_client):
     assert download.is_success and "total-formula.docx" in download.headers["Content-Disposition"]
     word = Document(io.BytesIO(download.content))
     assert {block["text"] for block in preview["body"] if block["kind"] == "text"} <= {read_claim_paragraph(p) for p in word.paragraphs}
-    table, = [t for t in word.tables if t.cell(0, 0).text == "结构编号"]
-    assert len(table.rows) == 2
-    assert "逐编号回拼一致 3 条。" in [p.text for p in word.paragraphs]
-    assert any(p.text.startswith("成文核对通过。") for p in word.paragraphs)
-    assert candidate["alignment"]["message"] in [p.text for p in word.paragraphs]
+    assert len(preview["structure_review"]["groups"]) == 1
+    assert preview["structure_review"]["groups"][0][1] == "A、B、C"
+    assert not [t for t in word.tables if t.cell(0, 0).text == "结构编号"]
+    paragraphs = [p.text for p in word.paragraphs]
+    assert "结构核对记录" not in paragraphs and "本版修改理由" not in paragraphs
+    assert candidate["alignment"]["message"] not in paragraphs
     assert good(client.get(project))["project"]["head_id"] == version
 
     legacy = {key: value for key, value in candidate.items() if key not in {"alignment", "algorithm_version"}}
@@ -1060,6 +1087,8 @@ def test_total_formula_element_changes_round_trip_through_api_word_and_drawing(p
     def embed(figures, template):
         assert len(figures.files) == len(word.inline_shapes)
         assert b"X1" in figures.files[0][1]
+        skeleton = Document(io.BytesIO(template))
+        assert not skeleton.inline_shapes
         return b"test-embedded-total-formula"
 
     monkeypatch.setattr(routes, "word_available", lambda: True)
