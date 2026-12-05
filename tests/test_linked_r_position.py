@@ -6,6 +6,7 @@ from threading import Event
 
 import pytest
 from docx import Document
+from docx.oxml.ns import qn
 from fastapi.testclient import TestClient
 
 from markush import workbuddy_sdk
@@ -19,6 +20,7 @@ from markush.linked_r_batch import (
     auto_split_linked_r,
     batch_split,
     chain_split_plan,
+    classify_chain_cuts,
     linked_r_chain,
     segment_fragment_units,
     split_connection,
@@ -138,6 +140,45 @@ def test_chain_split_keeps_stereochemistry_and_refuses_wrong_assignment():
     assert not result["assignments"] and not result["pending_groups"][0]["cuts"]
 
 
+def test_chain_ai_applies_one_class_to_distinct_structures_and_checks_every_assignment(monkeypatch):
+    core = "Oc1ccc([*:3][*:5][*:6])cc1"
+    edges = linked_r_chain(molecule(core))
+    join = edges[0].join
+    group = {"core": core, "assignments": {
+        "private-A": [f"R3=O([*:3])[*:{join}]", f"R5=CCN[*:{join}]"],
+        "private-B": [f"R3=O([*:3])[*:{join}]", f"R5=CCCN[*:{join}]"],
+    }}
+    records = [
+        {"id": identifier, "key": identity(molecule(smiles)), "problems": []}
+        for identifier, smiles in (("private-A", "Oc1ccc(ONCC)cc1"), ("private-B", "Oc1ccc(ONCCC)cc1"))
+    ]
+    monkeypatch.setattr(workbuddy_sdk, "available", lambda: False)
+    local = classify_chain_cuts(group, records, edges)
+    assert local["source"] == "local" and len(local["classes"]) == 1
+    assert set(local["classes"][0]["ids"]) == {"private-A", "private-B"}
+    monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
+
+    def complete(prompt, **kwargs):
+        assert "R5 保留 N" in prompt and "private-" not in prompt
+        assert '"family":"P1"' in prompt and '"count":2' in prompt
+        return '{"classes":[{"families":["P1","P99"],"label":"保留氮","reason":"从氮旁切开"}]}', {}
+
+    monkeypatch.setattr(workbuddy_sdk, "complete", complete)
+    checkpoints = []
+    result = classify_chain_cuts(group, records, edges, "R5 保留 N",
+                                 progress=lambda stage, **counts: checkpoints.append((stage, counts)))
+    assert result["source"] == "workbuddy" and result["remaining_groups"] == 0
+    assignment, = result["classes"]
+    assert set(assignment["ids"]) == {"private-A", "private-B"}
+    assert len(result["recommendations"]) == 2
+    assert checkpoints[1] == ("正在等待 WorkBuddy 返回归类建议", {})
+    assert [counts for _, counts in checkpoints[2:]] == [
+        {"completed": 0, "total": 2}, {"completed": 1, "total": 2}, {"completed": 2, "total": 2},
+    ]
+    assert all(rebuild(core, result["assignments"][item["id"]]) == item["key"] for item in records)
+    assert all(len(parts) == 2 for parts in group["assignments"].values())
+
+
 def test_extend_existing_chain_preserves_first_cut_groups_ambiguity_and_exports(tmp_path, monkeypatch):
     app = create_app(tmp_path)
     with TestClient(app, headers=HEADERS) as client:
@@ -216,6 +257,13 @@ def test_extend_existing_chain_preserves_first_cut_groups_ambiguity_and_exports(
         assert word.status_code == 200, word.text
         document = Document(io.BytesIO(word.content))
         assert all(any(f"，{site}" in p.text for p in document.paragraphs) for site in ("R3", "R3a", "R3b"))
+        normal = document.styles["Normal"]
+        assert normal.font.name == "Times New Roman" and normal.font.size.pt == 12
+        assert normal.element.rPr.rFonts.get(qn("w:eastAsia")) == "宋体"
+        assert normal.paragraph_format.line_spacing == 1.25
+        for variable in ("R3", "R3a", "R3b"):
+            paragraph = next(item for item in document.paragraphs if f"，{variable}" in item.text)
+            assert any(run.text == "3" and run.font.superscript for run in paragraph.runs)
 
 
 @pytest.mark.parametrize("scenario", ["applied", "failed", "stale"])
@@ -229,7 +277,7 @@ def test_save_automatically_resolves_chain_without_overwriting_newer_draft(tmp_p
         assert resume.wait(10)
         if scenario == "failed":
             raise workbuddy_sdk.WorkBuddySDKError("模型暂时不可用。")
-        return '{"choices":{"F1":1}}', {}
+        return '{"classes":[{"families":["P1"],"label":"近端碳后","reason":"按连接位置统一切开"}]}', {}
 
     monkeypatch.setattr(workbuddy_sdk, "complete", complete)
     app = create_app(tmp_path)
@@ -253,6 +301,9 @@ def test_save_automatically_resolves_chain_without_overwriting_newer_draft(tmp_p
         try:
             saved = good(client.post(base + "/core", json={"group": "式 I", "replacement": "Oc1ccc([*:3][*:8][*:9])cc1"}))
             assert started.wait(5)
+            model_job = good(client.get(f"{project}/jobs/{saved['chain_ai_job_id']}"))
+            assert model_job["progress"] == "正在等待 WorkBuddy 返回归类建议"
+            assert model_job["timing"]["completed"] == model_job["timing"]["total"] == 0
             source = f"{project}/revisions/{saved['revision_id']}"
             assert _wait_job_long(client, project, saved["job_id"])["verified_ids"] == ["A"]
             assert good(client.get(project))["project"]["head_id"] == saved["revision_id"]
@@ -273,16 +324,68 @@ def test_save_automatically_resolves_chain_without_overwriting_newer_draft(tmp_p
             assert good(client.get(project))["project"]["head_id"] == saved["revision_id"]
         else:
             result = _wait_job_long(client, project, saved["chain_ai_job_id"])
-            assert result["status"] == scenario
             head = good(client.get(project))["project"]["head_id"]
             if scenario == "applied":
+                assert result["status"] == "ready" and result["assigned"] == 2
+                model_job = good(client.get(f"{project}/jobs/{saved['chain_ai_job_id']}"))
+                assert model_job["timing"]["completed"] == model_job["timing"]["total"] == 2
+                assert head == saved["revision_id"]
+                ready = good(client.get(source))["linked_chain_report"]
+                assert len(ready["classes"]) == 1 and set(ready["classes"][0]["ids"]) == {"B", "C"}
+                path = source + "/linked-r-splits/apply-ai"
+                assert client.post(path, json={"job_id": saved["chain_ai_job_id"], "class_ids": ["unknown"]}).status_code == 400
+                adopted = good(client.post(path, json={"job_id": saved["chain_ai_job_id"]}))
+                assert _wait_job_long(client, project, adopted["job_id"])["exact"]
+                head = good(client.get(project))["project"]["head_id"]
                 current = good(client.get(f"{project}/revisions/{head}"))
-                assert head == result["revision_id"] and result["assigned"] == 2
+                assert head == adopted["revision_id"]
+                assert current["linked_chain_report"]["status"] == "applied"
                 assert current["revision"]["parent_id"] == saved["revision_id"]
                 assert current["job"]["result"]["verified_ids"] == ["A", "B", "C"]
+                assert client.post(path, json={"job_id": saved["chain_ai_job_id"]}).status_code == 409
             else:
-                assert head == newer["revision_id"] and result["assigned"] == 0
+                assert head == newer["revision_id"] and result["status"] == "stale" and result["assigned"] == 0
         assert good(client.get(source))["job"]["result"]["verified_ids"] == ["A"]
+
+
+def test_chain_retains_ring_as_a_second_formula_and_fills_unique_terminal_hydrogen(tmp_path):
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "原通式保留验证"}))["id"]
+        csv_data = b"id,SMILES\nA,Oc1ccc(OCN)cc1\nB,Oc1ccc(OC)cc1\nC,Oc1ccc(OC2CC2)cc1\n"
+        batch = good(client.post(project+"/imports", files={"file": ("old.csv", csv_data, "text/csv")}))["batch_id"]
+        core = "Oc1ccc([*:3][*:8])cc1"
+        first = good(client.post(project+"/revisions", json={
+            "batch_id": batch, "stage": 1, "title": "原双变量稿", "groups": [{
+                "name": "式 I", "core": core, "assignments": {
+                    "A": ["R3=O([*:1])[*:3]", "R8=NC[*:1]"],
+                    "B": ["R3=O([*:1])[*:3]", "R8=C[*:1]"],
+                    "C": ["R3=O([*:1])[*:3]", "R8=C1CC1[*:1]"],
+                },
+            }],
+        }))
+        assert _wait_job_long(client, project, first["job_id"])["exact"]
+        edited = good(client.post(f"{project}/revisions/{first['revision_id']}/core", json={
+            "group": "式 I", "replacement": "Oc1ccc([*:3][*:8][*:9])cc1",
+        }))
+        outcome = _wait_job_long(client, project, edited["job_id"])
+        assert outcome["verified_ids"] == ["A", "B"] and outcome["missing_ids"] == ["C"]
+        path = f"{project}/revisions/{edited['revision_id']}"
+        split_path = path + "/linked-r-splits"
+        summary = good(client.post(split_path, json={"group": "式 I", "summary_only": True}))
+        assert summary["retainable"] == 1
+        result = good(client.post(split_path, json={"group": "式 I"}))["retained_formula"]
+        assert set(result["extended"]["assignments"]) == {"A", "B"}
+        assert set(result["original"]["assignments"]) == {"C"}
+        assert any(part.startswith("R9=[H]") for part in result["extended"]["assignments"]["B"])
+        rules = good(client.get(path))["revision"]["data"]
+        confirmed = good(client.post(project+"/revisions", json={
+            **rules, "parent_id": edited["revision_id"], "groups": [result["extended"], result["original"]],
+        }))
+        assert _wait_job_long(client, project, confirmed["job_id"])["exact"]
+        assert good(client.get(f"{project}/revisions/{confirmed['revision_id']}"))["stage1_draft"]["text_audit"]["ok"]
 
 
 def test_hzx_146_position_split_covers_all_146_in_one_click_and_rewrites_draft(tmp_path):

@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react'
-import { Download, FileText } from 'lucide-react'
+import { Download, FileText, Layers3 } from 'lucide-react'
 import { api, shortId, structureUrl } from './api'
 import { Badge, Modal, Mol } from './common'
+import { ChainClassPreview } from './LinkedRChoices'
+import GenerationProgress from './GenerationProgress'
 
 function siteName(site, siteLabels) {
   return siteLabels?.[String(site)] || `R${site}`
@@ -27,19 +29,21 @@ function LinkedReviewRow({ block, splitPath, onEdit }) {
     ? counts.missing_sites.map(site=>siteName(Number(site.slice(1)), block.site_labels)).join('、')
     : linkedNames(block)
   const details = [counts?.choices && `${counts.choices} 条有多个可选切法`,
-    counts?.manual && `${counts.manual} 条需单独检查`, counts?.ready && `${counts.ready} 条可直接应用`].filter(Boolean)
+    counts?.retainable && `${counts.retainable} 条可一起保留原通式`,
+    counts?.manual > (counts?.retainable || 0) && `${counts.manual-(counts.retainable||0)} 条需进一步核对`,
+    counts?.ready && `${counts.ready} 条有唯一切法`].filter(Boolean)
   return <div className="draft-review-row">
     <div aria-live="polite">
       <strong>{counts?.pending ? `${target} 有 ${counts.pending} 条待处理` : `${target} 的取值待核对`}</strong>
       {details.length>0&&<p>{details.join('，')}。</p>}
     </div>
     {onEdit&&<button type="button" className="button primary small" onClick={()=>onEdit(block.group)}>
-      {block.linked_chain ? '查看分组' : '查看取值'}
+      {counts?.retainable ? '处理剩余分子' : block.linked_chain ? '查看分组' : '查看取值'}
     </button>}
   </div>
 }
 
-function AuditDetails({ issues }) {
+function AuditDetails({ issues, linked }) {
   const grouped = new Map()
   for (const issue of issues) {
     const boundary = issue.lastIndexOf(' · ')
@@ -49,7 +53,7 @@ function AuditDetails({ issues }) {
     grouped.set(reason, locations)
   }
   return <details className="draft-review-details">
-    <summary>成文核对详情（{issues.length} 处）</summary>
+    <summary>{linked?'查看成文差异原因':`成文核对详情（${issues.length} 处）`}</summary>
     <ul>{[...grouped].map(([reason, locations])=><li key={reason}>
       <strong>{reason}{locations.length>1 && `（${locations.length} 处）`}</strong>
       {locations.some(Boolean)&&<ul className="draft-review-locations">
@@ -57,6 +61,57 @@ function AuditDetails({ issues }) {
       </ul>}
     </li>)}</ul>
   </details>
+}
+
+function LinkedChainReport({report, structure, onApply}) {
+  const [skipped,setSkipped]=useState([])
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  const ready=report.status==='ready'
+  const applied=report.status==='applied'
+  const selected=report.classes.filter(item=>!skipped.includes(item.ids[0]))
+  const count=selected.reduce((sum,item)=>sum+item.ids.length,0)
+  const labels=Object.fromEntries(Object.entries(structure?.site_labels||{}).map(([site,label])=>['R'+site,label]))
+  async function apply() {
+    setBusy(true);setError('')
+    try { await onApply(report.job_id,selected.map(item=>item.ids[0])) }
+    catch (err) { setError(err.message) }
+    finally { setBusy(false) }
+  }
+  const classList=<div className="chain-class-list">{report.classes.map(item=>{
+    const id=item.ids[0]
+    const omitted=skipped.includes(id)
+    return <ChainClassPreview key={id} item={item} labels={labels} skipped={omitted} action={ready&&onApply&&
+      <button type="button" className="button secondary small" disabled={busy}
+        onClick={()=>setSkipped(previous=>omitted?previous.filter(key=>key!==id):[...previous,id])}>
+        {omitted?'纳入本次确认':'暂不采用此类'}
+      </button>}/>
+  })}</div>
+  return <section className="chain-review-card" aria-label="AI 归类结果">
+    <div className="chain-review-card-head">
+      <div className="chain-review-title">
+        <span className="chain-review-icon"><Layers3 size={18} aria-hidden="true"/></span>
+        <div>
+          <h4>{ready?'AI 归类建议':applied?'已应用的归类结果':'AI 归类结果'}</h4>
+          <p>{ready?'核对代表结构后，可一次采用选中的类别。'
+            : applied?'可展开查看批量处理采用的切口。':'本次没有生成可采用的类别。'}</p>
+        </div>
+      </div>
+      {!!report.assigned&&<span className="chain-review-count">
+        <strong>{report.assigned}</strong> 条{report.classes.length>0&&<> · {report.classes.length} 类</>}
+      </span>}
+    </div>
+    {report.classes.length>0&&(applied
+      ? <details className="chain-applied-details"><summary>查看类别和代表结构</summary>{classList}</details>
+      : classList)}
+    {ready&&onApply&&<div className="chain-review-actions">
+      <small>已选 {selected.length} 类，共 {count} 条</small>
+      <button type="button" className="button primary small" disabled={busy||!count} onClick={apply}>
+        {busy?'正在保存…':'采用建议并重算'}
+      </button>
+    </div>}
+    {error&&<p role="alert" className="field-error">{error}</p>}
+  </section>
 }
 
 function FragmentDialog({ fragment, onClose, onRemoveSplit }) {
@@ -123,7 +178,7 @@ function StructureReviewTable({ title, columns, rows }) {
 
 export default function Stage1ClaimPreview({ draft, version, outcome, source, selectedGroup, onSelectGroup,
                                              onEditFigure, onEditLinked, linkedSplitPath, onRemoveSplit, wordPath, schemeLabel,
-                                             comparing, totalCheck, alignment, chainAiJob }) {
+                                             comparing, totalCheck, alignment, chainAiJob, chainReport, onApplyChain }) {
   const [fragment, setFragment] = useState(null)
   const [removingSplitId, setRemovingSplitId] = useState(null)
   const [exporting, setExporting] = useState(false)
@@ -227,7 +282,9 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     </div>
     {exportError&&<p className="field-error" role="alert">{exportError}</p>}
     <p className="draft-scope-note">正文按位点列举片段。点击任意具体片段图可修改结构，或选择「拆分为子 R 位」将大基团批量拆成专利层级定义。</p>
-    {assigning&&<div className="draft-review-card" role="status">通式已保存，正在自动归属并回拼。</div>}
+    {assigning&&<GenerationProgress job={chainAiJob}/>}
+    {!assigning&&chainReport&&<LinkedChainReport key={chainReport.job_id+chainReport.status} report={chainReport}
+      structure={draft.structures[chainReport.group]} onApply={onApplyChain}/>}
     {!assigning&&reviewCard&&<section className="draft-review-card" aria-label="草稿待核对">
       <div className="draft-review-meta">
         {!pendingLinked.length&&<strong>成文待核对</strong>}
@@ -238,7 +295,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         {chainAiJob?.status==='failed'&&<span>本次自动归属未完成，请查看待处理分组。</span>}
       </div>
       {pendingLinked.map(block=><LinkedReviewRow key={block.group} block={block} splitPath={linkedSplitPath} onEdit={onEditLinked}/>)}
-      {auditIssues.length>0&&<AuditDetails issues={auditIssues}/>}
+      {auditIssues.length>0&&<AuditDetails issues={auditIssues} linked={pendingLinked.length>0}/>}
     </section>}
     {subDefinitions.length>0&&<div className="draft-sub-definitions" aria-label="已拆分的子 R 位">
       <strong>已拆分的子 R 位：</strong>

@@ -32,6 +32,59 @@ SUBSTITUENT_NAMES = {
 
 FRAGMENT_REFERENCE = re.compile(r"片段 A[1-9]\d*(?:[、或]片段 A[1-9]\d*)*")
 FRAGMENT_DRAWING_SIZES = {"medium": (1.42, 155), "large": (1.72, 189), "extra": (2.06, 223)}
+WORD_FONT_SIZE = 12
+
+
+def configure_draft_styles(doc):
+    for name in ("Normal", "Title", "Heading 1", "Heading 2", "Footer"):
+        style = doc.styles[name]
+        style.font.name = "Times New Roman"
+        style.font.size = Pt(WORD_FONT_SIZE)
+        style.font.color.rgb = RGBColor(0, 0, 0)
+        style.paragraph_format.line_spacing = 1.25
+        fonts = style.element.get_or_add_rPr().rFonts
+        for attribute in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme", "csTheme"):
+            fonts.attrib.pop(qn(f"w:{attribute}"), None)
+        fonts.set(qn("w:eastAsia"), "宋体")
+        fonts.set(qn("w:cs"), "Times New Roman")
+        for border in style.element.xpath("./w:pPr/w:pBdr"):
+            border.getparent().remove(border)
+    doc.styles["Normal"].paragraph_format.space_after = Pt(5)
+
+
+def word_variable_pattern(names):
+    labels = sorted({name for name in names if re.search(r"[0-9]", name)}, key=lambda name: (-len(name), name))
+    if not labels:
+        return None
+    alternatives = "|".join(re.escape(label) for label in labels)
+    return re.compile(rf"(?<![A-Za-z0-9_])(?:{alternatives})(?![A-Za-z0-9_])")
+
+
+def add_word_text(paragraph, text, variable_pattern=None, *, bold=None):
+    if variable_pattern is None:
+        paragraph.add_run(text).bold = bold
+        return
+    start = 0
+    for match in variable_pattern.finditer(text):
+        if match.start() > start:
+            paragraph.add_run(text[start:match.start()]).bold = bold
+        for segment in re.split(r"([0-9]+)", match[0]):
+            if segment:
+                run = paragraph.add_run(segment)
+                run.bold = bold
+                if segment.isdigit():
+                    run.font.superscript = True
+        start = match.end()
+    if start < len(text):
+        paragraph.add_run(text[start:]).bold = bold
+
+
+def draft_word_variables(draft, figures):
+    return word_variable_pattern([
+        *(site for reference in draft["structures"].values()
+          for field in ("sites", "display_sites") for site in reference.get(field, ())),
+        *(name for figure in figures for name in figure.get("sub_variables", ())),
+    ])
 
 
 class DraftRenderingError(ValueError):
@@ -192,7 +245,7 @@ def add_table_row(table, *, keep_together=True):
     return row
 
 
-def text_table(doc, headings, rows, widths, *, split_rows=False, compact=False):
+def text_table(doc, headings, rows, widths, *, split_rows=False, compact=False, variable_columns=None):
     table = structure_table(doc, len(headings))
     table.autofit = False
     for column, width in zip(table.columns, widths):
@@ -204,15 +257,14 @@ def text_table(doc, headings, rows, widths, *, split_rows=False, compact=False):
         row = add_table_row(table, keep_together=not (split_rows and index > 0 and long_row))
         if index == 0:
             row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
-        for cell, value, width in zip(row.cells, values, widths):
+        for column, (cell, value, width) in enumerate(zip(row.cells, values, widths)):
             cell.width = Inches(width)
             paragraph = cell.paragraphs[0]
             formatting = paragraph.paragraph_format
             formatting.space_before = Pt(1 if compact else 2)
             formatting.space_after = Pt(2 if compact else 3)
-            if compact:
-                formatting.line_spacing = 1.08
-            paragraph.add_run(value).bold = index == 0
+            pattern = variable_columns.get(column) if variable_columns else None
+            add_word_text(paragraph, value, pattern, bold=index == 0)
 
 
 def add_fixed_structures(doc, groups, references, *, draw=add_structure_image):
@@ -961,11 +1013,10 @@ def claim_fragment_size(fragment, size):
     return inches, round(inches * 240), drawing_height
 
 
-def add_claim_definition(doc, block, figures, draw):
+def add_claim_definition(doc, block, figures, draw, variable_pattern):
     paragraph = doc.add_paragraph()
     formatting = paragraph.paragraph_format
     formatting.space_after = Pt(4)
-    formatting.line_spacing = 1.12
     formatting.widow_control = True
     role = block["role"]
     indent = 0.36 if role == "subchoice" else 0.20 if role in {"choice", "choice-heading"} else 0
@@ -978,9 +1029,9 @@ def add_claim_definition(doc, block, figures, draw):
     occupied = 0
     for part in parts:
         if "text" in part:
-            paragraph.add_run(part["text"])
+            add_word_text(paragraph, part["text"], variable_pattern)
             # Estimate the lead text so the first pictures can share its line.
-            occupied += sum(1 if ord(char) > 127 else 0.55 for char in part["text"]) * 11 / 72
+            occupied += sum(1 if ord(char) > 127 else 0.55 for char in part["text"]) * WORD_FONT_SIZE / 72
             continue
         for entry in part["structures"]:
             figure = figures[entry["label"]]
@@ -1002,6 +1053,7 @@ def add_claim_definition(doc, block, figures, draw):
 
 def add_stage1_claims(doc, draft, content, draw, dedupe=False):
     figures = {figure["label"]: figure for figure in content["fragments"]}
+    variable_pattern = draft_word_variables(draft, figures.values())
     drawn = set()
     for block in content["body"]:
         if block["kind"] == "formula":
@@ -1018,7 +1070,7 @@ def add_stage1_claims(doc, draft, content, draw, dedupe=False):
             if draw is add_structure_image and len(table._tbl.xpath(".//w:drawing")) != len(groups):
                 raise DraftRenderingError("Word 正文的固定结构图数量不一致，无法导出。")
         else:
-            paragraph = add_claim_definition(doc, block, figures, draw)
+            paragraph = add_claim_definition(doc, block, figures, draw, variable_pattern)
             if draw is add_structure_image and block.get("display_parts"):
                 output = "".join((node.text or "") if node.tag == qn("w:t") else (node.get("descr") or "")
                                  for node in paragraph._p.xpath(".//w:t | .//wp:docPr"))
@@ -1031,17 +1083,7 @@ def add_stage1_claims(doc, draft, content, draw, dedupe=False):
 def upper_draft_docx(project, revision, draft, upper, refs):
     doc = Document()
     doc.core_properties.title = "上位取代基实施方案草稿"
-    for name in ("Normal", "Title", "Heading 1", "Heading 2"):
-        style = doc.styles[name]
-        style.font.color.rgb = RGBColor(0, 0, 0)
-        for border in style.element.xpath("./w:pPr/w:pBdr"):
-            border.getparent().remove(border)
-        fonts = style.element.get_or_add_rPr().rFonts
-        if fonts is None:
-            fonts = OxmlElement("w:rFonts")
-            style.element.rPr.insert(0, fonts)
-        fonts.set(qn("w:eastAsia"), "Microsoft YaHei")
-    doc.styles["Normal"].font.size = Pt(11)
+    configure_draft_styles(doc)
     doc.add_heading("上位取代基实施方案草稿", 0)
     doc.add_paragraph(f"{project['name']} · 供 IP 审阅")
     add_stage1_claims(doc, draft, draft, add_structure_image, dedupe=True)
@@ -1057,16 +1099,20 @@ def upper_draft_docx(project, revision, draft, upper, refs):
     for item in upper["definitions"]:
         formula = draft["structures"][item["group"]]["label"]
         variables = item.get("variables", [f"R{item['site']}a"])
-        doc.add_heading(f"{formula} R{item['site']}（{'、'.join(variables)}）", 2)
-        doc.add_paragraph(item["reason"])
+        site_label = f"R{item['site']}"
+        pattern = word_variable_pattern([site_label, *variables])
+        add_word_text(doc.add_heading(level=2), f"{formula} {site_label}（{'、'.join(variables)}）", pattern)
+        add_word_text(doc.add_paragraph(), item["reason"], pattern)
         doc.add_paragraph(f"列明的子变量可还原 {len(item['options'])} 种原稿片段。")
         if item["category_max"]:
             doc.add_paragraph("上位类别可覆盖超出已列结构的范围，待核对本案支持。")
+        if warning := item.get("range_source_warning"):
+            doc.add_paragraph(warning)
         rows = [("；".join(f"{name}={value or 'H'}" for name, value in zip(variables, option_values(option))),
                  row["smiles"], "、".join(row["input_ids"]))
                 for option in item["options"] for row in option["fragments"]]
         text_table(doc, ("子变量取值", "可还原的本案片段", "输入编号"), rows,
-                   (1.65, 2.65, 1.7), compact=True, split_rows=True)
+                   (1.65, 2.65, 1.7), compact=True, split_rows=True, variable_columns={0: pattern})
         for identifier in item["case_ids"] + item.get("support_ids", []):
             add_reference(doc, references[identifier], 2)
     cited = {identifier for item in upper["definitions"] for identifier in item["case_ids"] + item.get("support_ids", [])}
@@ -1137,6 +1183,7 @@ def add_layered_document(doc, revision, rules, result, comparison, refs, draw=ad
         doc.add_paragraph("待复核。结构或条款范围存在核算问题，详见文末核对记录。")
     doc.add_heading("权利要求草稿", level=1)
     content = stage1_claim_body(rules, draft, inherit=True)
+    variable_pattern = draft_word_variables(draft, content["fragments"])
     if not content["text_audit"]["ok"]:
         doc.add_paragraph("草稿的变量限定或片段引用存在差异，详见文末成文核对记录。")
     add_stage1_claims(doc, draft, content, draw, dedupe=True)
@@ -1151,12 +1198,12 @@ def add_layered_document(doc, revision, rules, result, comparison, refs, draw=ad
         doc.add_paragraph(f"采纳建议 {application['opinion_id']}")
         if application.get("model"):
             doc.add_paragraph(f"生成模型 {application['model']}")
-        doc.add_paragraph(f"权利要求 {numbers[application['claim_id']]}{site}")
-        doc.add_paragraph(application["text"])
+        add_word_text(doc.add_paragraph(), f"权利要求 {numbers[application['claim_id']]}{site}", variable_pattern)
+        add_word_text(doc.add_paragraph(), application["text"], variable_pattern)
         evidence = {ref["id"]: ref for ref in refs}
         for layer in application.get("layers", []):
             number = numbers[layer["claim_id"]]
-            doc.add_paragraph(f"权利要求 {number} 的限定依据 · {layer['text']}")
+            add_word_text(doc.add_paragraph(), f"权利要求 {number} 的限定依据 · {layer['text']}", variable_pattern)
             if not layer["evidence_ids"]:
                 doc.add_paragraph("程序按基础稿结构自动收窄，未引用外部原件页。")
             for identifier in layer["evidence_ids"]:
@@ -1176,7 +1223,7 @@ def add_layered_document(doc, revision, rules, result, comparison, refs, draw=ad
         doc.add_paragraph("成文核对通过。已核对记录的结构规则及正文片段插图。")
     else:
         for issue in content["text_audit"]["issues"]:
-            doc.add_paragraph(f"成文待核对 · {issue}")
+            add_word_text(doc.add_paragraph(), f"成文待核对 · {issue}", variable_pattern)
     for item in result.get("claim_ranges", []):
         label = "有限范围" if item["complete"] else "部分核算"
         doc.add_paragraph(f"权利要求 {numbers[item['claim_id']]} · {label} · "
@@ -1199,7 +1246,7 @@ def add_layered_document(doc, revision, rules, result, comparison, refs, draw=ad
     if mappings:
         doc.add_heading("取代基连接位置对照", level=2)
         text_table(doc, ("权利要求", "式号", "连接位", "名称", "片段 SMILES"), mappings,
-                   (0.8, 0.95, 0.7, 1.15, 2.4), compact=True)
+                   (0.8, 0.95, 0.7, 1.15, 2.4), compact=True, variable_columns={2: variable_pattern})
     if comparison:
         qualifier = "有限结构" if comparison["complete"] else "已枚举的有限结构（部分核算）"
         doc.add_heading("与改前版本的结构对照", level=2)
@@ -1270,25 +1317,15 @@ def add_prior_review(doc, rules, result, review_note):
 def draft_docx(project, revision, rules, result, refs, *, comparison=None, review_note="", draw=add_structure_image):
     doc = Document()
     stage1 = revision["stage"] == 1
-    for name in ("Title", "Heading 1", "Heading 2"):
-        style = doc.styles[name]
-        style.font.color.rgb = RGBColor(0, 0, 0)
-        for border in style.element.xpath("./w:pPr/w:pBdr"):
-            border.getparent().remove(border)
+    configure_draft_styles(doc)
     if stage1:
         section = doc.sections[0]
         section.page_width, section.page_height = Inches(8.27), Inches(11.69)
         section.top_margin = section.bottom_margin = Inches(0.88)
         section.left_margin = section.right_margin = Inches(1.03)
-        normal = doc.styles["Normal"]
-        normal.font.size = Pt(11)
-        normal.paragraph_format.space_after = Pt(5)
-        normal.paragraph_format.line_spacing = 1.18
-        doc.styles["Title"].font.size = Pt(15)
         page_number = section.footer.paragraphs[0]
         page_number.alignment = WD_ALIGN_PARAGRAPH.CENTER
         run = page_number.add_run("1")
-        run.font.size = Pt(9)
         field = OxmlElement("w:fldSimple")
         field.set(qn("w:instr"), "PAGE")
         field.append(run._r)
@@ -1296,16 +1333,6 @@ def draft_docx(project, revision, rules, result, refs, *, comparison=None, revie
     else:
         doc.sections[0].top_margin = Inches(0.72)
         doc.sections[0].bottom_margin = Inches(0.7)
-        normal = doc.styles["Normal"]
-        normal.font.size = Pt(11)
-        normal.paragraph_format.space_after = Pt(5)
-        normal.paragraph_format.line_spacing = 1.14
-        for name in ("Normal", "Title", "Heading 1", "Heading 2"):
-            fonts = doc.styles[name].element.get_or_add_rPr().rFonts
-            if fonts is None:
-                fonts = OxmlElement("w:rFonts")
-                doc.styles[name].element.rPr.insert(0, fonts)
-            fonts.set(qn("w:eastAsia"), "Microsoft YaHei")
     title = {1: "基础马库什权利要求草稿", 2: "分层马库什权利要求草稿", 3: "现有技术对照修订权利要求草稿"}
     if stage1:
         doc.core_properties.title = title[1]

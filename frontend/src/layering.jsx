@@ -112,6 +112,7 @@ function UpperDraft({project,root,identifier,value}) {
       <summary>{draft.structures[item.group].label} R{item.site} · 核对 {item.options.length} 种片段与案例</summary>
       <p>{item.reason}</p>
       {item.category_max>0&&<p className="muted">上位类别的文字范围待核对本案支持。</p>}
+      {item.range_source_warning&&<p className="alert warn">{item.range_source_warning}</p>}
       {[...item.case_ids,...(item.support_ids||[])].map(id=><Reference key={id} project={project} item={refs.get(id)}/>)}
       <div className="layer-molecules upper-fragment-grid">{item.options.flatMap(option=>option.fragments.map(fragment=>
         <div className="layer-molecule" key={fragment.smiles}>

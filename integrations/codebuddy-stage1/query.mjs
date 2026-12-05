@@ -16,7 +16,7 @@ const result = { model, output: '' }
 const began = Date.now()
 
 try {
-  const { prompt, systemPrompt, model: requestedModel, images } = JSON.parse(readFileSync(0, 'utf8'))
+  const { prompt, systemPrompt, model: requestedModel, images, thinking } = JSON.parse(readFileSync(0, 'utf8'))
   if (requestedModel !== undefined) {
     if (typeof requestedModel !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(requestedModel)) {
       throw new Error('Invalid model id')
@@ -40,7 +40,9 @@ try {
       cwd: directory,
       model,
       maxTurns: 1,
-      ...(images?.length ? {} : {effort: 'low', thinking: {type: 'enabled', budgetTokens: 2048}}),
+      ...(thinking === 'disabled'
+        ? {thinking: {type: 'disabled'}}
+        : images?.length ? {} : {effort: 'low', thinking: {type: 'enabled', budgetTokens: 2048}}),
       persistSession: false,
       settingSources: [],
       tools: [],

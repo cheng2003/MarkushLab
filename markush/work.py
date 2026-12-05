@@ -11,7 +11,7 @@ from . import stage1_assist
 from .candidate_comparison import compare_demo
 from .chemistry import coverage, decompose, identity, molecule, propose
 from .contracts import Revision
-from .linked_r_batch import (CHAIN_AI_JOB, CHAIN_AI_SETTING, apply_chain_suggestions, linked_r_chain, suggest_chain_cuts)
+from .linked_r_batch import CHAIN_AI_JOB, CHAIN_AI_SETTING, classify_chain_cuts, linked_r_chain
 from .ocr import recognize_pages
 from .pdf_quality import PDF_TEXT_VERSION, graphics_and_hidden_text, text_language, usable_body
 from .progress import start_timing, update_timing
@@ -420,26 +420,20 @@ class Worker:
             wake.wait(0.7)
             wake.clear()
 
-    def prepare_chain_draft(self, task, payload, progress):
+    def prepare_chain_proposal(self, task, payload, progress):
         if not (self.store.root / CHAIN_AI_SETTING).is_file():
             raise ValueError("自动归属已关闭。")
         with self.store.connection() as db:
             source = active_chain_draft(db, task)
             if not source:
-                return {"status": "stale", "assigned": 0}, None
+                return {"status": "stale", "assigned": 0}
             batch = db.execute("SELECT records FROM batches WHERE id=?", (source["batch_id"],)).fetchone()
             records = decode(batch["records"])
         rules = decode(source["data"])
         group = next(item for item in rules["groups"] if item["name"] == payload["group"])
-        progress("AI 正在按结构位置选择切法")
-        plan = suggest_chain_cuts(group, records, linked_r_chain(molecule(group["core"])))
-        assignments = plan["assignments"]
-        if not assignments:
-            return {"status": "unresolved", "assigned": 0}, None
-        apply_chain_suggestions(group, rules["claims"], assignments)
-        rules.update(parent_id=task["target"], reason="自动归属串联变量")
-        outcome = calculate(records, rules, [], progress)
-        return {"status": "applied", "assigned": len(assignments)}, (source["author"], rules, records, outcome)
+        plan = classify_chain_cuts(group, records, linked_r_chain(molecule(group["core"])), progress=progress)
+        return {**plan, "group": group["name"], "assigned": len(plan["assignments"]),
+                "status": "ready" if plan["assignments"] else "unresolved"}
 
     def once(self, ocr=False, assisted=False):
         with self.store.connection(write=True) as db:
@@ -463,7 +457,6 @@ class Worker:
         try:
             sections = None
             scan = None
-            chain_draft = None
             if row["kind"] == "scaffolds":
                 progress("正在提取通式与取代基")
                 candidates = propose(payload["records"], progress=progress)
@@ -495,7 +488,7 @@ class Worker:
                 else:
                     result = {"status": "stale", "message": "当前基础稿已更新，请从当前版本发起。"}
             elif row["kind"] == CHAIN_AI_JOB:
-                result, chain_draft = self.prepare_chain_draft(row, payload, progress)
+                result = self.prepare_chain_proposal(row, payload, progress)
             elif row["kind"] in {"decompose", "decompose_selection"}:
                 result = decompose(payload["records"], payload["core"], selected_ids=payload["input_ids"])
                 if row["kind"] == "decompose_selection":
@@ -532,13 +525,8 @@ class Worker:
             with self.store.connection(write=True) as db:
                 if not db.execute("SELECT 1 FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone():
                     return True
-                if chain_draft:
-                    if active_chain_draft(db, row):
-                        author, rules, records, outcome = chain_draft
-                        saved = save_revision(db, row["project_id"], author, rules, records, [], "revision.chain_ai", outcome)
-                        result["revision_id"] = saved["revision_id"]
-                    else:
-                        result = {"status": "stale", "assigned": 0}
+                if row["kind"] == CHAIN_AI_JOB and result["status"] == "ready" and not active_chain_draft(db, row):
+                    result = {"status": "stale", "assigned": 0}
                 if row["kind"] == "scaffolds" and payload.get("draft_author"):
                     project = db.execute("SELECT batch_id,head_id FROM projects WHERE id=?", (row["project_id"],)).fetchone()
                     groups = [group for item in result["candidates"] for group in item["groups"]]

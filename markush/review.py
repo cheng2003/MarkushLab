@@ -107,7 +107,8 @@ def upper_prompt(candidates, references, images):
               or ref["id"] in image_ids]
     pages = [{"id": ref["id"], "page": ref["page"], "title": ref["title"], "kind": ref["kind"],
               "source": ref["text_source"], "text": ref["excerpt"][:3500],
-              "image_supplied": ref["id"] in image_ids} for ref in usable]
+              "image_supplied": ref["id"] in image_ids,
+              "has_original_source": ref["text_source"] == "pdf" or ref["id"] in image_ids} for ref in usable]
     payload = {"case_pages": [page for page in pages if page["kind"] == "case"],
                "support_pages": [page for page in pages if page["kind"] == "support"],
                "candidates": [{"id": item["id"], "group": item["group"], "site": f"R{item['site']}",
@@ -123,7 +124,7 @@ def upper_prompt(candidates, references, images):
                     "候选 scaffold 中 [*:1] 是母核连接点，[*:2]、[*:3] 是子变量位置。"
                     "双子变量的 child_values 每行是一组依次对应的取值。按给定组合表达，勿跨行自由组合。"
                     "子变量值和位置由候选给定，不得发明新基团或其它位点。"
-                    "隐藏文字层仅供定位，以随附页面图像为准。"
+                    "OCR 摘录和隐藏文字层仅供定位。随附页面图像时，以原件图像为准。"
                     "仅当引用页明确给出了与候选同类的宽层碳数范围，才可建议 category_max（整数 1–6），否则为 0。"
                     "参考案例仅用于写法。若本案支持页具体涉及拟扩展的基团，可填 support_ids 供 IP 核对。"
                     '返回 {"suggestions":[{"candidate_id":"U1","case_ids":["证据 ID"],"support_ids":[],'
@@ -131,7 +132,8 @@ def upper_prompt(candidates, references, images):
                     f"最多 {MAX_DEFINITIONS} 条。案例缺少适合的写法就返回空数组。")
     return (instructions + "\n" + encode(payload),
             {page["id"] for page in payload["case_pages"]},
-            {page["id"] for page in payload["support_pages"]})
+            {page["id"] for page in payload["support_pages"]},
+            {page["id"] for page in pages if page["has_original_source"]})
 
 
 def upper_model_choices(provider, prompt, store, model, images):
@@ -241,20 +243,22 @@ def install_review(api, store, current):
             if model in (layering_models.VISION_MODEL, "glm-5v-turbo"):
                 images = case_images(store, image_refs)
             try:
-                prompt, usable_ids, support_ids = upper_prompt(candidates, refs, images)
+                prompt, usable_ids, support_ids, original_ids = upper_prompt(candidates, refs, images)
                 if usable_ids:
                     choices = upper_model_choices(provider, prompt, store, model, images)
-                    definitions = select_definitions(candidates, choices, usable_ids, support_ids)
+                    definitions = select_definitions(candidates, choices, usable_ids, support_ids,
+                                                     original_ids=original_ids)
             except (WorkBuddyAPIError, workbuddy_sdk.WorkBuddySDKError, HTTPException):
                 if images:
                     images = []
                     model = layering_models.DEFAULT_MODEL
                     notice = "图文模型未能处理案例页，本次改用可检索的案例正文。"
-                    prompt, usable_ids, support_ids = upper_prompt(candidates, refs, images)
+                    prompt, usable_ids, support_ids, original_ids = upper_prompt(candidates, refs, images)
                     if usable_ids:
                         try:
                             choices = upper_model_choices(provider, prompt, store, model, images)
-                            definitions = select_definitions(candidates, choices, usable_ids, support_ids)
+                            definitions = select_definitions(candidates, choices, usable_ids, support_ids,
+                                                             original_ids=original_ids)
                         except workbuddy_sdk.WorkBuddySDKError:
                             pass
             if not definitions:

@@ -391,8 +391,12 @@ def draft_formula_molfile_to_smiles(molfile):
     mol = read_molfile_with_custom_labels(molfile)
     if mol is None:
         raise ValueError("请绘制有效的通式，检查原子、连接键和变量位置。")
+    return validated_formula_smiles(mol)
+
+
+def validated_formula_smiles(mol, x_sites=0):
     validate_core_components(mol)
-    _validate_draft_site_names(draft_attachment_atoms(mol))
+    _validate_draft_site_names(draft_attachment_atoms(mol), x_sites)
     smiles = serialize_draft_mol(mol)
     if len(smiles) > 4000:
         raise ValueError("通式超出 SMILES 长度限制。")
@@ -512,7 +516,7 @@ def cut_linked_r_sites(core, layout):
 
 
 def validate_draft_structure(original, replacement, *, core=False, x_sites=0, atom_choices=None,
-                             replacement_format="smiles"):
+                             replacement_format="smiles", allow_drop_x=False):
     """Keep existing attachment references and allow drawings with variable definitions pending."""
     before = molecule(original)
     if replacement_format == "molfile":
@@ -524,12 +528,18 @@ def validate_draft_structure(original, replacement, *, core=False, x_sites=0, at
         after = draft_smiles_molecule(replacement, auto_number=core)
     if not before or not after or not after.GetNumAtoms():
         raise ValueError("请绘制有效的结构。")
+    effective_x_sites = x_sites
     if core:
         validate_core_components(after)
         mapped = [a.GetAtomMapNum() for a in after.GetAtoms() if a.GetAtomMapNum() and a.GetAtomicNum()]
-        if sorted(mapped) != list(range(1, x_sites + 1)):
+        if allow_drop_x and x_sites and not mapped:
+            effective_x_sites = 0
+        elif sorted(mapped) != list(range(1, x_sites + 1)):
+            if allow_drop_x and x_sites:
+                raise ValueError("请保留全部原有骨架 X 位，或清除全部 X 标记以改用普通通式。")
             raise ValueError("请保留原有的 X 位编号。")
-        atom_variable_positions(after, x_sites, atom_choices=atom_choices)
+        if effective_x_sites:
+            atom_variable_positions(after, effective_x_sites, atom_choices=atom_choices)
     elif len(Chem.GetMolFrags(after)) != 1:
         raise ValueError("取代基须为一个连续的片段。")
     sites = draft_attachment_atoms(before)
@@ -540,7 +550,7 @@ def validate_draft_structure(original, replacement, *, core=False, x_sites=0, at
         names = "、".join(f"R{site}" for site in sorted(missing))
         raise ValueError(f"修改后的结构必须保留原有的连接端点编号。当前缺少 {names}。")
     if core:
-        _validate_draft_site_names(updated_sites, x_sites)
+        _validate_draft_site_names(updated_sites, effective_x_sites)
     for site, atom in sites.items():
         if site not in updated_sites:
             continue

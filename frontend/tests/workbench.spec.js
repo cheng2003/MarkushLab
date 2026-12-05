@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
@@ -881,33 +882,74 @@ test('结构编辑弹窗支持拖动、缩放、最大化，且支持从历史�
   const sketch = page.getByRole('dialog', {name:/编辑结构/})
   await expect(sketch.getByRole('button', {name:'保存并重新核算'})).toBeEnabled({timeout:30000})
 
-  const beforeMove = await sketch.boundingBox()
+  const drag = async (handle, dx, dy) => {
+    const {x, y, width, height} = await handle.boundingBox()
+    const startX = x + width / 2
+    const startY = y + height / 2
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    await page.mouse.move(startX + dx, startY + dy, {steps:4})
+    await page.mouse.up()
+  }
   const header = sketch.locator('header h2')
-  const headerBox = await header.boundingBox()
-  await page.mouse.move(headerBox.x + 20, headerBox.y + 8)
-  await page.mouse.down()
-  await page.mouse.move(headerBox.x + 70, headerBox.y + 48, {steps:4})
-  await page.mouse.up()
+  const se = sketch.locator('.modal-resize-se')
+  await drag(se, -80, -110)
+  const beforeMove = await sketch.boundingBox()
+  await drag(header, 50, 40)
   const afterMove = await sketch.boundingBox()
   expect(afterMove.x).toBeGreaterThan(beforeMove.x + 20)
   expect(afterMove.y).toBeGreaterThan(beforeMove.y + 15)
 
-  const se = sketch.locator('.modal-resize-se')
-  const seBox = await se.boundingBox()
-  await page.mouse.move(seBox.x + 6, seBox.y + 6)
-  await page.mouse.down()
-  await page.mouse.move(seBox.x + 66, seBox.y + 46, {steps:4})
-  await page.mouse.up()
+  await drag(se, 60, 40)
   const afterResize = await sketch.boundingBox()
   expect(afterResize.width).toBeGreaterThan(afterMove.width + 20)
   expect(afterResize.height).toBeGreaterThan(afterMove.height + 15)
+
+  // Moving to either edge keeps the resize handle onscreen. Pulling outward at
+  // the boundary must not shrink the dialog as it did when its footer overflowed.
+  await drag(header, 320, 250)
+  const atEdge = await sketch.boundingBox()
+  const viewport = page.viewportSize()
+  expect(atEdge.x + atEdge.width).toBeCloseTo(viewport.width - 8, 0)
+  expect(atEdge.y + atEdge.height).toBeCloseTo(viewport.height - 8, 0)
+  await drag(se, 12, 12)
+  const afterEdgeResize = await sketch.boundingBox()
+  expect(afterEdgeResize.width).toBeCloseTo(atEdge.width, 0)
+  expect(afterEdgeResize.height).toBeCloseTo(atEdge.height, 0)
 
   await sketch.getByRole('button', {name:'最大化窗口'}).click()
   const maximized = await sketch.boundingBox()
   expect(maximized.width).toBeGreaterThan(afterResize.width)
   await sketch.getByRole('button', {name:'还原窗口'}).click()
+
+  // Expanding panels above Ketcher must not crush the canvas, and canvas wheel events must not scroll outer layers.
+  expect(await page.evaluate(() => document.body.style.overflow)).toBe('hidden')
+  const shell = sketch.locator('.ketcher-shell')
+  const shellBeforeExpand = await shell.boundingBox()
+  await sketch.getByText('从图片识别通式', {exact:true}).click()
+  await sketch.getByText('通过 SMILES 载入结构', {exact:true}).click()
+  await sketch.getByText('对照编辑前的通式', {exact:true}).click()
+  const shellAfterExpand = await shell.boundingBox()
+  expect(shellAfterExpand.height).toBeGreaterThanOrEqual(440)
+  expect(shellAfterExpand.height).toBeGreaterThanOrEqual(Math.min(shellBeforeExpand.height, 460) - 2)
+  await shell.scrollIntoViewIfNeeded()
+  const shellBox = await shell.boundingBox()
+  const scrollBefore = await sketch.evaluate(el => ({ modalTop: el.scrollTop, pageY: window.scrollY }))
+  await page.mouse.move(shellBox.x + shellBox.width / 2, shellBox.y + shellBox.height / 2)
+  await page.mouse.wheel(0, 240)
+  const scrollAfter = await sketch.evaluate(el => ({ modalTop: el.scrollTop, pageY: window.scrollY }))
+  expect(scrollAfter.modalTop).toBe(scrollBefore.modalTop)
+  expect(scrollAfter.pageY).toBe(scrollBefore.pageY)
+
+  await page.setViewportSize({width: 920, height: 700})
+  await expect.poll(async () => {
+    const {x, y, width, height} = await sketch.boundingBox()
+    return x + width <= 912.5 && y + height <= 692.5
+  }).toBe(true)
+  await page.setViewportSize(viewport)
   await sketch.getByRole('button', {name:'取消'}).click()
   await expect(sketch).toBeHidden()
+  expect(await page.evaluate(() => document.body.style.overflow)).toBe('')
 
   // Create a second version by switching scope to open, then restore the first version.
   await openFullRules(page)
@@ -1018,13 +1060,16 @@ test('正文片段可拆分为多个子 R 位，预览匹配并生成专利层�
 })
 
 test('侧边栏清晰展示多个项目并支持搜索切换，且重提通式兼容多种 Markush SMILES', async ({ page }) => {
-  await openProject(page, '历史项目 A')
+  const prefix = '侧栏搜索 ' + randomUUID().slice(0, 8)
+  const target = prefix + ' A · 历史项目'
+  await openProject(page, target)
   await uploadCsv(page, {name: 'smiles-compat.csv', mimeType: 'text/csv',
     buffer: Buffer.from('id,SMILES\nM1,Fc1nccc(C)c1\nM2,Clc1nccc(CC)c1\n')})
   await expect(page.getByText('回拼一致 2 / 2', {exact:true})).toBeVisible({timeout:15000})
   const list = page.getByRole('listbox', {name: '选择项目'})
   const initialCount = await list.getByRole('option').count()
-  for (const title of ['历史项目 B', '历史项目 C', '历史项目 D']) {
+  for (const letter of ['B', 'C', 'D']) {
+    const title = prefix + ' ' + letter
     await page.getByRole('button', {name: '新建项目', exact:true}).first().click()
     const createDialog = page.getByRole('dialog', {name: '新建项目'})
     await createDialog.getByLabel('项目名称').fill(title)
@@ -1037,13 +1082,16 @@ test('侧边栏清晰展示多个项目并支持搜索切换，且重提通式�
   await expect(page.getByLabel(`共 ${initialCount + 3} 个项目`)).toBeVisible()
   const search = page.getByLabel('搜索项目', {exact:true})
   await expect(search).toBeVisible()
-  await search.fill('项目 A')
+  await search.fill(prefix + ' A')
   await expect(list.getByRole('option')).toHaveCount(1)
-  await list.getByRole('option', {name: '历史项目 A', exact:true}).click()
-  await expect(page.getByRole('heading', {name: '历史项目 A', exact:true})).toBeVisible()
+  await list.getByRole('option', {name: target, exact:true}).click()
+  await expect(page.getByRole('heading', {name: target, exact:true})).toBeVisible()
   await search.fill('')
   await expect(list.getByRole('option')).toHaveCount(initialCount + 3)
 
+  await page.reload()
+  await expect(list.getByRole('option',{name:target,exact:true})).toHaveAttribute('aria-selected','true')
+  await expect(page.getByRole('heading',{name:target,exact:true})).toBeVisible()
   await expect(page.getByText('回拼一致 2 / 2', {exact:true})).toBeVisible({timeout:15000})
   await expect(page.getByRole('button', {name:'编辑完整规则', exact:true})).toBeHidden()
   await openFullRules(page)
@@ -1221,9 +1269,18 @@ test('在画布保存三个串联变量并按组确认歧义', async ({page}, te
   const editor = page.getByRole('dialog', {name:/编辑结构/})
   const save = editor.getByRole('button', {name:'保存并重新核算',exact:true})
   await expect(save).toBeEnabled({timeout:15000})
-  await editor.getByText('通过 SMILES 载入结构', {exact:true}).click()
-  await editor.getByLabel('结构 SMILES').fill('Oc1ccc([*:3][*:8][*:9])cc1')
-  await editor.getByRole('button', {name:'载入画布',exact:true}).click()
+  const imagePath = '**/api/structure/image-to-formula?*'
+  await page.route(imagePath, route=>route.fulfill({json:{
+    smiles:'Oc1ccc([*:3][*:8][*:9])cc1', variables:['R3','R8','R9'], warnings:['核对 R9 的位置'],
+  }}))
+  await editor.getByText('从图片识别通式', {exact:true}).click()
+  await editor.getByLabel('通式图片', {exact:true}).setInputFiles({
+    name:'formula.png', mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTYQAAAAASUVORK5CYII=', 'base64'),
+  })
+  await editor.getByRole('button', {name:'识别并载入画布',exact:true}).click()
+  await expect(editor.getByText('核对 R9 的位置', {exact:true})).toBeVisible()
+  await page.unroute(imagePath)
   const canvas = editor.getByTestId('canvas')
   for (const [site, label] of [['R8','R3a'],['R9','R3b']]) {
     await canvas.getByText(site, {exact:true}).first().click()
@@ -1241,39 +1298,42 @@ test('在画布保存三个串联变量并按组确认歧义', async ({page}, te
   await expect(auditReason).toBeHidden()
   await expect(draft.locator('.draft-paper')).not.toContainText('请定义')
   await review.screenshot({path:testInfo.outputPath('chain-review-card.png')})
-  await review.getByText('成文核对详情（2 处）', {exact:true}).click()
+  await review.getByText('查看成文差异原因', {exact:true}).click()
   await expect(auditReason).toBeVisible()
   const splitPath = '**/linked-r-splits'
   await page.route(splitPath, async route => {
     const body = route.request().postDataJSON()
-    if (!body.ai_assign) {
+    if (!body.ai_classify) {
       const response = await route.fetch()
       return route.fulfill({response,json:{...(await response.json()),ai_available:true}})
     }
-    // Simulate WorkBuddy selecting one existing candidate and leaving the other group pending.
+    // Simulate WorkBuddy combining different exact fragments into one review class.
     const url = route.request().url()
     const request = {group:body.group,assignments:body.assignments}
     const candidates = await (await page.request.post(url,{headers,data:request})).json()
-    const proposed = candidates.pending_groups[0]
-    const selected = Object.fromEntries(proposed.ids.map(id=>[id,body.assignments[id]]))
-    const preview = await (await page.request.post(url,{headers,data:{...request,assignments:selected,review_cut:proposed.cuts[0]}})).json()
-    return route.fulfill({json:{assignments:preview.assignments,remaining_groups:1,
-      recommendations:[{ids:proposed.ids,option:1}],summary:'保留靠近母核的一段。'}})
+    const assignments = {}
+    const recommendations = []
+    for (const proposed of candidates.pending_groups) {
+      const selected = Object.fromEntries(proposed.ids.map(id=>[id,body.assignments[id]]))
+      const preview = await (await page.request.post(url,{headers,data:{...request,assignments:selected,review_cut:proposed.cuts[0]}})).json()
+      Object.assign(assignments,preview.assignments)
+      recommendations.push({...proposed,cut:proposed.cuts[0],option:1})
+    }
+    return route.fulfill({json:{assignments,remaining_groups:0,recommendations,
+      classes:[{label:'近端碳之后切分',reason:'保留靠近母核的一段。',ids:Object.keys(assignments),examples:recommendations}]}})
   })
   await review.getByRole('button', {name:'查看分组',exact:true}).click()
   const dialog = page.getByRole('dialog', {name:'设置相连变量拆分'})
   await dialog.getByText('待确认 3 条（2 组）', {exact:true}).click()
   await expect(dialog.getByRole('button', {name:'B、C · 2 种切法',exact:true})).toHaveAttribute('aria-expanded','true')
   await expect(dialog.getByRole('button', {name:'D · 2 种切法',exact:true})).toHaveAttribute('aria-expanded','false')
-  await dialog.getByRole('button', {name:'生成 AI 批量建议',exact:true}).click()
-  await expect(dialog.getByText(/建议 2 条（1 组）/)).toBeVisible()
-  await expect(dialog.getByText('AI 建议切法 1', {exact:true})).toBeVisible()
+  await dialog.getByRole('button', {name:'生成 AI 归类建议',exact:true}).click()
+  await expect(dialog.getByText(/建议 3 条，归为 1 类/)).toBeVisible()
+  await expect(dialog.getByText('归类建议切法 1', {exact:true})).toHaveCount(2)
   await expect(dialog.getByRole('button', {name:'保存并重新核算',exact:true})).toBeDisabled()
-  await dialog.getByRole('button', {name:'应用这批建议',exact:true}).click()
-  await expect(dialog.getByText('已应用 2 条 AI 建议，保存后更新草稿。', {exact:true})).toBeVisible()
-  await expect(dialog.getByText('D', {exact:true})).toBeVisible()
-  await dialog.getByRole('button', {name:'对此组采用切法 1',exact:true}).click()
-  await expect(dialog.getByText('本组 1 / 1 条通过回拼校验。', {exact:true})).toBeVisible()
+  await dialog.getByText('近端碳之后切分', {exact:true}).click()
+  await dialog.getByRole('button', {name:'应用此类 3 条',exact:true}).click()
+  await expect(dialog.getByText('已填写 3 条通过回拼的取值，保存后更新草稿。', {exact:true})).toBeVisible()
   await dialog.getByRole('button', {name:'保存并重新核算',exact:true}).click()
   await page.unroute(splitPath)
   await expect(draft.getByText('回拼一致 4 / 4', {exact:true})).toBeVisible({timeout:15000})
@@ -1281,6 +1341,99 @@ test('在画布保存三个串联变量并按组确认歧义', async ({page}, te
   await expect(review).toHaveCount(0)
   await edit.click()
   await expect(canvas.getByText('R3b', {exact:true})).toBeVisible({timeout:15000})
+})
+
+test('先核对 AI 归类再整批采用，环内剩余分子可一起保留原通式', async ({page}, testInfo) => {
+  const name = 'AI 归类与原通式保留'
+  await openProject(page,name)
+  const id = await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root = '/api/projects/'+id
+  const headers = {'X-Markush-Request':'1'}
+  const imported = await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'chain.csv',mimeType:'text/csv',
+    buffer:Buffer.from('id,SMILES\nA,Oc1ccc(OCN)cc1\nB,Oc1ccc(OCCN)cc1\nC,Oc1ccc(OCCN)cc1\nM,Oc1ccc(OC)cc1\nE,Oc1ccc(OC2CC2)cc1\n'),
+  }}})
+  expect(imported.ok()).toBe(true)
+  const {batch_id}=await imported.json()
+  const prior=await page.request.post(root+'/revisions',{headers,data:{batch_id,stage:1,title:name,groups:[{
+    name:'链',core:'Oc1ccc([*:3][*:8])cc1',assignments:Object.fromEntries([
+      ['A','NC[*:1]'],['B','NCC[*:1]'],['C','NCC[*:1]'],['M','C[*:1]'],['E','C1CC1[*:1]'],
+    ].map(([key,tail])=>[key,['R3=O([*:1])[*:3]','R8='+tail]])),
+  }]}})
+  expect(prior.ok()).toBe(true)
+  const original=await prior.json()
+  await expect.poll(async()=> (await (await page.request.get(root+'/jobs/'+original.job_id)).json()).status).toBe('done')
+  const edited=await page.request.post(root+'/revisions/'+original.revision_id+'/core',{headers,data:{
+    group:'链',replacement:'Oc1ccc([*:3][*:8][*:9])cc1',
+  }})
+  expect(edited.ok()).toBe(true)
+  const next=await edited.json()
+  const path=root+'/revisions/'+next.revision_id
+  await expect.poll(async()=> (await (await page.request.get(root+'/jobs/'+next.job_id)).json()).status).toBe('done')
+  const {revision}=await (await page.request.get(path)).json()
+  const group=revision.data.groups[0]
+  const candidates=await (await page.request.post(path+'/linked-r-splits',{headers,data:{group:group.name}})).json()
+  const example=candidates.pending_groups.find(item=>item.cuts.length>1)
+  expect(example.ids).toEqual(['B','C'])
+  const selected=Object.fromEntries(example.ids.map(key=>[key,group.assignments[key]]))
+  const verified=await (await page.request.post(path+'/linked-r-splits',{headers,data:{
+    group:group.name,assignments:selected,review_cut:example.cuts[0],
+  }})).json()
+  await page.route('**'+path,async route=>{
+    const response=await route.fetch()
+    return route.fulfill({response,json:{...(await response.json()),linked_chain_report:{
+      job_id:'visual-review',group:group.name,status:'ready',source:'workbuddy',assigned:2,
+      classes:[{label:'连接端附近的碳链',reason:'同类片段沿同一位置切开。',ids:example.ids,examples:[{...example,cut:example.cuts[0]}]}],
+    }}})
+  })
+  await page.route('**'+path+'/linked-r-splits/apply-ai',async route=>{
+    expect(route.request().postDataJSON()).toEqual({job_id:'visual-review',class_ids:['B']})
+    const response=await page.request.post(root+'/revisions',{headers,data:{
+      ...revision.data,parent_id:next.revision_id,groups:[{...group,assignments:{...group.assignments,...verified.assignments}}],
+    }})
+    return route.fulfill({response})
+  })
+  let progressStage='waiting'
+  const mockProjectProgress=async route=>{
+    const response=await route.fetch()
+    const data=await response.json()
+    const checking=progressStage==='checking'
+    return route.fulfill({response,json:{...data,jobs:[{
+      id:'visual-review',target:next.revision_id,kind:'linked_chain_ai',
+      status:progressStage==='done'?'done':'running',
+      progress:checking?'正在逐条回拼检查':'正在等待 WorkBuddy 返回归类建议',
+      timing:{started_at:Math.floor(Date.now()/1000),completed:checking?1:0,total:checking?2:0},
+    },...data.jobs]}})
+  }
+  await page.route('**'+root,mockProjectProgress)
+  await page.reload()
+  const taskProgress=page.getByRole('progressbar',{name:'AI 归类与回拼进度'})
+  await expect(taskProgress).toHaveJSProperty('position',-1)
+  await page.getByRole('region',{name:'AI 归类进度',exact:true}).screenshot({path:testInfo.outputPath('ai-chain-waiting.png')})
+  progressStage='checking'
+  await expect(taskProgress).toHaveJSProperty('position',0.5)
+  await expect(page.getByText('已回拼检查 1 / 2 条候选',{exact:true})).toBeVisible()
+  await page.getByRole('region',{name:'AI 归类进度',exact:true}).screenshot({path:testInfo.outputPath('ai-chain-progress.png')})
+  progressStage='done'
+  await expect(taskProgress).toHaveCount(0)
+  await page.unroute('**'+root,mockProjectProgress)
+  const report=page.getByRole('region',{name:'AI 归类结果',exact:true})
+  await report.getByText('连接端附近的碳链',{exact:true}).click()
+  await expect(report.getByText('原片段',{exact:true})).toBeVisible()
+  await report.screenshot({path:testInfo.outputPath('ai-review-desktop.png')})
+  await page.setViewportSize({width:560,height:930})
+  await report.screenshot({path:testInfo.outputPath('ai-review-narrow.png')})
+  expect(await report.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true)
+  await page.setViewportSize({width:1440,height:960})
+  await report.getByRole('button',{name:'采用建议并重算'}).click()
+  await expect(page.getByText('回拼一致 4 / 5',{exact:true})).toBeVisible({timeout:15000})
+  await expect(page.getByText('1 条分子待核对',{exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'处理剩余分子',exact:true}).click()
+  const remaining=page.getByRole('dialog',{name:'设置相连变量拆分'})
+  await remaining.getByText('1 条可按原通式整批保留',{exact:true}).click()
+  await remaining.screenshot({path:testInfo.outputPath('keep-original-formula.png')})
+  await remaining.getByRole('button',{name:'采用两条通式并重算',exact:true}).click()
+  await expect(page.getByText('回拼一致 5 / 5',{exact:true})).toBeVisible({timeout:15000})
 })
 
 test('相连变量按位置一键拆分，同位置不同基团自动汇总并支持智能归属', async ({ page }) => {

@@ -20,7 +20,7 @@ def available():
             and (RUNNER.parent / "node_modules" / "@tencent-ai" / "agent-sdk" / "package.json").is_file())
 
 
-def complete(prompt, system_prompt=SYSTEM, timeout=240, model=None, *, images=None):
+def complete(prompt, system_prompt=SYSTEM, timeout=240, model=None, *, images=None, thinking=None):
     node = shutil.which("node")
     key = os.environ.get("WORKBUDDY_API_KEY", "").strip()
     requested = model or MODEL
@@ -36,13 +36,17 @@ def complete(prompt, system_prompt=SYSTEM, timeout=240, model=None, *, images=No
         payload = {"prompt": prompt, "systemPrompt": system_prompt, "model": requested}
         if images:
             payload["images"] = images
+        if thinking:
+            payload["thinking"] = thinking
         reply = subprocess.run(
             [node, str(RUNNER)], input=json.dumps(payload, ensure_ascii=False),
             cwd=RUNNER.parent, env=env, text=True, encoding="utf-8", errors="replace",
             capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False, timeout=timeout,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        raise WorkBuddySDKError("WorkBuddy 模型调用超时或无法启动，请稍后重试。") from None
+    except subprocess.TimeoutExpired:
+        raise WorkBuddySDKError("WorkBuddy 模型调用超时，请稍后重试。") from None
+    except OSError:
+        raise WorkBuddySDKError("WorkBuddy 本地运行组件无法启动，请检查服务环境。") from None
     if reply.returncode != 0:
         raise WorkBuddySDKError("WorkBuddy 未能完成模型调用，请检查服务或额度后再试。")
     try:

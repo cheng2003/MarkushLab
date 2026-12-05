@@ -13,6 +13,7 @@ from .storage import decode
 
 MAX_CANDIDATES = 24
 MAX_DEFINITIONS = 6
+RANGE_SOURCE_REVIEW = "宽范围建议涉及尚未回查原件的 OCR 摘录，正文采用本案已列结构。请核对原件后再决定范围。"
 UPPER_PORT = 2
 _smiles_params = Chem.SmilesParserParams()
 _smiles_params.removeHs = False
@@ -253,7 +254,7 @@ def label_definitions(definitions):
     return result
 
 
-def select_definitions(candidates, choices, case_ids, support_ids):
+def select_definitions(candidates, choices, case_ids, support_ids, *, original_ids):
     by_id = {item["id"]: item for item in candidates}
     result = []
     for choice in choices:
@@ -263,9 +264,11 @@ def select_definitions(candidates, choices, case_ids, support_ids):
         category = candidate["category"]
         upper_carbons = (choice.category_max if category and choice.support_ids
                          and choice.category_max >= category["carbons"] else 0)
+        range_needs_source_check = bool(upper_carbons and not set(choice.case_ids + choice.support_ids) <= original_ids)
         result.append({**candidate, "case_ids": choice.case_ids, "support_ids": choice.support_ids,
                        "reason": choice.reason,
-                       "category_max": upper_carbons})
+                       "range_source_warning": RANGE_SOURCE_REVIEW if range_needs_source_check else "",
+                       "category_max": 0 if range_needs_source_check else upper_carbons})
     return disjoint_candidates(result, limit=MAX_DEFINITIONS)
 
 
@@ -291,6 +294,7 @@ FAMILY_PATTERNS = {
     "环烷基": re.compile(r"环烷基|\bcycloalkyl\b", re.I),
 }
 IMAGE_TEXT_SOURCES = {"page_image", "embedded_ocr"}
+IMAGE_REVIEW_SOURCES = IMAGE_TEXT_SOURCES | {"ocr"}
 
 
 def candidate_families(candidates):
@@ -379,9 +383,10 @@ def case_image_pages(db, references):
                              (document,)).fetchone()
             by_document[document] = set((decode(job["result"]) if job else {}).get("figure_pages", ()))
     pages = [ref for ref in references if ref["page"] in by_document[ref["document_id"]]
-             or ref["text_source"] in IMAGE_TEXT_SOURCES]
+             or ref["text_source"] in IMAGE_REVIEW_SOURCES]
     supplements = pages[1:]
-    supplements.sort(key=lambda ref: ref["text_source"] not in IMAGE_TEXT_SOURCES)
+    supplements.sort(key=lambda ref: (ref["text_source"] not in IMAGE_TEXT_SOURCES,
+                                      ref["text_source"] != "ocr"))
     return pages[:1] + supplements[:2]
 
 

@@ -125,10 +125,16 @@ class LinkedRSplit(Strict):
     review_cut: list[Annotated[str, Field(min_length=1, max_length=4000)]] | None = Field(
         None, min_length=2, max_length=100)
     ai_assign: bool = False
+    ai_classify: bool = False
     instruction: str = Field("", max_length=300)
     assignments: dict[str, list[str]] | None = Field(None, max_length=1000)
     remerge: bool = False
     summary_only: bool = False
+
+
+class LinkedRClassSelection(Strict):
+    job_id: str
+    class_ids: list[str] | None = Field(None, min_length=1, max_length=1000)
 
 
 class Revision(Strict):

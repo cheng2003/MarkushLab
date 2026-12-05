@@ -6,7 +6,7 @@ import time
 from threading import Lock
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -17,6 +17,7 @@ from .linked_r_batch import chain_sites, linked_r_chain
 from .chemistry import (core_site_labels, draft_figure_molfile_with_labels, draft_formula_molfile_to_smiles, draft_smiles_molecule,
                         linked_r_layout, molecule, svg)
 from .fragment_split import molfile_to_mapped_smiles
+from .formula_image import IMAGE_LIMIT, recognize_formula_image
 from .routes import install_routes
 from .storage import LOCAL_PREVIEW_USER, Store, audit, digest, instance_lock, make_secret, now, uid, verify_password
 from .work import Worker
@@ -235,6 +236,10 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     def structure_molfile_to_smiles(body: c.MolfileToSmiles, user=Depends(current)):
         convert = draft_formula_molfile_to_smiles if body.formula else molfile_to_mapped_smiles
         return {"smiles": convert(body.molfile)}
+
+    @api.post("/api/structure/image-to-formula")
+    def structure_image(file: UploadFile = File(...), x_sites: int = Query(0, ge=0, le=12), user=Depends(current)):
+        return recognize_formula_image(file.file.read(IMAGE_LIMIT + 1), x_sites)
 
     install_routes(api, store, worker, current)
     if static.is_dir():

@@ -21,8 +21,11 @@ export default function GenerationProgress({ job, onRetry }) {
   const estimate = timing?.estimate_seconds
   const totalFormula = job.kind === 'total_formula'
   const assisted = job.kind === 'total_formula_assisted'
-  const title = assisted ? '正在查找模型通式' : totalFormula ? '正在试算总通式' : job.kind === 'scaffolds' ? '正在生成通式与基础草稿' : '正在核算基础草稿'
-  return <section className={'generation-progress panel' + (failed ? ' failed' : '')} aria-label={assisted?'模型通式进度':totalFormula?'总通式试算进度':'草稿处理进度'}>
+  const chain = job.kind === 'linked_chain_ai'
+  const hasTotal = Boolean(timing?.total)
+  const title = chain ? 'AI 正在归类并回拼' : assisted ? '正在查找模型通式' : totalFormula ? '正在试算总通式' : job.kind === 'scaffolds' ? '正在生成通式与基础草稿' : '正在核算基础草稿'
+  return <section className={'generation-progress panel' + (chain ? ' chain-job-progress' : '') + (failed ? ' failed' : '')}
+    aria-label={chain?'AI 归类进度':assisted?'模型通式进度':totalFormula?'总通式试算进度':'草稿处理进度'}>
     <div className="generation-progress-head">
       <strong>{failed ? (assisted?'模型请求失败':'通式生成失败') : <Busy>{title}</Busy>}</strong>
       <span>{queued ? '排队中' : `已用 ${duration(failed ? timing?.elapsed_seconds || 0 : elapsed)}`}</span>
@@ -30,13 +33,15 @@ export default function GenerationProgress({ job, onRetry }) {
     <div className="generation-progress-stage" role="status">
       {failed ? job.error : queued ? '等待前面的任务完成后开始处理' : job.progress}
     </div>
-    {!failed && <progress aria-label={totalFormula?'总通式处理阶段':job.kind === 'scaffolds' ? '通式生成进度' : '覆盖核算进度'}
-      max={timing?.total || 1} value={queued || !timing ? undefined : timing.completed}/>} 
-    <div className="generation-progress-meta">
+    {!failed && <progress aria-label={chain?'AI 归类与回拼进度':totalFormula?'总通式处理阶段':job.kind === 'scaffolds' ? '通式生成进度' : '覆盖核算进度'}
+      max={timing?.total || 1} value={queued || !hasTotal ? undefined : timing.completed}/>}
+    {chain ? (!failed && !queued && hasTotal && <div className="generation-progress-meta">
+      已回拼检查 {timing.completed} / {timing.total} 条候选
+    </div>) : <div className="generation-progress-meta">
       {!queued && !failed && timing && <span>已完成 {timing.completed} / {timing.total} 个阶段，各阶段耗时不同</span>}
       {!failed && (estimate ? <span>预计总耗时：约 {duration(estimate[0])}–{duration(estimate[1])}（参考 {timing.estimate_samples} 次相近任务）</span>
         : <span>{queued ? '开始处理后显示耗时估计' : '同类任务耗时记录不足，暂无法可靠估时'}</span>)}
-    </div>
+    </div>}
     {!queued && !failed && estimate && elapsed > estimate[1] &&
       <p className="muted">已超过参考耗时，仍在处理上述阶段，完成后会自动显示结果。</p>}
     {failed && onRetry && <button type="button" className="button secondary small" onClick={onRetry}>重试生成</button>}

@@ -3,26 +3,62 @@ import { Box, LoaderCircle, Maximize2, Minimize2, X } from 'lucide-react'
 import { structureUrl } from './api'
 
 const RESIZE_DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
+const MODAL_MARGIN = 8
+let openModalCount = 0
+let savedBodyOverflow = ''
+let savedBodyPaddingRight = ''
 
-function clampBox(left, top, width, height) {
-  const vw = window.innerWidth
-  const vh = window.innerHeight
-  const minW = Math.min(560, vw - 16)
-  const minH = Math.min(420, vh - 16)
-  const w = Math.max(minW, Math.min(width, vw - 16))
-  const h = Math.max(minH, Math.min(height, vh - 16))
-  const minLeft = Math.min(8, vw - 140)
-  const maxLeft = Math.max(8, vw - 140)
-  const l = Math.max(Math.min(8, -w + 140), Math.min(left, maxLeft))
-  const t = Math.max(8, Math.min(top, Math.max(8, vh - 56)))
-  return { left: Number.isFinite(l) ? l : minLeft, top: t, width: w, height: h }
+function lockBackgroundScroll() {
+  if (openModalCount === 0) {
+    savedBodyOverflow = document.body.style.overflow
+    savedBodyPaddingRight = document.body.style.paddingRight
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth
+    document.body.style.overflow = 'hidden'
+    if (scrollbarWidth > 0) document.body.style.paddingRight = `${scrollbarWidth}px`
+  }
+  openModalCount += 1
+  return () => {
+    openModalCount = Math.max(0, openModalCount - 1)
+    if (openModalCount === 0) {
+      document.body.style.overflow = savedBodyOverflow
+      document.body.style.paddingRight = savedBodyPaddingRight
+    }
+  }
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(value, max))
+}
+
+function viewportBounds() {
+  const right = window.innerWidth - MODAL_MARGIN
+  const bottom = window.innerHeight - MODAL_MARGIN
+  return {
+    right, bottom,
+    minWidth: Math.min(560, right - MODAL_MARGIN),
+    minHeight: Math.min(420, bottom - MODAL_MARGIN),
+  }
+}
+
+function clampBox(box, bounds = viewportBounds()) {
+  const { right, bottom, minWidth, minHeight } = bounds
+  const width = clamp(box.width, minWidth, right - MODAL_MARGIN)
+  const height = clamp(box.height, minHeight, bottom - MODAL_MARGIN)
+  return {
+    width, height,
+    left: clamp(box.left, MODAL_MARGIN, right - width),
+    top: clamp(box.top, MODAL_MARGIN, bottom - height),
+  }
 }
 
 export function Modal({ title, onClose, children, wide, captureEscape = false, adjustable = false }) {
   const modalRef = useRef(null)
+  const dragRef = useRef(null)
   const [box, setBox] = useState(null)
   const [maximized, setMaximized] = useState(false)
   const [dragging, setDragging] = useState(false)
+
+  useEffect(() => lockBackgroundScroll(), [])
 
   useEffect(() => {
     const close = event => {
@@ -46,61 +82,55 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
 
   useEffect(() => {
     if (!adjustable || !box) return
-    const onResize = () => setBox(prev => (prev ? clampBox(prev.left, prev.top, prev.width, prev.height) : prev))
+    const onResize = () => setBox(prev => (prev ? clampBox(prev) : prev))
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [adjustable, Boolean(box)])
 
   function beginDrag(mode, event) {
-    if (!adjustable || maximized || event.button !== 0) return
+    if (!adjustable || maximized || event.button !== 0 || dragRef.current) return
     if (mode === 'move' && event.target.closest('button, a, input, select, textarea')) return
     const node = modalRef.current
     if (!node) return
     event.preventDefault()
-    const rect = node.getBoundingClientRect()
-    const startX = event.clientX
-    const startY = event.clientY
-    const origin = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    dragRef.current = {
+      mode, pointer: event.pointerId, startX: event.clientX, startY: event.clientY,
+      origin: clampBox(node.getBoundingClientRect()),
+    }
     setDragging(true)
+  }
 
-    function onMove(ev) {
-      const dx = ev.clientX - startX
-      const dy = ev.clientY - startY
-      if (mode === 'move') {
-        setBox(clampBox(origin.left + dx, origin.top + dy, origin.width, origin.height))
-        return
-      }
-      const vw = window.innerWidth
-      const vh = window.innerHeight
-      const minW = Math.min(560, vw - 16)
-      const minH = Math.min(420, vh - 16)
-      let { left, top, width, height } = origin
-      if (mode.includes('e')) width = Math.max(minW, Math.min(origin.width + dx, vw - origin.left - 8))
-      if (mode.includes('s')) height = Math.max(minH, Math.min(origin.height + dy, vh - origin.top - 8))
-      if (mode.includes('w')) {
-        const nextWidth = Math.max(minW, Math.min(origin.width - dx, origin.left + origin.width - 8))
-        left = origin.left + (origin.width - nextWidth)
-        width = nextWidth
-      }
-      if (mode.includes('n')) {
-        const nextHeight = Math.max(minH, Math.min(origin.height - dy, origin.top + origin.height - 8))
-        top = origin.top + (origin.height - nextHeight)
-        height = nextHeight
-      }
-      setBox(clampBox(left, top, width, height))
+  function moveDrag(event) {
+    const drag = dragRef.current
+    if (!drag || drag.pointer !== event.pointerId) return
+    const { mode, startX, startY, origin } = drag
+    const dx = event.clientX - startX
+    const dy = event.clientY - startY
+    const bounds = viewportBounds()
+    const { left, top, width, height } = clampBox(origin, bounds)
+    if (mode === 'move') {
+      setBox(clampBox({ left: left + dx, top: top + dy, width, height }, bounds))
+      return
     }
 
-    function onUp() {
-      setDragging(false)
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-      window.dispatchEvent(new Event('resize'))
-    }
+    const right = left + width
+    const bottom = top + height
+    const nextLeft = mode.includes('w') ? clamp(left + dx, MODAL_MARGIN, right - bounds.minWidth) : left
+    const nextTop = mode.includes('n') ? clamp(top + dy, MODAL_MARGIN, bottom - bounds.minHeight) : top
+    const nextRight = mode.includes('e') ? clamp(right + dx, left + bounds.minWidth, bounds.right) : right
+    const nextBottom = mode.includes('s') ? clamp(bottom + dy, top + bounds.minHeight, bounds.bottom) : bottom
+    setBox({ left: nextLeft, top: nextTop, width: nextRight - nextLeft, height: nextBottom - nextTop })
+  }
 
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
+  function endDrag(event) {
+    if (dragRef.current?.pointer !== event.pointerId) return
+    if (event.target?.hasPointerCapture?.(event.pointerId)) {
+      event.target.releasePointerCapture(event.pointerId)
+    }
+    dragRef.current = null
+    setDragging(false)
+    window.dispatchEvent(new Event('resize'))
   }
 
   const sized = adjustable && (maximized || Boolean(box))
@@ -125,7 +155,11 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
 
   return <div className={'overlay' + (adjustable ? ' overlay-adjustable' : '')}
     onMouseDown={event => event.target === event.currentTarget && onClose()}>
-    <section ref={modalRef} className={modalClass} style={style} role="dialog" aria-modal="true" aria-label={title}>
+    <section ref={modalRef} className={modalClass} style={style} role="dialog" aria-modal="true" aria-label={title}
+      onPointerMove={adjustable ? moveDrag : undefined}
+      onPointerUp={adjustable ? endDrag : undefined}
+      onPointerCancel={adjustable ? endDrag : undefined}
+      onLostPointerCapture={adjustable ? endDrag : undefined}>
       <header onPointerDown={event => beginDrag('move', event)}
         onDoubleClick={event => {
           if (adjustable && !event.target.closest('button')) setMaximized(v => !v)

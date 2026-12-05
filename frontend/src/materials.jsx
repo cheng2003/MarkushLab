@@ -81,7 +81,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
   const ocrPending=current?.ocr_status==='queued'||current?.ocr_status==='running'
   const missingPages=current?.pages_without_text||[]
   const uncertainPages=current?.embedded_ocr_pages||[]
-  const ocrError=current?.ocr_error||(current?.ocr_failed_page_count>0?`有 ${current.ocr_failed_page_count} 页识别出错，可重试。`:'')
+  const ocrError=current?.ocr_error
   const canQueueOcr=current?.project_id===project&&!current.indexing&&!ocrPending&&
     (uncertainPages.length>0||missingPages.length>0&&
       (!current.ocr_status||current.ocr_status==='failed'||current.ocr_failed_page_count>0))
@@ -157,7 +157,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
       {!ocrPending&&(missingPages.length>0||uncertainPages.length>0)&&<div className="alert warn scan-notice">
         <div><strong>{missingPages.length?'以下原件页缺少可检索文字':'以下原件页的文字层待核对'}</strong>
           {ocrError&&<p>{ocrError}</p>}
-          <p>{current.project_id===project?'请打开对应页核对图式或文字，再补录证据。':'请由案例所属项目补录证据。'}</p>
+          <p>可直接打开原件页查看结构图或文字。{current.project_id===project?'需要时可补录证据。':'如需补录，请联系案例所属项目。'}</p>
           {canQueueOcr&&<button className="button secondary small" onClick={()=>run(async()=>{
             await api(root+'/documents/'+current.id+'/ocr',{method:'POST'})
             await refresh()

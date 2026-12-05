@@ -2,7 +2,7 @@ import re
 import unicodedata
 
 
-PDF_TEXT_VERSION = 4
+PDF_TEXT_VERSION = 5
 FOLIO = re.compile(
     r"(?:[\d\s/]+(?:页)?|(?:CN|US|WO|EP)\s*[\d\s/,.-]+\s*[A-Z]\d*|"
     r"(?:权\s*利\s*要\s*求\s*书|说\s*明\s*书(?:\s*附\s*图)?)(?:\s*[\d/]+\s*页)?)",
