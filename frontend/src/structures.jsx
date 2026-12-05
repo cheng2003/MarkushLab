@@ -382,6 +382,17 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   const retainedStereo=(source?.records||[]).filter(r=>r.warnings?.includes('unspecified_stereo'))
   const findings=outcome?[...outcome.pending,...outcome.issues,...outcome.claim_issues,...outcome.unassigned_ids.map(id=>({id,reason:'未分配通式'}))]:
     [...(source?.records||[]).flatMap(item=>item.problems.map(reason=>({id:item.id,reason}))),...proposal.flatMap(item=>chosen(item).pending)]
+  const findingsByMolecule=new Map()
+  if (stage1Structure) for (const item of findings) {
+    if (!item.id) continue
+    const previous=findingsByMolecule.get(item.id)
+    findingsByMolecule.set(item.id,previous ? {...previous,reasons:[...new Set([...previous.reasons,item.reason])]} :
+      {...item,reasons:[item.reason]})
+  }
+  const displayedFindings=stage1Structure?[...findingsByMolecule.values()]:findings
+  const missing=(outcome?.missing_ids||[]).filter(id=>!findingsByMolecule.has(id))
+  const otherReasons=stage1Structure?[...new Set(findings.filter(item=>!item.id).map(item=>item.reason))]:[]
+  const issueCount=displayedFindings.length+missing.length
   const stage1ReviewBlock=version?.revision.stage===1 && !outcome?.exact
   const canRecheckListed=stage1ReviewBlock&&partialScope&&version.job.status==='done'
   const stage1CoverageBusy=stage1Structure&&['queued','running'].includes(version?.job.status)
@@ -496,8 +507,19 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     await api(root+'/revisions',{method:'POST',body:{...rules,stage:dialog.stage,batch_id:dialog.batchId,parent_id:dialog.baseId}})
     setDialog(null);onLatest();await refresh()
   }
-  function withLinkedGroup(group) {
-    return {...dialog.initial,groups:dialog.initial.groups.map(item=>item.name===group.name?group:item)}
+  function withLinkedGroup(group, original) {
+    const groups=dialog.initial.groups.flatMap(item=>item.name===group.name?(original?[group,original]:[group]):[item])
+    if (!original) return {...dialog.initial,groups}
+    const claims=dialog.initial.claims.map(claim=>claim.groups?.includes(group.name)
+      ? {...claim,groups:claim.groups.flatMap(name=>name===group.name?[name,original.name]:[name])}
+      : claim)
+    return {...dialog.initial,groups,claims,reason:'串联变量采用新通式，无法按指定键型拆分的分子沿用原通式'}
+  }
+  async function applyChainReport(jobId,classIds) {
+    await api(root+'/revisions/'+revisionId+'/linked-r-splits/apply-ai',{
+      method:'POST',body:{job_id:jobId,class_ids:classIds},
+    })
+    onLatest();await refresh()
   }
   const linkedGroup=dialog?.focusedLinked ? dialog.initial.groups.find(item=>item.name===dialog.initialGroup) : null
   const canRestore=old&&version.revision.batch_id===batch?.id&&Boolean(onRestore)
@@ -614,6 +636,8 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         onEditLinked={!previewingTotal&&editSavedFigures&&!chainAiPending ? name=>edit(1,undefined,name) : undefined}
         linkedSplitPath={!previewingTotal&&editSavedFigures&&!chainAiPending ? root+'/revisions/'+previewVersion.revision.id+'/linked-r-splits' : null}
         chainAiJob={chainAiJob}
+        chainReport={previewingTotal||viewingGroupedReference?null:previewVersion?.linked_chain_report}
+        onApplyChain={editVisibleFigures&&!previewingTotal?applyChainReport:undefined}
         onRemoveSplit={!previewingTotal&&editSavedFigures ? removeFragmentSplit : undefined}
         schemeLabel={schemeLabel}
         comparing={compareFormulas}
@@ -663,11 +687,14 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     </section>
     {(showDifferences||showCandidateTools)&&<div className={showDifferences&&showCandidateTools?'two-col lower-panels':'lower-panels'}>
       {showDifferences&&<section className="panel"><div className="panel-head"><div><h2>待确认与覆盖差异</h2><p>按编号、位置和结构查看。</p></div>
-        <Badge tone={findings.length?'warn':'good'}>{findings.length} 项待确认</Badge></div>
+        <Badge tone={findings.length||missing.length?'warn':'good'}>
+          {stage1Structure&&issueCount ? `${issueCount} 条分子待核对` : `${issueCount||otherReasons.length} 项待确认`}
+        </Badge></div>
         {job && ['queued','running'].includes(job.status)&&!version&&<div className="panel-padding"><Busy>{job.progress}</Busy></div>}
         {!findings.length&&!outcome?.missing_ids.length&&!outcome?.extras.length?<Empty title="暂无差异或待确认项" Icon={Check}/>:
-          <div className="findings">{findings.map((item,index)=><React.Fragment key={index}><div className="list-row">
-            <div><strong>{item.id?'分子 '+item.id:item.claim_id||item.group||'规则'}</strong><small>{issueName[item.reason]||item.reason}</small></div>
+          <div className="findings">{displayedFindings.map((item,index)=><React.Fragment key={index}><div className="list-row">
+            <div><strong>{item.id?'分子 '+item.id:item.claim_id||item.group||'规则'}</strong>
+              <small>{(item.reasons||[item.reason]).map(reason=>issueName[reason]||reason).join('；')}</small></div>
             {item.id&&<button className="text-button" onClick={()=>{selectMolecule(item.id);setAtoms(item.atoms?.[0]||null)}}>定位</button>}</div>
             {(item.core||item.rebuild||item.atoms?.length>1)&&<details className="inline-details">
               <summary>查看失败结构或对齐位置</summary>
@@ -679,8 +706,11 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
               }}>查看对齐 {i+1}</button>)}
             </details>}
           </React.Fragment>)}
-            {outcome?.missing_ids.map(id=><div key={'missing-'+id} className="list-row"><div><strong>漏覆盖 · {id}</strong></div>
+            {missing.map(id=><div key={'missing-'+id} className="list-row"><div><strong>漏覆盖 · {id}</strong></div>
               <button className="text-button" onClick={()=>{selectMolecule(id);setAtoms(null)}}>定位</button></div>)}
+            {otherReasons.length>0&&<details className="inline-details"><summary>条款与通式核对原因</summary>
+              <ul>{otherReasons.map(reason=><li key={reason}>{issueName[reason]||reason}</li>)}</ul>
+            </details>}
             {outcome?.extras.map(item=><details key={item.smiles} className="inline-details"><summary>额外覆盖 · {item.group}</summary>
               <Mol smiles={item.smiles} compact monochrome={stage1Structure}/><code>{item.smiles}</code><p>{item.fragments.join(' | ')}</p></details>)}
           </div>}
@@ -728,8 +758,8 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     </div>}
     {linkedGroup&&<LinkedRDialog group={linkedGroup} splitPath={root+'/revisions/'+dialog.baseId+'/linked-r-splits'}
       hasClaimRestrictions={dialog.initial.claims.some(claim=>Object.hasOwn(claim.combinations||{},linkedGroup.name))}
-      openEditor={openEditor} automatic={data.chain_ai_auto}
-      onClose={()=>setDialog(null)} onSave={group=>submitRules(withLinkedGroup(group))}
+      openEditor={openEditor}
+      onClose={()=>setDialog(null)} onSave={(group,original)=>submitRules(withLinkedGroup(group,original))}
       onFullRules={group=>setDialog({...dialog,initial:withLinkedGroup(group),focusedLinked:false})}/>}
     {dialog?.initial&&!linkedGroup&&<RuleEditor initial={dialog.initial} initialGroup={dialog.initialGroup} stage={dialog.stage}
       firstDraft={!dialog.baseId&&dialog.stage===1} batchId={dialog.batchId} records={dialog.records}

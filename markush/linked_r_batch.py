@@ -15,6 +15,7 @@ from .chemistry import (
     molecule,
     rebuild,
     ring_atom_systems,
+    serialize_draft_mol,
     split_linked_r_values,
 )
 
@@ -875,7 +876,7 @@ def chain_sites(edges):
     return [edges[0].near_site, *(edge.far_site for edge in edges)]
 
 
-def chain_candidates(original, edges):
+def chain_candidates(original, edges, *, terminal_hydrogen=False):
     """Enumerate successive cuts rooted at the incoming port, keeping each ring intact."""
     budget = 256
     stack = [((), original)]
@@ -886,9 +887,10 @@ def chain_candidates(original, edges):
             candidates.append((*prefix, tail))
             continue
         fragment = molecule(tail)
-        if fragment is None or fragment.GetNumHeavyAtoms() <= len(edges) - len(prefix):
+        remaining = len(edges) - len(prefix)
+        if fragment is None or fragment.GetNumHeavyAtoms() < remaining + int(not terminal_hydrogen):
             continue
-        options = split_fragments(fragment, edges[len(prefix)], allow_hydrogen=False)
+        options = split_fragments(fragment, edges[len(prefix)], allow_hydrogen=terminal_hydrogen and remaining == 1)
         for near in sorted(options):
             for far in sorted(options[near]):
                 budget -= 1
@@ -896,6 +898,22 @@ def chain_candidates(original, edges):
                     return (), "可能的切口过多，请先核对该类结构的切分位置。"
                 stack.append(((*prefix, near), far))
     return sorted(set(candidates)), ""
+
+
+def matches_before_chain_extension(current, previous, edges):
+    old_mol = molecule(previous)
+    if old_mol is None:
+        return False
+    old_edges = linked_r_chain(old_mol)
+    if len(old_edges) >= len(edges):
+        return False
+    removed = {int(edge.far_site[1:]) for edge in edges[len(old_edges):]}
+    trimmed = Chem.RWMol(molecule(current))
+    indexes = [atom.GetIdx() for atom in trimmed.GetAtoms()
+               if not atom.GetAtomicNum() and atom.GetAtomMapNum() in removed]
+    for index in reversed(indexes):
+        trimmed.RemoveAtom(index)
+    return serialize_draft_mol(trimmed) == serialize_draft_mol(old_mol)
 
 
 def chain_split_plan(group, records, edges, *, review_cut=None):
@@ -948,11 +966,19 @@ def chain_split_plan(group, records, edges, *, review_cut=None):
             tail = Chem.MolToSmiles(fragment)
             tail_sites = tuple(sites[offset:])
             candidates, reason = options_by_tail(tail, edges[offset:])
-            verified = {}
-            for cut in candidates:
-                candidate = [*prefix, *(f"{site}={value}" for site, value in zip(tail_sites, cut, strict=True))]
-                if verifies(candidate, identifier):
-                    verified[cut] = candidate
+
+            def verified_cuts(cuts):
+                verified = {}
+                for cut in cuts:
+                    candidate = [*prefix, *(f"{site}={value}" for site, value in zip(tail_sites, cut, strict=True))]
+                    if verifies(candidate, identifier):
+                        verified[cut] = candidate
+                return verified
+
+            verified = verified_cuts(candidates)
+            if not verified and not reason:
+                fallback, reason = options_by_tail(tail, edges[offset:], terminal_hydrogen=True)
+                verified = verified_cuts(fallback)
             chosen = review_cut
             if chosen is None and len(verified) == 1:
                 chosen, = verified
@@ -968,8 +994,9 @@ def chain_split_plan(group, records, edges, *, review_cut=None):
                                for (original, locations, cuts, reason), ids in pending.items()]}
 
 
-def chain_review_summary(group, records, edges):
-    plan = chain_split_plan(group, records, edges)
+def chain_review_summary(group, records, edges, *, plan=None):
+    if plan is None:
+        plan = chain_split_plan(group, records, edges)
     pending_ids = set(plan["assignments"])
     choices = manual = 0
     for pending in plan["pending_groups"]:
@@ -986,6 +1013,192 @@ def chain_review_summary(group, records, edges):
         missing.update(site_keys - defined)
     return {"pending": len(pending_ids), "choices": choices, "manual": manual,
             "ready": len(plan["assignments"]), "missing_sites": [site for site in sites if site in missing]}
+
+
+@lru_cache(maxsize=2048)
+def chain_cut_end(smiles, port, anchor=None):
+    fragment = molecule(smiles)
+    ends = [atom for atom in fragment.GetAtoms()
+            if not atom.GetAtomicNum() and atom.GetAtomMapNum() == port and atom.GetDegree() == 1]
+    if len(ends) != 1:
+        return None
+    end, = ends
+    atom, = end.GetNeighbors()
+    ring_position = "芳环" if atom.GetIsAromatic() else "环内" if atom.IsInRing() else "链上"
+    environment = (atom.GetSymbol(), ring_position, str(atom.GetHybridization()))
+    if anchor is None:
+        return environment
+    entrances = [marker.GetIdx() for marker in fragment.GetAtoms()
+                 if not marker.GetAtomicNum() and marker.GetAtomMapNum() == anchor]
+    if len(entrances) != 1:
+        return None
+    distance = len(Chem.GetShortestPath(fragment, entrances[0], end.GetIdx())) - 2
+    return (*environment, distance) if distance > 0 else None
+
+
+def cut_environments(cut, connections):
+    return tuple((chain_cut_end(near, edge.join, edge.anchor), chain_cut_end(far, edge.join))
+                 for edge, near, far in zip(connections, cut, cut[1:]))
+
+
+def describe_cut_environments(environments):
+    boundary = "、".join(f"{left[1]}{left[0]}到{right[1]}{right[0]}" for left, right in environments)
+    distances = "、".join(str(left[3]) for left, _ in environments)
+    return boundary, f"从各自连接端到切口，依次保留 {distances} 个原子。"
+
+
+def summarize_applied_chain_cuts(previous, current, records, edges):
+    pending = chain_split_plan(previous, records, edges)["pending_groups"]
+    offset = {edge.near_site: index for index, edge in enumerate(edges)}
+    families = {}
+    for entry in pending:
+        if len(entry["cuts"]) < 2:
+            continue
+        for identifier in entry["ids"]:
+            parts = current["assignments"].get(identifier)
+            if not parts:
+                continue
+            values, _ = split_linked_r_values(parts)
+            cut = tuple(values.get(site) for site in entry["sites"])
+            if cut not in entry["cuts"]:
+                continue
+            environments = cut_environments(cut, edges[offset[entry["sites"][0]]:])
+            if not all(left and right for left, right in environments):
+                continue
+            key = (entry["sites"], environments)
+            if key not in families:
+                label, reason = describe_cut_environments(environments)
+                families[key] = {"label": label, "reason": reason, "ids": [],
+                                 "examples": [{"original": entry["original"], "sites": entry["sites"],
+                                               "cut": cut, "ids": [identifier]}]}
+            families[key]["ids"].append(identifier)
+    return sorted(families.values(), key=lambda entry: -len(entry["ids"]))
+
+
+def chain_cut_families(pending_groups, edges):
+    """Collect uniquely located cuts with the same oriented bond environments."""
+    offset = {edge.near_site: index for index, edge in enumerate(edges)}
+    families = defaultdict(list)
+    for entry in pending_groups:
+        if len(entry["cuts"]) < 2:
+            continue
+        connections = edges[offset[entry["sites"][0]]:]
+        candidates = defaultdict(list)
+        for option, cut in enumerate(entry["cuts"], 1):
+            environments = cut_environments(cut, connections)
+            if all(left and right for left, right in environments):
+                candidates[environments].append((option, cut))
+        for environments, matches in candidates.items():
+            if len(matches) == 1:
+                (option, cut), = matches
+                families[(entry["sites"], environments)].append(
+                    {"original": entry["original"], "sites": entry["sites"], "ids": entry["ids"],
+                     "option": option, "cut": cut})
+    return sorted(families.items(), key=lambda item: -sum(len(row["ids"]) for row in item[1]))
+
+
+def classify_chain_cuts(group, records, edges, instruction="", *, progress=None):
+    use_model = workbuddy_sdk.available()
+    if progress:
+        progress("正在整理候选切法")
+    plan = chain_split_plan(group, records, edges)
+    pending = plan["pending_groups"]
+    families = chain_cut_families(pending, edges)
+    pending_codes = {row["ids"][0]: index for index, row in enumerate(pending, 1)}
+    names = core_site_labels(molecule(group["core"]))
+    submitted, lines, size, proposals = {}, [], 0, []
+    for index, ((sites, environments), members) in enumerate(families, 1):
+        code = f"P{index}"
+        if not use_model:
+            submitted[code] = members
+            boundary, reason = describe_cut_environments(environments)
+            proposals.append({"families": [code], "label": boundary, "reason": reason})
+            continue
+        line = json.dumps({
+            "family": code, "sites": [names.get(int(site[1:]), site) for site in sites],
+            "boundary": environments, "count": sum(len(member["ids"]) for member in members),
+            "examples": [[member["original"], member["cut"]] for member in members[:2]],
+            "members": [pending_codes[member["ids"][0]] for member in members],
+        }, ensure_ascii=False, separators=(",", ":"))
+        if size + len(line) + 1 > 24000:
+            continue
+        submitted[code] = members
+        lines.append(line)
+        size += len(line) + 1
+    if submitted and use_model:
+        prompt = (
+            "为马库什通式的串联变量按化学位置归类，变量由母核向外排列。"
+            "family 是程序按有向切口两端环境归集的候选类，每个切法均已回拼。"
+            "boundary 各对由内向外列出元素、环环境与杂化类型；内侧末项是到该切口保留的原子数。"
+            "examples 展示原结构与按 sites 顺序切开的片段，members 是匿名代号。"
+            "选择符合用户归属要求的类别。无要求时优先可解释、化学一致且覆盖较多的类别。"
+            "同一代号可能出现在多个候选类中，它只应选择一种归属。"
+            "按优先顺序输出类别，给每类写短名称和一句理由。切口含义相同的 family 可合并。"
+            "不确定的类别可以省略。不要创造切法，只输出 JSON。"
+            '\n格式 {"classes":[{"families":["P1"],"label":"环氮与磺酰基之间","reason":"环留在内侧变量"}]}'
+            + "\n用户归属要求：" + (instruction.strip() or "无") + "\n" + "\n".join(lines)
+        )
+        try:
+            if progress:
+                progress("正在等待 WorkBuddy 返回归类建议")
+            output, _ = workbuddy_sdk.complete(prompt, timeout=90)
+            parsed = workbuddy_sdk.parse_json(output)
+        except workbuddy_sdk.WorkBuddySDKError as exc:
+            raise ValueError(str(exc)) from exc
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("classes"), list):
+            raise ValueError("WorkBuddy 未返回可核对的类别，请重试。")
+        proposals = parsed["classes"]
+
+    selected = []
+    for proposal in proposals[:len(submitted)]:
+        if not isinstance(proposal, dict) or not isinstance(proposal.get("families"), list):
+            continue
+        label, reason = (proposal.get(field) for field in ("label", "reason"))
+        if not all(isinstance(value, str) and value.strip() for value in (label, reason)):
+            continue
+        codes = dict.fromkeys(code for code in proposal["families"] if isinstance(code, str))
+        families = [submitted[code] for code in codes if code in submitted]
+        if families:
+            selected.append((label.strip()[:70], reason.strip()[:240], families))
+
+    total = len({identifier for _, _, families in selected for members in families
+                 for member in members for identifier in member["ids"]})
+    checked, last_reported = set(), 0
+    interval = max(1, total // 20)
+    stage = "正在逐条回拼检查"
+    if progress and total:
+        progress(stage, completed=0, total=total)
+    classes, assignments, recommendations = [], {}, []
+    for label, reason, families in selected:
+        examples, identifiers = [], []
+        for members in families:
+            first = None
+            for member in members:
+                if any(identifier in assignments for identifier in member["ids"]):
+                    continue
+                subset = {identifier: group["assignments"][identifier] for identifier in member["ids"]}
+                verified = chain_split_plan({**group, "assignments": subset}, records, edges,
+                                            review_cut=member["cut"])["assignments"]
+                checked.update(subset)
+                if progress and (len(checked) - last_reported >= interval
+                                 or len(checked) == total > last_reported):
+                    last_reported = len(checked)
+                    progress(stage, completed=last_reported, total=total)
+                if verified.keys() != subset.keys():
+                    continue
+                assignments.update(verified)
+                identifiers.extend(verified)
+                recommendations.append(member)
+                if first is None:
+                    first = member
+            if first is not None:
+                examples.append(first)
+        if identifiers:
+            classes.append({"label": label, "reason": reason,
+                            "ids": identifiers, "examples": examples})
+    return {"classes": classes, "assignments": assignments, "recommendations": recommendations,
+            "source": "workbuddy" if use_model else "local",
+            "remaining_groups": sum(len(row["cuts"]) > 1 for row in pending) - len(recommendations)}
 
 
 def suggest_chain_cuts(group, records, edges, instruction=""):

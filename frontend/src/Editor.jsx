@@ -179,6 +179,7 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
                                           formulaXSites = null, fragmentSites = null, splitConfig = null,
                                           outputMolfile = false, formulaInput = false }) {
   const instance = useRef(null)
+  const shellRef = useRef(null)
   const customPortsRef = useRef(new Map())
   const [ready, setReady] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -190,6 +191,9 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
   const [previewing, setPreviewing] = useState(false)
   const [customVarInput, setCustomVarInput] = useState('')
   const [customVarNotice, setCustomVarNotice] = useState('')
+  const [formulaImage, setFormulaImage] = useState(null)
+  const [imagePreview, setImagePreview] = useState('')
+  const [imageResult, setImageResult] = useState(null)
   const isFormula = formulaInput || formulaXSites !== null
   const isFragment = fragmentSites !== null
   const useMolfile = isFormula || isFragment || outputMolfile
@@ -205,6 +209,42 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     })
   const suggestedLabels = splitSite ? [1, 2, 3, 4].filter(n => n !== splitSite).slice(0, 2).map(n => `R${n}`).join('、') : 'R1、R2'
   const close = () => { if (!saving && !previewing) onClose() }
+
+  useEffect(() => {
+    const shell = shellRef.current
+    if (!shell) return
+    const stopWheelChaining = event => {
+      let node = event.target instanceof Element ? event.target : null
+      while (node && node !== shell) {
+        const style = window.getComputedStyle(node)
+        const scrollable = (style.overflowY === 'auto' || style.overflowY === 'scroll')
+          && node.scrollHeight > node.clientHeight + 1
+        if (scrollable) {
+          const atTop = node.scrollTop <= 0 && event.deltaY < 0
+          const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 1 && event.deltaY > 0
+          if (!atTop && !atBottom) {
+            event.stopPropagation()
+            return
+          }
+        }
+        node = node.parentElement
+      }
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    shell.addEventListener('wheel', stopWheelChaining, { passive: false })
+    return () => shell.removeEventListener('wheel', stopWheelChaining)
+  }, [])
+
+  useEffect(() => {
+    if (!formulaImage) {
+      setImagePreview('')
+      return
+    }
+    const url = URL.createObjectURL(formulaImage)
+    setImagePreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [formulaImage])
 
   useEffect(()=>{
     if (!ready||!isFragment||!instance.current) return
@@ -287,6 +327,45 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     }
   }
 
+  function applyScaffoldX(number) {
+    setError(''); setCustomVarNotice('')
+    const ketcher = instance.current
+    if (!ketcher?.editor) return
+    const selectedAtoms = ketcher.editor.selection()?.atoms || []
+    if (!selectedAtoms.length) {
+      setError('请先在画布中点击选中 1 个骨架原子，再标记骨架 X 位。')
+      return
+    }
+    if (selectedAtoms.length > 1) {
+      setError('一次请只选中 1 个骨架原子。')
+      return
+    }
+    const aid = selectedAtoms[0]
+    const struct = ketcher.editor.struct()
+    const atom = struct.atoms.get(aid)
+    if (!atom) return
+    const isDummySite = atom.label === 'R#' || atom.label === '*' || Boolean(atom.alias) || Boolean(atom.isPseudo?.())
+    if (isDummySite) {
+      setError('请先选中环上或骨架上的真实原子（不要选中 R 位）。')
+      return
+    }
+    if (number === 0) {
+      const action = fromAtomsAttrs(ketcher.editor.render.ctab, aid, { aam: 0 }, true)
+      ketcher.editor.update(action)
+      setCustomVarNotice('已清除选中原子的骨架 X 标记')
+      return
+    }
+    struct.atoms.forEach((other, otherId) => {
+      if (otherId !== aid && other.aam === number) {
+        const clearAction = fromAtomsAttrs(ketcher.editor.render.ctab, otherId, { aam: 0 }, true)
+        ketcher.editor.update(clearAction, true)
+      }
+    })
+    const action = fromAtomsAttrs(ketcher.editor.render.ctab, aid, { aam: number }, true)
+    ketcher.editor.update(action)
+    setCustomVarNotice(`已将选中骨架原子标为 X${number}`)
+  }
+
   function applyCustomVar(rawName) {
     const label = (rawName ?? customVarInput).trim()
     setError(''); setCustomVarNotice('')
@@ -297,13 +376,6 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     if (!CUSTOM_VAR_PATTERN.test(label)) {
       setError('变量名需以英文字母开头，仅限字母、数字、下划线或撇号（最多 12 位），如 X1、Y1、R1a、Ra。')
       return
-    }
-    if (isFormula && formulaXSites > 0) {
-      const xMatch = label.match(/^X(\d+)$/)
-      if (xMatch && Number(xMatch[1]) >= 1 && Number(xMatch[1]) <= formulaXSites) {
-        setError(`${label} 已用作骨架原子变量，请换用其他变量名（例如 X${formulaXSites + 1}、Y1、Ra）。`)
-        return
-      }
     }
     const ketcher = instance.current
     if (!ketcher?.editor) return
@@ -320,8 +392,20 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     const aid = selectedAtoms[0]
     const atom = ketcher.editor.struct().atoms.get(aid)
     if (!atom) return
+    if (isFormula && formulaXSites > 0) {
+      const xMatch = label.match(/^X(\d+)$/)
+      if (xMatch && Number(xMatch[1]) >= 1 && Number(xMatch[1]) <= formulaXSites) {
+        const isDummySite = atom.label === 'R#' || atom.label === '*' || Boolean(atom.alias) || Boolean(atom.isPseudo?.())
+        if (!isDummySite) {
+          applyScaffoldX(Number(xMatch[1]))
+          return
+        }
+        setError(`${label} 是骨架原子变量，请选中骨架原子标为 ${label}，或给末端 R 位换用其他变量名（如 X${formulaXSites + 1}、Y1、Ra）。`)
+        return
+      }
+    }
     if (isFormula && formulaXSites > 0 && atom.aam >= 1 && atom.aam <= formulaXSites) {
-      setError(`该位置是骨架原子变量 X${atom.aam}，请选中其他原子或 R 位。`)
+      setError(`该位置当前是骨架原子变量 X${atom.aam}；如需改成普通 R 位，请先点击「清除 X 标记」。`)
       return
     }
     let siteNum = customPortsRef.current.get(aid) || 0
@@ -399,7 +483,22 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     finally { setReady(true) }
   }
 
-  const canvas = <div className="ketcher-shell">
+  async function loadFormulaImage() {
+    if (!formulaImage || !ready || saving || previewing) return
+    setPreviewing(true); setError(''); setImageResult(null)
+    try {
+      const body = new FormData()
+      body.append('file', formulaImage)
+      const result = await api(`/structure/image-to-formula?x_sites=${formulaXSites || 0}`, {method:'POST', body})
+      await setMolecule(result.smiles)
+      setSmilesInput(result.smiles)
+      setImageResult(result)
+    } catch (error) {
+      setError(error.message || '无法识别通式图片，请重试。')
+    } finally { setPreviewing(false) }
+  }
+
+  const canvas = <div ref={shellRef} className="ketcher-shell">
     <Editor staticResourcesUrl="/ketcher/" structServiceProvider={provider}
       onError={event => setError(String(event?.message || event))}
       onInit={async ketcher => {
@@ -423,7 +522,23 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       <p>把当前大片段拆成<strong>「共同骨架 + 1～4 个子 R 位」</strong>，系统会自动批量拆分同组中共享此骨架的全部 R{splitSite} 片段，并按专利层级写法生成草稿与 Word。</p>
       <p className="muted">操作方法：保留原来的波浪线连接端（R{splitSite}），删掉要提取的支链，用左侧「R-Group」工具在切口放上新 R 位（避开 R{splitSite}，可选 {suggestedLabels} 等）。系统会自动命名为 R{splitSite}a、R{splitSite}b…</p>
     </div> : hint&&<p className="drawing-hint">{hint}</p>}
-    {(direct||formulaInput)&&<details className="drawing-input editor-entry-panel">
+    {isFormula&&<details className="drawing-input editor-entry-panel">
+      <summary>从图片识别通式</summary>
+      <p className="editor-input-hint">上传单个通式的 PNG 或 JPEG 截图。图片将发送给 WorkBuddy 识别，结果可在下方画布编辑。</p>
+      <div className="editor-input-row">
+        <Field label="通式图片"><input type="file" accept="image/png,image/jpeg" disabled={saving||previewing}
+          onChange={event=>{setFormulaImage(event.target.files[0] || null); setImageResult(null); setError('')}}/></Field>
+        <button type="button" className="button secondary" disabled={!ready||saving||previewing||!formulaImage}
+          onClick={loadFormulaImage}>{previewing?'正在识别…':'识别并载入画布'}</button>
+      </div>
+      {imagePreview&&<img className="formula-upload-preview" src={imagePreview} alt="待识别的通式原图"/>}
+      {imageResult&&<div className="editor-input-hint" role="status">
+        <p>候选已载入。保存前请对照原图核对变量、键型和立体标记。</p>
+        {imageResult.variables.length>0&&<p>识别出的变量为 {imageResult.variables.join('、')}。</p>}
+        {imageResult.warnings.length>0&&<ul>{imageResult.warnings.map((warning,index)=><li key={index}>{warning}</li>)}</ul>}
+      </div>}
+    </details>}
+    {(direct||isFormula)&&<details className="drawing-input editor-entry-panel">
       <summary>通过 SMILES 载入结构</summary>
       <div className="editor-input-row">
         <Field label="结构 SMILES"><input className="mono" maxLength={4000} value={smilesInput}
@@ -448,6 +563,16 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
           onClick={()=>applyCustomVar()}>应用到选中原子</button>
       </div>
       {customVarNotice&&<span className="custom-var-notice" role="status">{customVarNotice}</span>}
+      {isFormula && formulaXSites > 0 && <div className="custom-var-presets">
+        <small className="muted">骨架 X 位（先点选骨架原子再点即标记；若改用普通通式也可直接保存或清除 X 标记）：</small>
+        <div className="chips">
+          {Array.from({length: formulaXSites}, (_, idx) => idx + 1).map(num =>
+            <button type="button" key={`X${num}`} className="chip" disabled={!ready||saving||previewing}
+              onClick={() => applyScaffoldX(num)}>标为 X{num}</button>)}
+          <button type="button" className="chip" disabled={!ready||saving||previewing}
+            onClick={() => applyScaffoldX(0)}>清除 X 标记</button>
+        </div>
+      </div>}
       <div className="custom-var-presets">
         <small className="muted">常用速选（先点画布选中原子，再点标签即应用）：</small>
         <div className="chips">

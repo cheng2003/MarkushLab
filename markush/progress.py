@@ -49,7 +49,8 @@ def timing_for_job(db, kind, payload):
 
 
 def start_timing(db, row, payload):
-    timing = timing_for_job(db, row["kind"], payload)
+    timing = ({"completed": 0, "total": 0, "stage_seconds": {}} if row["kind"] == "linked_chain_ai"
+              else timing_for_job(db, row["kind"], payload))
     if timing:
         timing["started_at"] = time.time()
     return timing

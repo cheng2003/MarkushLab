@@ -123,3 +123,21 @@ def test_requires_multiple_lines_to_detect_column_mixing():
     rows = [f"5\t1\t1\t{line}\t{x}\t50\tCompound" for line in range(1, 4) for x in (110, 400)]
     assert ocr.merged_ocr_lines(tsv + "\n".join(rows), 260, 280)
     assert not ocr.merged_ocr_lines(tsv + "\n".join(rows[:4]), 260, 280)
+
+
+def test_failed_column_crop_keeps_both_columns_from_full_page(monkeypatch):
+    header = "level\tblock_num\tpar_num\tline_num\tleft\twidth\tconf\ttext\n"
+    left = [f"5\t1\t1\t{line}\t100\t70\t90\tLeft compound {line}" for line in range(1, 4)]
+    right = [f"5\t1\t1\t{line}\t390\t70\t90\tRight claim {line}" for line in range(1, 4)]
+    full = header + "\n".join(row for pair in zip(left, right) for row in pair)
+    right_claim = "A readable composition claim from the successful crop and with its original line order."
+    accepted_right = header + "5\t1\t1\t1\t100\t200\t90\t" + right_claim
+    results = iter([full, header, accepted_right])
+    monkeypatch.setattr(ocr, "column_divider", lambda _: (260, 280))
+    monkeypatch.setattr(ocr, "tesseract_tsv", lambda *args: next(results))
+    with io.BytesIO() as stream:
+        Image.new("L", (600, 800), 255).save(stream, "PNG")
+        text = ocr.tesseract_page("tesseract", stream.getvalue(), "eng")
+
+    columns = text.split("\n\n")
+    assert columns == ["Left compound 1\nLeft compound 2\nLeft compound 3", right_claim]

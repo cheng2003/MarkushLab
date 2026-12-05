@@ -1,6 +1,7 @@
 import io
 import json
 
+import pytest
 from docx import Document
 from fastapi.testclient import TestClient
 from rdkit import Chem
@@ -16,7 +17,8 @@ from markush.work import reindex_case_documents
 from test_workflow import HEADERS, PASSWORD, good, login, pdf, upload, wait_job
 
 
-def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ocr_kind", [None, "case", "support"])
+def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_path, monkeypatch, ocr_kind):
     def propose(prompt, _):
         payload = json.loads(prompt.split("\n", 1)[1])
         candidate, = payload["candidates"]
@@ -48,17 +50,24 @@ def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_
         good(client.post(project + f"/revisions/{base}/review", json={}))
         upload(client, project, "case", "Claim 1. R3 is selected from C1-C3 alkoxy, optionally substituted by cyano.")
         upload(client, project, "support", "Example 1 - Cyano-substituted methoxy at the test position.")
+        if ocr_kind:
+            # Simulate a plausible OCR transcription without supplying an original page image to the model.
+            with app.state.store.connection(write=True) as db:
+                db.execute("UPDATE evidence SET text_source='ocr' WHERE document_id IN "
+                           "(SELECT id FROM documents WHERE kind=?)", (ocr_kind,))
 
         upper = project + "/layering/upper"
         result = good(client.post(upper, json={"revision_id": base}))
         path = upper + "/" + result["ids"][0]
         preview = good(client.get(path))
         definition, = preview["upper"]["definitions"]
-        assert definition["category_max"] == 3
+        assert definition["category_max"] == (0 if ocr_kind else 3)
+        assert bool(definition["range_source_warning"]) == bool(ocr_kind)
         assert definition["case_ids"] + definition["support_ids"] == result["evidence_ids"]
         case_only = UpperLayeringChoice(candidate_id=definition["id"], case_ids=definition["case_ids"],
                                         reason="借鉴案例写法。", category_max=3)
-        limited, = select_definitions([definition], [case_only], set(definition["case_ids"]), set())
+        limited, = select_definitions([definition], [case_only], set(definition["case_ids"]), set(),
+                                      original_ids=set(definition["case_ids"]))
         assert limited["category_max"] == 0
         assert {key for option in definition["options"] for fragment in option["fragments"]
                 for key in fragment["input_ids"]} == {"1", "2"}
@@ -69,16 +78,20 @@ def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_
         assert document.is_success
         docx = Document(io.BytesIO(document.content))
         paragraphs = [paragraph.text for paragraph in docx.paragraphs]
-        wide = next(index for index, text in enumerate(paragraphs) if "C1–C3 烷氧基" in text)
-        assert "其中 R3a 选自" in paragraphs[wide + 1]
-        assert len(docx.paragraphs[wide + 1]._p.xpath(".//w:drawing")) == 2
-        assert "上述含R3a的R3基团具体选自" in paragraphs[wide + 2]
-        assert "在另一些实施方案中，R3选自" in paragraphs[wide + 3]
+        parent = next(index for index, text in enumerate(paragraphs) if "其中 R3a 选自" in text)
+        assert len(docx.paragraphs[parent]._p.xpath(".//w:drawing")) == 2
+        assert "上述含R3a的R3基团具体选自" in paragraphs[parent + 1]
+        assert "在另一些实施方案中，R3选自" in paragraphs[parent + 2]
+        if ocr_kind:
+            assert not any("C1–C3 烷氧基" in text for text in paragraphs)
+            assert definition["range_source_warning"] in paragraphs
+        else:
+            assert "C1–C3 烷氧基" in paragraphs[parent - 1]
+            assert any("待核对本案支持" in text for text in paragraphs)
         group_smiles = {entry["label"]: entry["smiles"] for entry in preview["draft"]["fragments"]}
-        for index, expected in ((wide + 2, {"CO[*:3]", "N#CCO[*:3]"}), (wide + 3, {"COC[*:3]"})):
+        for index, expected in ((parent + 1, {"CO[*:3]", "N#CCO[*:3]"}), (parent + 2, {"COC[*:3]"})):
             shapes = docx.paragraphs[index]._p.xpath(".//wp:docPr")
             assert {group_smiles[shape.get("descr")] for shape in shapes} == expected
-        assert any("待核对本案支持" in text for text in paragraphs)
         assert good(client.get(project))["project"]["head_id"] == base
 
 
@@ -184,6 +197,11 @@ def test_upper_retrieval_keeps_definition_adjacent_figure_and_standalone_figure(
             assert {adjacent, standalone} <= set(ids)
             refs = review.evidence_rows(db, project, ids, kind="case")
             assert {ref["id"] for ref in case_image_pages(db, refs)} == {adjacent, standalone}
+            ocr_refs = [{**refs[0], "id": f"ocr-{page}", "page": page, "text_source": "ocr"}
+                        for page in (1, 2, 3)]
+            assert {ref["id"] for ref in case_image_pages(db, ocr_refs + refs)} == {
+                ocr_refs[0]["id"], adjacent, standalone,
+            }
 
 
 def test_body_quality_flags_folios_and_unmapped_text_without_dropping_terms():

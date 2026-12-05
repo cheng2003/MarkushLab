@@ -774,8 +774,8 @@ def test_word_export_fails_if_an_inline_fragment_picture_is_lost(project_client,
     assert outcome["exact"]
     draw = export.add_claim_definition
 
-    def remove_picture(doc, block, figures, draw_structure):
-        paragraph = draw(doc, block, figures, draw_structure)
+    def remove_picture(doc, block, figures, draw_structure, variable_pattern):
+        paragraph = draw(doc, block, figures, draw_structure, variable_pattern)
         if pictures := paragraph._p.xpath(".//w:drawing"):
             pictures[0].getparent().remove(pictures[0])
         return paragraph

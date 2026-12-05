@@ -77,7 +77,7 @@ def ocr_body(text):
     return body if sum(character.isalpha() for character in body) >= 60 else ""
 
 
-def readable_tsv(tsv, *, include_partial=True):
+def readable_tsv(tsv, *, include_partial=True, column=None):
     blocks = {}
     try:
         reader = csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE)
@@ -92,6 +92,11 @@ def readable_tsv(tsv, *, include_partial=True):
             block = blocks.setdefault(row["block_num"], {"lines": {}, "letters": 0, "confidence": 0.0})
             block["letters"] += count
             block["confidence"] += confidence * count
+            if column is not None:
+                split_at, keep_right = column
+                center = int(row["left"]) + int(row["width"]) / 2
+                if (center >= split_at) != keep_right:
+                    continue
             key = row["par_num"], row["line_num"]
             block["lines"].setdefault(key, []).append(word)
     except (KeyError, ValueError, TypeError, AttributeError, csv.Error):
@@ -106,8 +111,8 @@ def readable_tsv(tsv, *, include_partial=True):
         block for block in blocks.values() if block["letters"] >= 40
         and block["confidence"] / block["letters"] >= 78
     ]
-    return ocr_body("\n\n".join("\n".join(" ".join(line) for line in block["lines"].values())
-                                  for block in selected))
+    text = "\n\n".join("\n".join(" ".join(line) for line in block["lines"].values()) for block in selected)
+    return usable_body(text) if column is not None else ocr_body(text)
 
 
 def column_divider(image):
@@ -179,10 +184,14 @@ def tesseract_page(program, png, language):
                         with io.BytesIO() as stream:
                             image.crop(bounds).save(stream, "PNG")
                             text = readable_tsv(tesseract_tsv(program, stream.getvalue(), language, 6))
-                        if text:
-                            columns.append(text)
-                    if columns:
-                        return "\n\n".join(columns)
+                        columns.append(text)
+                    # A failed crop must not discard a column the full-page pass accepted.
+                    if body and not all(columns):
+                        split_at = (left_end + right_start) / 2
+                        columns = [text or readable_tsv(full_page, include_partial=False, column=(split_at, index == 1))
+                                   for index, text in enumerate(columns)]
+                    if any(columns):
+                        return "\n\n".join(filter(None, columns))
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return body or readable_tsv(full_page)

@@ -139,6 +139,7 @@ function Workspace({ user, onLogout }) {
   const [feedback, setFeedback] = useState(false)
   const projectSelection = useRef(null)
   const moleculeInput = useRef(null)
+  const projectStorageKey = 'markushlab.project.' + user.id
 
   const run = useCallback(async (task, success) => {
     setBusy(true); setMessage(null)
@@ -153,17 +154,24 @@ function Workspace({ user, onLogout }) {
   const openProject = useCallback((id, tab = null) => {
     if (projectSelection.current?.id === id) return
     projectSelection.current = {id, requested:0, applied:0}
+    try {
+      if (id) window.sessionStorage.setItem(projectStorageKey, id)
+      else window.sessionStorage.removeItem(projectStorageKey)
+    } catch { /* The project stays selectable when storage is unavailable. */ }
     setData(null); setVersionId(null); setVersion(null); setSelectedRefs([])
     setProject(id); setTab(tab)
-  }, [])
+  }, [projectStorageKey])
 
   useEffect(() => {
     run(async () => {
       const list = await api('/projects')
       setProjects(list)
-      openProject(list[0]?.id || null)
+      if (projectSelection.current) return
+      let saved
+      try { saved = window.sessionStorage.getItem(projectStorageKey) } catch { /* Use the default project. */ }
+      openProject(list.find(item=>item.id===saved)?.id ?? list[0]?.id ?? null)
     }).finally(() => setLoading(false))
-  }, [openProject, run])
+  }, [openProject, projectStorageKey, run])
 
   const refresh = useCallback(async () => {
     const selection = projectSelection.current
@@ -206,6 +214,7 @@ function Workspace({ user, onLogout }) {
   const currentVersion = activeData ? (versionId || latestAvailable?.id) : null
   const version = loadedVersion?.revision.id === currentVersion ? loadedVersion : null
   const currentJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'coverage')?.status
+  const currentChainJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'linked_chain_ai')?.status
   const currentReviewed = data?.versions.find(v => v.id === currentVersion)?.reviewed_at
   useEffect(() => {
     let active = true
@@ -213,7 +222,7 @@ function Workspace({ user, onLogout }) {
       .then(value => { if (active) setVersion(value) })
       .catch(error => { if (active) setMessage({type:'error',text:error.message}) })
     return () => { active = false }
-  }, [project, currentVersion, currentJobStatus, currentReviewed])
+  }, [project, currentVersion, currentJobStatus, currentChainJobStatus, currentReviewed])
 
   const selectVersion = id => {
     const selected = data.versions.find(item=>item.id===id)

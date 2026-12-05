@@ -22,13 +22,17 @@ from .linked_r_batch import (
     ai_split_linked_r,
     apply_position_split,
     apply_review_cut,
+    apply_chain_suggestions,
     auto_split_linked_r,
     batch_split,
     chain_review_summary,
     chain_split_plan,
+    classify_chain_cuts,
     linked_r_chain,
+    matches_before_chain_extension,
     remerge_linked_r_assignments,
     suggest_chain_cuts,
+    summarize_applied_chain_cuts,
     update_linked_chain,
 )
 from .managed_agents import available as workbuddy_api_available
@@ -513,6 +517,7 @@ def install_routes(api, store, worker, current):
                 grouped_reference = grouped_stage1_reference(db, row)
             total_job = total_formula_job(db, project, revision) if row["stage"] == 1 else None
             assisted_job = total_formula_job(db, project, revision, assisted=True) if row["stage"] == 1 else None
+            chain_report = linked_chain_report(db, row, rules) if row["stage"] == 1 else None
             return {"revision": version_view(row), "job": job_view(job), "delta": delta,
                     "layering_comparison": comparison if row["stage"] == 2 else None,
                     "prior_comparison": comparison if row["stage"] == 3 else None,
@@ -520,11 +525,34 @@ def install_routes(api, store, worker, current):
                     "claims": [claim_content(rules, claim) for claim in rules["claims"]],
                     "stage1_draft": draft if row["stage"] == 1 else None,
                     "grouped_stage1_reference": grouped_reference,
+                    "linked_chain_report": chain_report,
                     "total_formula_job": job_view(total_job, False) if total_job else None,
                     "assisted_total_formula_job": job_view(assisted_job, False) if assisted_job else None,
                     "can_save_total_formula": row["stage"] == 1 and can_save_total_formula(rules),
                     "layering_draft": draft if row["stage"] >= 2 else None,
                     "references": evidence_rows(db, project, rules["case_evidence_ids"] + rules["support_evidence_ids"], allow_withdrawn=True)}
+
+    def linked_chain_report(db, revision, rules):
+        result_row = db.execute("""
+            SELECT id, target, payload, result FROM jobs WHERE project_id=? AND kind=? AND status='done'
+              AND ((target=? AND json_extract(result,'$.status') IN ('ready','unresolved')) OR
+                   (target=? AND json_extract(result,'$.revision_id')=?))
+            ORDER BY created DESC LIMIT 1
+        """, (revision["project_id"], CHAIN_AI_JOB, revision["id"], revision["parent_id"], revision["id"])).fetchone()
+        if not result_row:
+            return None
+        result = decode(result_row["result"])
+        group_name = decode(result_row["payload"])["group"]
+        classes = result.get("classes")
+        if classes is None:
+            source = scoped(db, "revisions", revision["project_id"], result_row["target"])
+            records = scoped(db, "batches", revision["project_id"], revision["batch_id"])
+            previous = next(item for item in decode(source["data"])["groups"] if item["name"] == group_name)
+            current = next(item for item in rules["groups"] if item["name"] == group_name)
+            edges = linked_r_chain(molecule(current["core"]))
+            classes = summarize_applied_chain_cuts(previous, current, decode(records["records"]), edges)
+        return {"job_id": result_row["id"], "group": group_name, "status": result["status"],
+                "source": result.get("source", "workbuddy"), "assigned": result["assigned"], "classes": classes}
 
     def editable_stage1_rules(db, project, revision, user):
         current_project = access(db, project, user)
@@ -716,6 +744,52 @@ def install_routes(api, store, worker, current):
             rules = total_formula_for_save(db, project, revision, rules, records, total_job, assisted=assisted)
         return rules, records
 
+    def previous_formula_for_unsplit(db, project, revision, rules, records, group, edges, plan):
+        pending = plan["pending_groups"]
+        if (not pending or not (plan["preserved"] or plan["assignments"])
+                or any(item["cuts"] or not item["original"] for item in pending)
+                or rules["scope"] != "finite" or group.get("combinations") is not None
+                or any(group["name"] in claim.get("combinations", {}) for claim in rules["claims"])):
+            return None
+        identifiers = {identifier for item in pending for identifier in item["ids"]}
+        keys = {record["id"]: record["key"] for record in records if not record["problems"]}
+        ancestors = db.execute("""
+            WITH RECURSIVE prior(id, parent_id, data, depth) AS (
+                SELECT id, parent_id, data, 0 FROM revisions WHERE id=? AND project_id=?
+                UNION ALL
+                SELECT r.id, r.parent_id, r.data, depth+1 FROM revisions r JOIN prior p ON r.id=p.parent_id
+                WHERE r.project_id=? AND r.batch_id=? AND r.stage=1
+            )
+            SELECT data FROM prior WHERE depth>0 ORDER BY depth
+        """, (revision, project, project, rules["batch_id"]))
+        for row in ancestors:
+            original = next((item for item in decode(row["data"])["groups"] if item["name"] == group["name"]), None)
+            if (original is None or not identifiers <= original["assignments"].keys()
+                    or original.get("combinations") is not None
+                    or not matches_before_chain_extension(group["core"], original["core"], edges)):
+                continue
+            assignments = {identifier: parts for identifier, parts in original["assignments"].items()
+                           if identifier in identifiers}
+            try:
+                if any(rebuild(original["core"], parts, x_sites=atom_variable_count(original),
+                               atom_choices=original.get("atom_choices")) != keys[identifier]
+                       for identifier, parts in assignments.items()):
+                    continue
+            except ValueError:
+                continue
+            used_names = {item["name"] for item in rules["groups"]}
+            stem = f"{group['name'][:80]}（原通式）"
+            name = next(candidate for candidate in (stem, *(f"{stem} {i}" for i in range(2, len(used_names) + 2)))
+                        if candidate not in used_names)
+            retained = {**original, "name": name, "assignments": assignments}
+            extended = {**group, "assignments": {identifier: plan["assignments"].get(identifier, parts)
+                                               for identifier, parts in group["assignments"].items()
+                                               if identifier not in identifiers}}
+            for formula in (retained, extended):
+                prune_group_sub_definitions(formula)
+            return {"original": retained, "extended": extended}
+        return None
+
     @api.post("/api/projects/{project}/revisions/{revision}/linked-r-splits")
     def preview_linked_r_splits(project: str, revision: str, body: c.LinkedRSplit, user=Depends(current)):
         with store.connection() as db:
@@ -723,19 +797,31 @@ def install_routes(api, store, worker, current):
             group = next((item for item in rules["groups"] if item["name"] == body.group), None)
             if group is None:
                 raise HTTPException(404, "当前基础草稿未引用该通式。")
+            saved_ids = group["assignments"].keys()
             if body.assignments is not None:
                 group = {**group, "assignments": body.assignments}
         edges = linked_r_chain(molecule(group["core"]))
-        if body.summary_only:
-            return chain_review_summary(group, records, edges) if len(edges) > 1 else None
+        if body.summary_only and len(edges) <= 1:
+            return None
         if len(edges) > 1:
             if body.remerge or body.strategy or body.retained_fragment:
                 raise ValueError("多个串联变量请按连接顺序拆分，并核对有歧义的分组。")
+            if body.ai_classify:
+                return classify_chain_cuts(group, records, edges, body.instruction)
             if body.ai_assign:
                 return suggest_chain_cuts(group, records, edges, body.instruction)
             cut = tuple(body.review_cut) if body.review_cut is not None else None
-            return {**chain_split_plan(group, records, edges, review_cut=cut),
-                    "ai_available": workbuddy_sdk.available()}
+            plan = chain_split_plan(group, records, edges, review_cut=cut)
+            retained = None
+            if cut is None and group["assignments"].keys() == saved_ids:
+                with store.connection() as db:
+                    retained = previous_formula_for_unsplit(db, project, revision, rules, records, group, edges, plan)
+            if body.summary_only:
+                summary = chain_review_summary(group, records, edges, plan=plan)
+                if retained:
+                    summary["retainable"] = len(retained["original"]["assignments"])
+                return summary
+            return {**plan, "ai_available": workbuddy_sdk.available(), "retained_formula": retained}
         merged = None
         if body.remerge:
             merged = remerge_linked_r_assignments(group)
@@ -752,6 +838,32 @@ def install_routes(api, store, worker, current):
             return {**result, **({"merged_assignments": merged} if merged is not None else {})}
         result = batch_split(group, records, body.retained_fragment)
         return {**result, **({"merged_assignments": merged} if merged is not None else {})}
+
+    @api.post("/api/projects/{project}/revisions/{revision}/linked-r-splits/apply-ai", status_code=202)
+    def apply_linked_r_classes(project: str, revision: str, body: c.LinkedRClassSelection, user=Depends(current)):
+        with store.connection(write=True) as db:
+            rules, records = editable_stage1_rules(db, project, revision, user)
+            job = scoped(db, "jobs", project, body.job_id)
+            result = decode(job["result"]) or {}
+            if (job["target"] != revision or job["kind"] != CHAIN_AI_JOB or job["status"] != "done"
+                    or result.get("status") != "ready"):
+                raise HTTPException(409, "建议已更新，请刷新草稿后再确认。")
+            classes = result["classes"]
+            if body.class_ids is not None:
+                selected = set(body.class_ids)
+                classes = [item for item in classes if item["ids"][0] in selected]
+                if len(classes) != len(selected):
+                    raise ValueError("请选择当前建议中的类别。")
+            assignments = {identifier: result["assignments"][identifier] for item in classes for identifier in item["ids"]}
+            group = next(item for item in rules["groups"] if item["name"] == result["group"])
+            apply_chain_suggestions(group, rules["claims"], assignments)
+            prune_group_sub_definitions(group)
+            rules.update(parent_id=revision, reason="确认串联变量的批量归类建议")
+            saved = save_revision(db, project, user["id"], rules, records, [], "revision.chain_ai")
+            result.update(status="applied", assigned=len(assignments), classes=classes, revision_id=saved["revision_id"])
+            db.execute("UPDATE jobs SET result=? WHERE id=?", (encode(result), job["id"]))
+        worker.wake.set()
+        return saved
 
     @api.post("/api/projects/{project}/revisions/{revision}/fragment", status_code=202)
     def replace_fragment(project: str, revision: str, body: c.FragmentEdit, total_job: str | None = None,
@@ -845,16 +957,26 @@ def install_routes(api, store, worker, current):
             x_sites = atom_variable_count(group)
             new_core = validate_draft_structure(old_core, body.replacement, core=True,
                                                 x_sites=x_sites, atom_choices=group.get("atom_choices"),
-                                                replacement_format=body.format)
+                                                replacement_format=body.format, allow_drop_x=True)
             group["core"] = new_core
             old_sites = set(draft_attachment_atoms(molecule(old_core)))
             new_mol = molecule(new_core)
+            dropped_x = bool(x_sites) and not any(
+                atom.GetAtomMapNum() and atom.GetAtomicNum() for atom in new_mol.GetAtoms()
+            )
+            if dropped_x:
+                group["x_sites"] = None
+                group["x1"] = False
+                group["atom_choices"] = None
+                x_sites = 0
             new_sites = set(draft_attachment_atoms(new_mol))
             removed_sites = old_sites - new_sites
             added_sites = new_sites - old_sites
             new_linked = bool(linked_r_layout(new_mol))
-            if removed_sites or (added_sites and not new_linked):
+            if dropped_x or removed_sites or (added_sites and not new_linked):
                 def keep_part(part):
+                    if dropped_x and is_atom_variable(part):
+                        return False
                     if not removed_sites:
                         return True
                     if match := LINKED_R_VALUE.fullmatch(part):
@@ -904,7 +1026,7 @@ def install_routes(api, store, worker, current):
                                             decomposed[identifier] = candidate
                             except (ValueError, RuntimeError, KeyError):
                                 continue
-                if added_sites and not removed_sites and not new_linked:
+                if added_sites and not removed_sites and not new_linked and not dropped_x:
                     by_id = {row["id"]: row["key"] for row in records if not row["problems"]}
                     for identifier, combo in group["assignments"].items():
                         if identifier in decomposed or identifier not in by_id:
@@ -920,7 +1042,7 @@ def install_routes(api, store, worker, current):
                     identifier: decomposed[identifier] if identifier in decomposed else [p for p in combo if keep_part(p)]
                     for identifier, combo in group["assignments"].items()
                 }
-                if removed_sites:
+                if removed_sites or dropped_x:
                     if group["combinations"] is not None:
                         group["combinations"] = [[p for p in combo if keep_part(p)] for combo in group["combinations"]]
                     for claim in rules["claims"]:
