@@ -360,7 +360,9 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   const groupedReference=version?.grouped_stage1_reference
   const chosenScheme=schemeChoice?.revision===revisionId ? schemeChoice?.mode : null
   const viewingGroupedReference=Boolean(groupedReference&&chosenScheme==='grouped')
-  const showingAssisted=chosenScheme==='assisted'&&Boolean(assistedResponse?.result?.draft)
+  const assistedReady=Boolean(assistedResponse?.result?.status==='verified'&&assistedResponse?.result?.draft)
+  const autoSelectAssisted=Boolean(!chosenScheme&&!old&&!version?.revision.reviewed_at&&assistedReady)
+  const showingAssisted=Boolean(assistedReady&&(chosenScheme==='assisted'||autoSelectAssisted))
   const totalFormulaJob=showingAssisted ? assistedJob : programTotalJob
   const response=showingAssisted ? assistedResponse : programResponse
   const total = response?.result
@@ -375,7 +377,8 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     (savedGroups.length>1||(alreadyUnique&&total?.draft&&!total.equivalent)))
   const preferred=total?.preferred ??
     (total?.alignment?.status==='consistent'&&!total.needs_update&&total.draft?.text_audit?.ok)
-  const preferTotal=preferred&&!old&&!version?.revision.reviewed_at
+  const verifiedTotal=Boolean(total?.status==='verified'&&total?.draft&&!total.equivalent)
+  const preferTotal=(preferred||verifiedTotal)&&!old&&!version?.revision.reviewed_at
   const previewingTotal=Boolean(!groupedReference&&compareFormulas&&total?.draft&&
     (showingAssisted||chosenScheme==='total'||(!chosenScheme&&preferTotal)))
   const viewingUnique=previewingTotal||Boolean(groupedReference&&!viewingGroupedReference)
