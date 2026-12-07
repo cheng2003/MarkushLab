@@ -412,16 +412,26 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     setSchemeChoice({revision:revisionId,mode})
     selectDraftGroup(null)
   }
-  function openDraftFigure(item, fragment = false, fromTotal = false) {
+  function openDraftFigure(item, fragment = false, fromTotal = false, location = undefined) {
     const variant = fromTotal ? '唯一通式' : '基础草稿'
     const query = fromTotal ? '?'+new URLSearchParams({
       total_job:totalFormulaJob.id, ...(showingAssisted?{assisted:'true'}:{}),
     }) : ''
     const hint = fragment
-      ? `请保留 ${item.sites.map(site=>`R${site}`).join('、')} 的连接端点（波浪线）和键型。`
+      ? location
+        ? '请保留原有连接端点、编号和键型。修改会更新当前通式中引用该取值的组合。'
+        : `请保留 ${item.sites.map(site=>`R${site}`).join('、')} 的连接端点（波浪线）和键型。`
       : item.x_sites ? '请保留图中已有的 X 位编号。' : ''
     const cdxml = new URLSearchParams({smiles:item.smiles, x_sites:String(item.x_sites || 0), substituent:String(fragment)})
-    const canSplitHere = fragment && item.sites?.length === 1 && !item.linked_value && !item.sub_role
+    const canSplitHere = fragment && !location && item.sites?.length === 1
+    const fragmentTarget = location && {group:location.group, linked_site:location.linked_site, split_id:location.split_id}
+    const connectionNote = location?.connections
+      ? `波浪线端从左至右依次连接 ${location.connections.join('、')}。`
+      : location?.split_id
+        ? item.label === location.template_label
+          ? `波浪线端接回 ${location.site_label}，请保留 ${location.variables.join('、')} 的位置标记。`
+          : `波浪线端接回 ${location.site_label} 的子位点骨架。`
+        : undefined
     const splitConfig = canSplitHere ? {
       site: item.sites[0],
       onPreviewSplit: (template, displayMode) => api(
@@ -438,7 +448,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     } : null
     openEditor(item.smiles, async replacement=>{
       const kind = fragment ? 'fragment' : 'core'
-      const body = fragment ? {original:item.smiles,replacement,format:'molfile'} :
+      const body = fragment ? {original:item.smiles,replacement,format:'molfile',...fragmentTarget} :
         {group:item.group,replacement,format:'molfile'}
       await api(root+'/revisions/'+revisionId+'/'+kind+query,{method:'POST',body})
       onLatest(); await refresh()
@@ -452,6 +462,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       cdxmlUrl:'/api/structure/cdxml?'+cdxml,
       submitLabel:'保存并重新核算', direct:true, formulaXSites:fragment?null:item.x_sites || 0,
       fragmentSites:fragment?(item.end_order || item.sites):null,
+      fragmentConnectionNote:connectionNote,
       splitConfig,
     })
   }
@@ -632,7 +643,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       {draft&&<Stage1ClaimPreview key={previewVersion.revision.id+':'+(showingAssisted?'assisted':previewingTotal?'total':'saved')}
         {...{draft,source}} version={previewVersion} outcome={previewVersion.job.result}
         selectedGroup={group?.name} onSelectGroup={selectDraftGroup}
-        onEditFigure={editVisibleFigures ? (item,fragment)=>openDraftFigure(item,fragment,previewingTotal) : undefined}
+        onEditFigure={editVisibleFigures ? (item,fragment,location)=>openDraftFigure(item,fragment,previewingTotal,location) : undefined}
         onEditLinked={!previewingTotal&&editSavedFigures&&!chainAiPending ? name=>edit(1,undefined,name) : undefined}
         linkedSplitPath={!previewingTotal&&editSavedFigures&&!chainAiPending ? root+'/revisions/'+previewVersion.revision.id+'/linked-r-splits' : null}
         chainAiJob={chainAiJob}

@@ -635,6 +635,12 @@ def _site_definition_entries(combinations, labels, upper=(), *, site_names=None)
                     continue
                 variables = "和".join(definition.get("variables", [label + "a"]))
                 group = upper_definition_paragraphs(definition, labels, site_names=names)
+                if definition.get("source") == "manual" and definition.get("id"):
+                    context = {"group": definition["group"], "split_id": definition["id"],
+                               "template_label": labels[definition["figure"]], "site_label": label,
+                               "variables": definition["variables"]}
+                    for paragraph in group:
+                        paragraph["fragment_edit"] = context
                 if partitioned:
                     group[0]["text"] = group[0]["text"].replace(lead, "在另一些实施方案中，", 1)
                 entries.extend(("r", site_num, para) for para in group)
@@ -669,7 +675,8 @@ def site_definition_paragraphs(combinations, labels, upper=(), *, site_names=Non
     return [para for _, _, para in _site_definition_entries(combinations, labels, upper, site_names=site_names)]
 
 
-def linked_formula_content(combinations, core, layout, fragment_labels, linked_figures, definitions=(), *, site_names=None):
+def linked_formula_content(combinations, core, layout, fragment_labels, linked_figures, definitions=(), *,
+                           group_name, site_names=None):
     names = site_names if site_names is not None else core_site_labels(core)
 
     def display(site_num):
@@ -776,6 +783,8 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
                 paragraphs.append({
                     "text": f"{lead}{site}{verb}{alternatives(items)}{direction_note(order)}。",
                     "role": "limit",
+                    "fragment_edit": {"group": group_name, "linked_site": site_num, "site_label": site,
+                                      "connections": order},
                 })
                 emitted = True
         if has_h:
@@ -789,6 +798,8 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
             paragraphs.append({
                 "text": f"{lead}连接{joint}的基团{verb}{alternatives(lbls)}{direction_note(order)}。",
                 "role": "limit",
+                "fragment_edit": {"group": group_name, "linked_site": site_num, "site_label": site,
+                                  "connections": order},
             })
             emitted = True
 
@@ -896,7 +907,7 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=()):
                     definitions = definitions_for(group, name, reference, claim)
                     paragraphs, matches, entries, errors = linked_formula_content(
                         combos, core, layout, fragment_labels, linked_figures,
-                        definitions=definitions, site_names=site_names,
+                        definitions=definitions, group_name=name, site_names=site_names,
                     )
                     if errors:
                         formula["linked_r_pending"] = True

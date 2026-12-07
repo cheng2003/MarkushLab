@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from rdkit import Chem
 
 from markush.app import create_app
-from markush.chemistry import draft_figure_molfile, molecule, substituent_variable_label
+from markush.chemistry import draft_figure_molfile, molecule, rebuild, substituent_variable_label
 from markush.fragment_split import match_fragment_to_template, molfile_to_mapped_smiles, parse_fragment_template
 from test_workflow import HEADERS, PASSWORD, good, login, wait_job
 
@@ -168,6 +168,64 @@ def test_fragment_split_preview_apply_word_export_and_remove(tmp_path):
         assert wait_job(client, project, removed["job_id"])["exact"]
         detail4 = good(client.get(f"{project}/revisions/{removed['revision_id']}"))
         assert [item["variables"] for item in detail4["stage1_draft"]["sub_definitions"]] == [["R2a"]]
+
+
+def test_edit_child_value_and_template_rebuilds_only_the_selected_sub_definition(tmp_path):
+    app = create_app(tmp_path)
+    groups = [
+        {"name": "甲", "core": "c1ccccc1[*:4]", "assignments": {"A": ["CC[*:4]"], "B": ["CCC[*:4]"]}},
+        {"name": "乙", "core": "[*:4]c1ccccn1", "assignments": {"C": ["CC[*:4]"], "D": ["CCC[*:4]"]}},
+        {"name": "丙", "core": "Oc1ccc([*:2])cc1", "assignments": {"E": ["C[*:2]"]}},
+    ]
+    rows = "id,SMILES\n" + "".join(f"{identifier},{rebuild(group['core'], parts)}\n"
+                                  for group in groups for identifier, parts in group["assignments"].items())
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "子位点画布编辑"}))["id"]
+        batch = good(client.post(project + "/imports", files={"file": ("split.csv", rows.encode())}))["batch_id"]
+        saved = good(client.post(project + "/revisions", json={"batch_id": batch, "stage": 1, "title": "基础稿", "groups": groups}))
+        for name in ("甲", "乙"):
+            assert wait_job(client, project, saved["job_id"])["exact"]
+            path = project + "/revisions/" + saved["revision_id"]
+            saved = good(client.post(path + "/fragment-split", json={
+                "group": name, "original": "CC[*:4]", "template": "[*:4]C[*:7]", "format": "smiles",
+            }))
+        assert wait_job(client, project, saved["job_id"])["exact"]
+        path = project + "/revisions/" + saved["revision_id"]
+        draft = good(client.get(path))["stage1_draft"]
+        definitions = {item["group"]: item for item in draft["sub_definitions"]}
+        first, second = definitions["甲"], definitions["乙"]
+        shared = next(figure for figure in draft["fragments"] if figure["smiles"] == "C[*:2]")
+        linked_blocks = [block for block in draft["body"] if any(
+            ref["label"] == shared["label"] for part in block.get("display_parts", []) for ref in part.get("structures", []))]
+        assert {block.get("fragment_edit", {}).get("split_id") for block in linked_blocks} == {first["id"], second["id"], None}
+
+        request = {"group": "甲", "split_id": first["id"], "original": "C[*:2]", "replacement": "N[*:2]"}
+        assert client.post(path + "/fragment", json={**request, "split_id": second["id"]}).status_code == 404
+        child = good(client.post(path + "/fragment", json=request))
+        coverage = wait_job(client, project, child["job_id"])
+        assert coverage["missing_ids"] == ["A"] and len(coverage["extras"]) == 1
+        path = project + "/revisions/" + child["revision_id"]
+        detail = good(client.get(path))
+        first_group, other_group, plain_group = detail["revision"]["data"]["groups"]
+        assert first_group["assignments"] == {"A": ["NC[*:4]"], "B": ["CCC[*:4]"]}
+        assert other_group["assignments"] == groups[1]["assignments"]
+        assert plain_group["assignments"] == groups[2]["assignments"]
+        assert detail["stage1_draft"]["text_audit"]["ok"]
+
+        edited_template = good(client.post(path + "/fragment", json={
+            "group": "甲", "split_id": first["id"], "original": first["figure"], "replacement": "N([*:1])[*:2]",
+        }))
+        coverage = wait_job(client, project, edited_template["job_id"])
+        assert coverage["missing_ids"] == ["A", "B"] and len(coverage["extras"]) == 2
+        newest = project + "/revisions/" + edited_template["revision_id"]
+        detail = good(client.get(newest))
+        first_group = detail["revision"]["data"]["groups"][0]
+        assert first_group["assignments"] == {"A": ["NN[*:4]"], "B": ["CCN[*:4]"]}
+        assert first_group["sub_definitions"][0]["id"] == first["id"]
+        assert detail["stage1_draft"]["text_audit"]["ok"]
+        assert client.get(newest + "/word").status_code == 200
 
 
 def test_hzx_146_r3_r5_multi_round_split_rewrites_clean_per_site_draft(tmp_path):

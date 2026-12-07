@@ -192,6 +192,18 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     outcome ? '待核对差异' : version.job.progress
   const verified = totalCheck?.verified ?? outcome?.verified_ids.length
   const figures = new Map(draft.fragments.map(item=>[item.label,item]))
+  const fragmentLocations = new Map()
+  for (const block of draft.body) {
+    for (const part of block.display_parts || []) {
+      for (const {label} of part.structures || []) {
+        const locations = fragmentLocations.get(label) || new Map()
+        const edit = block.fragment_edit
+        const key = edit ? [edit.group, edit.linked_site, edit.split_id].join(':') : ''
+        locations.set(key, edit)
+        fragmentLocations.set(label, locations)
+      }
+    }
+  }
   const fixed = [...new Map(draft.body.flatMap(block=>block.figures || []).map(item=>[item.group,item])).values()]
   const subDefinitions = draft.sub_definitions || []
   const pendingLinked = [...new Map(draft.body.filter(block=>block.kind==='formula' && block.linked_r_pending)
@@ -227,9 +239,8 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     finally { setExporting(false) }
   }
 
-  function editFigure(item, isFragment = false) {
-    if (isFragment&&(item.linked_value || item.sub_role)) setFragment(item)
-    else if (onEditFigure) onEditFigure(item, isFragment)
+  function editFigure(item, isFragment = false, location = undefined) {
+    if (onEditFigure) onEditFigure(item, isFragment, location)
     else if (isFragment) setFragment(item)
   }
 
@@ -246,15 +257,17 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       <span className={'draft-structure-options'+(part.multiline?' multiline':'')} key={index}>
         {part.structures.map(({label,separator}, option)=>{
           const fragment = figures.get(label)
-          const editable = Boolean(onEditFigure && !fragment.linked_value && !fragment.sub_role)
-          const description = fragment.sub_role === 'template'
-            ? `${siteName(fragment.sub_site, fragment.site_labels)} 子位点骨架结构式`
-            : fragment.sub_role === 'value'
-              ? `${(fragment.sub_variables || []).join('、')} 的取值结构式`
-              : fragment.linked_value ? '相连变量的取值结构式' : fragment.sites.map(site=>siteName(site, fragment.site_labels)).join('、')+'的片段结构式'
+          const location = block.fragment_edit
+          const description = location?.split_id
+            ? location.template_label === label
+              ? `${location.site_label} 子位点骨架结构式`
+              : `${location.variables.join('、')} 的取值结构式`
+            : location?.linked_site
+              ? `${location.site_label} 相连变量的取值结构式`
+              : fragment.sites.map(site=>siteName(site, fragment.site_labels)).join('、')+'的片段结构式'
           return <span className="draft-structure-option" key={option}>
             <button type="button" className="draft-structure-button" data-fragment={label} data-size={fragment.size}
-              aria-label={(editable?'编辑':'查看')+description} onClick={()=>editFigure(fragment,true)}>
+              aria-label={(onEditFigure?'编辑':'查看')+description} onClick={()=>editFigure(fragment,true,location)}>
               <img src={structureUrl(fragment.smiles, null, true, 0, true)} alt={description} loading="lazy"/>
             </button>
             {separator&&<span>{separator}</span>}
@@ -281,7 +294,9 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       </a></div>}
     </div>
     {exportError&&<p className="field-error" role="alert">{exportError}</p>}
-    <p className="draft-scope-note">正文按位点列举片段。点击任意具体片段图可修改结构，或选择「拆分为子 R 位」将大基团批量拆成专利层级定义。</p>
+    <p className="draft-scope-note">{onEditFigure
+      ? '点击片段图可在画布上修改。保存后生成新版本并重新核算。'
+      : '点击片段图可查看结构及对应编号。'}</p>
     {assigning&&<GenerationProgress job={chainAiJob}/>}
     {!assigning&&chainReport&&<LinkedChainReport key={chainReport.job_id+chainReport.status} report={chainReport}
       structure={draft.structures[chainReport.group]} onApply={onApplyChain}/>}
@@ -338,10 +353,16 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         <StructureReviewTable title="输入编号与结构" columns={['结构编号','输入编号','SMILES']} rows={structureReview?.groups}/>
         <StructureReviewTable title="限定组与输入编号" columns={['权利要求','式号','限定组','输入编号']} rows={structureReview?.inputs}/>
         <StructureReviewTable title="取代基连接位置对照" columns={['权利要求','式号','连接位','名称','片段 SMILES']} rows={structureReview?.mappings}/>
-        {draft.fragments.length>0&&<><h4>片段与原始分子对照</h4><ul className="draft-fragment-sources">{draft.fragments.map(item=><li key={item.label}>
-          <button type="button" className="text-button" onClick={()=>editFigure(item,true)}>{item.label}</button>
-          <span>{item.input_ids?.join('、') || '无对应输入编号'}</span>
-        </li>)}</ul></>}
+        {draft.fragments.length>0&&<><h4>片段与原始分子对照</h4><ul className="draft-fragment-sources">{draft.fragments.map(item=>{
+          const locations = [...(fragmentLocations.get(item.label)?.entries() || [['',undefined]])]
+          return <li key={item.label}>
+            {locations.map(([key, location])=><button type="button" className="text-button" key={key}
+              onClick={()=>editFigure(item,true,location)}>
+              {item.label}{locations.length>1&&(location ? ` · ${location.group} ${location.site_label}` : ' · 普通片段')}
+            </button>)}
+            <span>{item.input_ids?.join('、') || '无对应输入编号'}</span>
+          </li>
+        })}</ul></>}
       </details>}
       {!!fixed.length&&<select className="draft-fixed-select" aria-label="查看固定结构" value={fixed.some(item=>item.group===selectedGroup)?selectedGroup:''}
         onChange={event=>onSelectGroup(event.target.value||null)}>

@@ -591,7 +591,7 @@ def _call_ai_for_multi_unit_cuts(unique_multi, near_label, far_label, instructio
 
     if workbuddy_sdk.available():
         try:
-            text, _ = workbuddy_sdk.complete(prompt, timeout=60)
+            text, _ = workbuddy_sdk.complete(prompt, timeout=240)
             parsed = workbuddy_sdk.parse_json(text)
             if isinstance(parsed, dict) and isinstance(parsed.get("choices"), dict):
                 return parsed["choices"], str(parsed.get("summary") or ""), "workbuddy"
@@ -1141,7 +1141,7 @@ def classify_chain_cuts(group, records, edges, instruction="", *, progress=None)
         try:
             if progress:
                 progress("正在等待 WorkBuddy 返回归类建议")
-            output, _ = workbuddy_sdk.complete(prompt, timeout=90)
+            output, _ = workbuddy_sdk.complete(prompt, timeout=300)
             parsed = workbuddy_sdk.parse_json(output)
         except workbuddy_sdk.WorkBuddySDKError as exc:
             raise ValueError(str(exc)) from exc
@@ -1233,7 +1233,7 @@ def suggest_chain_cuts(group, records, edges, instruction=""):
             + "\n" + "\n".join(lines)
         )
         try:
-            response, _ = workbuddy_sdk.complete(prompt, timeout=90)
+            response, _ = workbuddy_sdk.complete(prompt, timeout=300)
             parsed = workbuddy_sdk.parse_json(response)
         except workbuddy_sdk.WorkBuddySDKError as exc:
             raise ValueError(str(exc)) from exc

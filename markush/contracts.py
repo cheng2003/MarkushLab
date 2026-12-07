@@ -92,6 +92,17 @@ class FragmentEdit(Strict):
     original: str = Field(min_length=1, max_length=4000)
     replacement: str = Field(min_length=1, max_length=100000)
     format: Literal["smiles", "molfile"] = "smiles"
+    group: str | None = Field(None, min_length=1, max_length=100)
+    linked_site: int | None = Field(None, ge=1)
+    split_id: str | None = Field(None, min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def target(self):
+        if (self.linked_site is not None or self.split_id) and not self.group:
+            raise ValueError("请指定要编辑的通式。")
+        if self.linked_site is not None and self.split_id:
+            raise ValueError("请指定一个片段编辑目标。")
+        return self
 
 
 class FragmentSplitEdit(Strict):
