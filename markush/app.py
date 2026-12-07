@@ -71,8 +71,8 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
             if request.headers.get("x-markush-request") != "1":
                 return JSONResponse({"detail": "缺少工作台请求标记。"}, 403)
             length = request.headers.get("content-length")
-            if length and length.isdigit() and int(length) > 101 * 1024 * 1024:
-                return JSONResponse({"detail": "上传超过 100 MB。"}, 413)
+            if length and length.isdigit() and int(length) > 252 * 1024 * 1024:
+                return JSONResponse({"detail": "上传超过 250 MB。"}, 413)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"

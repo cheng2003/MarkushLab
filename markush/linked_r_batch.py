@@ -591,7 +591,7 @@ def _call_ai_for_multi_unit_cuts(unique_multi, near_label, far_label, instructio
 
     if workbuddy_sdk.available():
         try:
-            text, _ = workbuddy_sdk.complete(prompt, timeout=240)
+            text, _ = workbuddy_sdk.complete(prompt, timeout=240, priority=workbuddy_sdk.PRIORITY_INTERACTIVE)
             parsed = workbuddy_sdk.parse_json(text)
             if isinstance(parsed, dict) and isinstance(parsed.get("choices"), dict):
                 return parsed["choices"], str(parsed.get("summary") or ""), "workbuddy"
@@ -1141,7 +1141,11 @@ def classify_chain_cuts(group, records, edges, instruction="", *, progress=None)
         try:
             if progress:
                 progress("正在等待 WorkBuddy 返回归类建议")
-            output, _ = workbuddy_sdk.complete(prompt, timeout=300)
+            output, _ = workbuddy_sdk.complete(
+                prompt, timeout=300,
+                priority=workbuddy_sdk.PRIORITY_USER_JOB,
+                on_wait=(lambda ahead: progress(f"排队等待 AI 通道（前方 {ahead} 个任务）")) if progress else None,
+            )
             parsed = workbuddy_sdk.parse_json(output)
         except workbuddy_sdk.WorkBuddySDKError as exc:
             raise ValueError(str(exc)) from exc
@@ -1233,7 +1237,7 @@ def suggest_chain_cuts(group, records, edges, instruction=""):
             + "\n" + "\n".join(lines)
         )
         try:
-            response, _ = workbuddy_sdk.complete(prompt, timeout=300)
+            response, _ = workbuddy_sdk.complete(prompt, timeout=300, priority=workbuddy_sdk.PRIORITY_INTERACTIVE)
             parsed = workbuddy_sdk.parse_json(response)
         except workbuddy_sdk.WorkBuddySDKError as exc:
             raise ValueError(str(exc)) from exc

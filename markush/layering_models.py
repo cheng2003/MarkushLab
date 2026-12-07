@@ -7,7 +7,8 @@ workbench only accepts these ids.
 """
 
 DEFAULT_MODEL = "deepseek-v4.1-flash"
-VISION_MODEL = "minimax-m3-pay"
+VISION_MODEL = "deepseek-v4.1-flash"
+VISION_MODELS = ("deepseek-v4.1-flash", "minimax-m3-pay", "glm-5v-turbo")
 
 MODELS = (
     ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "DeepSeek"),

@@ -6,6 +6,7 @@ from fastapi import Depends, File, HTTPException, Response, UploadFile
 
 from . import contracts as c
 from . import layering_models
+from . import pdf_vision
 from . import stage1_assist
 from . import workbuddy_sdk
 from .candidate_comparison import DEMO_CSV
@@ -189,7 +190,7 @@ def install_routes(api, store, worker, current):
     from .work import calculate, compare_prior, coverage_snapshot, enqueue_total_formula, groups_for_claim, range_comparison
     install_feedback(api, store, current)
     install_materials(api, store, worker, current)
-    install_review(api, store, current)
+    install_review(api, store, worker, current)
     install_layering(api, store, current)
     install_prior_art(api, store, current)
 
@@ -278,10 +279,12 @@ def install_routes(api, store, worker, current):
                 "SELECT * FROM jobs WHERE project_id=? ORDER BY created DESC,rowid DESC LIMIT 40", (project,))]
             docs = [dict(item) for item in db.execute(
                 """SELECT d.*,p.result AS parsed,p.status AS index_status,o.status AS ocr_status,o.progress AS ocr_progress,
-                          o.error AS ocr_error,o.result AS ocr_result
+                          o.error AS ocr_error,o.result AS ocr_result,
+                          a.status AS ai_ocr_status,a.progress AS ai_ocr_progress,a.error AS ai_ocr_error
                    FROM documents d
                    LEFT JOIN jobs p ON p.project_id=d.project_id AND p.request_key='pdf:'||d.id
                    LEFT JOIN jobs o ON o.project_id=d.project_id AND o.request_key='pdf-ocr:'||d.id
+                   LEFT JOIN jobs a ON a.project_id=d.project_id AND a.request_key='pdf-ai-ocr:'||d.id
                    WHERE d.project_id=? OR (d.kind='case' AND d.shared=1)
                    ORDER BY d.created DESC,d.rowid DESC""", (project,))]
             for item in docs:
@@ -289,9 +292,11 @@ def install_routes(api, store, worker, current):
                 ocr = decode(item.pop("ocr_result")) or {}
                 item["pages_without_text"] = parsed.get("pages_without_text", [])
                 item["embedded_ocr_pages"] = parsed.get("embedded_ocr_pages", [])
+                item["inline_figure_pages"] = parsed.get("inline_figure_pages", [])
                 item["indexing"] = item.pop("index_status") in ("queued", "running")
                 item["parser_version"] = parsed.get("parser_version", 0)
                 item["ocr_page_count"] = len(parsed.get("ocr_pages", []))
+                item["llm_ocr_page_count"] = len(parsed.get("llm_ocr_pages", []))
                 item["ocr_failed_page_count"] = len(ocr.get("failed_pages", []))
             opinions = [{**dict(item), "body": decode(item["body"])} for item in db.execute(
                 """SELECT o.*,p.task,(SELECT g.id FROM case_guidance g WHERE g.opinion_id=o.id AND g.withdrawn=0) AS guidance_id
@@ -315,6 +320,8 @@ def install_routes(api, store, worker, current):
                     "layering_models": layering_models.options() if provider == "workbuddy_sdk" else [],
                     "layering_default_model": layering_models.DEFAULT_MODEL if provider == "workbuddy_sdk" else None,
                     "chain_ai_auto": sdk_ready and (store.root / CHAIN_AI_SETTING).is_file(),
+                    "pdf_vision_available": pdf_vision.enabled(),
+                    "ai_queue": workbuddy_sdk.queue_status(),
                     "stage1_model_available": stage1_assist.available()}
 
     @api.get("/api/projects/{project}/batches/{batch}")

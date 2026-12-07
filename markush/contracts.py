@@ -196,6 +196,10 @@ class Revision(Strict):
         return self
 
 
+class AiReadIn(Strict):
+    pages: list[Annotated[int, Field(ge=1, le=1200)]] | None = Field(None, max_length=20)
+
+
 class EvidenceIn(Strict):
     page: int = Field(ge=1, le=10000)
     section: Literal["claim", "example", "description", "figure"]

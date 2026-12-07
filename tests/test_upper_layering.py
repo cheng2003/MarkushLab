@@ -287,6 +287,27 @@ def test_core_r_removal_acknowledged_review_and_linked_r_upper_layering(tmp_path
         assert "覆盖差异" in preview["upper"]["notice"]
         word = client.get(upper + "/" + created["ids"][0] + "/word")
         assert word.is_success
+        assert word.headers.get("X-Markush-Word-Format") in {"chemdraw", "images"}
         docx = Document(io.BytesIO(word.content))
         assert any("其中 R3a 选自" in p.text for p in docx.paragraphs)
         assert any("上述含R3a的R3基团具体选自" in p.text for p in docx.paragraphs)
+
+
+def test_cycloalkyl_category_and_min_carbon_range():
+    from markush.export import upper_definition_paragraphs
+    from markush.upper_layering import category_for
+
+    assert category_for("[*:1]C1CCC1") == {"name": "环烷基", "carbons": 4, "min_carbons": 3}
+    assert category_for("[*:1]C1CC1") == {"name": "环烷基", "carbons": 3, "min_carbons": 3}
+    assert category_for("[*:1]C1CCCCC1") == {"name": "环烷基", "carbons": 6, "min_carbons": 3}
+    assert category_for("[*:1]c1ccccc1") is None
+    lines = upper_definition_paragraphs(
+        {
+            "site": 4, "variables": ["R4a"], "figure": "[*:1]C1CCC([*:2])C1 |$;;;;;_R4a;$|",
+            "category": {"name": "环烷基", "carbons": 4, "min_carbons": 3}, "category_max": 6,
+            "options": [{"value": "F[*:2]", "fragments": [{"smiles": "FC1CCC([*:4])C1", "input_ids": ["1"]}]}],
+        },
+        labels={"[*:1]C1CCC([*:2])C1 |$;;;;;_R4a;$|": "片段 A1"},
+    )
+    assert any("C3–C6 环烷基" in item["text"] for item in lines)
+

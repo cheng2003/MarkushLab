@@ -1,11 +1,13 @@
+import logging
 import re
 
 from fastapi import Depends, HTTPException
 from fastapi.responses import Response
 
 from . import contracts as c
+from .chemdraw import EditableFigures, word_available
 from .export import DraftRenderingError, fragment_sites, stage1_claim_body, stage1_draft, upper_draft_docx
-from .routes import access, evidence_rows, scoped
+from .routes import access, evidence_rows, scoped, word_attachment
 from .storage import audit, decode, now, save_revision
 from .work import calculate, coverage_snapshot, groups_for_claim, independent_expanded, range_comparison
 
@@ -304,16 +306,31 @@ def install_layering(api, store, current):
         return {"draft": draft, "upper": upper, "references": refs, "revision_id": base["id"]}
 
     @api.get("/api/projects/{project}/layering/upper/{opinion}/word")
-    def export_upper(project: str, opinion: str, user=Depends(current)):
+    def export_upper(project: str, opinion: str, chemdraw: bool = False, image_fallback: bool = False, user=Depends(current)):
         head, base, draft, upper, refs = read_upper(project, opinion, user)
-        try:
-            data = upper_draft_docx(head, base, draft, upper, refs)
-        except DraftRenderingError as error:
-            raise HTTPException(409, str(error)) from error
+        data = None
+        word_format = "images"
+        if chemdraw:
+            try:
+                if not word_available():
+                    raise DraftRenderingError("当前无法生成包含可编辑 ChemDraw 对象的 Word。")
+                figures = EditableFigures()
+                data = figures.embed(upper_draft_docx(head, base, draft, upper, refs, draw=figures.draw))
+                word_format = "chemdraw"
+            except Exception as exc:
+                if not image_fallback:
+                    if isinstance(exc, (ValueError, RuntimeError)):
+                        raise HTTPException(409, str(exc) if isinstance(exc, ValueError) else "ChemDraw Word 生成失败。") from exc
+                    raise
+                logging.getLogger(__name__).warning("Upper layering ChemDraw export used image fallback (%s).", type(exc).__name__)
+        if data is None:
+            try:
+                data = upper_draft_docx(head, base, draft, upper, refs)
+            except DraftRenderingError as error:
+                raise HTTPException(409, str(error)) from error
         with store.connection(write=True) as db:
             audit(db, project, user["id"], "upper_layering.export", opinion)
-        return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        headers={"Content-Disposition": f"attachment; filename=markush-upper-{opinion[:12]}.docx"})
+        return word_attachment(data, f"markush-upper-{opinion[:12]}", word_format)
 
     def preview(project, opinion, user):
         with store.connection() as db:

@@ -136,7 +136,7 @@ export default function Reviews({project,data,version,selectedRefs,reviewable,ru
       </form>
     </Modal>}
     {evidence&&<Modal title={evidence.label} onClose={()=>setEvidence(null)}><div className="dialog-form">
-      <p>{evidence.title} · 第 {evidence.page} 页{evidence.text_source==='ocr'?' · OCR 摘录，需回查原件':''}</p>
+      <p>{evidence.title} · 第 {evidence.page} 页{evidence.text_source==='ocr'?' · OCR 摘录，需回查原件':evidence.text_source==='llm_ocr'?' · AI 原页精读，可回查原件':''}</p>
       <div className="quote">{evidence.excerpt}</div>
       <a className="button secondary" target="_blank" rel="noreferrer" href={fileUrl(project,evidence.document_id,evidence.page)}>
         <ExternalLink size={16}/>查看原件</a></div></Modal>}

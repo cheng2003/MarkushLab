@@ -79,17 +79,21 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
   const request=useRef(0)
   const current=data.documents.find(item=>item.id===docId)
   const ocrPending=current?.ocr_status==='queued'||current?.ocr_status==='running'
+  const aiOcrPending=current?.ai_ocr_status==='queued'||current?.ai_ocr_status==='running'
   const missingPages=current?.pages_without_text||[]
   const uncertainPages=current?.embedded_ocr_pages||[]
   const ocrError=current?.ocr_error
+  const aiOcrError=current?.ai_ocr_error
   const canQueueOcr=current?.project_id===project&&!current.indexing&&!ocrPending&&
     (uncertainPages.length>0||missingPages.length>0&&
       (!current.ocr_status||current.ocr_status==='failed'||current.ocr_failed_page_count>0))
+  const canQueueAiRead=Boolean(data.pdf_vision_available)&&current?.project_id===project&&
+    current.status==='ready'&&!current.indexing&&!ocrPending&&!aiOcrPending
   const visible = category => priorOnly ? category==='prior' : !layering || category!=='prior'
   const categories=Object.entries(kindName).filter(([id])=>visible(id))
   const documents=data.documents.filter(doc=>visible(doc.kind))
   const ready=(current?[current]:documents).filter(item=>item.status==='ready')
-    .map(item=>item.id+':'+item.indexing+':'+item.parser_version+':'+item.ocr_page_count).join('|')
+    .map(item=>item.id+':'+item.indexing+':'+item.parser_version+':'+item.ocr_page_count+':'+(item.llm_ocr_page_count||0)+':'+(item.ai_ocr_status||'')).join('|')
   const displayedRows=rows.filter(row=>!row.kind||visible(row.kind))
   async function submit(action) {
     setFormError('');setSaving(true)
@@ -131,7 +135,13 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
             <div><strong>{doc.title}</strong><small>{kindName[doc.kind]}{doc.shared?' · 部门共享':''} · {doc.publication||doc.filename}</small>
             {doc.ocr_status==='queued'||doc.ocr_status==='running'?
               <small>{doc.ocr_status==='queued'?'本地 OCR 排队中':doc.ocr_progress}</small>:
-              doc.ocr_page_count>0&&<small>本地 OCR 已补充 {doc.ocr_page_count} 页</small>}
+              doc.ai_ocr_status==='queued'||doc.ai_ocr_status==='running'?
+              <small>{doc.ai_ocr_status==='queued'?'AI 精读排队中':doc.ai_ocr_progress}</small>:
+              (doc.ocr_page_count>0||doc.llm_ocr_page_count>0)&&<small>
+                {doc.llm_ocr_page_count>0?`AI 精读 ${doc.llm_ocr_page_count} 页`:''}
+                {doc.llm_ocr_page_count>0&&doc.ocr_page_count>0?' · ':''}
+                {doc.ocr_page_count>0?`本地 OCR ${doc.ocr_page_count} 页`:''}
+              </small>}
             {doc.status==='failed'&&<small className="field-error">{doc.message}</small>}</div>
             <Badge tone={doc.status==='ready'?'good':'warn'}>{doc.status==='ready'?doc.pages+' 页':doc.status==='failed'?'失败':'排队'}</Badge>
           </button>)}</div>}
@@ -142,6 +152,10 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
       {!priorOnly&&(!automaticCase||selectedRefs.length>0)&&<Badge tone="good">已选 {selectedRefs.length}</Badge>}</div>
       {current?<><div className="panel-padding material-tools">
         <a className="button secondary small" target="_blank" rel="noreferrer" href={fileUrl(project,current.id)}><ExternalLink size={15}/>打开原件</a>
+        {canQueueAiRead&&<button className="button secondary small" onClick={()=>run(async()=>{
+          await api(root+'/documents/'+current.id+'/ai-read',{method:'POST',body:{}})
+          await refresh()
+        },'已提交 AI 精读关键页任务。')}>AI 精读关键页</button>}
         {priorOnly&&reviewable&&current.status==='ready'&&
           <button className="button secondary small" onClick={()=>addEvidence(1,true)}><FilePlus2 size={15}/>录入结构证据</button>}
         {current.status==='ready'&&current.project_id===project&&<details className="material-extra">
@@ -151,6 +165,10 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
         </details>}
       </div>
       {current.status==='failed'&&<div className="alert error" role="alert">解析失败。{current.message} 可上传可读的 PDF 重试。</div>}
+      {aiOcrPending&&<div className="panel-padding" role="status">
+        {current.ai_ocr_status==='queued'?'AI 精读原页排队中…':current.ai_ocr_progress}
+      </div>}
+      {!aiOcrPending&&aiOcrError&&<div className="alert warn" role="status">{aiOcrError}</div>}
       {ocrPending&&<div className="panel-padding" role="status">
         {current.ocr_status==='queued'?'有 '+new Set([...missingPages,...uncertainPages]).size+' 页等待本地 OCR。':current.ocr_progress}
       </div>}
@@ -178,8 +196,14 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
           <div className="form-strip">{priorOnly?<strong>{row.label}</strong>:<label className="check-inline"><input type="checkbox" checked={selectedRefs.some(ref=>ref.id===row.id)}
             onChange={()=>select(row)}/><strong>{row.label}</strong></label>}
             <Badge>{sectionName[row.section]||row.section}</Badge>
+            {row.text_source==='llm_ocr'&&<Badge tone="good">AI 原页精读，可回查原件</Badge>}
             {row.text_source==='ocr'&&<Badge tone="warn">OCR 摘录，需回查原件</Badge>}
             {row.text_source==='embedded_ocr'&&<Badge tone="warn">原件隐藏文字层，需回查原件</Badge>}
+            {canQueueAiRead&&current&&row.document_id===current.id&&row.text_source!=='manual'&&
+              <button type="button" className="text-button" onClick={()=>run(async()=>{
+                await api(root+'/documents/'+current.id+'/ai-read',{method:'POST',body:{pages:[row.page]}})
+                await refresh()
+              },`已提交第 ${row.page} 页 AI 精读。`)}>AI 重读此页</button>}
             <span>{row.title||current?.title}</span>
             <a target="_blank" rel="noreferrer" href={fileUrl(project,row.document_id,row.page)}>原件第 {row.page} 页 <ExternalLink size={13}/></a></div>
           <p>{row.excerpt}</p>

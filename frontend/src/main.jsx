@@ -196,7 +196,7 @@ function Workspace({ user, onLogout }) {
   }, [project, refresh, onLogout])
 
   const pending = data?.jobs.some(j => j.status === 'queued' || j.status === 'running') ||
-    data?.documents.some(doc => doc.status === 'queued' || doc.indexing || doc.ocr_status === 'queued' || doc.ocr_status === 'running')
+    data?.documents.some(doc => doc.status === 'queued' || doc.indexing || doc.ocr_status === 'queued' || doc.ocr_status === 'running' || doc.ai_ocr_status === 'queued' || doc.ai_ocr_status === 'running')
   useEffect(() => {
     if (!project || !pending) return
     const timer = setInterval(() => refresh().catch(error => {

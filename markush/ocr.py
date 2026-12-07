@@ -1,4 +1,5 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import io
 import json
@@ -12,7 +13,7 @@ from time import monotonic
 
 from PIL import Image
 
-from .pdf_quality import usable_body
+from .pdf_quality import looks_like_wrong_language_ocr, usable_body
 
 
 def pdf_command():
@@ -107,7 +108,10 @@ def readable_tsv(tsv, *, include_partial=True, column=None):
     score = sum(block["confidence"] for block in blocks.values()) / letters
     if score < 75 and not include_partial:
         return ""
-    selected = list(blocks.values()) if score >= 75 else [
+    selected = [
+        block for block in blocks.values() if block["letters"] > 0
+        and block["confidence"] / block["letters"] >= 62
+    ] if score >= 75 else [
         block for block in blocks.values() if block["letters"] >= 40
         and block["confidence"] / block["letters"] >= 78
     ]
@@ -211,37 +215,52 @@ def recognize_tesseract(path, pages, progress, stop, languages):
             plan[page] = "chi_sim+eng"
     recognized = {}
     selected = list(plan)
-    for start in range(0, len(selected), 3):
+    workers = min(4, max(1, os.cpu_count() or 2))
+
+    def process_one(page, encoded):
+        if stop.is_set():
+            return page, ""
+        try:
+            png = base64.b64decode(encoded, validate=True)
+            body = tesseract_page(program, png, plan[page])
+            lang_tag = "en" if plan[page] == "eng" else None
+            if body and not looks_like_wrong_language_ocr(body, lang_tag):
+                return page, body
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return page, ""
+
+    for start in range(0, len(selected), workers):
         if stop.is_set():
             raise InterruptedError
-        pages = selected[start:start + 3]
-        pictures = render_pages(path, pages, long_edge=3000)
-        for page in pages:
-            if stop.is_set():
-                raise InterruptedError
-            if page not in pictures:
-                continue
-            try:
-                png = base64.b64decode(pictures[page], validate=True)
-                body = tesseract_page(program, png, plan[page])
-                if body:
-                    recognized[page] = body
-            except (OSError, ValueError, subprocess.SubprocessError):
-                continue
-        progress(f"Tesseract OCR {start + len(pages)}/{len(selected)} 页")
+        batch = selected[start:start + workers]
+        pictures = render_pages(path, batch, long_edge=3000)
+        targets = [(page, pictures[page]) for page in batch if page in pictures]
+        if len(targets) > 1:
+            with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+                results = list(pool.map(lambda item: process_one(*item), targets))
+        else:
+            results = [process_one(*item) for item in targets]
+        if stop.is_set():
+            raise InterruptedError
+        for page, body in results:
+            if body:
+                recognized[page] = body
+        progress(f"Tesseract OCR {start + len(batch)}/{len(selected)} 页")
     return recognized, set(plan)
 
 
 def recognize_pages(path, pages, progress, stop, *, languages=None):
+    page_languages = dict(languages) if languages else {}
     try:
-        recognized, failed = recognize_windows_pages(path, pages, progress, stop, languages=languages)
+        recognized, failed = recognize_windows_pages(path, pages, progress, stop, languages=page_languages)
         windows_error = None
     except ValueError as error:
         recognized, failed, windows_error = {}, list(pages), error
     pending = [page for page in pages if page not in recognized]
     if not pending:
         return recognized, failed
-    recovered, tried = recognize_tesseract(path, pending, progress, stop, languages)
+    recovered, tried = recognize_tesseract(path, pending, progress, stop, page_languages)
     if windows_error and not tried:
         raise windows_error
     recognized.update(recovered)
@@ -255,6 +274,8 @@ def recognize_windows_pages(path, pages, progress, stop, *, languages=None):
     recognized = {}
     failed = []
     output = Queue()
+    wrong_lang_streak = 0
+    inferred_en = False
 
     def read_output(stream):
         try:
@@ -299,17 +320,34 @@ def recognize_windows_pages(path, pages, progress, stop, *, languages=None):
                     if expected and actual != expected.split("-", 1)[0]:
                         failed.append(page)
                         text = ""
+                    elif text and looks_like_wrong_language_ocr(text, entry.get("language")):
+                        failed.append(page)
+                        text = ""
+                        if actual == "zh" and isinstance(languages, dict):
+                            languages.setdefault(str(page), "en-US")
+                            wrong_lang_streak += 1
+                            if wrong_lang_streak >= 2 and not recognized and len(pending) >= 2:
+                                inferred_en = True
+                                for remaining in list(pending):
+                                    languages.setdefault(str(remaining), "en-US")
+                                    failed.append(remaining)
+                                pending.clear()
+                                process.kill()
+                                break
+                    elif text:
+                        wrong_lang_streak = 0
                     if text:
                         recognized[page] = text
                 done = len(pages) - len(pending)
                 if done % 10 == 0 or not pending:
                     progress(f"本地 OCR {done}/{len(pages)} 页")
                 deadline = monotonic() + 45
-            code = process.wait(timeout=5)
-            if code == 3:
-                raise ValueError("本机缺少可用的 Windows OCR 语言包。可补录原件证据或安装语言包后重试。")
-            if code != 0 or pending:
-                raise ValueError("本机 OCR 未完成。可重试或按原件页补录。")
+            if not inferred_en:
+                code = process.wait(timeout=5)
+                if code == 3:
+                    raise ValueError("本机缺少可用的 Windows OCR 语言包。可补录原件证据或安装语言包后重试。")
+                if code != 0 or pending:
+                    raise ValueError("本机 OCR 未完成。可重试或按原件页补录。")
         except InterruptedError:
             raise
         except (OSError, KeyError, json.JSONDecodeError, subprocess.TimeoutExpired) as exc:
