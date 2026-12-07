@@ -119,6 +119,22 @@ def test_excel_upload_matches_csv_and_preserves_padded_identifiers(project_clien
     assert good(client.get(f"{project}/batches/{csv_batch['batch_id']}"))["records"] == state["batch"]["records"]
 
 
+def test_molecule_template_xlsx_downloads_and_imports(project_client):
+    client, project = project_client
+    response = client.get("/api/templates/molecules.xlsx")
+    assert response.status_code == 200
+    assert "markush-molecules-template.xlsx" in response.headers.get("content-disposition", "")
+    imported = good(client.post(project + "/imports?auto_draft=true", files={"file": (
+        "markush-molecules-template.xlsx", response.content,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )}))
+    wait_job(client, project, imported["job_id"])
+    state = good(client.get(project))
+    assert [row["id"] for row in state["batch"]["records"]] == ["001", "002", "003"]
+    view = good(client.get(f"{project}/revisions/{state['project']['head_id']}"))
+    assert wait_job(client, project, view["job"]["id"])["exact"]
+
+
 def test_excel_sheet_ambiguity_and_formula_leave_existing_batch_intact(project_client):
     client, project = project_client
     original, _ = import_batch(client, project, "01_correlated_sites.csv")

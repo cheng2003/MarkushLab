@@ -5,13 +5,42 @@ import re
 from zipfile import BadZipFile, ZipFile
 
 from defusedxml.common import DefusedXmlException
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
 
 from .chemistry import MOLECULE_ID_HEADERS, validate_molecule_rows
 
 
 MAX_EXPANDED_BYTES = 64 * 1024 * 1024
+TEMPLATE_ROWS = (
+    ("001", "Cc1ccnc(F)c1"),
+    ("002", "CCc1ccnc(F)c1"),
+    ("003", "Cc1ccnc(Cl)c1"),
+)
+
+
+def molecule_template_xlsx():
+    """Generate a clean .xlsx molecule import template with text-formatted ID cells."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "分子清单"
+    ws.append(["编号", "SMILES"])
+    header_font = Font(bold=True)
+    header_fill = PatternFill(start_color="EAF4F0", end_color="EAF4F0", fill_type="solid")
+    for cell in ws[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+    for identifier, smiles in TEMPLATE_ROWS:
+        ws.append([identifier, smiles])
+    for row_index in range(2, 501):
+        ws.cell(row=row_index, column=1).number_format = "@"
+    ws.column_dimensions["A"].width = 16
+    ws.column_dimensions["B"].width = 42
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+    return buf.getvalue()
 
 
 def populated(cell):

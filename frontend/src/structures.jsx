@@ -329,7 +329,29 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     return()=>{alive=false}
   },[root,job?.id,job?.status,buildingCandidates])
   if(!batch&&!version) return <section className="panel"><Empty title="导入分子开始分析" Icon={FlaskConical}>
-    <p>支持 Excel（.xlsx）和 UTF-8 CSV。表头需包含编号和 SMILES。</p></Empty></section>
+    <p>支持 Excel（.xlsx）和 UTF-8 CSV，第一行直接写表头，包含编号（编号 / 分子编号 / ID / No.）和 SMILES 两列。</p>
+    <div className="import-guide">
+      <div className="import-guide-head">
+        <strong>文件格式示例（Excel / CSV）</strong>
+        <a className="button secondary small" href="/api/templates/molecules.xlsx" download="markush-molecules-template.xlsx">
+          <Download size={15}/>下载 Excel 模板（.xlsx）
+        </a>
+      </div>
+      <table className="import-sample-table" aria-label="分子导入表格格式示例">
+        <thead><tr><th>编号</th><th>SMILES</th></tr></thead>
+        <tbody>
+          <tr><td>001</td><td><code>Cc1ccnc(F)c1</code></td></tr>
+          <tr><td>002</td><td><code>CCc1ccnc(F)c1</code></td></tr>
+          <tr><td>003</td><td><code>Cc1ccnc(Cl)c1</code></td></tr>
+        </tbody>
+      </table>
+      <ul className="import-tips">
+        <li>第一行直接放表头，不要在表头上方加合并大标题或说明行。</li>
+        <li>编号和 SMILES 请填写纯文本值，勿使用 Excel 公式或直接粘贴 ChemDraw 结构图。</li>
+        <li>模板已将「编号」列设为文本格式（防止 001 变 1 或 1-2 变日期）；多工作表文件请只保留一张要导入的表。</li>
+      </ul>
+    </div>
+  </Empty></section>
   const chosen = item => item.alternatives?.find(option=>option.id===choices[item.id]) ?? item
   const proposals=proposal.flatMap(item=>chosen(item).groups)
   const savedGroups=version?.revision.data.groups??proposals
@@ -338,7 +360,9 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   const groupedReference=version?.grouped_stage1_reference
   const chosenScheme=schemeChoice?.revision===revisionId ? schemeChoice?.mode : null
   const viewingGroupedReference=Boolean(groupedReference&&chosenScheme==='grouped')
-  const showingAssisted=chosenScheme==='assisted'&&Boolean(assistedResponse?.result?.draft)
+  const assistedReady=Boolean(assistedResponse?.result?.status==='verified'&&assistedResponse?.result?.draft)
+  const autoSelectAssisted=Boolean(!chosenScheme&&!old&&!version?.revision.reviewed_at&&assistedReady)
+  const showingAssisted=Boolean(assistedReady&&(chosenScheme==='assisted'||autoSelectAssisted))
   const totalFormulaJob=showingAssisted ? assistedJob : programTotalJob
   const response=showingAssisted ? assistedResponse : programResponse
   const total = response?.result
@@ -353,7 +377,8 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     (savedGroups.length>1||(alreadyUnique&&total?.draft&&!total.equivalent)))
   const preferred=total?.preferred ??
     (total?.alignment?.status==='consistent'&&!total.needs_update&&total.draft?.text_audit?.ok)
-  const preferTotal=preferred&&!old&&!version?.revision.reviewed_at
+  const verifiedTotal=Boolean(total?.status==='verified'&&total?.draft&&!total.equivalent)
+  const preferTotal=(preferred||verifiedTotal)&&!old&&!version?.revision.reviewed_at
   const previewingTotal=Boolean(!groupedReference&&compareFormulas&&total?.draft&&
     (showingAssisted||chosenScheme==='total'||(!chosenScheme&&preferTotal)))
   const viewingUnique=previewingTotal||Boolean(groupedReference&&!viewingGroupedReference)
