@@ -195,15 +195,29 @@ function Workspace({ user, onLogout }) {
     return () => { active = false }
   }, [project, refresh, onLogout])
 
-  const pending = data?.jobs.some(j => j.status === 'queued' || j.status === 'running') ||
+  const fastPending = data?.jobs.some(j => (j.status === 'queued' || j.status === 'running') &&
+    !['pdf_ocr', 'pdf_ai_ocr', 'upper_layering', 'total_formula_assisted', 'chain_ai'].includes(j.kind))
+  const pending = fastPending || data?.jobs.some(j => j.status === 'queued' || j.status === 'running') ||
     data?.documents.some(doc => doc.status === 'queued' || doc.indexing || doc.ocr_status === 'queued' || doc.ocr_status === 'running' || doc.ai_ocr_status === 'queued' || doc.ai_ocr_status === 'running')
   useEffect(() => {
     if (!project || !pending) return
-    const timer = setInterval(() => refresh().catch(error => {
-      if (error.status === 401) onLogout()
-    }), 850)
-    return () => clearInterval(timer)
-  }, [project, pending, refresh, onLogout])
+    let busy = false
+    const tick = () => {
+      if (busy || document.hidden) return
+      busy = true
+      refresh().catch(error => {
+        if (error.status === 401) onLogout()
+      }).finally(() => { busy = false })
+    }
+    const interval = fastPending ? 1000 : 2200
+    const timer = setInterval(tick, interval)
+    const onVisible = () => { if (!document.hidden) tick() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [project, pending, fastPending, refresh, onLogout])
 
   const activeData = data?.project.id === project
   const layeringEnabled = data?.layering_enabled === true

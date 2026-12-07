@@ -50,6 +50,11 @@ CREATE TABLE IF NOT EXISTS evidence(
     text_source TEXT, superseded INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS evidence_document_page ON evidence(document_id,page);
+CREATE INDEX IF NOT EXISTS evidence_doc_active ON evidence(document_id,superseded,page);
+CREATE INDEX IF NOT EXISTS documents_project_created ON documents(project_id,created DESC);
+CREATE INDEX IF NOT EXISTS documents_shared_kind ON documents(shared,kind);
+CREATE INDEX IF NOT EXISTS revisions_project_created ON revisions(project_id,created DESC);
+CREATE INDEX IF NOT EXISTS members_user_project ON members(user_id,project_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS evidence_search USING fts5(evidence_id UNINDEXED, tokens);
 CREATE TABLE IF NOT EXISTS jobs(
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
@@ -58,6 +63,8 @@ CREATE TABLE IF NOT EXISTS jobs(
     UNIQUE(project_id,request_key)
 );
 CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(status,created);
+CREATE INDEX IF NOT EXISTS jobs_project_created ON jobs(project_id,created DESC);
+CREATE INDEX IF NOT EXISTS jobs_project_kind_target ON jobs(project_id,kind,target);
 CREATE TABLE IF NOT EXISTS packets(
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), task TEXT NOT NULL,
     revision_id TEXT REFERENCES revisions(id), body TEXT NOT NULL, created INTEGER NOT NULL
@@ -68,6 +75,7 @@ CREATE TABLE IF NOT EXISTS opinions(
     status TEXT NOT NULL, resolution TEXT NOT NULL DEFAULT '', resolved_by TEXT REFERENCES users(id), created INTEGER NOT NULL,
     applied_revision TEXT REFERENCES revisions(id)
 );
+CREATE INDEX IF NOT EXISTS opinions_project_created ON opinions(project_id,created DESC);
 CREATE TABLE IF NOT EXISTS case_guidance(
     id TEXT PRIMARY KEY, evidence_id TEXT NOT NULL REFERENCES evidence(id), opinion_id TEXT NOT NULL REFERENCES opinions(id),
     revision_id TEXT NOT NULL REFERENCES revisions(id), author TEXT NOT NULL REFERENCES users(id),
@@ -169,6 +177,10 @@ class Store:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA busy_timeout=15000")
         db.execute("PRAGMA foreign_keys=ON")
+        if self.journal == "wal":
+            db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("PRAGMA cache_size=-32000")
+        db.execute("PRAGMA temp_store=MEMORY")
         try:
             if write:
                 db.execute("BEGIN IMMEDIATE")

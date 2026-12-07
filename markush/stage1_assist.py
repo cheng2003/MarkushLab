@@ -72,8 +72,7 @@ def invalid_core_error(core_text):
 
 
 def available():
-    return (bool(os.environ.get("WORKBUDDY_API_KEY", "").strip()) and bool(shutil.which("node"))
-            and (RUNNER.parent / "node_modules" / "@tencent-ai" / "agent-sdk" / "package.json").is_file())
+    return workbuddy_sdk.available()
 
 
 def request_layout(records, *, on_wait=None):

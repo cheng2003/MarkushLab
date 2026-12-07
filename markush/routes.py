@@ -301,9 +301,18 @@ def install_routes(api, store, worker, current):
             opinions = [{**dict(item), "body": decode(item["body"])} for item in db.execute(
                 """SELECT o.*,p.task,(SELECT g.id FROM case_guidance g WHERE g.opinion_id=o.id AND g.withdrawn=0) AS guidance_id
                    FROM opinions o JOIN packets p ON p.id=o.packet_id WHERE o.project_id=? ORDER BY o.created DESC,o.rowid DESC LIMIT 200""", (project,))]
-            for item in opinions:
-                if item["task"] in ("layering", "upper_layering"):
-                    item["references"] = evidence_rows(db, project, item["body"]["evidence_ids"], allow_withdrawn=True)
+            layer_opinions = [item for item in opinions if item["task"] in ("layering", "upper_layering")]
+            if layer_opinions:
+                all_ref_ids = list(dict.fromkeys(
+                    ref_id for item in layer_opinions for ref_id in item["body"].get("evidence_ids", ())
+                ))
+                refs_by_id = {
+                    ref["id"]: ref for ref in evidence_rows(db, project, all_ref_ids, allow_withdrawn=True)
+                } if all_ref_ids else {}
+                for item in layer_opinions:
+                    item["references"] = [
+                        refs_by_id[ref_id] for ref_id in item["body"].get("evidence_ids", ()) if ref_id in refs_by_id
+                    ]
             api_ready = workbuddy_api_available(store.root)
             sdk_ready = workbuddy_sdk.available()
             deepseek_ready = deepseek_available(batch, store.root)

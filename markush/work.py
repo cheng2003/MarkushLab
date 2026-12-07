@@ -1,4 +1,5 @@
 import logging
+import os
 from collections import Counter
 import re
 import threading
@@ -395,6 +396,13 @@ def active_chain_draft(db, task):
 UPPER_LAYERING_JOB = "upper_layering"
 
 
+def _pool_size(name, default, maximum=8):
+    raw = os.environ.get(name, "").strip()
+    if raw.isdigit():
+        return max(1, min(maximum, int(raw)))
+    return default
+
+
 class _Signal:
     """Broadcast wake-up signal so multiple worker threads wake cleanly without races."""
 
@@ -453,13 +461,16 @@ class Worker:
                 rules.update(scope="finite", parent_id=draft["id"])
                 save_revision(db, draft["project_id"], draft["author"], rules, decode(draft["records"]), [],
                               "revision.auto_save")
+        worker_count = _pool_size("MARKUSH_WORKERS", 2, 6)
+        ocr_count = _pool_size("MARKUSH_OCR_WORKERS", 2, 4)
+        ai_count = _pool_size("MARKUSH_AI_WORKERS", 4, 12)
         self.threads = [
             *(threading.Thread(target=self.run, args=(False, self.wake), daemon=True, name=f"markush-worker-{i}")
-              for i in range(1, 3)),
+              for i in range(1, worker_count + 1)),
             *(threading.Thread(target=self.run, args=(True, self.ocr_wake), daemon=True, name=f"markush-ocr-{i}")
-              for i in range(1, 3)),
+              for i in range(1, ocr_count + 1)),
             *(threading.Thread(target=self.run, args=(False, self.assist_wake, True), daemon=True, name=f"markush-ai-{i}")
-              for i in range(1, 4)),
+              for i in range(1, ai_count + 1)),
         ]
         for thread in self.threads:
             thread.start()
@@ -500,10 +511,17 @@ class Worker:
 
     def once(self, ocr=False, assisted=False):
         with self.store.connection(write=True) as db:
-            row = db.execute("""SELECT * FROM jobs WHERE status='queued' AND (kind IN ('pdf_ocr','pdf_ai_ocr'))=?
+            row = db.execute("""SELECT * FROM jobs WHERE status='queued'
+                                  AND (kind IN ('pdf_ocr','pdf_ai_ocr'))=?
                                   AND (kind IN (?,?,?))=?
-                                ORDER BY created,rowid LIMIT 1""",
-                             (int(ocr), stage1_assist.JOB_KIND, CHAIN_AI_JOB, UPPER_LAYERING_JOB, int(assisted))).fetchone()
+                                ORDER BY EXISTS (
+                                    SELECT 1 FROM jobs r
+                                    WHERE r.project_id=jobs.project_id AND r.status='running'
+                                      AND (r.kind IN ('pdf_ocr','pdf_ai_ocr'))=?
+                                      AND (r.kind IN (?,?,?))=?
+                                ), created, rowid LIMIT 1""",
+                             (int(ocr), stage1_assist.JOB_KIND, CHAIN_AI_JOB, UPPER_LAYERING_JOB, int(assisted),
+                              int(ocr), stage1_assist.JOB_KIND, CHAIN_AI_JOB, UPPER_LAYERING_JOB, int(assisted))).fetchone()
             if not row:
                 return False
             payload = decode(row["payload"])
