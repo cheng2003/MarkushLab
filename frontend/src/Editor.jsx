@@ -176,7 +176,7 @@ function showFragmentAttachments(render, attachmentSites) {
 
 export default function StructureEditor({ value, onSave, onClose, title = 'Ketcher 结构编辑',
                                           hint, submitLabel = '使用此结构', direct = false, cdxmlUrl,
-                                          formulaXSites = null, fragmentSites = null, splitConfig = null,
+                                          formulaXSites = null, fragmentSites = null, fragmentConnectionNote, splitConfig = null,
                                           outputMolfile = false, formulaInput = false }) {
   const instance = useRef(null)
   const shellRef = useRef(null)
@@ -589,9 +589,9 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       <aside className="fragment-edit-reference" aria-label="正文片段对照">
         <h3>正文片段原图</h3>
         <Mol smiles={value} monochrome substituent alt="编辑前的片段结构图"/>
-        <p>{fragmentSites.length>1
+        <p>{fragmentConnectionNote || (fragmentSites.length>1
           ? `图中波浪线端自左至右依次连接 ${fragmentSites.map(site=>`R${site}`).join('、')}。`
-          : `波浪线处接回 R${fragmentSites[0]}。`}</p>
+          : `波浪线处接回 R${fragmentSites[0]}。`)}</p>
         {mode==='split'&&canSplit&&<Field label="多子位点写法">
           <select aria-label="多子位点写法" value={displayMode} disabled={saving||previewing}
             onChange={event=>{setDisplayMode(event.target.value); setSplitPreview(null)}}>

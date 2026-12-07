@@ -105,7 +105,7 @@ function Login({ onLogin }) {
 function HistoryPanel({ versions, headId, onVersion, onReview, layeringEnabled }) {
   return <section className="panel">
     <div className="panel-head"><h2>草稿版本</h2>
-      {versions.length>0?<button type="button" className="button secondary small" onClick={onReview}>审核意见</button>:<History size={18}/>}
+      {onReview&&versions.length>0?<button type="button" className="button secondary small" onClick={onReview}>审核意见</button>:<History size={18}/>}
     </div>
     {!versions.length && <Empty title="尚无草稿版本"/>}
     {versions.map(v => <button key={v.id} type="button" className="list-link" disabled={v.stage>1&&!layeringEnabled}
@@ -245,7 +245,7 @@ function Workspace({ user, onLogout }) {
   const status = data?.jobs.find(j => j.status === 'running' || j.status === 'queued')
   const phase = data?.versions.find(item=>item.id===currentVersion)?.stage ?? 1
   const progressPhase = latestAvailable?.stage ?? 1
-  const view = tab || stageWorkspace[phase]
+  const view = tab === 'review' && !layeringEnabled ? 'history' : tab || stageWorkspace[phase]
   const hasPriorWork = layeringEnabled &&
     Boolean(data?.documents.some(item=>item.kind==='prior') || data?.versions.some(item=>item.stage===3 || item.reviewed_at))
   const openPrior = hasPriorWork ? ()=>setTab('prior') : undefined
@@ -415,7 +415,7 @@ function Workspace({ user, onLogout }) {
           {view === 'materials' && <Materials key={project} {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}/>}
           {view === 'review' && <Reviews key={project} {...{project,data,version,selectedRefs,reviewable,run,refresh}} onMaterials={() => setTab('materials')}/>}
           {view === 'history' && <HistoryPanel versions={data.versions} headId={data.project.head_id} layeringEnabled={layeringEnabled}
-            onVersion={selectVersion} onReview={()=>setTab('review')}/>}
+            onVersion={selectVersion} onReview={layeringEnabled?()=>setTab('review'):undefined}/>}
         </>}
       </div>
     </main>

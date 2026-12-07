@@ -166,6 +166,7 @@ test('浏览器中编辑结构、核算并导出草稿', async ({ page }, testIn
   await page.screenshot({path:testInfo.outputPath('workbench.png'),fullPage:true})
   await nav.getByRole('button',{name:'版本记录',exact:true}).click()
   await page.getByRole('button',{name:'审核意见',exact:true}).click()
+  await expect(page.getByRole('heading',{name:'审核意见库',exact:true})).toBeVisible()
   await page.getByRole('button', {name:'生成证据包',exact:true}).click()
   await expect(page.getByLabel('WorkBuddy 提示词')).toBeVisible()
   await expect(page.getByLabel('WorkBuddy 提示词')).toHaveValue(/C1-B/)
@@ -825,6 +826,8 @@ test('导入默认保留未指定立体信息并直接核算、确认和导出',
   expect((await download).suggestedFilename()).toMatch(/\.docx$/)
   await nav.getByRole('button',{name:'版本记录',exact:true}).click()
   await expect(page.getByRole('heading',{name:'草稿版本',exact:true})).toBeVisible()
+  await expect(page.getByRole('button',{name:'审核意见',exact:true})).toHaveCount(0)
+  await expect(page.getByRole('heading',{name:'审核意见库',exact:true})).toHaveCount(0)
   await expect(page.getByRole('heading',{name:'后台任务',exact:true})).toHaveCount(0)
   await expect(page.getByRole('heading',{name:'项目操作记录',exact:true})).toHaveCount(0)
   const entry=page.locator('.list-link').filter({hasText:'已确认'})
@@ -1052,11 +1055,29 @@ test('正文片段可拆分为多个子 R 位，预览匹配并生成专利层�
   await draft.getByRole('link', {name: '导出方案 Word', exact:true}).click()
   await (await download).saveAs(testInfo.outputPath('fragment-split.docx'))
 
-  // Undo split cleanly from the draft strip
+  // Derived drawings open the canvas directly. Editing the template changes
+  // the referenced fragments, which are checked against the original CSV.
+  const derivedEditor = page.getByRole('dialog', {name:/^编辑结构 · 片段 /})
+  await draft.getByRole('button', {name:'编辑R2a、R2b 的取值结构式',exact:true}).first().click()
+  await expect(derivedEditor.getByTestId('canvas')).toBeVisible()
+  await expect(derivedEditor.getByText('波浪线端接回 R2 的子位点骨架。',{exact:true})).toBeVisible()
+  await derivedEditor.getByRole('button', {name:'取消',exact:true}).click()
+  await draft.getByRole('button', {name:'编辑R2 子位点骨架结构式',exact:true}).click()
+  await expect(derivedEditor.getByTestId('canvas').getByText('R2a',{exact:true})).toBeVisible()
+  await derivedEditor.getByText('通过 SMILES 载入结构', {exact:true}).click()
+  await derivedEditor.getByLabel('结构 SMILES').fill('[*:1]c1cnc([*:2])c([*:3])c1')
+  await derivedEditor.getByRole('button', {name:'载入画布',exact:true}).click()
+  const replaced = page.waitForResponse(response=>response.url().endsWith('/fragment')&&response.request().method()==='POST')
+  await derivedEditor.getByRole('button', {name:'保存并重新核算',exact:true}).click()
+  expect((await replaced).status()).toBe(202)
+  await expect(draft.getByText('回拼一致 1 / 6',{exact:true})).toBeVisible({timeout:15000})
+  await expect(draft.getByText('成文核对通过',{exact:true})).toBeVisible()
+
+  // Removing the split keeps the edited complete draft fragments.
   await draft.getByRole('button', {name: '撤销 R2 的 R2a、R2b 拆分', exact:true}).click()
   await expect(page.getByText('已撤销该子 R 位拆分并生成新版本。')).toBeVisible({timeout:15000})
   await expect(draft.getByLabel('已拆分的子 R 位')).toHaveCount(0)
-  await expect(draft.getByText('回拼一致 6 / 6', {exact:true})).toBeVisible()
+  await expect(draft.getByText('回拼一致 1 / 6', {exact:true})).toBeVisible()
 })
 
 test('侧边栏清晰展示多个项目并支持搜索切换，且重提通式兼容多种 Markush SMILES', async ({ page }) => {
@@ -1341,6 +1362,24 @@ test('在画布保存三个串联变量并按组确认歧义', async ({page}, te
   await expect(review).toHaveCount(0)
   await edit.click()
   await expect(canvas.getByText('R3b', {exact:true})).toBeVisible({timeout:15000})
+  await editor.getByRole('button', {name:'取消',exact:true}).click()
+
+  const linked = draft.getByRole('button', {name:'编辑R3 相连变量的取值结构式',exact:true})
+  const label = await linked.getAttribute('data-fragment')
+  const project = await (await page.request.get(root)).json()
+  const current = await (await page.request.get(root+'/revisions/'+project.project.head_id)).json()
+  const original = current.stage1_draft.fragments.find(fragment=>fragment.label===label).smiles
+  await linked.click()
+  await expect(editor.getByText(/波浪线端从左至右依次连接/)).toBeVisible()
+  await editor.getByText('通过 SMILES 载入结构', {exact:true}).click()
+  await editor.getByLabel('结构 SMILES').fill(original.replace('O','S'))
+  await editor.getByRole('button', {name:'载入画布',exact:true}).click()
+  const changed = page.waitForResponse(response=>response.url().endsWith('/fragment')&&response.request().method()==='POST')
+  await save.click()
+  const response = await changed
+  expect(response.status()).toBe(202)
+  expect(response.request().postDataJSON()).toMatchObject({group:'链',linked_site:3})
+  await expect(draft.getByText('回拼一致 0 / 4', {exact:true})).toBeVisible({timeout:15000})
 })
 
 test('先核对 AI 归类再整批采用，环内剩余分子可一起保留原通式', async ({page}, testInfo) => {

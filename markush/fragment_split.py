@@ -18,7 +18,7 @@ from .chemistry import (
     read_molfile_with_custom_labels,
 )
 from .storage import uid
-from .upper_layering import UPPER_PORT, canonical, join_branch, normalized_fragment
+from .upper_layering import UPPER_PORT, canonical, join_branch, normalized_fragment, option_values
 
 
 MAX_SUB_VARIABLES = 4
@@ -156,6 +156,48 @@ def rejoin_template(template_scaffold, branches):
         if not rebuilt:
             return None
     return rebuilt
+
+
+def replace_sub_definition_structure(definition, original, replacement):
+    """Update the decomposition and return replacements for its complete R fragments."""
+    editing_scaffold = original == definition["figure"]
+    scaffold = replacement if editing_scaffold else definition["scaffold"]
+    replacements = {}
+    options = {}
+    site = definition["site"]
+    for option in definition["options"]:
+        before = tuple(option_values(option))
+        values = tuple(replacement if not editing_scaffold and value == original else value for value in before)
+        target = options.setdefault(values, {})
+        changed = editing_scaffold or values != before
+        if changed:
+            try:
+                text = rejoin_template(scaffold, values)
+                full = molecule(text)
+            except (ValueError, RuntimeError):
+                full = None
+            ports = draft_attachment_atoms(full) if full is not None else {}
+            if ports.keys() != {1} or ports[1].GetDegree() != 1:
+                raise ValueError("修改后的子 R 位结构无法拼成单一完整片段，请检查连接方向和键型。")
+            ports[1].SetAtomMapNum(site)
+            assembled = canonical(full)
+            if len(assembled) > 4000:
+                raise ValueError("拼接后的完整片段超出 SMILES 长度限制。")
+        for fragment in option["fragments"]:
+            old = fragment["smiles"]
+            updated = assembled if changed else old
+            if old in replacements and replacements[old] != updated:
+                raise ValueError("同一个完整片段对应了不同的子 R 位组合，请先核对拆分定义。")
+            replacements[old] = updated
+            target.setdefault(updated, set()).update(fragment.get("input_ids", ()))
+
+    definition["scaffold"] = scaffold
+    definition["options"] = [
+        {**({"value": values[0]} if len(values) == 1 else {"values": list(values)}),
+         "fragments": [{"smiles": smiles, "input_ids": sorted(ids)} for smiles, ids in fragments.items()]}
+        for values, fragments in options.items()
+    ]
+    return replacements
 
 
 def _build_template_query(template_mol, sub_count):

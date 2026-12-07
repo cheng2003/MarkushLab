@@ -15,7 +15,7 @@ from .chemistry import (ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count, ato
                         normalize_markush_smiles, rebuild, validate_draft_structure)
 from .deepseek_layering import available as deepseek_available
 from .export import DraftRenderingError, claim_content, draft_docx, fragment_sites, stage1_claim_body, stage1_draft
-from .fragment_split import preview_fragment_split, prune_group_sub_definitions
+from .fragment_split import preview_fragment_split, prune_group_sub_definitions, replace_sub_definition_structure
 from .linked_r_batch import (
     CHAIN_AI_JOB,
     CHAIN_AI_SETTING,
@@ -39,10 +39,31 @@ from .managed_agents import available as workbuddy_api_available
 from .spreadsheet import import_xlsx
 from .storage import LOCAL_PREVIEW_USER, audit, decode, digest, encode, enqueue, now, reusable_guidance, save_revision, uid
 from .total_formula import ALIGNMENT_VERSION
+from .upper_layering import option_values
 
 
 def missing():
     raise HTTPException(404, "记录不存在或当前账号无权访问。")
+
+
+def update_group_fragment_references(group, claims, replacements):
+    found = False
+
+    def replace(combo):
+        nonlocal found
+        found = found or any(part in replacements for part in combo)
+        return [replacements.get(part, part) for part in combo]
+
+    group["assignments"] = {identifier: replace(combo) for identifier, combo in group["assignments"].items()}
+    if group["combinations"] is not None:
+        group["combinations"] = [replace(combo) for combo in group["combinations"]]
+    for claim in claims:
+        combinations = claim.get("combinations", {})
+        if group["name"] in combinations:
+            combinations[group["name"]] = [replace(combo) for combo in combinations[group["name"]]]
+    if found:
+        prune_group_sub_definitions(group)
+    return found
 
 
 def access(db, project, user, review=False):
@@ -871,25 +892,35 @@ def install_routes(api, store, worker, current):
         with store.connection(write=True) as db:
             rules, records = editable_figure_rules(db, project, revision, user, total_job, assisted)
             fragments = stage1_claim_body(rules, stage1_draft(rules))["fragments"]
-            if any(item["smiles"] == body.original and item.get("linked_value") for item in fragments):
-                raise HTTPException(409, "请在「设置相连 R 位」中修改该片段的取值。")
-            if any(item["smiles"] == body.original and item.get("sub_role") for item in fragments):
-                raise HTTPException(409, "该图属于已拆分的子 R 位定义。如需调整，请先撤销对应拆分或修改具体基团。")
             if not any(item["smiles"] == body.original for item in fragments):
                 raise HTTPException(404, "当前基础草稿未引用该片段。")
             replacement = validate_draft_structure(body.original, body.replacement, replacement_format=body.format)
-
-            def replace(combo):
-                return [replacement if part == body.original else part for part in combo]
-
-            for group in rules["groups"]:
-                group["assignments"] = {identifier: replace(combo) for identifier, combo in group["assignments"].items()}
-                if group["combinations"] is not None:
-                    group["combinations"] = [replace(combo) for combo in group["combinations"]]
-                prune_group_sub_definitions(group)
-            for claim in rules["claims"]:
-                claim["combinations"] = {name: [replace(combo) for combo in combos]
-                                         for name, combos in claim.get("combinations", {}).items()}
+            if body.linked_site is not None or body.split_id:
+                before = draft_attachment_atoms(molecule(body.original))
+                after = draft_attachment_atoms(molecule(replacement))
+                if before.keys() != after.keys() or any(atom.GetDegree() != 1 for atom in after.values()):
+                    raise ValueError("请保留全部原有连接端点及编号，每个端点只接一条键。")
+            groups = [group for group in rules["groups"] if not body.group or group["name"] == body.group]
+            found = False
+            for group in groups:
+                if body.split_id:
+                    definition = next((item for item in group.get("sub_definitions", [])
+                                       if item.get("id") == body.split_id and item.get("source") == "manual"), None)
+                    if not definition or (body.original != definition["figure"] and
+                                          not any(body.original in option_values(option) for option in definition["options"])):
+                        raise HTTPException(404, "当前通式的子 R 位定义未引用该片段。")
+                    replacements = replace_sub_definition_structure(definition, body.original, replacement)
+                elif body.linked_site is not None:
+                    prefix = f"R{body.linked_site}="
+                    updated = prefix + replacement
+                    if len(updated) > 4000:
+                        raise ValueError("修改后的相连变量片段超出 SMILES 长度限制。")
+                    replacements = {prefix + body.original: updated}
+                else:
+                    replacements = {body.original: replacement}
+                found = update_group_fragment_references(group, rules["claims"], replacements) or found
+            if not found:
+                raise HTTPException(404, "当前编辑位置未引用该片段。")
             rules.update(parent_id=revision, reason="修改总通式备选的片段结构" if total_job else "修改基础稿片段结构")
             result = save_revision(db, project, user["id"], rules, records, [], "revision.fragment_edit")
         worker.wake.set()

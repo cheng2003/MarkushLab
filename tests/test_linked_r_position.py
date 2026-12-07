@@ -121,6 +121,47 @@ def _wait_job_long(client, project, job_id, timeout_s=60):
     raise AssertionError("后台任务超时")
 
 
+def test_edit_linked_figure_by_group_and_site_keeps_other_references(tmp_path):
+    app = create_app(tmp_path)
+    core, other_core = "Oc1ccc([*:3][*:8])cc1", "Fc1ccc([*:3][*:8])cc1"
+    parts = ["R3=O([*:1])[*:3]", "R8=CC[*:1]"]
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "相连片段画布编辑"}))["id"]
+        rows = "id,SMILES\n" + "".join(f"{identifier},{rebuild(scaffold, parts)}\n"
+                                      for identifier, scaffold in (("A", core), ("B", core), ("C", other_core)))
+        batch = good(client.post(project + "/imports", files={"file": ("chain.csv", rows.encode())}))["batch_id"]
+        saved = good(client.post(project + "/revisions", json={
+            "batch_id": batch, "stage": 1, "title": "链", "groups": [
+                {"name": "甲", "core": core, "assignments": {"A": parts, "B": parts}, "combinations": [parts]},
+                {"name": "乙", "core": other_core, "assignments": {"C": parts}},
+            ],
+        }))
+        assert _wait_job_long(client, project, saved["job_id"])["exact"]
+        path = project + "/revisions/" + saved["revision_id"]
+        initial = good(client.get(path))
+        assert {block["fragment_edit"]["group"] for block in initial["stage1_draft"]["body"]
+                if block.get("fragment_edit", {}).get("linked_site") == 3} == {"甲", "乙"}
+
+        old = parts[0].split("=", 1)[1]
+        body = {"group": "甲", "linked_site": 3, "original": old, "replacement": "S([*:1])[*:3]"}
+        assert client.post(path + "/fragment", json={**body, "replacement": "S[*:3]"}).status_code == 400
+        assert client.post(path + "/fragment", json={**body, "replacement": "[*:1]C([*:3])[*:4]"}).status_code == 400
+        assert client.post(path + "/fragment", json={**body, "linked_site": 8}).status_code == 404
+        edited = good(client.post(path + "/fragment", json=body))
+        result = _wait_job_long(client, project, edited["job_id"])
+        assert result["verified_ids"] == ["C"]
+        assert result["missing_ids"] == ["A", "B"] and len(result["extras"]) == 1
+        current = good(client.get(project + "/revisions/" + edited["revision_id"]))
+        one, other = current["revision"]["data"]["groups"]
+        assert one["assignments"]["A"] == one["assignments"]["B"] == one["combinations"][0]
+        assert one["assignments"]["A"][0].startswith("R3=S")
+        assert other["assignments"] == {"C": parts}
+        assert current["stage1_draft"]["text_audit"]["ok"]
+        assert client.post(path + "/fragment", json=body).status_code == 409
+
+
 def test_chain_split_keeps_stereochemistry_and_refuses_wrong_assignment():
     core = "c1ccccc1[*:3][*:7][*:8][*:9]"
     edges = linked_r_chain(molecule(core))
