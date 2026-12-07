@@ -505,7 +505,12 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
         instance.current = ketcher
         try {
           formatAtomLabels(ketcher.editor.render.paper, formulaXSites || 0)
-          if (value) await setMolecule(value)
+          if (value) {
+            await setMolecule(value)
+            // The opened structure is the starting point for Undo, not an edit.
+            ketcher.editor.clearHistory()
+            ketcher.editor.event.change.dispatch()
+          }
         } catch (error) { setError(error.message || '初始结构加载失败，可以重新绘制或修改 SMILES 后载入。') }
         setReady(true)
       }}/>
