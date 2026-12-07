@@ -11,11 +11,11 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import contracts as c
+from . import contracts as c, workbuddy_sdk
 from .chemdraw import cdxml
 from .linked_r_batch import chain_sites, linked_r_chain
 from .chemistry import (core_site_labels, draft_figure_molfile_with_labels, draft_formula_molfile_to_smiles, draft_smiles_molecule,
-                        linked_r_layout, molecule, svg)
+                        linked_r_layout, molecule, svg, svg_cache_info)
 from .fragment_split import molfile_to_mapped_smiles
 from .formula_image import IMAGE_LIMIT, recognize_formula_image
 from .routes import install_routes
@@ -37,6 +37,9 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     static = Path(static_dir or BASE / "frontend" / "dist")
     attempts = {}
     auth_lock = Lock()
+    session_cache = {}
+    session_lock = Lock()
+    SESSION_CACHE_TTL = 15.0
 
     @contextlib.asynccontextmanager
     async def lifespan(_):
@@ -77,7 +80,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
-        if request.url.path.startswith("/api/"):
+        if request.url.path.startswith("/api/") and "Cache-Control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -87,12 +90,26 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         token = request.cookies.get(COOKIE)
         if not token:
             raise HTTPException(401, "请登录。")
+        token_hash = digest(token.encode())
+        moment = time.monotonic()
+        current_time = now()
+        with session_lock:
+            cached = session_cache.get(token_hash)
+            if cached and cached[2] > moment and cached[1] > current_time:
+                return dict(cached[0])
+            if cached:
+                session_cache.pop(token_hash, None)
         with store.connection() as db:
-            row = db.execute("""SELECT u.id,u.username,u.admin FROM sessions s JOIN users u ON u.id=s.user_id
-                                WHERE s.token=? AND s.expires>?""", (digest(token.encode()), now())).fetchone()
+            row = db.execute("""SELECT u.id,u.username,u.admin,s.expires FROM sessions s JOIN users u ON u.id=s.user_id
+                                WHERE s.token=? AND s.expires>?""", (token_hash, current_time)).fetchone()
         if not row:
             raise HTTPException(401, "会话已过期，请重新登录。")
-        return dict(row)
+        user = {key: row[key] for key in ("id", "username", "admin")}
+        with session_lock:
+            if len(session_cache) > 512:
+                session_cache.clear()
+            session_cache[token_hash] = (user, row["expires"], moment + SESSION_CACHE_TTL)
+        return dict(user)
 
     @api.exception_handler(ValueError)
     async def invalid_value(_, exc):
@@ -100,7 +117,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
 
     @api.get("/api/health")
     def health():
-        return {"status": "ok"}
+        return {"status": "ok", "ai_queue": workbuddy_sdk.queue_status(), "svg_cache": svg_cache_info()}
 
     @api.get("/api/config")
     def public_config():
@@ -191,8 +208,11 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     @api.post("/api/logout")
     def logout(request: Request, response: Response, user=Depends(current)):
         if token := request.cookies.get(COOKIE):
+            token_hash = digest(token.encode())
+            with session_lock:
+                session_cache.pop(token_hash, None)
             with store.connection(write=True) as db:
-                db.execute("DELETE FROM sessions WHERE token=?", (digest(token.encode()),))
+                db.execute("DELETE FROM sessions WHERE token=?", (token_hash,))
         response.delete_cookie(COOKIE)
         return {"ok": True}
 
@@ -204,7 +224,8 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         indexes = [int(index) for index in highlight.split(",") if index.isdigit() and len(index) < 5]
         return Response(svg(smiles, indexes, monochrome=monochrome, x1=x1, x_sites=x_sites, substituent=substituent),
                         media_type="image/svg+xml",
-                        headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+                        headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+                                 "Cache-Control": "private, max-age=3600"})
 
     @api.get("/api/structure/cdxml")
     def export_structure(smiles: str = Query(min_length=1, max_length=4000),

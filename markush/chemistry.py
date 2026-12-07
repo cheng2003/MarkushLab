@@ -2111,8 +2111,8 @@ def draw_substituent(drawer, mol, *, highlight=None):
         drawer.DrawWavyLine(p1, p2, black, black, 6, min(2.4, 0.09 * length), True)
 
 
-def svg(smiles, highlight=None, width=340, height=205, *, monochrome=False, x1=False, x_sites=0,
-        substituent=False):
+@lru_cache(maxsize=4096)
+def _svg_cached(smiles, highlight_key, width, height, monochrome, x1, x_sites, substituent):
     mol = molecule(smiles) or draft_smiles_molecule(smiles, auto_number=True)
     if not mol:
         raise ValueError("无法绘制结构。")
@@ -2123,7 +2123,7 @@ def svg(smiles, highlight=None, width=340, height=205, *, monochrome=False, x1=F
     options.clearBackground = False
     options.padding = 0.09
     options.bondLineWidth = 1.75
-    visible = [idx for idx in (highlight or []) if 0 <= idx < mol.GetNumAtoms()]
+    visible = [idx for idx in highlight_key if 0 <= idx < mol.GetNumAtoms()]
     if substituent:
         draw_substituent(drawer, mol, highlight=visible)
     else:
@@ -2137,4 +2137,16 @@ def svg(smiles, highlight=None, width=340, height=205, *, monochrome=False, x1=F
             if not color[1:3] == color[3:5] == color[5:7]:
                 drawing = drawing.replace(color, "#000000")
     return drawing
+
+
+def svg(smiles, highlight=None, width=340, height=205, *, monochrome=False, x1=False, x_sites=0,
+        substituent=False):
+    key = tuple(highlight) if highlight else ()
+    return _svg_cached(str(smiles), key, int(width), int(height), bool(monochrome), bool(x1), int(x_sites),
+                       bool(substituent))
+
+
+def svg_cache_info():
+    info = _svg_cached.cache_info()
+    return {"hits": info.hits, "misses": info.misses, "size": info.currsize, "maxsize": info.maxsize}
 

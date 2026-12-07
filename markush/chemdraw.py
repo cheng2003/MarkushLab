@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import struct
+import threading
 from uuid import UUID
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
@@ -647,6 +648,9 @@ def word_available():
     return True
 
 
+_EMBED_LOCK = threading.Lock()
+
+
 class EditableFigures:
     def __init__(self):
         self.files = []
@@ -674,7 +678,8 @@ class EditableFigures:
     def embed(self, template):
         if not self.files:
             raise ValueError("当前草稿没有可嵌入的结构图。")
-        return self._embed(template)
+        with _EMBED_LOCK:
+            return self._embed(template)
 
     def _embed(self, template):
         try:

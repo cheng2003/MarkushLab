@@ -19,17 +19,39 @@ PRIORITY_INTERACTIVE = 0
 PRIORITY_USER_JOB = 1
 PRIORITY_BACKGROUND = 2
 DEFAULT_MAX_CONCURRENCY = 4
+_KEY_LOCK = threading.Lock()
+_KEY_INDEX = 0
 
 
 class WorkBuddySDKError(Exception):
     pass
 
 
+def api_keys():
+    multi = os.environ.get("WORKBUDDY_API_KEYS", "").strip()
+    if multi:
+        keys = [part.strip() for part in re.split(r"[,;\r\n]+", multi) if part.strip()]
+        if keys:
+            return keys
+    single = os.environ.get("WORKBUDDY_API_KEY", "").strip()
+    return [single] if single else []
+
+
+def _next_key(keys):
+    global _KEY_INDEX
+    if len(keys) == 1:
+        return keys[0]
+    with _KEY_LOCK:
+        chosen = keys[_KEY_INDEX % len(keys)]
+        _KEY_INDEX += 1
+        return chosen
+
+
 def max_concurrency():
     raw = os.environ.get("MARKUSH_WORKBUDDY_CONCURRENCY", "").strip()
     if raw.isdigit():
-        return max(1, min(12, int(raw)))
-    return DEFAULT_MAX_CONCURRENCY
+        return max(1, min(24, int(raw)))
+    return min(16, DEFAULT_MAX_CONCURRENCY * max(1, len(api_keys())))
 
 
 class PriorityGate:
@@ -47,6 +69,7 @@ class PriorityGate:
                 "active": self._active,
                 "waiting": len(self._waiters),
                 "max_concurrency": max_concurrency(),
+                "key_count": len(api_keys()),
             }
 
     @contextmanager
@@ -100,7 +123,7 @@ def queue_status():
 
 
 def available():
-    return (bool(os.environ.get("WORKBUDDY_API_KEY", "").strip()) and bool(shutil.which("node"))
+    return (bool(api_keys()) and bool(shutil.which("node"))
             and (RUNNER.parent / "node_modules" / "@tencent-ai" / "agent-sdk" / "package.json").is_file())
 
 
@@ -151,7 +174,7 @@ def complete(
     on_wait=None,
 ):
     node = shutil.which("node")
-    key = os.environ.get("WORKBUDDY_API_KEY", "").strip()
+    keys = api_keys()
     requested = model or MODEL
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", requested):
         raise WorkBuddySDKError("模型名称格式有误。")
@@ -160,6 +183,7 @@ def complete(
     attempts = max(1, 1 + int(retries))
     last_error = "WorkBuddy 未能完成模型调用，请检查服务或额度后再试。"
     for attempt in range(attempts):
+        key = _next_key(keys)
         with GATE.slot(priority=priority, on_wait=on_wait if attempt == 0 else None):
             result, error = _run_once(node, key, requested, prompt, system_prompt, timeout, images, thinking)
         if result is not None:
