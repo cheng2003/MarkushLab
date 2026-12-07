@@ -77,7 +77,7 @@ def split_branches(fragment, original, variable_port=UPPER_PORT):
 
 
 def category_for(base):
-    """Offer a bounded category for uncomplicated acyclic hydrocarbon groups."""
+    """Offer a bounded category for uncomplicated hydrocarbon/alkoxy/cycloalkyl groups."""
     mol = molecule(base)
     port = next(atom for atom in mol.GetAtoms() if not atom.GetAtomicNum())
     root = port.GetNeighbors()[0]
@@ -85,12 +85,17 @@ def category_for(base):
     size = elements.count(6)
     if not 1 <= size <= 6 or any(bond.GetBondType() != Chem.BondType.SINGLE for bond in mol.GetBonds()):
         return None
-    if mol.GetRingInfo().NumRings() or any(atom.GetFormalCharge() or atom.GetIsotope() for atom in mol.GetAtoms()):
+    if any(atom.GetFormalCharge() or atom.GetIsotope() for atom in mol.GetAtoms()):
         return None
-    if root.GetAtomicNum() == 8 and elements.count(8) == 1 and size + 1 == len(elements):
-        return {"name": "烷氧基", "carbons": size}
-    if root.GetAtomicNum() == 6 and size == len(elements):
-        return {"name": "烷基", "carbons": size}
+    rings = mol.GetRingInfo().NumRings()
+    if rings == 0:
+        if root.GetAtomicNum() == 8 and elements.count(8) == 1 and size + 1 == len(elements):
+            return {"name": "烷氧基", "carbons": size, "min_carbons": 1}
+        if root.GetAtomicNum() == 6 and size == len(elements):
+            return {"name": "烷基", "carbons": size, "min_carbons": 1}
+    elif rings == 1 and root.GetAtomicNum() == 6 and root.IsInRing() and size == len(elements) and 3 <= size <= 6:
+        if len(mol.GetRingInfo().AtomRings()[0]) == size:
+            return {"name": "环烷基", "carbons": size, "min_carbons": 3}
     return None
 
 
@@ -322,7 +327,7 @@ def upper_case_ids(db, project, approved_hash=None, *, candidates=()):
                            AND (d.project_id=:project OR d.shared=1)
                            AND (:approved_hash IS NULL OR d.sha256=:approved_hash)
                            AND j.status='done' AND json_extract(j.result,'$.parser_version')=:parser
-                           AND e.text_source IN ('pdf','ocr','page_image','embedded_ocr')
+                           AND e.text_source IN ('pdf','ocr','llm_ocr','page_image','embedded_ocr')
                          ORDER BY (d.project_id=:project) DESC,d.created DESC,e.page,e.rowid
                          LIMIT 3000""", {"project": project, "approved_hash": approved_hash,
                                          "parser": PDF_TEXT_VERSION}).fetchall()
@@ -383,7 +388,8 @@ def case_image_pages(db, references):
                              (document,)).fetchone()
             by_document[document] = set((decode(job["result"]) if job else {}).get("figure_pages", ()))
     pages = [ref for ref in references if ref["page"] in by_document[ref["document_id"]]
-             or ref["text_source"] in IMAGE_REVIEW_SOURCES]
+             or ref["text_source"] in IMAGE_REVIEW_SOURCES
+             or "[结构式]" in (ref.get("excerpt") or "")]
     supplements = pages[1:]
     supplements.sort(key=lambda ref: (ref["text_source"] not in IMAGE_TEXT_SOURCES,
                                       ref["text_source"] != "ocr"))

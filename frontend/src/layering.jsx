@@ -21,7 +21,7 @@ function Reference({project, item, expanded=false}) {
         原件第 {item.page} 页 <ExternalLink size={13}/></a>
     </div>
     {item.excerpt&&<details className="layer-excerpt" open={expanded||undefined}>
-      <summary>{item.text_source==='ocr'?'查看 OCR 摘录（需回查原件）':'查看原文摘录'}</summary>
+      <summary>{item.text_source==='ocr'?'查看 OCR 摘录（需回查原件）':item.text_source==='llm_ocr'?'查看 AI 原页精读（可回查原件）':'查看原文摘录'}</summary>
       <p>{item.excerpt}</p>
     </details>}
   </div>
@@ -103,7 +103,7 @@ function UpperDraft({project,root,identifier,value}) {
   return <>
     <div className="form-strip">
       <h3>上位取代基实施方案草稿</h3>
-      <a className="button secondary small" href={'/api'+root+'/layering/upper/'+identifier+'/word'}>
+      <a className="button secondary small" href={'/api'+root+'/layering/upper/'+identifier+'/word?chemdraw=true&image_fallback=true'}>
         <Download size={16}/>导出 Word
       </a>
     </div>
@@ -215,6 +215,8 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const generateAvailable=(data.layering_auto||data.deepseek_layering)&&revision?.stage===1
   const referenceDocuments=data.documents.filter(doc=>doc.kind==='case')
   const hasCase=referenceDocuments.some(doc=>doc.status==='ready'&&!doc.indexing)
+  const upperJob=data.jobs?.find(item=>item.kind==='upper_layering'&&item.target===revision?.id)
+  const upperPending=upperJob?.status==='queued'||upperJob?.status==='running'
   const models=data.layering_models||[]
   const [model,setModel]=useState(()=>{
     try {return localStorage.getItem('markush.upper.model')||''} catch {return ''}
@@ -255,23 +257,10 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
 
   function generateDraft() {
     return submit(async()=>{
-      const began=Date.now()
       const chosenModel=models.find(item=>item.id===model)
-      const label=chosenModel?.name
-      setProgress({elapsed:0,phase:'正在挑选依据'})
-      const timer=setInterval(()=>{
-        const elapsed=Math.floor((Date.now()-began)/1000)
-        setProgress({elapsed,phase:elapsed>2?(label?`正在让 ${label} 看参考案例并组织分层`:'正在让模型看参考案例并组织分层'):'正在挑选依据'})
-      },1000)
-      try {
-        const payload={revision_id:revision.id}
-        if (chosenModel) payload.model=chosenModel.id
-        await api(root+'/layering/upper',{method:'POST',body:payload})
-        setProgress({elapsed:Math.floor((Date.now()-began)/1000),phase:'正在解析建议并试算'})
-      } finally {
-        clearInterval(timer)
-        setProgress(null)
-      }
+      const payload={revision_id:revision.id}
+      if (chosenModel) payload.model=chosenModel.id
+      await api(root+'/layering/upper?background=true',{method:'POST',body:payload})
     })
   }
 
@@ -339,23 +328,28 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
             {referenceDocuments.length>0&&<ul className="layer-document-status" aria-label="参考专利解析状态">
               {referenceDocuments.map(doc=><li key={doc.id}><span>{doc.filename||doc.title}</span>
                 <Badge tone={doc.status==='ready'?'good':'warn'}>
-                  {doc.indexing?'正在更新索引':doc.status==='ready'?(doc.ocr_status==='running'||doc.ocr_status==='queued'?'可用 · 正在补充 OCR':'解析完成'):
+                  {doc.indexing?'正在更新索引':doc.status==='ready'?(doc.ocr_status==='running'||doc.ocr_status==='queued'?'可用 · 正在补充 OCR':doc.ai_ocr_status==='running'||doc.ai_ocr_status==='queued'?'可用 · 正在 AI 精读':'解析完成'):
                     doc.status==='failed'?'解析失败':'正在解析'}</Badge></li>)}
             </ul>}
             <div className="toolbar layer-generate">
               {generateAvailable&&models.length>0&&<select className="layer-model"
-                value={model} onChange={event=>setModel(event.target.value)} disabled={busy} aria-label="分层生成模型">
+                value={model} onChange={event=>setModel(event.target.value)} disabled={busy||upperPending} aria-label="分层生成模型">
                 <option value="">自动选择模型</option>
                 {[...new Set(models.map(item=>item.vendor))].map(vendor=><optgroup key={vendor} label={vendor}>
                   {models.filter(item=>item.vendor===vendor).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
                 </optgroup>)}
               </select>}
-              <button className="button primary small" disabled={!generateAvailable||busy||!hasCase} onClick={generateDraft}>
-                {busy?'正在生成分层稿…':selected?'重新生成分层稿':'生成分层稿'} <ArrowRight size={15}/></button>
+              <button className="button primary small" disabled={!generateAvailable||busy||upperPending||!hasCase} onClick={generateDraft}>
+                {busy||upperPending?'正在生成分层稿…':selected?'重新生成分层稿':'生成分层稿'} <ArrowRight size={15}/></button>
             </div>
           </div>}
-          {progress&&<div className="form-strip" role="status"><Busy>{progress.phase}</Busy>
-            <span className="muted">{progress.elapsed} 秒</span></div>}
+          {(progress||upperPending)&&<div className="form-strip" role="status">
+            <Busy>{progress?progress.phase:(upperJob?.progress||'正在生成分层稿…')}</Busy>
+            {progress?<span className="muted">{progress.elapsed} 秒</span>:
+              data.ai_queue?.waiting>0&&<span className="muted">当前 AI 通道忙碌（{data.ai_queue.active}/{data.ai_queue.max_concurrency}），已自动排队</span>}
+          </div>}
+          {!upperPending&&upperJob?.status==='failed'&&upperJob.error&&!error&&
+            <p className="alert error" role="alert">{upperJob.error}</p>}
           {!isLayered&&!generateAvailable&&<p className="alert warn" role="status">分层模型当前不可用。请联系工作台管理员检查 WorkBuddy 配置。</p>}
           {generateAvailable&&!hasCase&&<p className="muted">上传参考专利并等解析完成后即可生成。</p>}
           {error&&generateAvailable&&!dialog&&<p className="alert error" role="alert">{error}</p>}

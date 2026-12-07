@@ -1,4 +1,5 @@
 from fastapi import Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from . import contracts as c
@@ -12,10 +13,10 @@ from .managed_agents import WorkBuddyAPIError, available as workbuddy_api_availa
 from .export import claim_content, fragment_sites
 from .layering import program_layering
 from .routes import access, evidence_rows, scoped
-from .storage import audit, decode, encode, now, uid
+from .storage import audit, decode, encode, enqueue, now, uid
 from .upper_layering import (MAX_DEFINITIONS, case_image_pages, case_images, complete_definitions, option_values,
                              select_definitions, upper_candidates, upper_case_ids)
-from .work import coverage_snapshot, independent_expanded, range_comparison
+from .work import UPPER_LAYERING_JOB, coverage_snapshot, independent_expanded, range_comparison
 
 
 def plan_has_changes(item):
@@ -56,7 +57,7 @@ def site_values(group, limit=60):
 def auto_support_ids(db, project, limit, approved_hash=None):
     rows = db.execute("""SELECT e.id FROM evidence e JOIN documents d ON d.id=e.document_id
                          WHERE d.kind='support' AND d.status='ready' AND d.project_id=?
-                           AND e.superseded=0 AND e.text_source IN ('pdf','ocr')
+                           AND e.superseded=0 AND e.text_source IN ('pdf','ocr','llm_ocr')
                            AND (? IS NULL OR d.sha256=?)
                          ORDER BY (e.section<>'example'), e.page, e.rowid LIMIT ?""",
                        (project, approved_hash, approved_hash, limit)).fetchall()
@@ -136,12 +137,15 @@ def upper_prompt(candidates, references, images):
             {page["id"] for page in pages if page["has_original_source"]})
 
 
-def upper_model_choices(provider, prompt, store, model, images):
+def upper_model_choices(provider, prompt, store, model, images, *, on_wait=None):
     if provider == "workbuddy_api":
         response = request_suggestions(prompt, store.root)
     elif provider == "workbuddy_sdk":
         arguments = {"images": images} if images else {}
-        output, _ = workbuddy_sdk.complete(prompt, model=model, timeout=90, **arguments)
+        output, _ = workbuddy_sdk.complete(
+            prompt, model=model, timeout=90,
+            priority=workbuddy_sdk.PRIORITY_INTERACTIVE, on_wait=on_wait, **arguments,
+        )
         response = workbuddy_sdk.parse_json(output)
     else:
         response = ask_deepseek(prompt, max_tokens=2400)
@@ -201,102 +205,149 @@ def validate_layering_adoption(db, project, packet, opinion, applied):
             raise HTTPException(400, "扩大独立项范围时请关联本案依据。")
 
 
-def install_review(api, store, current):
-    @api.post("/api/projects/{project}/layering/upper", status_code=201)
-    def upper_layering(project: str, body: c.UpperLayeringIn, user=Depends(current)):
-        provider = layering_provider(store.root)
-        with store.connection() as db:
-            head = access(db, project, user)
-            base = scoped(db, "revisions", project, body.revision_id)
-            if head["head_id"] != base["id"] or base["stage"] != 1 or not base["reviewed_at"]:
-                raise HTTPException(409, "请从当前已确认的基础稿生成分层稿。")
-            batch = scoped(db, "batches", project, base["batch_id"])
-            rules = decode(base["data"])
-            records = decode(batch["records"])
-            coverage = coverage_snapshot(db, project, base, records)
-            if not coverage:
-                raise HTTPException(409, "请先等待基础稿完成结构核算。")
-            partial_base = not coverage["exact"]
-            approved = approved_documents(batch, store.root) if provider == "deepseek" else None
-            if provider == "deepseek" and not deepseek_available(batch, store.root):
-                raise HTTPException(409, "分层模型尚未配置，或当前批次未获准使用 DeepSeek。")
-            approved_hash = approved["case"] if approved else None
-        candidates = upper_candidates(rules)
-        with store.connection() as db:
-            case_ids = upper_case_ids(db, project, approved_hash, candidates=candidates)
-            if not case_ids:
-                raise HTTPException(409, "还没有可用的参考案例页。请上传参考专利并等解析完成。")
-            refs = evidence_rows(db, project, case_ids, kind="case")
-            image_refs = case_image_pages(db, refs) if provider == "workbuddy_sdk" else []
-            support_hash = approved.get("support") if approved else None
-            if approved is None or support_hash:
-                support_ids = auto_support_ids(db, project, 2, support_hash)
-                refs.extend(evidence_rows(db, project, support_ids, kind="support"))
-            evidence_ids = [ref["id"] for ref in refs]
+def _validate_upper_request(store, project, revision_id, user, requested_model=None):
+    provider = layering_provider(store.root)
+    with store.connection() as db:
+        head = access(db, project, user)
+        base = scoped(db, "revisions", project, revision_id)
+        if head["head_id"] != base["id"] or base["stage"] != 1 or not base["reviewed_at"]:
+            raise HTTPException(409, "请从当前已确认的基础稿生成分层稿。")
+        batch = scoped(db, "batches", project, base["batch_id"])
+        rules = decode(base["data"])
+        records = decode(batch["records"])
+        coverage = coverage_snapshot(db, project, base, records)
+        if not coverage:
+            raise HTTPException(409, "请先等待基础稿完成结构核算。")
+        partial_base = not coverage["exact"]
+        approved = approved_documents(batch, store.root) if provider == "deepseek" else None
+        if provider == "deepseek" and not deepseek_available(batch, store.root):
+            raise HTTPException(409, "分层模型尚未配置，或当前批次未获准使用 DeepSeek。")
+        approved_hash = approved["case"] if approved else None
+        if requested_model:
+            resolve_layering_model(provider, requested_model)
+    return provider, dict(base), rules, partial_base, approved, approved_hash
 
-        requested_model = body.model or (layering_models.VISION_MODEL if image_refs else None)
-        model = resolve_layering_model(provider, requested_model)
-        source = provider
-        images, definitions = [], []
-        notice = ""
-        if candidates:
-            if model in (layering_models.VISION_MODEL, "glm-5v-turbo"):
-                images = case_images(store, image_refs)
-            try:
-                prompt, usable_ids, support_ids, original_ids = upper_prompt(candidates, refs, images)
-                if usable_ids:
-                    choices = upper_model_choices(provider, prompt, store, model, images)
+
+def execute_upper_layering(store, project, revision_id, user, *, model=None, progress=None):
+    report = progress or (lambda *args, **kwargs: None)
+    report("正在校验基础稿与参考案例", completed=0, total=4)
+    provider, base, rules, partial_base, approved, approved_hash = _validate_upper_request(
+        store, project, revision_id, user, requested_model=model,
+    )
+    report("正在提取本案上位候选骨架", completed=1, total=4)
+    candidates = upper_candidates(rules)
+    with store.connection() as db:
+        case_ids = upper_case_ids(db, project, approved_hash, candidates=candidates)
+        if not case_ids:
+            raise HTTPException(409, "还没有可用的参考案例页。请上传参考专利并等解析完成。")
+        refs = evidence_rows(db, project, case_ids, kind="case")
+        image_refs = case_image_pages(db, refs) if provider == "workbuddy_sdk" else []
+        support_hash = approved.get("support") if approved else None
+        if approved is None or support_hash:
+            support_ids = auto_support_ids(db, project, 2, support_hash)
+            refs.extend(evidence_rows(db, project, support_ids, kind="support"))
+        evidence_ids = [ref["id"] for ref in refs]
+
+    requested_model = model or (layering_models.VISION_MODEL if image_refs else None)
+    chosen_model = resolve_layering_model(provider, requested_model)
+    source = provider
+    images, definitions = [], []
+    notice = ""
+    if candidates:
+        report("正在准备参考案例页图与提示词", completed=2, total=4)
+        if chosen_model in layering_models.VISION_MODELS:
+            images = case_images(store, image_refs)
+        on_wait = lambda ahead: report(f"排队等待 AI 通道（前方 {ahead} 个任务）", completed=2, total=4)
+        report("正在调用模型归纳上位定义", completed=3, total=4)
+        try:
+            prompt, usable_ids, support_ids, original_ids = upper_prompt(candidates, refs, images)
+            if usable_ids:
+                choices = upper_model_choices(provider, prompt, store, chosen_model, images, on_wait=on_wait)
+                definitions = select_definitions(candidates, choices, usable_ids, support_ids,
+                                                 original_ids=original_ids)
+        except (WorkBuddyAPIError, workbuddy_sdk.WorkBuddySDKError, HTTPException):
+            definitions = []
+        if images and not definitions:
+            images = []
+            chosen_model = layering_models.DEFAULT_MODEL
+            notice = "图文模型未形成可引用归纳，本次改用可检索的案例正文。"
+            report("图文未命中，改用案例正文重试", completed=3, total=4)
+            prompt, usable_ids, support_ids, original_ids = upper_prompt(candidates, refs, images)
+            if usable_ids:
+                try:
+                    choices = upper_model_choices(provider, prompt, store, chosen_model, images, on_wait=on_wait)
                     definitions = select_definitions(candidates, choices, usable_ids, support_ids,
                                                      original_ids=original_ids)
-            except (WorkBuddyAPIError, workbuddy_sdk.WorkBuddySDKError, HTTPException):
-                if images:
-                    images = []
-                    model = layering_models.DEFAULT_MODEL
-                    notice = "图文模型未能处理案例页，本次改用可检索的案例正文。"
-                    prompt, usable_ids, support_ids, original_ids = upper_prompt(candidates, refs, images)
-                    if usable_ids:
-                        try:
-                            choices = upper_model_choices(provider, prompt, store, model, images)
-                            definitions = select_definitions(candidates, choices, usable_ids, support_ids,
-                                                             original_ids=original_ids)
-                        except workbuddy_sdk.WorkBuddySDKError:
-                            pass
-            if not definitions:
-                source = "program"
-                notice = (notice + " 本次未形成可引用的模型归纳，以下上位候选根据本案原图回拼生成。").strip()
-            with_case = len(definitions)
-            definitions = complete_definitions(candidates, definitions)
-            if with_case and len(definitions) > with_case:
-                notice = (notice + " 无对应案例引用的并列定义按本案原图回拼生成。").strip()
-        else:
+                except workbuddy_sdk.WorkBuddySDKError:
+                    pass
+        if not definitions:
             source = "program"
-            definitions = []
-            notice = "本批片段暂未形成可验证的上位定义，草稿保留基础稿的逐位点结构。"
+            notice = (notice + " 本次未形成可引用的模型归纳，以下上位候选根据本案原图回拼生成。").strip()
+        with_case = len(definitions)
+        definitions = complete_definitions(candidates, definitions)
+        if with_case and len(definitions) > with_case:
+            notice = (notice + " 无对应案例引用的并列定义按本案原图回拼生成。").strip()
+    else:
+        source = "program"
+        definitions = []
+        notice = "本批片段暂未形成可验证的上位定义，草稿保留基础稿的逐位点结构。"
 
-        if partial_base:
-            notice = (notice + " 当前基础稿含待复核的覆盖差异，以下上位定义仅基于已可识别的片段归纳。").strip()
-        if image_refs and not images and not notice.startswith("图文模型未能"):
-            notice = (notice + " 该次模型未读取案例原图，图式可打开原件核对。").strip()
-        stored_model = model or (FLASH if provider == "deepseek" else None)
-        summary = {"severity": "info" if source != "program" else "warning",
-                   "text": "生成了按位点的上位取代基草稿。" if definitions else notice,
-                   "evidence_ids": evidence_ids, "model": stored_model if source != "program" else None,
-                   "upper_draft": {"definitions": definitions, "notice": notice, "image_case_ids": [
-                       image["case_id"] for image in images]}}
-        identifier, packet_id = uid(), uid()
+    if partial_base:
+        notice = (notice + " 当前基础稿含待复核的覆盖差异，以下上位定义仅基于已可识别的片段归纳。").strip()
+    if image_refs and not images and not notice.startswith("图文模型未"):
+        notice = (notice + " 该次模型未读取案例原图，图式可打开原件核对。").strip()
+    stored_model = chosen_model or (FLASH if provider == "deepseek" else None)
+    summary = {"severity": "info" if source != "program" else "warning",
+               "text": "生成了按位点的上位取代基草稿。" if definitions else notice,
+               "evidence_ids": evidence_ids, "model": stored_model if source != "program" else None,
+               "upper_draft": {"definitions": definitions, "notice": notice, "image_case_ids": [
+                   image["case_id"] for image in images]}}
+    identifier, packet_id = uid(), uid()
+    report("正在保存上位分层草稿", completed=4, total=4)
+    with store.connection(write=True) as db:
+        head = access(db, project, user)
+        if head["head_id"] != base["id"]:
+            raise HTTPException(409, "基础稿已更新，请从当前版本重新生成。")
+        evidence_rows(db, project, evidence_ids)
+        db.execute("INSERT INTO packets VALUES(?,?,?,?,?,?)",
+                   (packet_id, project, "upper_layering", base["id"],
+                    encode({"evidence": refs, "candidate_ids": [item["id"] for item in candidates]}), now()))
+        db.execute("""INSERT INTO opinions(id,project_id,packet_id,revision_id,body,source,status,created)
+                      VALUES(?,?,?,?,?,?,'open',?)""",
+                   (identifier, project, packet_id, base["id"], encode(summary), source, now()))
+        audit(db, project, user["id"], "upper_layering.generate", identifier)
+    return {"ids": [identifier], "evidence_ids": evidence_ids}
+
+
+def install_review(api, store, worker, current):
+    @api.post("/api/projects/{project}/layering/upper", status_code=201)
+    def upper_layering(project: str, body: c.UpperLayeringIn, background: bool = False, user=Depends(current)):
+        if not background:
+            return execute_upper_layering(store, project, body.revision_id, user, model=body.model)
+        provider, base, _, _, _, approved_hash = _validate_upper_request(
+            store, project, body.revision_id, user, requested_model=body.model,
+        )
+        with store.connection() as db:
+            if not upper_case_ids(db, project, approved_hash):
+                raise HTTPException(409, "还没有可用的参考案例页。请上传参考专利并等解析完成。")
+        payload = {"model": body.model, "user": {k: user[k] for k in ("id", "username", "admin") if k in user}}
         with store.connection(write=True) as db:
-            head = access(db, project, user)
-            if head["head_id"] != base["id"]:
-                raise HTTPException(409, "基础稿已更新，请从当前版本重新生成。")
-            evidence_rows(db, project, evidence_ids)
-            db.execute("INSERT INTO packets VALUES(?,?,?,?,?,?)",
-                       (packet_id, project, "upper_layering", base["id"],
-                        encode({"evidence": refs, "candidate_ids": [item["id"] for item in candidates]}), now()))
-            db.execute("""INSERT INTO opinions(id,project_id,packet_id,revision_id,body,source,status,created)
-                          VALUES(?,?,?,?,?,?,'open',?)""",
-                       (identifier, project, packet_id, base["id"], encode(summary), source, now()))
-            audit(db, project, user["id"], "upper_layering.generate", identifier)
-        return {"ids": [identifier], "evidence_ids": evidence_ids}
+            access(db, project, user)
+            key = "upper:" + base["id"]
+            existing = db.execute(
+                "SELECT id,status FROM jobs WHERE project_id=? AND request_key=?",
+                (project, key),
+            ).fetchone()
+            if existing and existing["status"] in ("queued", "running"):
+                return JSONResponse({"job_id": existing["id"], "status": existing["status"]}, status_code=202)
+            job_id = enqueue(db, project, UPPER_LAYERING_JOB, base["id"], payload, key)
+            db.execute(
+                """UPDATE jobs SET status='queued',payload=?,result=NULL,error=NULL,timing=NULL,progress='排队中'
+                   WHERE id=? AND status IN ('done','failed')""",
+                (encode(payload), job_id),
+            )
+        worker.assist_wake.set()
+        return JSONResponse({"job_id": job_id, "status": "queued"}, status_code=202)
 
     @api.post("/api/projects/{project}/layering/case-preview")
     def preview_cases(project: str, body: c.CasePreviewIn, user=Depends(current)):
@@ -518,7 +569,9 @@ def install_review(api, store, current):
                 result = request_suggestions(prepared["prompt"], store.root)
                 suggestions = result["suggestions"]
             else:
-                output, _ = workbuddy_sdk.complete(prepared["prompt"], model=model)
+                output, _ = workbuddy_sdk.complete(
+                    prepared["prompt"], model=model, priority=workbuddy_sdk.PRIORITY_INTERACTIVE,
+                )
                 parsed = workbuddy_sdk.parse_json(output)
                 suggestions = parsed.get("suggestions") if isinstance(parsed, dict) else None
                 if not isinstance(suggestions, list) or not suggestions:

@@ -167,6 +167,7 @@ class Store:
     def connection(self, write=False):
         db = sqlite3.connect(self.database, timeout=15)
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout=15000")
         db.execute("PRAGMA foreign_keys=ON")
         try:
             if write:

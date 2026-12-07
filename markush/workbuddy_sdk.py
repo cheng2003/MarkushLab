@@ -1,18 +1,102 @@
 """WorkBuddy one-shot JSON completion through the CodeBuddy SDK (key only, no tenant ids)."""
+from contextlib import contextmanager
+import heapq
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 MODEL = "deepseek-v4.1-flash"
 RUNNER = Path(__file__).resolve().parents[1] / "integrations" / "codebuddy-stage1" / "query.mjs"
 SYSTEM = "Return one short JSON object that follows the supplied prompt. Do not call tools."
 
+PRIORITY_INTERACTIVE = 0
+PRIORITY_USER_JOB = 1
+PRIORITY_BACKGROUND = 2
+DEFAULT_MAX_CONCURRENCY = 4
+
 
 class WorkBuddySDKError(Exception):
     pass
+
+
+def max_concurrency():
+    raw = os.environ.get("MARKUSH_WORKBUDDY_CONCURRENCY", "").strip()
+    if raw.isdigit():
+        return max(1, min(12, int(raw)))
+    return DEFAULT_MAX_CONCURRENCY
+
+
+class PriorityGate:
+    """Global priority-aware concurrency limiter for WorkBuddy Node subprocesses."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._active = 0
+        self._seq = 0
+        self._waiters = []
+
+    def status(self):
+        with self._cond:
+            return {
+                "active": self._active,
+                "waiting": len(self._waiters),
+                "max_concurrency": max_concurrency(),
+            }
+
+    @contextmanager
+    def slot(self, priority=PRIORITY_INTERACTIVE, on_wait=None):
+        notified_wait = False
+        token = None
+        with self._cond:
+            limit = max_concurrency()
+            if self._active < limit and not self._waiters:
+                self._active += 1
+            else:
+                self._seq += 1
+                token = (int(priority), self._seq)
+                heapq.heappush(self._waiters, token)
+                ahead = sum(1 for item in self._waiters if item < token) + self._active
+                if on_wait:
+                    notified_wait = True
+                try:
+                    if notified_wait:
+                        self._cond.release()
+                        try:
+                            on_wait(ahead)
+                        finally:
+                            self._cond.acquire()
+                    while True:
+                        limit = max_concurrency()
+                        if self._active < limit and self._waiters and self._waiters[0] == token:
+                            heapq.heappop(self._waiters)
+                            self._active += 1
+                            break
+                        self._cond.wait(timeout=0.5)
+                except BaseException:
+                    if token in self._waiters:
+                        self._waiters.remove(token)
+                        heapq.heapify(self._waiters)
+                        self._cond.notify_all()
+                    raise
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._active = max(0, self._active - 1)
+                self._cond.notify_all()
+
+
+GATE = PriorityGate()
+
+
+def queue_status():
+    return GATE.status()
 
 
 def available():
@@ -20,24 +104,17 @@ def available():
             and (RUNNER.parent / "node_modules" / "@tencent-ai" / "agent-sdk" / "package.json").is_file())
 
 
-def complete(prompt, system_prompt=SYSTEM, timeout=240, model=None, *, images=None, thinking=None):
-    node = shutil.which("node")
-    key = os.environ.get("WORKBUDDY_API_KEY", "").strip()
-    requested = model or MODEL
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", requested):
-        raise WorkBuddySDKError("模型名称格式有误。")
-    if not available():
-        raise WorkBuddySDKError("WorkBuddy 模型依赖或访问密钥尚未配置。")
+def _run_once(node, key, requested, prompt, system_prompt, timeout, images, thinking):
     # The shell and the process command line never contain credentials or structures.
     env = {name: value for name, value in os.environ.items()
            if not name.upper().startswith(("WORKBUDDY_", "CODEBUDDY_", "DEEPSEEK_", "ANTHROPIC_", "OPENAI_"))}
     env["MARKUSH_STAGE1_SDK_KEY"] = key
+    payload = {"prompt": prompt, "systemPrompt": system_prompt, "model": requested}
+    if images:
+        payload["images"] = images
+    if thinking:
+        payload["thinking"] = thinking
     try:
-        payload = {"prompt": prompt, "systemPrompt": system_prompt, "model": requested}
-        if images:
-            payload["images"] = images
-        if thinking:
-            payload["thinking"] = thinking
         reply = subprocess.run(
             [node, str(RUNNER)], input=json.dumps(payload, ensure_ascii=False),
             cwd=RUNNER.parent, env=env, text=True, encoding="utf-8", errors="replace",
@@ -48,17 +125,49 @@ def complete(prompt, system_prompt=SYSTEM, timeout=240, model=None, *, images=No
     except OSError:
         raise WorkBuddySDKError("WorkBuddy 本地运行组件无法启动，请检查服务环境。") from None
     if reply.returncode != 0:
-        raise WorkBuddySDKError("WorkBuddy 未能完成模型调用，请检查服务或额度后再试。")
+        return None, "WorkBuddy 未能完成模型调用，请检查服务或额度后再试。"
     try:
-        payload = json.loads(reply.stdout)
+        data = json.loads(reply.stdout)
     except ValueError:
-        raise WorkBuddySDKError("WorkBuddy 返回了无法解析的响应。") from None
-    if not isinstance(payload, dict) or payload.get("model") != requested:
-        raise WorkBuddySDKError("WorkBuddy 未按约定模型返回结果。")
-    output = payload.get("output")
+        return None, "WorkBuddy 返回了无法解析的响应。"
+    if not isinstance(data, dict) or data.get("model") != requested:
+        return None, "WorkBuddy 未按约定模型返回结果。"
+    output = data.get("output")
     if not isinstance(output, str) or not output.strip():
-        raise WorkBuddySDKError("WorkBuddy 未返回可用的内容。")
-    return output, {name: payload[name] for name in ("model", "seconds", "usage") if name in payload}
+        return None, "WorkBuddy 未返回可用的内容。"
+    return (output, {name: data[name] for name in ("model", "seconds", "usage") if name in data}), None
+
+
+def complete(
+    prompt,
+    system_prompt=SYSTEM,
+    timeout=240,
+    model=None,
+    *,
+    images=None,
+    thinking=None,
+    priority=PRIORITY_INTERACTIVE,
+    retries=1,
+    on_wait=None,
+):
+    node = shutil.which("node")
+    key = os.environ.get("WORKBUDDY_API_KEY", "").strip()
+    requested = model or MODEL
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", requested):
+        raise WorkBuddySDKError("模型名称格式有误。")
+    if not available():
+        raise WorkBuddySDKError("WorkBuddy 模型依赖或访问密钥尚未配置。")
+    attempts = max(1, 1 + int(retries))
+    last_error = "WorkBuddy 未能完成模型调用，请检查服务或额度后再试。"
+    for attempt in range(attempts):
+        with GATE.slot(priority=priority, on_wait=on_wait if attempt == 0 else None):
+            result, error = _run_once(node, key, requested, prompt, system_prompt, timeout, images, thinking)
+        if result is not None:
+            return result
+        last_error = error or last_error
+        if attempt + 1 < attempts:
+            time.sleep(1.5 + random.uniform(0.2, 1.0))
+    raise WorkBuddySDKError(last_error)
 
 
 def parse_json(text):

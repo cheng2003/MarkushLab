@@ -6,13 +6,13 @@ from datetime import date
 from fastapi import Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from . import contracts as c
+from . import contracts as c, pdf_vision
 from .chemistry import identity, molecule
 from .pdf_quality import PDF_TEXT_VERSION
 from .routes import access, evidence_rows, missing, scoped
-from .storage import add_evidence, audit, decode, enqueue, now, reusable_guidance, tokens, uid
+from .storage import add_evidence, audit, decode, encode, enqueue, now, reusable_guidance, tokens, uid
 
-MAX_PDF = 100 * 1024 * 1024
+MAX_PDF = 250 * 1024 * 1024
 
 
 def read_document(db, project, identifier):
@@ -46,7 +46,7 @@ def install_materials(api, store, worker, current):
                 while chunk := file.file.read(1024 * 1024):
                     length += len(chunk)
                     if length > MAX_PDF:
-                        raise HTTPException(413, "PDF 超过 100 MB。")
+                        raise HTTPException(413, "PDF 超过 250 MB。")
                     output.write(chunk)
                     checksum.update(chunk)
             with store.connection(write=True) as db:
@@ -78,7 +78,7 @@ def install_materials(api, store, worker, current):
                                (identifier, project, kind, (file.filename or "source.pdf")[:160], title.strip(),
                                 publication, published, tags, checksum.hexdigest(), now(), source["pages"],
                                 source["message"]))
-                    condition = "" if source["shared"] else " AND text_source IN ('pdf','ocr','embedded_ocr','page_image')"
+                    condition = "" if source["shared"] else " AND text_source IN ('pdf','ocr','llm_ocr','embedded_ocr','page_image')"
                     for row in db.execute(f"""SELECT page,section,label,excerpt,smiles,text_source FROM evidence
                                               WHERE document_id=? AND superseded=0{condition}
                                               ORDER BY page,rowid""", (source["id"],)).fetchall():
@@ -121,6 +121,27 @@ def install_materials(api, store, worker, current):
             db.execute("""UPDATE jobs SET status='queued',error=NULL,progress='排队中'
                           WHERE id=? AND status IN ('done','failed')""", (job,))
             audit(db, project, user["id"], "document.ocr", document)
+        worker.ocr_wake.set()
+        return {"job_id": job}
+
+    @api.post("/api/projects/{project}/documents/{document}/ai-read", status_code=202)
+    def queue_ai_read(project: str, document: str, body: c.AiReadIn | None = None, user=Depends(current)):
+        if not pdf_vision.enabled():
+            raise HTTPException(409, "WorkBuddy 视觉模型尚未配置，无法执行 AI 原页精读。")
+        with store.connection(write=True) as db:
+            access(db, project, user)
+            material = scoped(db, "documents", project, document)
+            parsed = db.execute(
+                "SELECT result FROM jobs WHERE project_id=? AND request_key=? AND status='done'",
+                (project, "pdf:" + document),
+            ).fetchone()
+            if material["status"] != "ready" or not parsed:
+                raise HTTPException(409, "请先等待 PDF 解析完成。")
+            payload = {"pages": body.pages} if body and body.pages else {}
+            job = enqueue(db, project, "pdf_ai_ocr", document, payload, "pdf-ai-ocr:" + document)
+            db.execute("""UPDATE jobs SET status='queued',payload=?,error=NULL,progress='AI 精读排队中'
+                          WHERE id=? AND status IN ('done','failed')""", (encode(payload), job))
+            audit(db, project, user["id"], "document.ai_read", document)
         worker.ocr_wake.set()
         return {"job_id": job}
 

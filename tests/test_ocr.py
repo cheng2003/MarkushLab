@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 from pypdf import PdfReader, PdfWriter
 
-from markush import ocr
+from markush import ocr, pdf_quality, pdf_vision, work
 from markush.app import create_app
 from test_workflow import HEADERS, good, pdf
 
@@ -141,3 +141,88 @@ def test_failed_column_crop_keeps_both_columns_from_full_page(monkeypatch):
 
     columns = text.split("\n\n")
     assert columns == ["Left compound 1\nLeft compound 2\nLeft compound 3", right_claim]
+
+
+def test_pdf_quality_catches_mojibake_wrong_language_and_inline_gaps():
+    assert not pdf_quality.usable_body("Ã©Â§Ã¨Â°Ã¼Â±Ã¶Ã¤Â¸Â­Ã¦Â–Â‡" * 4)
+    assert not pdf_quality.usable_body("bcdfghjklmnpqrstvwxz " * 6)
+    assert not pdf_quality.usable_body("!@#$%^&*()_+-=[]{}|;:',.<>?/~`" * 4)
+    valid_iupac = "实施例40 5-[1-(2-甲基咪唑-1-基)乙基]-2-[(吡啶-2-基甲基)氨基]-1H-苯并[d]咪唑"
+    assert pdf_quality.usable_body(valid_iupac) == valid_iupac
+    assert pdf_quality.looks_like_wrong_language_ocr(
+        "1. A compound of Formula I, or a pharmaceutically acceptable salt thereof ， wherein R 口 and RI 心 are selected.",
+        "zh-Hans-CN",
+    )
+    assert not pdf_quality.looks_like_wrong_language_ocr(
+        "1. A compound of Formula I, wherein R’ and R’’ are independently selected from C1-6 alkyl.",
+        "en-US",
+    )
+    assert pdf_quality.has_inline_structure_gaps("在本发明的某些实施方案中，环D选自 、 、 或 。")
+    assert pdf_quality.ocr_needs_vision_review("11. 一种药物组合物，包含权利要求凵 0 任意一项所述的化合物")
+    assert pdf_quality.ocr_needs_vision_review("11. The compound of claims 1q0 wherein R is CI-6aIkyI")
+
+
+def test_readable_tsv_drops_low_confidence_drawing_blocks_even_when_page_score_high():
+    header = "level\tblock_num\tpar_num\tline_num\tconf\ttext\n"
+    clean = "1. A compound of Formula I or a pharmaceutically acceptable salt thereof wherein R1 is fluoro."
+    drawing = "Rt Sy N fe M-A Re-EL"
+    rows = [f"5\t1\t1\t1\t94\t{w}" for w in clean.split()] + [f"5\t2\t1\t1\t38\t{w}" for w in drawing.split()]
+    out = ocr.readable_tsv(header + "\n".join(rows))
+    assert "A compound of Formula I" in out
+    assert "Rt Sy" not in out
+
+
+def test_hybrid_vision_polishes_ocr_and_supports_on_demand_ai_read(tmp_path, monkeypatch):
+    writer = PdfWriter()
+    writer.append(PdfReader(io.BytesIO(pdf("Claim 1. A native text claim."))))
+    writer.add_blank_page(width=600, height=800)
+    original = io.BytesIO()
+    writer.write(original)
+    raw = original.getvalue()
+
+    monkeypatch.setattr(
+        "markush.work.recognize_pages",
+        lambda path, pages, progress, stop, **kw: ({2: "11. 一种药物组合物，包含权利要求凵 0 任意一项所述的化合物"}, []),
+    )
+    monkeypatch.setattr(pdf_vision, "enabled", lambda: True)
+    vision_calls = []
+
+    def fake_transcribe(path, pages, progress, stop, *, model=None):
+        vision_calls.append(list(pages))
+        return {p: f"11. 一种药物组合物，包含权利要求1-10任意一项所述的化合物（第{p}页精读）。" for p in pages}, []
+
+    monkeypatch.setattr(pdf_vision, "transcribe_pages", fake_transcribe)
+    app = create_app(tmp_path, run_worker=False, local_preview=True)
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000), headers=HEADERS) as client:
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "混合精读验收"}))["id"]
+        upload = good(client.post(project + "/documents", data={"kind": "case", "title": "扫描案例"},
+                                  files={"file": ("scan.pdf", raw, "application/pdf")}))
+        document = project + "/documents/" + upload["document_id"]
+        worker = app.state.worker
+        assert worker.once()
+        assert worker.once(ocr=True)
+        assert vision_calls == [[2]]
+        detail = good(client.get(project))
+        assert detail["pdf_vision_available"] is True
+        doc = detail["documents"][0]
+        assert doc["llm_ocr_page_count"] == 1 and doc["pages_without_text"] == []
+        rows = good(client.get(document + "/evidence"))
+        p2 = next(r for r in rows if r["page"] == 2)
+        assert p2["text_source"] == "llm_ocr" and "权利要求1-10" in p2["excerpt"]
+
+        good(client.post(document + "/ai-read", json={"pages": [1]}))
+        assert worker.once(ocr=True)
+        assert vision_calls == [[2], [1]]
+        rows_after = good(client.get(document + "/evidence"))
+        p1 = next(r for r in rows_after if r["page"] == 1)
+        assert p1["text_source"] == "llm_ocr" and "第1页精读" in p1["excerpt"]
+
+
+def test_prioritize_ocr_waves_puts_claim_regions_first():
+    assert work.prioritize_ocr_waves([1, 2, 3]) == [[1, 2, 3]]
+    waves = work.prioritize_ocr_waves(list(range(1, 81)))
+    assert waves[0] == list(range(1, 11)) + list(range(61, 81))
+    flattened = [p for w in waves for p in w]
+    assert sorted(flattened) == list(range(1, 81)) and len(flattened) == 80
+
+

@@ -562,7 +562,8 @@ def upper_definition_paragraphs(definition, labels, *, site_names=None):
 
     out = []
     if maximum := definition.get("category_max"):
-        carbons = f"C1–C{maximum}" if maximum > 1 else "C1"
+        low = definition.get("category", {}).get("min_carbons", 1)
+        carbons = f"C{low}–C{maximum}" if maximum > low else f"C{maximum}"
         out.append({"text": f"{start}{carbons} {definition['category']['name']}，"
                             f"所述基团任选被一个下文所列的 {variables[0]} 取代。", "role": "limit"})
 
@@ -1091,13 +1092,17 @@ def add_stage1_claims(doc, draft, content, draw, dedupe=False):
                 paragraph.paragraph_format.keep_with_next = True
 
 
-def upper_draft_docx(project, revision, draft, upper, refs):
+def upper_draft_docx(project, revision, draft, upper, refs, *, draw=add_structure_image):
     doc = Document()
     doc.core_properties.title = "上位取代基实施方案草稿"
     configure_draft_styles(doc)
+    section = doc.sections[0]
+    section.page_width, section.page_height = Inches(8.27), Inches(11.69)
+    section.top_margin = section.bottom_margin = Inches(0.88)
+    section.left_margin = section.right_margin = Inches(1.03)
     doc.add_heading("上位取代基实施方案草稿", 0)
     doc.add_paragraph(f"{project['name']} · 供 IP 审阅")
-    add_stage1_claims(doc, draft, draft, add_structure_image, dedupe=True)
+    add_stage1_claims(doc, draft, draft, draw, dedupe=True)
     doc.add_heading("结构与案例核对", 1)
     doc.add_paragraph(f"基础稿版本 {revision['id']}。逐图回拼核对以此版本的原始片段为准。")
     if upper.get("model"):
@@ -1282,6 +1287,8 @@ def add_reference(doc, ref, stage):
     source = f"{ref['title']} · {ref['label']} · 第 {ref['page']} 页"
     if ref.get("text_source") == "ocr":
         source += " · OCR 摘录，需回查原件"
+    elif ref.get("text_source") == "llm_ocr":
+        source += " · AI 原页精读，需回查原件"
     if stage < 2 or not ref.get("document_id"):
         doc.add_paragraph(f"{source} · {ref['id']}")
         return

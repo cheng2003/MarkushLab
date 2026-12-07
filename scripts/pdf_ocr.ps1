@@ -30,8 +30,11 @@ if (!$request.render) {
     $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
     if (!$engine) { exit 3 }
 }
-$file = Wait-Operation ([Windows.Storage.StorageFile]::GetFileFromPathAsync($request.path)) ([Windows.Storage.StorageFile])
-$pdf = Wait-Operation ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
+$fileStream = [System.IO.File]::OpenRead($request.path)
+$randomStream = $null
+try {
+$randomStream = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($fileStream)
+$pdf = Wait-Operation ([Windows.Data.Pdf.PdfDocument]::LoadFromStreamAsync($randomStream)) ([Windows.Data.Pdf.PdfDocument])
 
 foreach ($number in $request.pages) {
     $page = $null
@@ -57,7 +60,7 @@ foreach ($number in $request.pages) {
         $page = $pdf.GetPage($number - 1)
         $options = [Windows.Data.Pdf.PdfPageRenderOptions]::new()
         # Bound memory use even for oversized source pages.
-        $edge = 2000
+        $edge = if ($request.render) { 2000 } else { 2600 }
         if ($request.render -and $request.long_edge) { $edge = [Math]::Min(3200, [Math]::Max(1200, [int]$request.long_edge)) }
         $scale = $edge / [Math]::Max($page.Size.Width, $page.Size.Height)
         $options.DestinationWidth = [uint32][Math]::Max(1, [Math]::Round($page.Size.Width * $scale))
@@ -90,4 +93,8 @@ foreach ($number in $request.pages) {
         if ($page) { $page.Dispose() }
     }
     [Console]::WriteLine(($result | ConvertTo-Json -Compress))
+}
+} finally {
+    if ($randomStream) { $randomStream.Dispose() }
+    if ($fileStream) { $fileStream.Dispose() }
 }

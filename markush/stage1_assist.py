@@ -13,6 +13,7 @@ from pathlib import Path
 from pydantic import Field, ValidationError
 from rdkit import Chem, rdBase
 
+from . import workbuddy_sdk
 from .chemistry import (
     ELEMENT_VALUES, atom_variable_positions, labels, molecule, rebuild, validate_core_components,
 )
@@ -75,37 +76,31 @@ def available():
             and (RUNNER.parent / "node_modules" / "@tencent-ai" / "agent-sdk" / "package.json").is_file())
 
 
-def request_layout(records):
-    node = shutil.which("node")
-    key = os.environ.get("WORKBUDDY_API_KEY", "").strip()
-    if not node or not key or not available():
+def request_layout(records, *, on_wait=None):
+    if not available():
         raise ValueError("WorkBuddy 模型依赖或访问密钥尚未配置。")
     buffer = io.StringIO()
     rows = csv.writer(buffer, lineterminator="\n")
     rows.writerow(("id", "SMILES"))
     rows.writerows((i, row["key"]) for i, row in enumerate(records, 1))
-    # The shell and the process command line never contain credentials or structures.
-    env = {name: value for name, value in os.environ.items()
-           if not name.upper().startswith(("WORKBUDDY_", "CODEBUDDY_", "DEEPSEEK_", "ANTHROPIC_", "OPENAI_"))}
-    env["MARKUSH_STAGE1_SDK_KEY"] = key
-    reply = subprocess.run(
-        [node, str(RUNNER)], input=json.dumps({"prompt": PROMPT + "\n" + buffer.getvalue()}, ensure_ascii=False),
-        cwd=RUNNER.parent, env=env, text=True, encoding="utf-8", errors="replace",
-        capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False,
-    )
-    if reply.returncode != 0:
-        raise ValueError("WorkBuddy 未能完成模型调用，请检查服务和额度后再试。")
     try:
-        payload = json.loads(reply.stdout)
-        if payload.get("model") != MODEL:
-            raise ValueError
-        output = payload["output"].strip()
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", output, flags=re.I)
+        output, details = workbuddy_sdk.complete(
+            PROMPT + "\n" + buffer.getvalue(),
+            system_prompt="Return a short JSON object from the supplied SMILES.",
+            timeout=240,
+            model=MODEL,
+            priority=workbuddy_sdk.PRIORITY_USER_JOB,
+            on_wait=on_wait,
+        )
+    except workbuddy_sdk.WorkBuddySDKError as exc:
+        raise ValueError(str(exc)) from None
+    try:
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", output.strip(), flags=re.I)
         proposal = json.loads(text)
         candidate = CandidateLayout.model_validate(proposal) if proposal != {} else None
     except (AttributeError, KeyError, TypeError, ValueError, ValidationError):
         raise ValueError("WorkBuddy 未返回可读取的骨架 JSON。") from None
-    return candidate, {key: payload[key] for key in ("model", "seconds", "usage") if key in payload}
+    return candidate, details
 
 
 def prepare_layout(candidate):
@@ -226,7 +221,13 @@ def verify_layout(records, proposed):
 
 def suggest(records, progress):
     progress("正在等待 WorkBuddy 返回骨架", completed=0, total=2)
-    candidate, details = request_layout(records)
+    try:
+        candidate, details = request_layout(
+            records,
+            on_wait=lambda ahead: progress(f"排队等待 AI 通道（前方 {ahead} 个任务）", completed=0, total=2),
+        )
+    except TypeError:
+        candidate, details = request_layout(records)
     progress("按模型连接位提取组合并回拼", completed=1, total=2)
     if not candidate:
         return {"status": "no_candidate", "message": "模型未找到适合整批分子的唯一通式。", "model_call": details}

@@ -62,6 +62,7 @@ def recognize_formula_image(data, x_sites):
     try:
         result, _ = workbuddy_sdk.complete(
             prompt, model=FORMULA_IMAGE_MODEL, timeout=90, images=images, thinking="disabled",
+            priority=workbuddy_sdk.PRIORITY_INTERACTIVE,
         )
         output = workbuddy_sdk.parse_json(result)
     except workbuddy_sdk.WorkBuddySDKError as exc:

@@ -7,13 +7,13 @@ from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 from rdkit import Chem, rdBase
 
-from . import stage1_assist
+from . import pdf_vision, stage1_assist, workbuddy_sdk
 from .candidate_comparison import compare_demo
 from .chemistry import coverage, decompose, identity, molecule, propose
 from .contracts import Revision
 from .linked_r_batch import CHAIN_AI_JOB, CHAIN_AI_SETTING, classify_chain_cuts, linked_r_chain
 from .ocr import recognize_pages
-from .pdf_quality import PDF_TEXT_VERSION, graphics_and_hidden_text, text_language, usable_body
+from .pdf_quality import PDF_TEXT_VERSION, graphics_and_hidden_text, has_inline_structure_gaps, text_language, usable_body
 from .progress import start_timing, update_timing
 from .total_formula import ALIGNMENT_VERSION, checked_total_candidate, formula_metrics, propose_total_formula, same_formula
 from .storage import add_evidence, decode, encode, enqueue, save_revision, uid
@@ -100,6 +100,7 @@ def parse_document(store, document, progress):
     sections = []
     empty = []
     figures = []
+    inline_figures = []
     hidden_pages = []
     ocr_languages = {}
     language_counts = Counter()
@@ -116,6 +117,10 @@ def parse_document(store, document, progress):
             graphics, hidden = graphics_and_hidden_text(page)
         except (PyPdfError, ValueError, RuntimeError, KeyError, AttributeError):
             graphics = hidden = False
+        inline_gap = has_inline_structure_gaps(text)
+        if inline_gap:
+            inline_figures.append(index)
+            graphics = True
         language = text_language(text)
         if language:
             language_counts[language] += 1
@@ -138,8 +143,9 @@ def parse_document(store, document, progress):
         for page in set(empty) | set(hidden_pages):
             ocr_languages.setdefault(page, document_language)
     return sections, {"pages": len(reader.pages), "sections": len(sections), "pages_without_text": empty,
-                      "figure_pages": figures, "embedded_ocr_pages": hidden_pages,
-                      "ocr_languages": ocr_languages, "parser_version": PDF_TEXT_VERSION}
+                      "figure_pages": figures, "inline_figure_pages": inline_figures,
+                      "embedded_ocr_pages": hidden_pages, "ocr_languages": ocr_languages,
+                      "parser_version": PDF_TEXT_VERSION}
 
 
 def reindex_case_documents(db):
@@ -159,16 +165,45 @@ def reindex_case_documents(db):
                    (row["project_id"], "pdf-ocr:" + row["id"]))
 
 
-def replace_pdf_evidence(db, document, pages=None):
-    sql = """UPDATE evidence SET superseded=1 WHERE document_id=? AND superseded=0
-             AND text_source IN ('pdf','ocr','embedded_ocr','page_image')"""
-    params = [document]
+def replace_pdf_evidence(db, document, pages=None, *, sources=None):
+    allowed = sources or ("embedded_ocr",) if pages is not None else ("pdf", "ocr", "llm_ocr", "embedded_ocr", "page_image")
+    placeholders = ",".join("?" for _ in allowed)
+    sql = f"UPDATE evidence SET superseded=1 WHERE document_id=? AND superseded=0 AND text_source IN ({placeholders})"
+    params = [document, *allowed]
     if pages is not None:
-        sql += " AND text_source='embedded_ocr' AND page IN (SELECT value FROM json_each(?))"
+        sql += " AND page IN (SELECT value FROM json_each(?))"
         params.append(encode(sorted(pages)))
     db.execute(sql, params)
     db.execute("""DELETE FROM evidence_search WHERE evidence_id IN
                   (SELECT id FROM evidence WHERE document_id=? AND superseded=1)""", (document,))
+
+
+def prioritize_ocr_waves(pages, *, front=10, back=20, chunk=24):
+    """Process patent claim regions (front + back pages) first, then stream middle pages."""
+    ordered = sorted(dict.fromkeys(pages))
+    if len(ordered) <= front + back + 5:
+        return [ordered] if ordered else []
+    priority = sorted(set(ordered[:front]) | set(ordered[-back:]))
+    priority_set = set(priority)
+    rest = [page for page in ordered if page not in priority_set]
+    waves = [priority]
+    for start in range(0, len(rest), chunk):
+        waves.append(rest[start:start + chunk])
+    return waves
+
+
+def infer_document_language(recognized):
+    counts = Counter()
+    for text in recognized.values():
+        if lang := text_language(text):
+            counts[lang] += 1
+    if len(counts) == 1:
+        return next(iter(counts))
+    if counts:
+        top, count = counts.most_common(1)[0]
+        if count / sum(counts.values()) >= 0.85:
+            return top
+    return None
 
 
 def groups_for_claim(rules, claim):
@@ -357,12 +392,38 @@ def active_chain_draft(db, task):
                            AND r.stage=1 AND r.reviewed_at IS NULL""", (task["project_id"], task["target"])).fetchone()
 
 
+UPPER_LAYERING_JOB = "upper_layering"
+
+
+class _Signal:
+    """Broadcast wake-up signal so multiple worker threads wake cleanly without races."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._generation = 0
+
+    def snapshot(self):
+        with self._cond:
+            return self._generation
+
+    def set(self):
+        with self._cond:
+            self._generation += 1
+            self._cond.notify_all()
+
+    def wait_next(self, seen, timeout=0.7):
+        with self._cond:
+            if self._generation == seen:
+                self._cond.wait(timeout=timeout)
+            return self._generation
+
+
 class Worker:
     def __init__(self, store):
         self.store = store
-        self.wake = threading.Event()
-        self.ocr_wake = threading.Event()
-        self.assist_wake = threading.Event()
+        self.wake = _Signal()
+        self.ocr_wake = _Signal()
+        self.assist_wake = _Signal()
         self.stop = threading.Event()
         self.threads = []
 
@@ -370,7 +431,8 @@ class Worker:
         self.stop.clear()
         with self.store.connection(write=True) as db:
             db.execute("""UPDATE jobs SET status='failed',error='服务已重启，可手动重新发起模型请求。',progress='任务中断'
-                          WHERE status='running' AND kind IN (?,?)""", (stage1_assist.JOB_KIND, CHAIN_AI_JOB))
+                          WHERE status='running' AND kind IN (?,?,?)""",
+                       (stage1_assist.JOB_KIND, CHAIN_AI_JOB, UPPER_LAYERING_JOB))
             if not (self.store.root / CHAIN_AI_SETTING).is_file():
                 db.execute("""UPDATE jobs SET status='failed',error='自动归属已关闭。',progress='任务中断'
                               WHERE status='queued' AND kind=?""", (CHAIN_AI_JOB,))
@@ -392,13 +454,13 @@ class Worker:
                 save_revision(db, draft["project_id"], draft["author"], rules, decode(draft["records"]), [],
                               "revision.auto_save")
         self.threads = [
-            threading.Thread(target=self.run, args=(False, self.wake), daemon=True, name="markush-worker"),
-            threading.Thread(target=self.run, args=(True, self.ocr_wake), daemon=True, name="markush-ocr"),
+            *(threading.Thread(target=self.run, args=(False, self.wake), daemon=True, name=f"markush-worker-{i}")
+              for i in range(1, 3)),
+            *(threading.Thread(target=self.run, args=(True, self.ocr_wake), daemon=True, name=f"markush-ocr-{i}")
+              for i in range(1, 3)),
+            *(threading.Thread(target=self.run, args=(False, self.assist_wake, True), daemon=True, name=f"markush-ai-{i}")
+              for i in range(1, 4)),
         ]
-        if stage1_assist.available() or (self.store.root / CHAIN_AI_SETTING).is_file():
-            self.threads.append(threading.Thread(
-                target=self.run, args=(False, self.assist_wake, True), daemon=True, name="markush-stage1-assist",
-            ))
         for thread in self.threads:
             thread.start()
 
@@ -411,14 +473,15 @@ class Worker:
             thread.join()
 
     def run(self, ocr, wake, assisted=False):
+        seen = wake.snapshot()
         while not self.stop.is_set():
             try:
                 if self.once(ocr, assisted):
+                    seen = wake.snapshot()
                     continue
             except Exception:
                 log.exception("后台任务调度失败")
-            wake.wait(0.7)
-            wake.clear()
+            seen = wake.wait_next(seen, 0.7)
 
     def prepare_chain_proposal(self, task, payload, progress):
         if not (self.store.root / CHAIN_AI_SETTING).is_file():
@@ -437,9 +500,10 @@ class Worker:
 
     def once(self, ocr=False, assisted=False):
         with self.store.connection(write=True) as db:
-            row = db.execute("""SELECT * FROM jobs WHERE status='queued' AND (kind='pdf_ocr')=? AND (kind IN (?,?))=?
+            row = db.execute("""SELECT * FROM jobs WHERE status='queued' AND (kind IN ('pdf_ocr','pdf_ai_ocr'))=?
+                                  AND (kind IN (?,?,?))=?
                                 ORDER BY created,rowid LIMIT 1""",
-                             (int(ocr), stage1_assist.JOB_KIND, CHAIN_AI_JOB, int(assisted))).fetchone()
+                             (int(ocr), stage1_assist.JOB_KIND, CHAIN_AI_JOB, UPPER_LAYERING_JOB, int(assisted))).fetchone()
             if not row:
                 return False
             payload = decode(row["payload"])
@@ -457,6 +521,9 @@ class Worker:
         try:
             sections = None
             scan = None
+            vision_pages = set()
+            replace_sources = None
+            replace_pages = None
             if row["kind"] == "scaffolds":
                 progress("正在提取通式与取代基")
                 candidates = propose(payload["records"], progress=progress)
@@ -489,6 +556,16 @@ class Worker:
                     result = {"status": "stale", "message": "当前基础稿已更新，请从当前版本发起。"}
             elif row["kind"] == CHAIN_AI_JOB:
                 result = self.prepare_chain_proposal(row, payload, progress)
+            elif row["kind"] == UPPER_LAYERING_JOB:
+                from fastapi import HTTPException
+                from .review import execute_upper_layering
+                try:
+                    result = execute_upper_layering(
+                        self.store, row["project_id"], row["target"], payload["user"],
+                        model=payload.get("model"), progress=progress,
+                    )
+                except HTTPException as exc:
+                    raise ValueError(str(exc.detail)) from None
             elif row["kind"] in {"decompose", "decompose_selection"}:
                 result = decompose(payload["records"], payload["core"], selected_ids=payload["input_ids"])
                 if row["kind"] == "decompose_selection":
@@ -506,18 +583,145 @@ class Worker:
                     ).fetchone()
                 scan = decode(source["result"])
                 pages = sorted(set(scan["pages_without_text"]) | set(scan.get("embedded_ocr_pages", [])))
-                progress(f"本地 OCR 0/{len(pages)} 页")
-                options = {"languages": scan["ocr_languages"]} if scan.get("ocr_languages") else {}
-                recognized, failed = recognize_pages(self.store.original(row["target"]), pages, progress, self.stop,
-                                                    **options)
+                waves = prioritize_ocr_waves(pages)
+                total_pages = len(pages)
+                done_pages = 0
+                all_ocr_pages = set()
+                all_vision_pages = set()
+                all_failed = set()
+                vision_budget = pdf_vision.auto_page_limit() if pdf_vision.enabled() else 0
+                ocr_languages = dict(scan.get("ocr_languages") or {})
+                streamed = len(waves) > 1
+                for wave_index, wave in enumerate(waves):
+                    if self.stop.is_set():
+                        raise InterruptedError
+                    label = "优先识别权利要求页" if streamed and wave_index == 0 else "本地 OCR"
+                    progress(f"{label} {done_pages}/{total_pages} 页")
+                    wave_langs = {str(p): ocr_languages[str(p)] for p in wave if str(p) in ocr_languages}
+                    if not wave_langs and ocr_languages:
+                        wave_langs = {str(p): ocr_languages[p] for p in wave if p in ocr_languages}
+                    options = {"languages": wave_langs} if wave_langs else {}
+                    recognized, failed = recognize_pages(
+                        self.store.original(row["target"]), wave, progress, self.stop, **options,
+                    )
+                    if wave_index == 0 and not ocr_languages and recognized:
+                        if inferred := infer_document_language(recognized):
+                            for pending_page in pages:
+                                ocr_languages.setdefault(str(pending_page), inferred)
+                            scan["ocr_languages"] = ocr_languages
+                    wave_vision = set()
+                    if vision_budget > 0:
+                        is_last_wave = wave_index == len(waves) - 1
+                        vision_targets = pdf_vision.select_vision_pages(
+                            recognized, failed,
+                            embedded_ocr_pages=[p for p in scan.get("embedded_ocr_pages", []) if p in wave],
+                            inline_figure_pages=scan.get("inline_figure_pages", []) if is_last_wave else (),
+                            limit=vision_budget,
+                            claims_only=streamed and not is_last_wave,
+                        )
+                        if vision_targets:
+                            progress(f"AI 精读关键页 0/{len(vision_targets)} 页")
+                            vision_recognized, _ = pdf_vision.transcribe_pages(
+                                self.store.original(row["target"]), vision_targets, progress, self.stop,
+                            )
+                            vision_budget = max(0, vision_budget - len(vision_targets))
+                            if vision_recognized:
+                                wave_vision = set(vision_recognized)
+                                recognized.update(vision_recognized)
+                                failed = [p for p in failed if p not in wave_vision]
+                    done_pages += len(wave)
+                    all_ocr_pages.update(recognized.keys() - wave_vision)
+                    all_vision_pages.update(wave_vision)
+                    all_failed.update(failed)
+                    wave_sections = [(page, section, title, excerpt)
+                                     for page, text in recognized.items()
+                                     for section, title, excerpt in page_sections(text)]
+                    scan["ocr_pages"] = sorted((set(scan.get("ocr_pages", [])) | recognized.keys()) - wave_vision)
+                    scan["llm_ocr_pages"] = sorted(set(scan.get("llm_ocr_pages", [])) | wave_vision)
+                    scan["pages_without_text"] = [page for page in scan["pages_without_text"] if page not in recognized]
+                    scan["embedded_ocr_pages"] = [page for page in scan.get("embedded_ocr_pages", []) if page not in recognized]
+                    scan["sections"] += len(wave_sections)
+                    if streamed:
+                        with self.store.connection(write=True) as db:
+                            if not db.execute("SELECT 1 FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone():
+                                return True
+                            if wave_vision:
+                                replace_pdf_evidence(db, row["target"], wave_vision,
+                                                     sources=("pdf", "ocr", "llm_ocr", "embedded_ocr"))
+                            non_vision = set(recognized) - wave_vision
+                            if non_vision:
+                                replace_pdf_evidence(db, row["target"], non_vision,
+                                                     sources=("embedded_ocr", "ocr", "llm_ocr"))
+                            for page, section, title, excerpt in wave_sections:
+                                add_evidence(db, row["target"], page, section, title, excerpt,
+                                             text_source="llm_ocr" if page in wave_vision else "ocr")
+                            message = "部分页面需要人工录入证据。" if scan["pages_without_text"] else ""
+                            db.execute("UPDATE documents SET status='ready',pages=?,message=? WHERE id=?",
+                                       (scan["pages"], message, row["target"]))
+                            db.execute("UPDATE jobs SET result=? WHERE id=?", (encode(scan), source["id"]))
+                    else:
+                        sections = wave_sections
+                        vision_pages = wave_vision
+                        replace_pages = set(recognized)
+                        replace_sources = ("embedded_ocr", "ocr", "llm_ocr")
+                result = {"ocr_pages": sorted(all_ocr_pages - all_vision_pages),
+                          "llm_ocr_pages": sorted(all_vision_pages),
+                          "failed_pages": sorted(all_failed - all_ocr_pages - all_vision_pages)}
+            elif row["kind"] == "pdf_ai_ocr":
+                with self.store.connection() as db:
+                    source = db.execute(
+                        "SELECT id,result FROM jobs WHERE project_id=? AND request_key=? AND status='done'",
+                        (row["project_id"], "pdf:" + row["target"]),
+                    ).fetchone()
+                    existing = db.execute(
+                        """SELECT page, excerpt FROM evidence WHERE document_id=? AND superseded=0
+                           AND text_source IN ('pdf','ocr','llm_ocr','embedded_ocr') ORDER BY page,rowid""",
+                        (row["target"],),
+                    ).fetchall()
+                scan = decode(source["result"])
+                requested = payload.get("pages")
+                if requested:
+                    pages = sorted({int(p) for p in requested if 1 <= int(p) <= scan["pages"]})[:pdf_vision.MAX_MANUAL_PAGES]
+                else:
+                    by_page = {}
+                    for item in existing:
+                        by_page[item["page"]] = (by_page.get(item["page"], "") + "\n" + item["excerpt"]).strip()
+                    pages = pdf_vision.select_vision_pages(
+                        by_page, scan.get("pages_without_text", []),
+                        embedded_ocr_pages=scan.get("embedded_ocr_pages", []),
+                        inline_figure_pages=scan.get("inline_figure_pages", []),
+                        limit=pdf_vision.MAX_MANUAL_PAGES,
+                    )
+                    if not pages:
+                        pages = sorted(set(scan.get("pages_without_text", [])) | set(scan.get("embedded_ocr_pages", [])))[:pdf_vision.MAX_MANUAL_PAGES]
+                if not pages:
+                    raise ValueError("该材料没有需要 AI 精读的页面。")
+                if not pdf_vision.enabled():
+                    raise ValueError("WorkBuddy 视觉模型尚未配置，无法执行 AI 原页精读。")
+                progress(f"AI 精读原页 0/{len(pages)} 页")
+                try:
+                    vision_recognized, failed = pdf_vision.transcribe_pages(
+                        self.store.original(row["target"]), pages, progress, self.stop,
+                        priority=workbuddy_sdk.PRIORITY_USER_JOB,
+                    )
+                except TypeError:
+                    vision_recognized, failed = pdf_vision.transcribe_pages(
+                        self.store.original(row["target"]), pages, progress, self.stop,
+                    )
+                if not vision_recognized and failed:
+                    raise ValueError("AI 原页精读未能完成，请检查 WorkBuddy 配置或稍后重试。")
+                vision_pages = set(vision_recognized)
                 sections = [(page, section, label, excerpt)
-                            for page, text in recognized.items()
+                            for page, text in vision_recognized.items()
                             for section, label, excerpt in page_sections(text)]
-                scan["ocr_pages"] = sorted(set(scan.get("ocr_pages", [])) | recognized.keys())
-                scan["pages_without_text"] = [page for page in scan["pages_without_text"] if page not in recognized]
-                scan["embedded_ocr_pages"] = [page for page in scan.get("embedded_ocr_pages", []) if page not in recognized]
+                scan["llm_ocr_pages"] = sorted(set(scan.get("llm_ocr_pages", [])) | vision_pages)
+                scan["ocr_pages"] = [page for page in scan.get("ocr_pages", []) if page not in vision_pages]
+                scan["pages_without_text"] = [page for page in scan["pages_without_text"] if page not in vision_pages]
+                scan["embedded_ocr_pages"] = [page for page in scan.get("embedded_ocr_pages", []) if page not in vision_pages]
                 scan["sections"] += len(sections)
-                result = {"ocr_pages": sorted(recognized), "failed_pages": sorted(failed)}
+                replace_pages = vision_pages
+                replace_sources = ("pdf", "ocr", "llm_ocr", "embedded_ocr")
+                result = {"llm_ocr_pages": sorted(vision_pages), "failed_pages": sorted(failed)}
             else:
                 raise ValueError("不支持的后台任务。")
             progress("正在保存基础草稿" if row["kind"] == "scaffolds" else "正在保存结果",
@@ -545,12 +749,21 @@ class Worker:
                 if sections is not None:
                     parsed = scan if ocr else result
                     if ocr:
-                        replace_pdf_evidence(db, row["target"], recognized)
+                        if vision_pages:
+                            replace_pdf_evidence(db, row["target"], vision_pages,
+                                                 sources=("pdf", "ocr", "llm_ocr", "embedded_ocr"))
+                        other_pages = (replace_pages or set()) - vision_pages
+                        if other_pages:
+                            replace_pdf_evidence(db, row["target"], other_pages, sources=replace_sources)
                     else:
                         replace_pdf_evidence(db, row["target"])
                     for page, section, label, excerpt in sections:
-                        text_source = ("ocr" if ocr else "page_image" if section == "figure" else "embedded_ocr"
-                                       if page in parsed.get("embedded_ocr_pages", ()) else "pdf")
+                        text_source = (
+                            "llm_ocr" if page in vision_pages else
+                            "ocr" if ocr else
+                            "page_image" if section == "figure" else
+                            "embedded_ocr" if page in parsed.get("embedded_ocr_pages", ()) else "pdf"
+                        )
                         add_evidence(db, row["target"], page, section, label, excerpt,
                                      text_source=text_source)
                     message = "部分页面需要人工录入证据。" if parsed["pages_without_text"] else ""
@@ -562,10 +775,20 @@ class Worker:
                         job = enqueue(db, row["project_id"], "pdf_ocr", row["target"], {}, "pdf-ocr:" + row["target"])
                         db.execute("UPDATE jobs SET status='queued',result=NULL,error=NULL,progress='排队中' WHERE id=?",
                                    (job,))
+                    elif parsed.get("inline_figure_pages") and pdf_vision.enabled():
+                        ai_pages = parsed["inline_figure_pages"][:8]
+                        ai_payload = {"pages": ai_pages}
+                        job = enqueue(db, row["project_id"], "pdf_ai_ocr", row["target"], ai_payload,
+                                      "pdf-ai-ocr:" + row["target"])
+                        db.execute("UPDATE jobs SET status='queued',payload=?,result=NULL,error=NULL,progress='AI 精读排队中' WHERE id=?",
+                                   (encode(ai_payload), job))
                 update_timing(timing, "已完成", finished=True)
                 db.execute("UPDATE jobs SET status='done',result=?,timing=?,error=NULL,progress='已完成' WHERE id=?",
                            (encode(result), encode(timing) if timing else None, job_id))
-            if row["kind"] == "pdf" and (result["pages_without_text"] or result["embedded_ocr_pages"]):
+            if row["kind"] == "pdf" and (
+                result["pages_without_text"] or result["embedded_ocr_pages"]
+                or (result.get("inline_figure_pages") and pdf_vision.enabled())
+            ):
                 self.ocr_wake.set()
         except Exception as exc:
             if ocr and self.stop.is_set() and isinstance(exc, InterruptedError):

@@ -48,7 +48,7 @@ def select_case_excerpt(db, project, rules, approved_hash=None, limit=1):
     rows = db.execute(f"""SELECT e.id,e.section,e.excerpt FROM evidence e JOIN documents d ON d.id=e.document_id
                        WHERE d.kind='case' AND d.status='ready' AND {clause}
                          AND (d.project_id=? OR d.shared=1) AND e.superseded=0
-                         AND e.text_source IN ('pdf','ocr','embedded_ocr')
+                         AND e.text_source IN ('pdf','ocr','llm_ocr','embedded_ocr')
                        ORDER BY (e.section<>'claim'),d.project_id=? DESC,d.rowid DESC,e.page,e.rowid
                        LIMIT 2000""",
                       arguments).fetchall()
