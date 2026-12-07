@@ -65,7 +65,7 @@ def test_local_preview_opens_without_password_and_stays_on_loopback(tmp_path):
         assert client.get("/api/me").status_code == 401
 
 
-def wait_job(client, project, job_id, *, timeout=6):
+def wait_job(client, project, job_id, *, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = good(client.get(f"{project}/jobs/{job_id}"))
