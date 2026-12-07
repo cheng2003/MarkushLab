@@ -19,6 +19,7 @@ from .chemistry import (core_site_labels, draft_figure_molfile_with_labels, draf
 from .fragment_split import molfile_to_mapped_smiles
 from .formula_image import IMAGE_LIMIT, recognize_formula_image
 from .routes import install_routes
+from .spreadsheet import molecule_template_xlsx
 from .storage import LOCAL_PREVIEW_USER, Store, audit, digest, instance_lock, make_secret, now, uid, verify_password
 from .work import Worker
 
@@ -215,6 +216,14 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
                 db.execute("DELETE FROM sessions WHERE token=?", (token_hash,))
         response.delete_cookie(COOKIE)
         return {"ok": True}
+
+    @api.get("/api/templates/molecules.xlsx")
+    def download_molecule_template(user=Depends(current)):
+        return Response(
+            molecule_template_xlsx(),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.document",
+            headers={"Content-Disposition": "attachment; filename=markush-molecules-template.xlsx"},
+        )
 
     @api.get("/api/structure")
     def render_structure(smiles: str, highlight: str = "", monochrome: bool = False, x1: bool = False,

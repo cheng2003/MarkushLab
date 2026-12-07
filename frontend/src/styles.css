@@ -360,6 +360,15 @@ input::placeholder,textarea::placeholder { color: #829092; }
 .empty-icon { display: grid; place-items: center; width: 41px; height: 41px; margin: 0 auto 9px; border-radius: 12px; background: #eaf4f0; color: #397d6d; }
 .empty h3 { font-size: 13px; color: #294447; }
 .empty p { font-size: 11px; margin-top: 6px; }
+.import-guide { max-width: 560px; margin: 16px auto 0; padding: 14px 16px; text-align: left; background: #f8fbfa; border: 1px solid var(--line); border-radius: 10px; color: #294447; }
+.import-guide-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; }
+.import-sample-table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; font-size: 12px; }
+.import-sample-table th, .import-sample-table td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+.import-sample-table th { background: #eaf4f0; color: #215249; font-weight: 650; }
+.import-sample-table tr:last-child td { border-bottom: none; }
+.import-sample-table td:first-child { width: 92px; color: #294447; font-weight: 500; }
+.import-tips { margin: 10px 0 0; padding-left: 18px; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+.import-tips li + li { margin-top: 2px; }
 .custom-core { display: grid; gap: 8px; justify-items: start; border-top: 1px solid #edf1ef; }
 .custom-core .field { width: 100%; }
 .stack,.dialog-form { display: grid; gap: 12px; }
