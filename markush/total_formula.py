@@ -651,7 +651,7 @@ def checked_total_candidate(records, group, alignment):
                       "extra": len(result["extras"]), "stereo_warnings": len(result["unspecified_stereo_ids"])}}
 
 
-def propose_total_formula(records, progress=lambda *args, **kwargs: None):
+def propose_total_formula(records, progress=lambda *args, **kwargs: None, *, time_limit=40):
     from .shared_layout import bridge_frameworks, ring_frameworks
 
     if any(row["problems"] for row in records):
@@ -665,9 +665,11 @@ def propose_total_formula(records, progress=lambda *args, **kwargs: None):
 
     progress("寻找整批共同结构", completed=0, total=3)
     started = time.monotonic()
-    deadline = started + 40
+    deadline = started + time_limit
     progress("按整批共同参考核对结构位置", completed=0, total=3)
-    alignment = reference_alignment(ordered, mols, started + 12)
+    alignment = reference_alignment(ordered, mols, min(deadline, started + 12))
+    if time.monotonic() >= deadline:
+        return {"status": "search_limited", "message": "本次搜索范围内没有找到通过整批核算的总通式。"}
     common, limited = scaffold(mols)
     anchors = shared_ring_anchors(mols)
     templates = set()

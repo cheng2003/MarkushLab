@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Download, FileText, Layers3 } from 'lucide-react'
-import { api, shortId, structureUrl } from './api'
-import { Badge, Modal, Mol } from './common'
+import { api, structureUrl } from './api'
+import { Modal, Mol } from './common'
 import { ChainClassPreview } from './LinkedRChoices'
 import GenerationProgress from './GenerationProgress'
 
@@ -167,15 +167,6 @@ function FragmentInputs({ fragment }) {
   </details>
 }
 
-function StructureReviewTable({ title, columns, rows }) {
-  if (!rows?.length) return null
-  return <table className="draft-review-table">
-    <caption>{title}</caption>
-    <thead><tr>{columns.map(column=><th key={column} scope="col">{column}</th>)}</tr></thead>
-    <tbody>{rows.map((row,index)=><tr key={index}>{row.map((cell,column)=><td key={column}>{cell}</td>)}</tr>)}</tbody>
-  </table>
-}
-
 export default function Stage1ClaimPreview({ draft, version, outcome, source, selectedGroup, onSelectGroup,
                                              onEditFigure, onEditLinked, linkedSplitPath, onRemoveSplit, wordPath, schemeLabel,
                                              comparing, totalCheck, alignment, chainAiJob, chainReport, onApplyChain }) {
@@ -185,33 +176,16 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   const [exportError, setExportError] = useState('')
   const assigning = ['queued','running'].includes(chainAiJob?.status)
   const wordReady = version.job.status === 'done'&&!assigning
-  const exact = Boolean(totalCheck || outcome?.exact)
   const positionReview = (totalCheck || alignment) && alignment?.status !== 'consistent'
-  const needsReview = !exact || !draft.text_audit?.ok || positionReview
-  const coverageLabel = exact ? '精确覆盖' : outcome?.scope==='open' ? '部分核算' :
-    outcome ? '待核对差异' : version.job.progress
   const verified = totalCheck?.verified ?? outcome?.verified_ids.length
   const figures = new Map(draft.fragments.map(item=>[item.label,item]))
-  const fragmentLocations = new Map()
-  for (const block of draft.body) {
-    for (const part of block.display_parts || []) {
-      for (const {label} of part.structures || []) {
-        const locations = fragmentLocations.get(label) || new Map()
-        const edit = block.fragment_edit
-        const key = edit ? [edit.group, edit.linked_site, edit.split_id].join(':') : ''
-        locations.set(key, edit)
-        fragmentLocations.set(label, locations)
-      }
-    }
-  }
   const fixed = [...new Map(draft.body.flatMap(block=>block.figures || []).map(item=>[item.group,item])).values()]
   const subDefinitions = draft.sub_definitions || []
   const pendingLinked = [...new Map(draft.body.filter(block=>block.kind==='formula' && block.linked_r_pending)
     .map(block=>[block.group,block])).values()]
   const auditIssues = draft.text_audit?.issues || []
-  const reviewCard = pendingLinked.length>0 || auditIssues.length>0
+  const reviewCard = pendingLinked.length>0 || auditIssues.length>0 || positionReview
   const coverageText = verified!=null ? `回拼一致 ${verified} / ${source?.records.length??'—'}` : ''
-  const structureReview = draft.structure_review
   const wordUrl = new URL('/api'+wordPath, window.location.origin)
   wordUrl.searchParams.set('chemdraw', 'true')
   wordUrl.searchParams.set('image_fallback', 'true')
@@ -278,16 +252,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
 
   return <section className="draft-preview draft-document" aria-labelledby="stage1-word-heading">
     <div className="draft-document-head">
-      <div><h3 id="stage1-word-heading"><FileText size={18}/>{comparing?schemeLabel+' · 基础权利要求草稿':'基础马库什权利要求草稿'}</h3>
-        <div className="version-meta">
-          {schemeLabel&&<Badge tone={totalCheck?'good':''}>{schemeLabel}</Badge>}
-          {!reviewCard&&wordReady&&needsReview&&<Badge tone="warn">待核对稿</Badge>}
-          {(!reviewCard||exact)&&<Badge tone={exact?'good':'warn'}>{coverageLabel}</Badge>}
-          {!reviewCard&&draft.text_audit&&<Badge tone={draft.text_audit.ok?'good':'warn'}>{draft.text_audit.ok?'成文核对通过':'成文待核对'}</Badge>}
-          {!totalCheck&&<code>{shortId(version.revision.id)}</code>}
-          {!reviewCard&&coverageText&&<small className="claim-scope">{coverageText}</small>}
-        </div>
-      </div>
+      <h3 id="stage1-word-heading"><FileText size={18}/>{comparing&&schemeLabel?schemeLabel+' · 基础权利要求草稿':'基础马库什权利要求草稿'}</h3>
       {wordReady&&<div className="title-actions"><a className="button secondary small" href={wordUrl.pathname+wordUrl.search}
         aria-disabled={exporting||undefined} onClick={exportSchemeWord}>
         <Download size={16}/>{exporting?'正在导出…':'导出方案 Word'}
@@ -302,7 +267,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       structure={draft.structures[chainReport.group]} onApply={onApplyChain}/>}
     {!assigning&&reviewCard&&<section className="draft-review-card" aria-label="草稿待核对">
       <div className="draft-review-meta">
-        {!pendingLinked.length&&<strong>成文待核对</strong>}
+        {!pendingLinked.length&&auditIssues.length>0&&<strong>成文待核对</strong>}
         {coverageText&&<span>{coverageText}</span>}
         {outcome?.scope==='open'&&<span>部分核算</span>}
         {!!outcome?.extras?.length&&<span>额外覆盖 {outcome.extras.length} 条</span>}
@@ -345,25 +310,6 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
           </figure>)}
         </div>
       })}
-      {(structureReview||draft.fragments.length>0)&&<details className="draft-fragment-inputs">
-        <summary>结构核对记录</summary>
-        {alignment?.message&&<p>{alignment.message}</p>}
-        {!!alignment?.review_ids?.length&&<p>参考对齐待复核编号 · {alignment.review_ids.join('、')}</p>}
-        {!!alignment?.unassessed_ids?.length&&<p>参考匹配不足编号 · {alignment.unassessed_ids.join('、')}</p>}
-        <StructureReviewTable title="输入编号与结构" columns={['结构编号','输入编号','SMILES']} rows={structureReview?.groups}/>
-        <StructureReviewTable title="限定组与输入编号" columns={['权利要求','式号','限定组','输入编号']} rows={structureReview?.inputs}/>
-        <StructureReviewTable title="取代基连接位置对照" columns={['权利要求','式号','连接位','名称','片段 SMILES']} rows={structureReview?.mappings}/>
-        {draft.fragments.length>0&&<><h4>片段与原始分子对照</h4><ul className="draft-fragment-sources">{draft.fragments.map(item=>{
-          const locations = [...(fragmentLocations.get(item.label)?.entries() || [['',undefined]])]
-          return <li key={item.label}>
-            {locations.map(([key, location])=><button type="button" className="text-button" key={key}
-              onClick={()=>editFigure(item,true,location)}>
-              {item.label}{locations.length>1&&(location ? ` · ${location.group} ${location.site_label}` : ' · 普通片段')}
-            </button>)}
-            <span>{item.input_ids?.join('、') || '无对应输入编号'}</span>
-          </li>
-        })}</ul></>}
-      </details>}
       {!!fixed.length&&<select className="draft-fixed-select" aria-label="查看固定结构" value={fixed.some(item=>item.group===selectedGroup)?selectedGroup:''}
         onChange={event=>onSelectGroup(event.target.value||null)}>
         <option value="">查看固定结构（{fixed.length} 个）</option>

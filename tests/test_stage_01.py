@@ -1010,6 +1010,39 @@ def test_total_formula_is_exact_and_separate_until_saved(project_client):
     assert client.post(route+"/save").status_code == 409
 
 
+def test_historical_grouped_preview_automatically_covers_all_inputs_and_exports_same_rules(project_client):
+    client, project = project_client
+    data = (b"id,SMILES\nA,Cc1ccc(F)c(-c2ccccn2)c1\nB,CCc1ccc(F)c(-c2ccccn2)c1\nC,Cc1ccc(Br)c(-c2ccccn2)c1\n"
+            b"D,Cc1ccc(Cl)c(-c2ccccn2)c1\nE,CCc1ccc(Cl)c(-c2ccccn2)c1\n")
+    batch = good(client.post(project+"/imports", files={"file": ("series.csv", data, "text/csv")}))["batch_id"]
+    rows = good(client.get(f"{project}/batches/{batch}"))["records"]
+    groups = [
+        {"name": "main", "core": "Fc1ccc([*:1])cc1-c1ccccn1", "assignments": {"A": ["C[*:1]"], "B": ["CC[*:1]"]}},
+        {"name": "second", "core": "Clc1ccc([*:1])cc1-c1ccccn1", "assignments": {"D": ["C[*:1]"], "E": ["CC[*:1]"]}},
+        {"name": "separate", "core": rows[2]["key"], "assignments": {"C": []}},
+    ]
+    original, covered = save_rules(client, project, batch, groups)
+    assert covered["exact"]
+    total = f"{project}/revisions/{original}/total-formula"
+    status = good(client.post(total))
+    assert wait_job(client, project, status["job_id"])["status"] == "verified"
+    saved = good(client.post(total+"/save"))
+    assert wait_job(client, project, saved["job_id"])["exact"]
+    base = saved["revision_id"]
+    view = good(client.get(f"{project}/revisions/{base}"))["grouped_stage1_reference"]
+    assert view["automatic_grouping"] and view["revision"]["id"] == original
+    assert sorted(len(group["assignments"]) for group in view["revision"]["data"]["groups"]) == [2,3]
+    assert view["job"]["result"]["exact"] and len(view["job"]["result"]["verified_ids"]) == len(rows)
+    draft = view["stage1_draft"]
+    assert draft["text_audit"]["ok"] and all(item["kind"] == "formula" for item in draft["structures"].values())
+    exported = client.get(f"{project}/revisions/{original}/word", params={"grouped_preview": True})
+    assert exported.is_success and "-grouped.docx" in exported.headers["Content-Disposition"]
+    paragraphs = {read_claim_paragraph(p) for p in Document(io.BytesIO(exported.content)).paragraphs}
+    assert {block["text"] for block in draft["body"] if block["kind"] == "text"} <= paragraphs
+    assert len(good(client.get(f"{project}/revisions/{original}"))["revision"]["data"]["groups"]) == len(groups)
+    assert good(client.get(project))["project"]["head_id"] == base
+
+
 @pytest.mark.parametrize("filename,status", [
     ("01_correlated_sites.csv", "verified"),
     ("03_mixed_series.csv", "no_candidate"),

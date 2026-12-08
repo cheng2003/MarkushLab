@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { fromAtomsAttrs } from 'ketcher-core'
 import { Editor } from 'ketcher-react'
 import { StandaloneStructServiceProvider } from 'ketcher-standalone'
+import { Focus, ImageIcon, ScanLine, Type } from 'lucide-react'
 import 'ketcher-react/dist/index.css'
 import { Field, Modal, Mol } from './common'
 import { api } from './api'
@@ -196,6 +197,9 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
   const [imageResult, setImageResult] = useState(null)
   const isFormula = formulaInput || formulaXSites !== null
   const isFragment = fragmentSites !== null
+  const [drawingPanel, setDrawingPanel] = useState(isFragment ? 'reference' : isFormula ? 'variables' : hint ? 'reference' : null)
+  const panelId = useId()
+  const panelRef = useRef(null)
   const useMolfile = isFormula || isFragment || outputMolfile
   const canSplit = Boolean(splitConfig && isFragment && fragmentSites.length === 1)
   const splitSite = canSplit ? fragmentSites[0] : null
@@ -472,11 +476,14 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
   function switchMode(next) {
     if (saving || previewing) return
     setMode(next)
+    setDrawingPanel(next==='split' ? 'variables' : 'reference')
     setError('')
     setSplitPreview(null)
   }
 
-  async function loadSmiles() {
+  async function loadSmiles(event) {
+    event.preventDefault()
+    if (!ready || saving || previewing || !smilesInput.trim()) return
     setReady(false); setError(''); setSplitPreview(null)
     try { await setMolecule(smilesInput.trim()) }
     catch (error) { setError(error.message || 'SMILES 无法载入画布，请检查输入。') }
@@ -498,6 +505,34 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     } finally { setPreviewing(false) }
   }
 
+  function toggleDrawingPanel(next) {
+    const open = next !== drawingPanel
+    setDrawingPanel(open ? next : null)
+    if (open) requestAnimationFrame(()=>{
+      const pane = panelRef.current
+      const shell = shellRef.current
+      if (pane && shell && pane.getBoundingClientRect().top >= shell.getBoundingClientRect().bottom) {
+        pane.scrollIntoView({block:'nearest'})
+      }
+    })
+  }
+
+  function fitDrawing() {
+    const drawing = instance.current.editor
+    const structure = drawing.struct()
+    if (structure.isBlank()) return
+    drawing.zoom(1.5)
+    drawing.centerViewportAccordingToStruct(structure)
+    drawing.event.zoomChanged.dispatch()
+  }
+
+  function panelButton(panel, label, name, Icon) {
+    return <button type="button" className="drawing-tool" aria-label={name} title={name}
+      aria-controls={panelId} aria-expanded={drawingPanel===panel} onClick={()=>toggleDrawingPanel(panel)}>
+      {Icon && <Icon size={16} aria-hidden="true"/>}{label}
+    </button>
+  }
+
   const canvas = <div ref={shellRef} className="ketcher-shell">
     <Editor staticResourcesUrl="/ketcher/" structServiceProvider={provider}
       onError={event => setError(String(event?.message || event))}
@@ -516,97 +551,111 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       }}/>
   </div>
 
+  const referenceLabel = isFragment ? '正文片段对照' : value&&isFormula ? '对照编辑前的通式' : '编辑说明'
+  const hasReference = isFragment || Boolean(value && isFormula)
+
   return <Modal title={title} onClose={close} wide captureEscape adjustable>
-    {canSplit&&<div className="chips editor-mode-tabs" role="tablist" aria-label="片段编辑方式">
-      <button type="button" role="tab" className={'chip '+(mode==='replace'?'selected':'')} aria-selected={mode==='replace'}
-        disabled={saving||previewing} onClick={()=>switchMode('replace')}>修改此片段</button>
-      <button type="button" role="tab" className={'chip '+(mode==='split'?'selected':'')} aria-selected={mode==='split'}
-        disabled={saving||previewing} onClick={()=>switchMode('split')}>拆分为子 R 位</button>
-    </div>}
-    {mode === 'split' && canSplit ? <div className="split-mode-guide">
-      <p>把当前大片段拆成<strong>「共同骨架 + 1～4 个子 R 位」</strong>，系统会自动批量拆分同组中共享此骨架的全部 R{splitSite} 片段，并按专利层级写法生成草稿与 Word。</p>
-      <p className="muted">操作方法：保留原来的波浪线连接端（R{splitSite}），删掉要提取的支链，用左侧「R-Group」工具在切口放上新 R 位（避开 R{splitSite}，可选 {suggestedLabels} 等）。系统会自动命名为 R{splitSite}a、R{splitSite}b…</p>
-    </div> : hint&&<p className="drawing-hint">{hint}</p>}
-    {isFormula&&<details className="drawing-input editor-entry-panel">
-      <summary>从图片识别通式</summary>
-      <p className="editor-input-hint">上传单个通式的 PNG 或 JPEG 截图。图片将发送给 WorkBuddy 识别，结果可在下方画布编辑。</p>
-      <div className="editor-input-row">
-        <Field label="通式图片"><input type="file" accept="image/png,image/jpeg" disabled={saving||previewing}
-          onChange={event=>{setFormulaImage(event.target.files[0] || null); setImageResult(null); setError('')}}/></Field>
-        <button type="button" className="button secondary" disabled={!ready||saving||previewing||!formulaImage}
-          onClick={loadFormulaImage}>{previewing?'正在识别…':'识别并载入画布'}</button>
-      </div>
-      {imagePreview&&<img className="formula-upload-preview" src={imagePreview} alt="待识别的通式原图"/>}
-      {imageResult&&<div className="editor-input-hint" role="status">
-        <p>候选已载入。保存前请对照原图核对变量、键型和立体标记。</p>
-        {imageResult.variables.length>0&&<p>识别出的变量为 {imageResult.variables.join('、')}。</p>}
-        {imageResult.warnings.length>0&&<ul>{imageResult.warnings.map((warning,index)=><li key={index}>{warning}</li>)}</ul>}
+    <div className="drawing-toolbar" role="group" aria-label="结构编辑工具">
+      {canSplit&&<div className="chips editor-mode-tabs" role="tablist" aria-label="片段编辑方式">
+        <button type="button" role="tab" className={'chip '+(mode==='replace'?'selected':'')} aria-selected={mode==='replace'}
+          disabled={saving||previewing} onClick={()=>switchMode('replace')}>修改此片段</button>
+        <button type="button" role="tab" className={'chip '+(mode==='split'?'selected':'')} aria-selected={mode==='split'}
+          disabled={saving||previewing} onClick={()=>switchMode('split')}>拆分为子 R 位</button>
       </div>}
-    </details>}
-    {(direct||isFormula)&&<details className="drawing-input editor-entry-panel">
-      <summary>通过 SMILES 载入结构</summary>
-      <div className="editor-input-row">
-        <Field label="结构 SMILES"><input className="mono" maxLength={4000} value={smilesInput}
-          onChange={event=>setSmilesInput(event.target.value)}/></Field>
-        <button type="button" className="button secondary" disabled={!ready||saving||previewing||!smilesInput.trim()}
-          onClick={loadSmiles}>载入画布</button>
+      <button type="button" className="drawing-tool" disabled={!ready||saving||previewing} onClick={fitDrawing}>
+        <Focus size={16} aria-hidden="true"/>适应画布
+      </button>
+      <div className="drawing-panel-controls">
+        {(direct||isFormula)&&panelButton('smiles','SMILES','通过 SMILES 载入结构',null)}
+        {isFormula&&panelButton('image','图片识别','从图片识别通式',ImageIcon)}
+        {(hasReference||hint)&&panelButton('reference',hasReference?'原图对照':'编辑说明',referenceLabel,ScanLine)}
+        {allowCustomVar&&panelButton('variables','变量','变量设置',Type)}
       </div>
-      <p className="editor-input-hint">支持 [*:1]、[R1]、R1、*、[Y1] 及 ChemDraw SMILES（含 CXSMILES）。{formulaXSites>0?'请沿用原 X 位原子映射编号。':''}</p>
-    </details>}
-    {isFormula&&value&&<details className="drawing-input formula-reference">
-      <summary>对照编辑前的通式</summary>
-      <Mol smiles={value} xSites={formulaXSites} monochrome alt="编辑前的通式结构图"/>
-    </details>}
-    {allowCustomVar&&<div className="custom-var-bar editor-entry-panel" role="region" aria-label="自定义变量名">
-      <div className="editor-input-row">
-        <Field label="自定义变量名"><input className="mono" maxLength={12}
-          placeholder="自由输入，如 X、Y、Z、X1、Y1、R1a、Ra、Rb"
-          value={customVarInput} disabled={!ready||saving||previewing}
-          onChange={event=>{setCustomVarInput(event.target.value); setCustomVarNotice('')}}
-          onKeyDown={event=>{if (event.key==='Enter') { event.preventDefault(); applyCustomVar() }}}/></Field>
-        <button type="button" className="button secondary" disabled={!ready||saving||previewing}
-          onClick={()=>applyCustomVar()}>应用到选中原子</button>
+    </div>
+    <div className={'structure-editor-workspace'+(drawingPanel?' with-drawing-panel':'')}>
+      <div className="drawing-sidebar" id={panelId} ref={panelRef} hidden={!drawingPanel}>
+        {isFormula&&<section className="drawing-panel" hidden={drawingPanel!=='image'} aria-label="图片识别">
+          <h3>从图片识别通式</h3>
+          <p>上传单个通式的 PNG 或 JPEG 截图。图片将发送给识图模型，结果可在画布编辑。</p>
+          <div className="drawing-fields">
+            <Field label="通式图片"><input type="file" accept="image/png,image/jpeg" disabled={saving||previewing}
+              onChange={event=>{setFormulaImage(event.target.files[0] || null); setImageResult(null); setError('')}}/></Field>
+            <button type="button" className="button secondary" disabled={!ready||saving||previewing||!formulaImage}
+              onClick={loadFormulaImage}>{previewing?'正在识别…':'识别并载入画布'}</button>
+          </div>
+          {imagePreview&&<img className="formula-upload-preview" src={imagePreview} alt="待识别的通式原图"/>}
+          {imageResult&&<div className="drawing-panel-notice" role="status">
+            <p>候选已载入。保存前请对照原图核对变量、键型和立体标记。</p>
+            {imageResult.variables.length>0&&<p>识别出的变量为 {imageResult.variables.join('、')}。</p>}
+            {imageResult.warnings.length>0&&<ul>{imageResult.warnings.map((warning,index)=><li key={index}>{warning}</li>)}</ul>}
+          </div>}
+        </section>}
+        {drawingPanel==='smiles'&&<section className="drawing-panel" aria-label="SMILES 导入">
+          <h3>通过 SMILES 载入结构</h3>
+          <form className="drawing-fields" onSubmit={loadSmiles}>
+            <Field label="结构 SMILES"><input className="mono" maxLength={4000} value={smilesInput}
+              disabled={saving||previewing} onChange={event=>setSmilesInput(event.target.value)}/></Field>
+            <button type="submit" className="button secondary" disabled={!ready||saving||previewing||!smilesInput.trim()}>载入画布</button>
+          </form>
+          <p>支持 [*:1]、[R1]、R1、*、[Y1] 及 ChemDraw SMILES（含 CXSMILES）。{formulaXSites>0?'请沿用原 X 位原子映射编号。':''}</p>
+        </section>}
+        {drawingPanel==='reference'&&<aside className="drawing-panel drawing-reference" aria-label={referenceLabel}>
+          <h3>{isFragment?'正文片段原图':value&&isFormula?'编辑前的通式':'编辑说明'}</h3>
+          {isFragment ? <>
+            <Mol smiles={value} monochrome substituent alt="编辑前的片段结构图"/>
+            <p>{fragmentConnectionNote || (fragmentSites.length>1
+              ? `图中波浪线端自左至右依次连接 ${fragmentSites.map(site=>`R${site}`).join('、')}。`
+              : `波浪线处接回 R${fragmentSites[0]}。`)}</p>
+          </> : value&&isFormula&&<Mol smiles={value} xSites={formulaXSites} monochrome alt="编辑前的通式结构图"/>}
+          {hint&&<p>{hint}</p>}
+        </aside>}
+        {allowCustomVar&&drawingPanel==='variables'&&<section className="drawing-panel" aria-label="变量设置">
+          <h3>变量设置</h3>
+          {mode==='split'&&canSplit&&<>
+            <p>保留 R{splitSite} 的波浪线端，用左侧 R-Group 工具在切口增加 1～4 个子 R 位，可选 {suggestedLabels} 等。保存后批量拆分同组片段。</p>
+            <Field label="多子位点写法">
+              <select value={displayMode} disabled={saving||previewing}
+                onChange={event=>{setDisplayMode(event.target.value); setSplitPreview(null)}}>
+                <option value="independent">按子位点分别列举（专利常规写法）</option>
+                <option value="paired">按实际配对组合列举</option>
+              </select>
+            </Field>
+          </>}
+          <p>先在画布选中一个原子，再应用自定义名称或点选常用标签。</p>
+          <div className="drawing-fields">
+            <Field label="自定义变量名"><input className="mono" maxLength={12}
+              placeholder="例如 Y1、R1a、Ra"
+              value={customVarInput} disabled={!ready||saving||previewing}
+              onChange={event=>{setCustomVarInput(event.target.value); setCustomVarNotice('')}}
+              onKeyDown={event=>{if (event.key==='Enter') { event.preventDefault(); applyCustomVar() }}}/></Field>
+            <button type="button" className="button secondary" disabled={!ready||saving||previewing}
+              onClick={()=>applyCustomVar()}>应用到选中原子</button>
+          </div>
+          {customVarNotice&&<span className="custom-var-notice" role="status">{customVarNotice}</span>}
+          <div className="custom-var-presets">
+            <strong>常用标签</strong>
+            <div className="chips">
+              {varPresets.map(preset=><button type="button" key={preset} className="chip" disabled={!ready||saving||previewing}
+                onClick={()=>{
+                  setCustomVarInput(preset)
+                  if (instance.current?.editor?.selection()?.atoms?.length === 1) applyCustomVar(preset)
+                }}>{preset}</button>)}
+            </div>
+          </div>
+          {isFormula && formulaXSites > 0 && <div className="custom-var-presets">
+            <strong>骨架 X 位</strong>
+            <div className="chips">
+              {Array.from({length: formulaXSites}, (_, idx) => idx + 1).map(num =>
+                <button type="button" key={`X${num}`} className="chip" disabled={!ready||saving||previewing}
+                  onClick={() => applyScaffoldX(num)}>标为 X{num}</button>)}
+              <button type="button" className="chip" disabled={!ready||saving||previewing}
+                onClick={() => applyScaffoldX(0)}>清除 X 标记</button>
+            </div>
+          </div>}
+        </section>}
       </div>
-      {customVarNotice&&<span className="custom-var-notice" role="status">{customVarNotice}</span>}
-      {isFormula && formulaXSites > 0 && <div className="custom-var-presets">
-        <small className="muted">骨架 X 位（先点选骨架原子再点即标记；若改用普通通式也可直接保存或清除 X 标记）：</small>
-        <div className="chips">
-          {Array.from({length: formulaXSites}, (_, idx) => idx + 1).map(num =>
-            <button type="button" key={`X${num}`} className="chip" disabled={!ready||saving||previewing}
-              onClick={() => applyScaffoldX(num)}>标为 X{num}</button>)}
-          <button type="button" className="chip" disabled={!ready||saving||previewing}
-            onClick={() => applyScaffoldX(0)}>清除 X 标记</button>
-        </div>
-      </div>}
-      <div className="custom-var-presets">
-        <small className="muted">常用速选（先点画布选中原子，再点标签即应用）：</small>
-        <div className="chips">
-          {varPresets.map(preset=><button type="button" key={preset} className="chip"
-            disabled={!ready||saving||previewing}
-            onClick={()=>{
-              setCustomVarInput(preset)
-              if (instance.current?.editor?.selection()?.atoms?.length === 1) applyCustomVar(preset)
-            }}>{preset}</button>)}
-        </div>
-      </div>
-    </div>}
-    {isFragment ? <div className="fragment-edit-workspace">
-      <aside className="fragment-edit-reference" aria-label="正文片段对照">
-        <h3>正文片段原图</h3>
-        <Mol smiles={value} monochrome substituent alt="编辑前的片段结构图"/>
-        <p>{fragmentConnectionNote || (fragmentSites.length>1
-          ? `图中波浪线端自左至右依次连接 ${fragmentSites.map(site=>`R${site}`).join('、')}。`
-          : `波浪线处接回 R${fragmentSites[0]}。`)}</p>
-        {mode==='split'&&canSplit&&<Field label="多子位点写法">
-          <select aria-label="多子位点写法" value={displayMode} disabled={saving||previewing}
-            onChange={event=>{setDisplayMode(event.target.value); setSplitPreview(null)}}>
-            <option value="independent">按子位点分别列举（专利常规写法）</option>
-            <option value="paired">按实际配对组合列举</option>
-          </select>
-        </Field>}
-      </aside>
       {canvas}
-    </div> : canvas}
+    </div>
     {mode==='split'&&splitPreview&&<section className="fragment-split-preview" aria-label="子 R 位拆分预览">
       <div className="split-preview-head">
         <strong>拆分匹配结果</strong>
@@ -628,7 +677,6 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
         </div>)}
       </div>
     </section>}
-    {formulaXSites>0&&<p className="drawing-hint">X 位标在基准原子旁。各位点允许的取值见草稿正文。</p>}
     <div className="modal-footer">
       {error&&<span className="field-error" role="alert">{error}</span>}
       {cdxmlUrl&&mode!=='split'&&<a className="button secondary" href={cdxmlUrl}>下载当前版本 CDXML</a>}

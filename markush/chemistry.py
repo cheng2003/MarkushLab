@@ -33,7 +33,7 @@ LINKED_R_VALUE = re.compile(r"^(R[1-9][0-9]*)=(.+)$")
 DUMMY_ATOM = Chem.MolFromSmarts("[#0]")
 POLAR_ATOM = Chem.MolFromSmarts("[#7,#8,#15,#16]")
 ABLATION_PASSES = ("optional_site_candidates", "refine_weak_ring_groups", "add_variable_branch", "keep_distinct_aryl_structures")
-PROPOSAL_PASSES = ("bridge_candidates", *ABLATION_PASSES, "compact_verified_layouts")
+PROPOSAL_PASSES = ("bridge_candidates", *ABLATION_PASSES, "compact_verified_layouts", "absorb_fixed_structures")
 log = logging.getLogger(__name__)
 
 
@@ -1809,7 +1809,7 @@ def fixed_candidates(rows):
 
 
 def propose(records, *, passes=None, trace=None, progress=None):
-    from .shared_layout import compact_verified_layouts
+    from .shared_layout import absorb_fixed_structures, compact_verified_layouts
 
     def report(text, completed):
         if progress:
@@ -1885,7 +1885,7 @@ def propose(records, *, passes=None, trace=None, progress=None):
     stages = (bridge_candidates, optional_site_candidates, refine_weak_ring_groups,
               add_variable_branch, keep_distinct_aryl_structures)
     titles = ("核对桥接片段", "核对可选取代位置", "细化共同骨架", "核对侧链变量", "核对芳环连接方式")
-    for index, (stage, run_pass, title) in enumerate(zip(PROPOSAL_PASSES[:-1], stages, titles, strict=True), 6):
+    for index, (stage, run_pass, title) in enumerate(zip(PROPOSAL_PASSES[:len(stages)], stages, titles, strict=True), 6):
         if stage in enabled:
             report(title, index)
             candidates = run_pass(valid, candidates)
@@ -1911,6 +1911,27 @@ def propose(records, *, passes=None, trace=None, progress=None):
             candidates = [{**candidates[0], "validation_fallback": fallback}, *candidates[1:]]
         if trace:
             trace(f"fallback:{fallback}", candidates)
+    if "absorb_fixed_structures" in enabled and all(len(candidate["groups"]) == 1 for candidate in candidates):
+        groups = [candidate["groups"][0] for candidate in candidates]
+        absorbed = absorb_fixed_structures(valid, groups)
+        if absorbed is not groups:
+            by_name = {group["name"]: group for group in absorbed}
+            updated = []
+            for candidate, group in zip(candidates, groups, strict=True):
+                merged = by_name.get(group["name"])
+                if merged is group:
+                    updated.append(candidate)
+                elif merged is not None:
+                    updated.append({**candidate, "core": merged["core"], "input_ids": list(merged["assignments"]),
+                                    "groups": [merged], "method": "absorbed_fixed_structures", "alternatives": []})
+            try:
+                validate_candidates(records, updated)
+            except ValueError:
+                log.warning("固定结构归并未通过整批核验，保留原分组。")
+            else:
+                candidates = updated
+                if trace:
+                    trace("absorb_fixed_structures", candidates)
     return candidates
 
 

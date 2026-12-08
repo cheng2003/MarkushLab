@@ -2,8 +2,10 @@
 import time
 from collections import Counter, defaultdict
 from itertools import combinations
+from statistics import median
 
-from rdkit import Chem, rdBase
+from rdkit import Chem, DataStructs, rdBase
+from rdkit.Chem import rdFingerprintGenerator
 
 from .chemistry import (
     atom_variable_count,
@@ -18,10 +20,88 @@ from .chemistry import (
 from .total_formula import (
     fit_explicit_layout,
     grown_reference_templates,
+    propose_total_formula,
     reference_alignment,
 )
 
 METHODS = {"bridge": "aligned_bridge", "element": "aligned_element", "literal": "aligned_shared_context"}
+
+
+def absorb_fixed_structures(rows, groups):
+    """Refit nearby series around fixed structures only when coverage and alignment both pass."""
+    by_id = {row["id"]: row for row in rows if not row["problems"]}
+    fixed, formulas = {}, {}
+    for index, group in enumerate(groups):
+        if (not group["assignments"] or not group["assignments"].keys() <= by_id.keys()
+                or group.get("sub_definitions") or group.get("combinations") is not None):
+            continue
+        core = molecule(group["core"])
+        if core is None:
+            continue
+        if atom_variable_count(group) or any(atom.GetAtomicNum() == 0 for atom in core.GetAtoms()):
+            formulas[index] = core.GetNumHeavyAtoms()
+        else:
+            fixed[index] = core
+    if not fixed or len(fixed) + len(formulas) < 2:
+        return groups
+
+    generator = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    fingerprints = {}
+    series = {}
+    for index in formulas:
+        members = {by_id[number]["key"] for number in groups[index]["assignments"]}
+        for key in members - fingerprints.keys():
+            fingerprints[key] = generator.GetFingerprint(molecule(key))
+        series[index] = [fingerprints[key] for key in members]
+
+    fixed_fingerprints = {index: generator.GetFingerprint(core) for index, core in fixed.items()}
+    ranked = []
+    for fixed_index, fingerprint in fixed_fingerprints.items():
+        for formula_index, members in series.items():
+            similarity = median(DataStructs.BulkTanimotoSimilarity(fingerprint, members))
+            if similarity >= .40:
+                ranked.append((0, -similarity, len(members), fixed_index, formula_index))
+    for left, right in combinations(fixed, 2):
+        if groups[left]["core"] == groups[right]["core"]:
+            continue
+        similarity = DataStructs.TanimotoSimilarity(fixed_fingerprints[left], fixed_fingerprints[right])
+        if similarity >= .62:
+            ranked.append((1, -similarity, 2, right, left))
+
+    deadline = time.monotonic() + 10
+    absorbed, replacements = set(), {}
+    for _, _, _, fixed_index, target in sorted(ranked):
+        remaining = deadline - time.monotonic()
+        if remaining < 1:
+            break
+        if fixed_index in absorbed or fixed_index in replacements or target in absorbed:
+            continue
+        existing = replacements.get(target, groups[target])
+        fixed_ids = groups[fixed_index]["assignments"].keys()
+        if fixed_ids & existing["assignments"].keys():
+            continue
+        members = [by_id[number] for number in (*existing["assignments"], *fixed_ids)]
+        try:
+            candidate = propose_total_formula(members, time_limit=min(remaining, 5))
+        except (ValueError, RuntimeError):
+            continue
+        if candidate["status"] != "verified" or candidate["alignment"]["status"] != "consistent":
+            continue
+        metrics = candidate["metrics"]
+        if target in replacements:
+            minimum = molecule(existing["core"]).GetNumHeavyAtoms() - 2
+        elif target in formulas:
+            minimum = formulas[target] - 2
+        else:
+            minimum = max(8, .6 * min(fixed[target].GetNumHeavyAtoms(), fixed[fixed_index].GetNumHeavyAtoms()))
+        if not (metrics["r_sites"] or metrics["x_sites"]) or sum(metrics["fixed_atoms"]) < minimum:
+            continue
+        replacements[target] = {**candidate["group"], "name": existing["name"]}
+        absorbed.add(fixed_index)
+
+    if not absorbed:
+        return groups
+    return [replacements.get(index, group) for index, group in enumerate(groups) if index not in absorbed]
 
 
 def aromatic_parts(mol):
