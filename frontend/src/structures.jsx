@@ -375,6 +375,8 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   const showAssistedPanel=!groupedReference&&(canRequestModel||Boolean(assistedJob))
   const compareFormulas=Boolean(groupedReference||savedDraft&&outcome?.exact&&
     (savedGroups.length>1||(alreadyUnique&&total?.draft&&!total.equivalent)))
+  const comparisonStructures=Object.values((groupedReference?.stage1_draft||savedDraft)?.structures||{})
+  const completeGrouping=comparisonStructures.length>0&&comparisonStructures.every(item=>item.kind==='formula')
   const preferred=total?.preferred ??
     (total?.alignment?.status==='consistent'&&!total.needs_update&&total.draft?.text_audit?.ok)
   const verifiedTotal=Boolean(total?.status==='verified'&&total?.draft&&!total.equivalent)
@@ -382,7 +384,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   const previewingTotal=Boolean(!groupedReference&&compareFormulas&&total?.draft&&
     (showingAssisted||chosenScheme==='total'||(!chosenScheme&&preferTotal)))
   const viewingUnique=previewingTotal||Boolean(groupedReference&&!viewingGroupedReference)
-  const schemeLabel=viewingUnique||(alreadyUnique&&!compareFormulas)?'唯一通式':compareFormulas?'分组通式':undefined
+  const schemeLabel=viewingUnique||(alreadyUnique&&!compareFormulas)?'唯一通式':compareFormulas&&completeGrouping?'分组通式':undefined
   const previewVersion=viewingGroupedReference ? groupedReference : version
   const chainAiJob=!old&&!previewingTotal&&!viewingGroupedReference&&data.jobs.find(
     item=>item.kind==='linked_chain_ai'&&item.target===previewVersion?.revision.id)
@@ -401,7 +403,8 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   const editSavedFigures=Boolean(!old&&!viewingGroupedReference&&savedDraft&&version.job.status==='done')
   const editTotalFigures=Boolean(editSavedFigures&&total?.draft&&version.can_save_total_formula)
   const editVisibleFigures=previewingTotal ? editTotalFigures : editSavedFigures
-  const groupCombos=stage1Structure&&group&&hasVariables(group) ? uniqueCombos(group) : null
+  const editLinkedRules=editSavedFigures&&!previewingTotal&&!chainAiPending
+  const groupCombos=stage1Structure&&group&&hasVariables(group)&&!atomSiteCount(group) ? uniqueCombos(group) : null
   const fixedStructure=stage1Structure&&group&&!hasVariables(group)
   const partialScope=outcome?.scope==='open'
   const retainedStereo=(source?.records||[]).filter(r=>r.warnings?.includes('unspecified_stereo'))
@@ -433,12 +436,12 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   function selectDraftGroup(name) {
     setSelectedDraftGroup(name); setAtoms(null)
   }
-  function choosePreview(mode) {
+  function choosePreview(mode, groupName = null) {
     setSchemeChoice({revision:revisionId,mode})
-    selectDraftGroup(null)
+    selectDraftGroup(groupName)
   }
   function openDraftFigure(item, fragment = false, fromTotal = false, location = undefined) {
-    const variant = fromTotal ? '唯一通式' : '基础草稿'
+    const sourceLabel = fromTotal ? '唯一通式' : '基础草稿'
     const query = fromTotal ? '?'+new URLSearchParams({
       total_job:totalFormulaJob.id, ...(showingAssisted?{assisted:'true'}:{}),
     }) : ''
@@ -481,9 +484,9 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       title:`编辑结构 · ${item.label}`,
       hint:hint+(fragment
         ? canSplitHere
-          ? `仅修改当前这一个片段。若想把大基团拆成多个子 R 位并批量归类同组片段，请切换到上方「拆分为子 R 位」。保存时会从${variant}生成新版本。`
-          : `保存时会从${variant}生成新版本。`
-        : `可以新增、相连或删除 R 位（删除 R 位时会自动清理旧分配并重算）。若只是想把某个大取代基写成 R1a/R1b 子位点层级，无需改通式，直接点击正文里的片段图选「拆分为子 R 位」即可。保存时会从${variant}生成新版本。`),
+          ? `仅修改当前这一个片段。若想把大基团拆成多个子 R 位并批量归类同组片段，请切换到上方「拆分为子 R 位」。保存时会从${sourceLabel}生成新版本。`
+          : `保存时会从${sourceLabel}生成新版本。`
+        : `可以新增、相连或删除 R 位（删除 R 位时会自动清理旧分配并重算）。若只是想把某个大取代基写成 R1a/R1b 子位点层级，无需改通式，直接点击正文里的片段图选「拆分为子 R 位」即可。保存时会从${sourceLabel}生成新版本。`),
       cdxmlUrl:'/api/structure/cdxml?'+cdxml,
       submitLabel:'保存并重新核算', direct:true, formulaXSites:fragment?null:item.x_sites || 0,
       fragmentSites:fragment?(item.end_order || item.sites):null,
@@ -499,7 +502,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       onLatest(); await refresh()
     }, '已撤销该子 R 位拆分并生成新版本。')
   }
-  function openGroupFigure(item, label, fromTotal = false) {
+  function openGroupFigure(item, label, fromTotal) {
     openDraftFigure({label, group:item.name, smiles:item.core, x_sites:atomSiteCount(item)}, false, fromTotal)
   }
   function fillCore(core) {
@@ -594,8 +597,9 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     </div>
     {stage1Structure&&version&&outcome&&<TotalFormulaComparison key={version.revision.id}
       {...{root,version,refresh,preferred,viewingUnique,outcome,alreadyUnique,groupedReference}} result={total} loadError={response?.error}
-      job={totalFormulaJob} current={!old} compact={!compareFormulas}
-      onPreview={mode=>choosePreview(mode==='total'&&showingAssisted?'assisted':mode)}/>}
+      job={totalFormulaJob} current={!old} compact={!compareFormulas} selectedGroup={group?.name}
+      completeGrouping={completeGrouping}
+      onPreview={(mode,groupName)=>choosePreview(mode==='total'&&showingAssisted?'assisted':mode,groupName)}/>}
     {stage1Structure&&version&&outcome&&showAssistedPanel&&
       <AssistedFormulaControls key={revisionId+':assisted'} root={root} path={totalFormulaPath}
         available={canRequestModel} job={assistedJob} response={assistedResponse} selected={showingAssisted}
@@ -636,7 +640,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
               <details className="structure-smiles">
                 <summary>{fixedStructure?'结构 SMILES':'骨架 SMILES'}</summary><code className="smiles">{group.core}</code>
               </details>
-              {groupCombos&&<FormulaSubstituents key={JSON.stringify([group.name,row?.id])} combinations={groupCombos} xSites={atomSiteCount(group)}
+              {groupCombos&&<FormulaSubstituents key={JSON.stringify([group.name,row?.id])} combinations={groupCombos}
                 assignment={group.assignments[row?.id]} moleculeId={row?.id} draftFragments={draft?.fragments} siteLabels={groupRef?.site_labels}/>}
             </> : <>
               <code className="smiles">{group.core}</code>
@@ -669,8 +673,8 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         {...{draft,source}} version={previewVersion} outcome={previewVersion.job.result}
         selectedGroup={group?.name} onSelectGroup={selectDraftGroup}
         onEditFigure={editVisibleFigures ? (item,fragment,location)=>openDraftFigure(item,fragment,previewingTotal,location) : undefined}
-        onEditLinked={!previewingTotal&&editSavedFigures&&!chainAiPending ? name=>edit(1,undefined,name) : undefined}
-        linkedSplitPath={!previewingTotal&&editSavedFigures&&!chainAiPending ? root+'/revisions/'+previewVersion.revision.id+'/linked-r-splits' : null}
+        onEditLinked={editLinkedRules ? name=>edit(1,undefined,name) : undefined}
+        linkedSplitPath={editLinkedRules ? root+'/revisions/'+previewVersion.revision.id+'/linked-r-splits' : null}
         chainAiJob={chainAiJob}
         chainReport={previewingTotal||viewingGroupedReference?null:previewVersion?.linked_chain_report}
         onApplyChain={editVisibleFigures&&!previewingTotal?applyChainReport:undefined}
@@ -679,7 +683,8 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         comparing={compareFormulas}
         totalCheck={previewingTotal?total.check:null}
         alignment={previewingTotal?total.alignment:previewVersion.job.result?.alignment}
-        wordPath={previewingTotal?totalFormulaPath+'/word'+assistedQuery:root+'/revisions/'+previewVersion.revision.id+'/word'}/>}
+        wordPath={previewingTotal?totalFormulaPath+'/word'+assistedQuery:
+          root+'/revisions/'+previewVersion.revision.id+'/word'+(previewVersion.automatic_grouping?'?grouped_preview=true':'')}/>}
       {!viewingGroupedReference&&version?.references.length>0&&<details className="inline-details revision-evidence">
         <summary>引用与本案依据 · {version.references.length} 条</summary>
         {version.references.map(ref=><div className="list-row" key={ref.id}><div>

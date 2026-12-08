@@ -1,5 +1,6 @@
 import logging
 import os
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import Depends, File, HTTPException, Response, UploadFile
@@ -15,7 +16,8 @@ from .chemistry import (ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count, ato
                         decompose, draft_attachment_atoms, import_csv, is_atom_variable, linked_r_layout, molecule,
                         normalize_markush_smiles, rebuild, validate_draft_structure)
 from .deepseek_layering import available as deepseek_available
-from .export import DraftRenderingError, claim_content, draft_docx, fragment_sites, stage1_claim_body, stage1_draft
+from .export import (DraftRenderingError, claim_content, draft_docx, fragment_sites, stage1_claim_body, stage1_draft,
+                     structure_references)
 from .fragment_split import preview_fragment_split, prune_group_sub_definitions, replace_sub_definition_structure
 from .linked_r_batch import (
     CHAIN_AI_JOB,
@@ -37,6 +39,7 @@ from .linked_r_batch import (
     update_linked_chain,
 )
 from .managed_agents import available as workbuddy_api_available
+from .shared_layout import absorb_fixed_structures
 from .spreadsheet import import_xlsx
 from .storage import LOCAL_PREVIEW_USER, audit, decode, digest, encode, enqueue, now, reusable_guidance, save_revision, uid
 from .total_formula import ALIGNMENT_VERSION
@@ -552,6 +555,17 @@ def install_routes(api, store, worker, current):
             if (row["stage"] == 1 and row["parent_id"] and result.get("exact") and len(draft["structures"]) == 1
                     and next(iter(draft["structures"].values()))["kind"] == "formula"):
                 grouped_reference = grouped_stage1_reference(db, row)
+                if grouped_reference and any(item["kind"] == "fixed" for item in grouped_reference["stage1_draft"]["structures"].values()):
+                    original = grouped_reference["revision"]["id"]
+                    source = scoped(db, "revisions", project, original)
+                    records = scoped(db, "batches", project, row["batch_id"])["records"]
+                    preview = complete_grouped_preview(source["data"], records)
+                    if preview:
+                        adjusted_rules, adjusted_draft, adjusted_result = preview
+                        grouped_reference["revision"]["data"] = adjusted_rules
+                        grouped_reference["stage1_draft"] = adjusted_draft
+                        grouped_reference["job"]["result"] = {"exact": True, "verified_ids": adjusted_result["verified_ids"]}
+                        grouped_reference["automatic_grouping"] = True
             total_job = total_formula_job(db, project, revision) if row["stage"] == 1 else None
             assisted_job = total_formula_job(db, project, revision, assisted=True) if row["stage"] == 1 else None
             chain_report = linked_chain_report(db, row, rules) if row["stage"] == 1 else None
@@ -609,6 +623,23 @@ def install_routes(api, store, worker, current):
             return False
         claim, = rules["claims"]
         return not claim.get("parent") and not claim.get("text") and not claim.get("combinations") and claim.get("groups") is None
+
+    @lru_cache(maxsize=16)
+    def complete_grouped_preview(serialized_rules, serialized_records):
+        rules = decode(serialized_rules)
+        if rules["stage"] != 1 or not can_save_total_formula(rules):
+            return None
+        records = decode(serialized_records)
+        groups = absorb_fixed_structures(records, rules["groups"])
+        if (groups is rules["groups"] or len(groups) < 2 or
+                any(item["kind"] == "fixed" for item in structure_references(groups).values())):
+            return None
+        merged = {**rules, "groups": groups}
+        outcome = calculate(records, merged, [], lambda _: None)
+        if not outcome["exact"] or len(outcome["verified_ids"]) != len(records):
+            return None
+        draft = stage1_preview(merged)
+        return (merged, draft, outcome) if draft["text_audit"]["ok"] else None
 
     @api.post("/api/projects/{project}/revisions/{revision}/total-formula", status_code=202)
     def start_total_formula(project: str, revision: str, refresh: bool = False, user=Depends(current)):
@@ -1189,7 +1220,8 @@ def install_routes(api, store, worker, current):
         return {"ok": True}
 
     @api.get("/api/projects/{project}/revisions/{revision}/word")
-    def word(project: str, revision: str, chemdraw: bool = False, image_fallback: bool = False, user=Depends(current)):
+    def word(project: str, revision: str, chemdraw: bool = False, image_fallback: bool = False,
+             grouped_preview: bool = False, user=Depends(current)):
         with store.connection() as db:
             p = dict(access(db, project, user))
             row = dict(scoped(db, "revisions", project, revision))
@@ -1202,12 +1234,20 @@ def install_routes(api, store, worker, current):
             if chemdraw and (row["stage"] != 1 or not result or result["status"] != "done"):
                 raise HTTPException(409, "ChemDraw Word 可在基础草稿核算完成后导出。")
             outcome = (decode(result["result"]) or {}) if result else {}
+            if grouped_preview:
+                if row["stage"] != 1 or not outcome.get("exact"):
+                    raise HTTPException(409, "当前没有通过核对的完整分组通式。")
+                records = scoped(db, "batches", project, row["batch_id"])["records"]
+                preview = complete_grouped_preview(row["data"], records)
+                if not preview:
+                    raise HTTPException(409, "当前没有通过核对的完整分组通式。")
+                rules, _, outcome = preview
             comparison = revision_comparison(db, project, row, outcome)
             note = review_note(db, project, row) if row["stage"] == 3 else ""
         data, word_format = checked_draft_docx(p, row, rules, outcome, refs, comparison=comparison, review_note=note,
                                                chemdraw=chemdraw, image_fallback=image_fallback)
         with store.connection(write=True) as db:
             audit(db, project, user["id"], "revision.export", revision)
-        suffix = "-chemdraw" if chemdraw and not image_fallback else ""
+        suffix = ("-grouped" if grouped_preview else "") + ("-chemdraw" if chemdraw and not image_fallback else "")
         return word_attachment(data, f"markush-{revision[:12]}{suffix}", word_format)
 

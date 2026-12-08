@@ -43,7 +43,7 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   await page.getByRole('button',{name:'导入分子',exact:true}).click()
   await (await picker).setFiles({name:'synthetic-pyridines.csv',mimeType:'text/csv',
     buffer:Buffer.from('no.,SMILES\n1,Fc1nccc(C)c1\n2,Fc1nccc(CC)c1\n3,Clc1nccc(C)c1\n')})
-  await expect(page.getByText('回拼一致 3 / 3',{exact:true})).toBeVisible({timeout:18000})
+  await expect(page.locator('.stat').filter({hasText:'覆盖核对'}).locator('strong')).toHaveText('3 / 3',{timeout:18000})
   await page.getByText('更多操作',{exact:true}).click()
   await page.getByRole('button',{name:'编辑完整规则',exact:true}).click()
   const base=page.getByRole('dialog')
