@@ -95,6 +95,33 @@ def test_custom_variable_duplicate_and_x_site_collision_rejected():
     assert core_site_labels(updated) == {1: "X2", 2: "Rb"}
 
 
+def test_renaming_existing_r_site_to_another_r_number_roundtrips_cleanly():
+    """Renaming R6 to display as R5 keeps port 6 intact and re-opens cleanly in /molfile."""
+    from markush.chemistry import draft_smiles_molecule
+
+    core = "C(#C[*:1])c1c([*:2])c2cnc([*:3][*:6])[cH:1]c2n([*:4])c1=[O:2]"
+    atom_choices = {"X1": ["CH", "N"], "X2": ["O", "S"]}
+    molfile, _ = draft_figure_molfile_with_labels(molecule(core), 2)
+    renamed = _replace_v3000_rgroup(molfile, 6, "R5")
+    updated = validate_draft_structure(core, renamed, core=True, x_sites=2, atom_choices=atom_choices, replacement_format="molfile")
+    assert core_site_labels(updated)[6] == "R5"
+
+    # Must re-parse cleanly via draft_smiles_molecule (used by /api/structure/molfile) without mismatch error.
+    parsed = draft_smiles_molecule(updated, auto_number=True)
+    assert parsed is not None
+    molfile2, custom_map = draft_figure_molfile_with_labels(parsed, 2)
+    assert custom_map == {str(CUSTOM_SITE_AAM_OFFSET + 6): "R5"}
+    assert "M  V30" in molfile2
+
+    # Duplicate R5 on two different sites must still be rejected.
+    dup_r5 = _replace_v3000_rgroup(renamed, 2, "R5")
+    try:
+        validate_draft_structure(core, dup_r5, core=True, x_sites=2, atom_choices=atom_choices, replacement_format="molfile")
+        assert False, "Expected duplicate R5 to fail"
+    except ValueError as exc:
+        assert "R5" in str(exc)
+
+
 def test_custom_variable_end_to_end_draft_and_word_export(tmp_path):
     app = create_app(tmp_path)
     with TestClient(app, headers=HEADERS) as client:
@@ -225,3 +252,121 @@ def test_linked_custom_variable_auto_splits_and_rewrites_hzx_style(tmp_path):
         formula = next(b for b in draft["body"] if b["kind"] == "formula")
         assert formula["linked_sites"] == ["Y1", "Z"]
         assert not formula.get("linked_r_pending")
+
+
+def test_chain_length_variable_decompose_rebuild_and_word_export(tmp_path):
+    """Divalent C0-C4 / C1-C6 carbon chain length variables decompose, rebuild, audit, and export Word."""
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "Chain Length"}))["id"]
+        csv_body = "\n".join([
+            "no.,SMILES",
+            "M0,Fc1ccc(-c2ccccn2)cc1",
+            "M1,Fc1ccc(Cc2ccccn2)cc1",
+            "M2,Fc1ccc(CCc2ccccn2)cc1",
+            "M3,Clc1ccc(CCCc2ccccn2)cc1",
+        ])
+        batch = good(client.post(
+            f"{project}/imports",
+            files={"file": ("chain.csv", csv_body.encode("utf-8"), "text/csv")},
+        ))["batch_id"]
+
+        # 1. Decompose directly using [C0-C4] divalent linker + [R2] substituent.
+        dec = good(client.post(
+            f"{project}/batches/{batch}/decompose",
+            json={"core": "[R2]c1ccc([C0-C4]c2ccccn2)cc1"},
+        ))
+        result = wait_job(client, project, dec["job_id"])
+        assert not result["pending"]
+        groups = result["groups"]
+        assert len(groups) == 1
+        assert "C0-C4" in core_site_labels(groups[0]["core"]).values()
+
+        saved = good(client.post(
+            f"{project}/revisions",
+            json={
+                "batch_id": batch,
+                "stage": 1,
+                "title": "可变碳链基础稿",
+                "scope": "finite",
+                "groups": groups,
+            },
+        ))
+        outcome = wait_job(client, project, saved["job_id"])
+        assert outcome["exact"] and sorted(outcome["verified_ids"]) == ["M0", "M1", "M2", "M3"]
+        rev = saved["revision_id"]
+
+        detail = good(client.get(f"{project}/revisions/{rev}"))
+        draft = detail["stage1_draft"]
+        assert draft["text_audit"]["ok"], draft["text_audit"]
+        texts = [b["text"] for b in draft["body"] if b["kind"] == "text"]
+        assert any("C0-C4" in t and "单键" in t for t in texts), texts
+
+        # Molfile round-trip preserves C0-C4 label in X-Custom-Labels.
+        mol_resp = client.get("/api/structure/molfile", params={"smiles": groups[0]["core"]})
+        assert mol_resp.status_code == 200
+        assert "C0-C4" in json.loads(mol_resp.headers["X-Custom-Labels"]).values()
+
+        # Word export works cleanly.
+        word = client.get(f"{project}/revisions/{rev}/word")
+        assert word.status_code == 200
+        doc = Document(io.BytesIO(word.content))
+        assert "C0-C4" in "\n".join(p.text for p in doc.paragraphs)
+
+        # 2. Editing C0-C4 -> C1-C6 via POST /core re-decomposes (M1..M3 match, M0 drops out cleanly).
+        mol_c1_c6 = re.sub(r"^(M  V30 \d+ )\*(\s+-?\d+\.\d+\s+-?\d+\.\d+\s+-?\d+\.\d+\s+1001)", r'\1"C1-C6"\2',
+                           mol_resp.text, flags=re.M)
+        # Ensure we actually replaced the C0-C4 line (find its encoded port from X-Custom-Labels).
+        c0_port = next(k for k, v in json.loads(mol_resp.headers["X-Custom-Labels"]).items() if v == "C0-C4")
+        mol_c1_c6 = re.sub(
+            rf"^(M  V30 \d+ )\*(\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+{c0_port}\b)",
+            r'\1"C1-C6"\2',
+            mol_resp.text,
+            flags=re.M,
+        )
+        edited = good(client.post(
+            f"{project}/revisions/{rev}/core",
+            json={"group": groups[0]["name"], "replacement": mol_c1_c6, "format": "molfile"},
+        ))
+        outcome2 = wait_job(client, project, edited["job_id"])
+        assert sorted(outcome2["verified_ids"]) == ["M1", "M2", "M3"]
+        assert outcome2["missing_ids"] == ["M0"]
+
+
+def test_short_acyclic_substituents_render_in_chinese_while_rings_stay_figures():
+    from markush.export import short_divalent_name, short_substituent_name, stage1_claim_body, stage1_draft
+
+    assert short_substituent_name("F[*:1]") == "氟"
+    assert short_substituent_name("FC(F)(F)[*:2]") == "三氟甲基"
+    assert short_substituent_name("CC(C)[*:3]") == "异丙基"
+    assert short_substituent_name("O=[N+]([O-])[*:1]") == "硝基"
+    assert short_substituent_name("N#C[*:4]") == "氰基"
+    # Rings must stay drawn figures, never converted to text.
+    assert short_substituent_name("c1ccccc1[*:1]") is None
+    assert short_substituent_name("C1CC1[*:1]") is None
+    # Symmetric short divalent linkers convert cleanly; asymmetric ones stay figures.
+    assert short_divalent_name("[*:2]CC[*:3]") == "亚乙基"
+    assert short_divalent_name("[*:2]O[*:3]") == "-O-"
+    assert short_divalent_name("[*:2]CO[*:3]") is None
+
+    group = {
+        "name": "短基团混排",
+        "core": "c1ccc([*:1])cc1",
+        "combinations": None,
+        "assignments": {
+            "A": ["[H][*:1]"],
+            "B": ["F[*:1]"],
+            "C": ["FC(F)(F)[*:1]"],
+            "D": ["C1CC1[*:1]"],
+            "E": ["c1ccccc1[*:1]"],
+        },
+    }
+    rules = {"groups": [group], "claims": [{"id": "C1"}], "title": "基础稿"}
+    content = stage1_claim_body(rules, stage1_draft(rules))
+    assert content["text_audit"]["ok"]
+    limit, = [b for b in content["body"] if b.get("role") == "limit"]
+    assert limit["text"] == "在一些实施方案中，R1选自H、氟、三氟甲基、片段 A1或片段 A2。"
+    assert set(limit["text_fragments"]) == {"氟", "三氟甲基"}
+    assert len(content["fragments"]) == 2

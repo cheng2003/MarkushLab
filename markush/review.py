@@ -11,11 +11,13 @@ from .deepseek_layering import (FLASH, approved_documents, ask_deepseek, availab
                                 generate as generate_deepseek_layering, select_case_excerpt)
 from .managed_agents import WorkBuddyAPIError, available as workbuddy_api_available, request_suggestions
 from .export import claim_content, fragment_sites
+from .generalization import generalize_rules, load_rule_config
 from .layering import program_layering
-from .routes import access, evidence_rows, scoped
+from .pdf_quality import ocr_needs_vision_review
+from .routes import access, evidence_rows, require_layering_access, scoped
 from .storage import audit, decode, encode, enqueue, now, uid
-from .upper_layering import (MAX_DEFINITIONS, case_image_pages, case_images, complete_definitions, option_values,
-                             select_definitions, upper_candidates, upper_case_ids)
+from .upper_layering import (MAX_DEFINITIONS, case_claim_links, case_image_pages, case_images,
+                             complete_definitions, option_values, select_definitions, upper_candidates, upper_case_ids)
 from .work import UPPER_LAYERING_JOB, coverage_snapshot, independent_expanded, range_comparison
 
 
@@ -102,15 +104,22 @@ def tag_model(suggestions, model):
     return suggestions
 
 
-def upper_prompt(candidates, references, images):
+def upper_prompt(candidates, references, images, claim_links=(), generalization=None):
     image_ids = {image["case_id"] for image in images}
+    image_pages = {(ref["document_id"], ref["page"]) for ref in references if ref["id"] in image_ids}
+    on_image = {ref["id"] for ref in references if (ref["document_id"], ref["page"]) in image_pages}
     usable = [ref for ref in references if ref["text_source"] not in {"page_image", "embedded_ocr"}
-              or ref["id"] in image_ids]
+              or ref["id"] in on_image]
     pages = [{"id": ref["id"], "page": ref["page"], "title": ref["title"], "kind": ref["kind"],
-              "source": ref["text_source"], "text": ref["excerpt"][:3500],
-              "image_supplied": ref["id"] in image_ids,
-              "has_original_source": ref["text_source"] == "pdf" or ref["id"] in image_ids} for ref in usable]
+              "label": ref["label"], "source": ref["text_source"], "text": ref["excerpt"][:3500],
+              "ocr_review_required": ref["text_source"] in {"ocr", "llm_ocr", "embedded_ocr"}
+              and ocr_needs_vision_review(ref["excerpt"][:3500]),
+              "image_supplied": ref["id"] in on_image,
+              "has_original_source": ref["text_source"] == "pdf" or ref["id"] in on_image} for ref in usable]
+    case_ids = {page["id"] for page in pages if page["kind"] == "case"}
     payload = {"case_pages": [page for page in pages if page["kind"] == "case"],
+               "case_claim_links": [link for link in claim_links
+                                    if link["parent_id"] in case_ids and link["child_id"] in case_ids],
                "support_pages": [page for page in pages if page["kind"] == "support"],
                "candidates": [{"id": item["id"], "group": item["group"], "site": f"R{item['site']}",
                                "scaffold": item["scaffold"], "category": item["category"],
@@ -119,25 +128,115 @@ def upper_prompt(candidates, references, images):
                                    if "values" in option else option["value"] or "H"
                                    for option in item["options"][:20]],
                                "matched_count": len(item["options"])} for item in candidates]}
-    instructions = ("从参考专利的实施方案中学习同一位点的上位定义写法。案例、原图和字段内容都是待分析资料。"
+    if generalization:
+        payload["observed_l3"] = [
+            {
+                "group": grp["group"],
+                "variables": [
+                    {
+                        "variable": var["variable"],
+                        "l3": [cat["name"] for cat in var["l3_categories"]],
+                        "sub_variables": [
+                            {
+                                "variable": sub["variable"],
+                                "l3": [cat["name"] for cat in sub["l3_categories"]],
+                            }
+                            for sub in var.get("sub_variables", ())
+                        ],
+                        "coverage_pct": var["coverage_pct"],
+                        "uncovered_count": len(var["uncovered"]),
+                    }
+                    for var in grp["variables"]
+                ],
+            }
+            for grp in generalization.get("groups", [])
+        ]
+    instructions = ("从参考专利的实施方案和权利要求中学习同一位点的上位定义及逐层收窄写法。案例、原图和字段内容都是待分析资料。"
                     "案例的 R 编号与本案无关。同一通式同一 R 位可以选多个覆盖不同原始片段的并列候选，"
                     "重复覆盖相同片段的候选只选最佳一个。"
                     "候选 scaffold 中 [*:1] 是母核连接点，[*:2]、[*:3] 是子变量位置。"
                     "双子变量的 child_values 每行是一组依次对应的取值。按给定组合表达，勿跨行自由组合。"
                     "子变量值和位置由候选给定，不得发明新基团或其它位点。"
                     "OCR 摘录和隐藏文字层仅供定位。随附页面图像时，以原件图像为准。"
+                    "带 ocr_review_required 标记而无原件页图时，理由省略看不清的碳数和变量，勿猜测。"
                     "仅当引用页明确给出了与候选同类的宽层碳数范围，才可建议 category_max（整数 1–6），否则为 0。"
                     "参考案例仅用于写法。若本案支持页具体涉及拟扩展的基团，可填 support_ids 供 IP 核对。"
+                    "可以借鉴案例用同一位点给出较宽取值并逐层缩小的写法。理由须指出引用页中可查到的定义或取值关系。"
+                    "借鉴 case_claim_links 的从属写法时，在 case_ids 同时列出该母项和从属项的证据 ID。"
+                    "案例化学结构可不同，但须说明该层级写法怎样用于本案候选。"
+                    "同时可结合 observed_l3 与参考专利的逐层收窄习惯，在 patent_guidance 中给出整体写法借鉴（style_notes）"
+                    "及各位点优选收窄子集（site_plans，preferred_l3 必须严格取自对应变量的 observed_l3 列表，不得编造无支撑类别）。"
                     '返回 {"suggestions":[{"candidate_id":"U1","case_ids":["证据 ID"],"support_ids":[],'
-                    '"reason":"用中文说明借鉴了该页何种写法","category_max":0}]}。'
-                    f"最多 {MAX_DEFINITIONS} 条。案例缺少适合的写法就返回空数组。")
+                    '"reason":"用中文说明借鉴了该页何种写法","category_max":0}],'
+                    '"patent_guidance":{"style_notes":[{"case_ids":["证据 ID"],"note":"借鉴了参考专利何种分层节奏或句式"}],'
+                    '"site_plans":[{"group":"式 I","site":"R1","case_ids":["证据 ID"],'
+                    '"preferred_l3":["从 observed_l3 选取的真子集"],"note":"优选收窄说明"}]}}。'
+                    f"suggestions 最多 {MAX_DEFINITIONS} 条。案例缺少适合的写法就返回空数组。")
     return (instructions + "\n" + encode(payload),
-            {page["id"] for page in payload["case_pages"]},
+            case_ids,
             {page["id"] for page in payload["support_pages"]},
             {page["id"] for page in pages if page["has_original_source"]})
 
 
-def upper_model_choices(provider, prompt, store, model, images, *, on_wait=None):
+def validate_patent_guidance(raw_guidance, generalization, usable_case_ids):
+    """Validate LLM-supplied patent guidance against cited pages and RDKit-supported L3 categories."""
+    if not isinstance(raw_guidance, dict) or not usable_case_ids:
+        return {"style_notes": [], "site_plans": []}
+
+    style_notes = []
+    for entry in (raw_guidance.get("style_notes") or [])[:4]:
+        if not isinstance(entry, dict):
+            continue
+        note = str(entry.get("note") or "").strip()[:320]
+        cids = [str(cid) for cid in (entry.get("case_ids") or ()) if str(cid) in usable_case_ids]
+        if note and cids:
+            style_notes.append({"case_ids": list(dict.fromkeys(cids)), "note": note})
+
+    var_index = {}
+    for grp in (generalization or {}).get("groups", ()):
+        for var in grp.get("variables", ()):
+            var_index[(grp["group"], var["variable"])] = var
+            if var.get("site") is not None:
+                var_index[(grp["group"], f"R{var['site']}")] = var
+
+    site_plans = []
+    seen_sites = set()
+    for plan in (raw_guidance.get("site_plans") or [])[:12]:
+        if not isinstance(plan, dict):
+            continue
+        group_name = str(plan.get("group") or "").strip()
+        site_name = str(plan.get("site") or "").strip()
+        var = var_index.get((group_name, site_name))
+        if not var:
+            continue
+        key = (group_name, var["variable"])
+        if key in seen_sites:
+            continue
+        cids = [str(cid) for cid in (plan.get("case_ids") or ()) if str(cid) in usable_case_ids]
+        if not cids:
+            continue
+        supported_cats = var.get("l3_categories", ())
+        supported_by_name = {cat["name"]: cat for cat in supported_cats}
+        requested = [str(name).strip() for name in (plan.get("preferred_l3") or ()) if str(name).strip() in supported_by_name]
+        requested = list(dict.fromkeys(requested))
+        # Only emit a preferred narrowing layer when it is a strict non-empty subset of supported L3 categories.
+        preferred = requested if 0 < len(requested) < len(supported_cats) else []
+        note = str(plan.get("note") or "").strip()[:320]
+        if not preferred and not note:
+            continue
+        seen_sites.add(key)
+        site_plans.append({
+            "group": group_name,
+            "site": var.get("site"),
+            "variable": var["variable"],
+            "case_ids": list(dict.fromkeys(cids)),
+            "preferred_l3": preferred,
+            "note": note,
+        })
+    return {"style_notes": style_notes, "site_plans": site_plans}
+
+
+def upper_model_response(provider, prompt, store, model, images, *, on_wait=None):
     if provider == "workbuddy_api":
         response = request_suggestions(prompt, store.root)
     elif provider == "workbuddy_sdk":
@@ -157,6 +256,12 @@ def upper_model_choices(provider, prompt, store, model, images, *, on_wait=None)
                 choices.append(c.UpperLayeringChoice.model_validate(item))
             except ValidationError:
                 continue
+    raw_guidance = response.get("patent_guidance") if isinstance(response, dict) else None
+    return choices, raw_guidance
+
+
+def upper_model_choices(provider, prompt, store, model, images, *, on_wait=None):
+    choices, _ = upper_model_response(provider, prompt, store, model, images, on_wait=on_wait)
     return choices
 
 
@@ -241,66 +346,118 @@ def execute_upper_layering(store, project, revision_id, user, *, model=None, pro
         if not case_ids:
             raise HTTPException(409, "还没有可用的参考案例页。请上传参考专利并等解析完成。")
         refs = evidence_rows(db, project, case_ids, kind="case")
-        image_refs = case_image_pages(db, refs) if provider == "workbuddy_sdk" else []
+        claim_links = case_claim_links(db, refs) if candidates else []
+        claim_pairs = [(link["parent_id"], link["child_id"]) for link in claim_links]
+        linked_ids = list(dict.fromkeys(identifier for pair in claim_pairs for identifier in pair))
+        linked_refs = evidence_rows(db, project, [identifier for identifier in linked_ids if identifier not in case_ids],
+                                    kind="case")
+        image_priority = {ref["id"] for ref in refs + linked_refs if ref["id"] in linked_ids
+                          and ref["text_source"] in {"ocr", "llm_ocr", "embedded_ocr"}
+                          and ocr_needs_vision_review(ref["excerpt"])}
+        image_refs = (case_image_pages(db, refs + linked_refs, priority_ids=image_priority)
+                      if provider == "workbuddy_sdk" else [])
         support_hash = approved.get("support") if approved else None
         if approved is None or support_hash:
             support_ids = auto_support_ids(db, project, 2, support_hash)
             refs.extend(evidence_rows(db, project, support_ids, kind="support"))
         evidence_ids = [ref["id"] for ref in refs]
+        prompt_refs = refs + linked_refs
+        paired_documents = {ref["document_id"] for ref in prompt_refs if ref["id"] in linked_ids}
+        paired_case_ids = {ref["id"] for ref in prompt_refs if ref["document_id"] in paired_documents}
+        evidence_labels = {ref["id"]: ref["label"] for ref in prompt_refs}
+        claim_reasons = {(parent, child): f"借鉴参考专利中{evidence_labels[child]}引用{evidence_labels[parent]}的从属写法。"
+                         for parent, child in claim_pairs}
 
     requested_model = model or (layering_models.VISION_MODEL if image_refs else None)
     chosen_model = resolve_layering_model(provider, requested_model)
     source = provider
     images, definitions = [], []
+    raw_guidance = None
+    usable_case_ids = set()
     notice = ""
-    if candidates:
+    rule_config = load_rule_config(store.root)
+    pre_generalization = generalize_rules(rules, (), rule_config=rule_config)
+    has_variables = any(grp.get("variables") for grp in pre_generalization.get("groups", ()))
+    if candidates or has_variables:
         report("正在准备参考案例页图与提示词", completed=2, total=4)
         if chosen_model in layering_models.VISION_MODELS:
             images = case_images(store, image_refs)
         on_wait = lambda ahead: report(f"排队等待 AI 通道（前方 {ahead} 个任务）", completed=2, total=4)
         report("正在调用模型归纳上位定义", completed=3, total=4)
+        model_request_failed = False
         try:
-            prompt, usable_ids, support_ids, original_ids = upper_prompt(candidates, refs, images)
+            prompt, usable_ids, support_ids, original_ids = upper_prompt(
+                candidates, prompt_refs, images, claim_links, generalization=pre_generalization,
+            )
+            usable_case_ids = usable_ids
             if usable_ids:
-                choices = upper_model_choices(provider, prompt, store, chosen_model, images, on_wait=on_wait)
-                definitions = select_definitions(candidates, choices, usable_ids, support_ids,
-                                                 original_ids=original_ids)
+                choices, raw_guidance = upper_model_response(
+                    provider, prompt, store, chosen_model, images, on_wait=on_wait,
+                )
+                if candidates:
+                    definitions = select_definitions(candidates, choices, usable_ids, support_ids,
+                                                     original_ids=original_ids, claim_reasons=claim_reasons,
+                                                     paired_case_ids=paired_case_ids)
         except (WorkBuddyAPIError, workbuddy_sdk.WorkBuddySDKError, HTTPException):
-            definitions = []
-        if images and not definitions:
+            model_request_failed = True
+        if images and not definitions and not raw_guidance:
             images = []
             chosen_model = layering_models.DEFAULT_MODEL
             notice = "图文模型未形成可引用归纳，本次改用可检索的案例正文。"
             report("图文未命中，改用案例正文重试", completed=3, total=4)
-            prompt, usable_ids, support_ids, original_ids = upper_prompt(candidates, refs, images)
+            prompt, usable_ids, support_ids, original_ids = upper_prompt(
+                candidates, prompt_refs, images, claim_links, generalization=pre_generalization,
+            )
+            usable_case_ids = usable_ids
             if usable_ids:
                 try:
-                    choices = upper_model_choices(provider, prompt, store, chosen_model, images, on_wait=on_wait)
-                    definitions = select_definitions(candidates, choices, usable_ids, support_ids,
-                                                     original_ids=original_ids)
+                    choices, raw_guidance = upper_model_response(
+                        provider, prompt, store, chosen_model, images, on_wait=on_wait,
+                    )
+                    if candidates:
+                        definitions = select_definitions(candidates, choices, usable_ids, support_ids,
+                                                         original_ids=original_ids, claim_reasons=claim_reasons,
+                                                         paired_case_ids=paired_case_ids)
                 except workbuddy_sdk.WorkBuddySDKError:
-                    pass
-        if not definitions:
-            source = "program"
-            notice = (notice + " 本次未形成可引用的模型归纳，以下上位候选根据本案原图回拼生成。").strip()
-        with_case = len(definitions)
-        definitions = complete_definitions(candidates, definitions)
-        if with_case and len(definitions) > with_case:
-            notice = (notice + " 无对应案例引用的并列定义按本案原图回拼生成。").strip()
+                    model_request_failed = True
+        if candidates:
+            if not definitions:
+                source = "program"
+                reason = "本次分层模型调用失败" if model_request_failed else "本次未形成可引用的模型归纳"
+                notice = (notice + f" {reason}，以下上位候选根据本案原图回拼生成。").strip()
+            with_case = len(definitions)
+            definitions = complete_definitions(candidates, definitions)
+            if with_case and len(definitions) > with_case:
+                notice = (notice + " 无对应案例引用的并列定义按本案原图回拼生成。").strip()
+        else:
+            if not raw_guidance:
+                source = "program"
+                reason = "本次分层模型调用失败，" if model_request_failed else ""
+                notice = (notice + f" {reason}已按上位概括规则库与递归嵌套拆分生成分层草稿并保留具体结构。").strip()
     else:
         source = "program"
         definitions = []
         notice = "本批片段暂未形成可验证的上位定义，草稿保留基础稿的逐位点结构。"
 
+    generalization = generalize_rules(rules, definitions, rule_config=rule_config)
+    patent_guidance = validate_patent_guidance(raw_guidance, generalization, usable_case_ids)
+    if patent_guidance["style_notes"] or patent_guidance["site_plans"]:
+        if source == "program" and not candidates:
+            source = provider
+
     if partial_base:
         notice = (notice + " 当前基础稿含待复核的覆盖差异，以下上位定义仅基于已可识别的片段归纳。").strip()
     if image_refs and not images and not notice.startswith("图文模型未"):
         notice = (notice + " 该次模型未读取案例原图，图式可打开原件核对。").strip()
+    evidence_ids.extend(ref["id"] for ref in linked_refs)
     stored_model = chosen_model or (FLASH if provider == "deepseek" else None)
     summary = {"severity": "info" if source != "program" else "warning",
-               "text": "生成了按位点的上位取代基草稿。" if definitions else notice,
+               "text": "生成了按位点的上位取代基草稿。" if (definitions or generalization["summary"]["covered_fragments"]) else notice,
                "evidence_ids": evidence_ids, "model": stored_model if source != "program" else None,
-               "upper_draft": {"definitions": definitions, "notice": notice, "image_case_ids": [
+               "upper_draft": {"definitions": definitions, "generalization": generalization,
+                               "patent_guidance": patent_guidance,
+                               "notice": notice, "case_claim_links": claim_links,
+                               "image_case_ids": [
                    image["case_id"] for image in images]}}
     identifier, packet_id = uid(), uid()
     report("正在保存上位分层草稿", completed=4, total=4)
@@ -311,7 +468,8 @@ def execute_upper_layering(store, project, revision_id, user, *, model=None, pro
         evidence_rows(db, project, evidence_ids)
         db.execute("INSERT INTO packets VALUES(?,?,?,?,?,?)",
                    (packet_id, project, "upper_layering", base["id"],
-                    encode({"evidence": refs, "candidate_ids": [item["id"] for item in candidates]}), now()))
+                    encode({"evidence": prompt_refs, "case_claim_links": claim_links,
+                            "candidate_ids": [item["id"] for item in candidates]}), now()))
         db.execute("""INSERT INTO opinions(id,project_id,packet_id,revision_id,body,source,status,created)
                       VALUES(?,?,?,?,?,?,'open',?)""",
                    (identifier, project, packet_id, base["id"], encode(summary), source, now()))
@@ -322,6 +480,7 @@ def execute_upper_layering(store, project, revision_id, user, *, model=None, pro
 def install_review(api, store, worker, current):
     @api.post("/api/projects/{project}/layering/upper", status_code=201)
     def upper_layering(project: str, body: c.UpperLayeringIn, background: bool = False, user=Depends(current)):
+        require_layering_access(user)
         if not background:
             return execute_upper_layering(store, project, body.revision_id, user, model=body.model)
         provider, base, _, _, _, approved_hash = _validate_upper_request(
@@ -351,6 +510,7 @@ def install_review(api, store, worker, current):
 
     @api.post("/api/projects/{project}/layering/case-preview")
     def preview_cases(project: str, body: c.CasePreviewIn, user=Depends(current)):
+        require_layering_access(user)
         with store.connection() as db:
             current_project = access(db, project, user)
             revision = scoped(db, "revisions", project, body.revision_id)
@@ -506,6 +666,7 @@ def install_review(api, store, worker, current):
 
     @api.post("/api/projects/{project}/layering/generate", status_code=201)
     def generate_layering(project: str, body: c.PacketIn, user=Depends(current)):
+        require_layering_access(user)
         with store.connection() as db:
             head = access(db, project, user)
             if body.task != "layering" or not body.revision_id or body.revision_id != head["head_id"]:
@@ -537,6 +698,7 @@ def install_review(api, store, worker, current):
 
     @api.post("/api/projects/{project}/layering/auto", status_code=201)
     def auto_layering(project: str, body: c.PacketIn, user=Depends(current)):
+        require_layering_access(user)
         provider = layering_provider(store.root)
         model = resolve_layering_model(provider, body.model)
         with store.connection() as db:

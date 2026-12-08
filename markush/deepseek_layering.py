@@ -91,7 +91,11 @@ def ask_deepseek(prompt, max_tokens=1000):
         with httpx.Client(headers={"Authorization": "Bearer " + os.environ["DEEPSEEK_API_KEY"].strip()}, trust_env=False) as client:
             response = client.post("https://api.deepseek.com/chat/completions", json={
                 "model": FLASH, "thinking": {"type": "disabled"}, "temperature": 0, "max_tokens": max_tokens,
-                "messages": [{"role": "user", "content": prompt}], "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": "请仅返回一个 JSON 对象。"},
+                    {"role": "user", "content": prompt},
+                ],
+                "response_format": {"type": "json_object"},
             }, timeout=30)
             response.raise_for_status()
         choice = response.json()["choices"][0]

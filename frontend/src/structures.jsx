@@ -522,11 +522,19 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   }
   async function saveTotalFormula() {
     setBatchAction(true)
+    const confirmAndLock = Boolean(reviewable)
+    const params = new URLSearchParams()
+    if (showingAssisted) params.set('assisted', 'true')
+    if (confirmAndLock) params.set('confirm', 'true')
+    const query = params.toString() ? '?' + params.toString() : ''
     try {
       await run(async()=>{
-        await api(totalFormulaPath+'/save'+assistedQuery,{method:'POST'})
+        await api(totalFormulaPath+'/save'+query,{method:'POST'})
         onLatest(); await refresh()
-      },'已将唯一通式设为基础稿。')
+        if (confirmAndLock && onLayering) onLayering()
+      }, confirmAndLock
+        ? (onLayering ? '已确认唯一通式为基础稿，正在进入分层撰写。' : '已确认唯一通式为基础稿。')
+        : '已将唯一通式设为基础稿。')
     } finally { setBatchAction(false) }
   }
   function edit(stage, scope, initialGroup) {
@@ -580,7 +588,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       })}>重试核算</button>}
     </div>}
     {!!retainedStereo.length&&<div className="alert warn">
-      提醒：{retainedStereo.length} 条输入未指定立体信息，已保留原始状态。
+      提示：{retainedStereo.length} 个分子未标明手性/顺反构型，已按原样纳入。
     </div>}
     {stage1Structure&&partialScope&&<div className="alert warn">当前只核算草稿已列的组合。请核对这些组合是否就是基础稿的全部范围。</div>}
     <div className={'stats-grid '+(stage1Structure?'stage1-stats':'')}>
@@ -630,7 +638,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
             <summary>原始 SMILES</summary><code className="smiles">{row.raw}</code>
           </details> : <code className="smiles">{row?.raw||'—'}</code>}
           {row?.problems.map(p=><Badge key={p} tone="warn">{issueName[p]||p}</Badge>)}
-          {row?.warnings?.includes('unspecified_stereo')&&<Badge tone="warn">立体信息未指定</Badge>}
+          {row?.warnings?.includes('unspecified_stereo')&&<Badge tone="warn">未标手性/顺反</Badge>}
         </div>
         <div className="structure-card"><div className="card-heading"><h3>{fixedStructure?'固定结构':atomSiteCount(group)?'通式与变量':'通式与 R 位'}</h3>{group&&<Badge>{groupRef?.label||group.name}</Badge>}</div>
           {group ? <><Mol smiles={group.core} xSites={atomSiteCount(group)} monochrome={stage1Structure} alt={fixedStructure?'固定结构':'通式骨架'}
@@ -695,9 +703,9 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         {version.revision.data.reason&&<p>修改理由 · {version.revision.data.reason}</p>}
       </details>}
       {version && !old && previewingTotal && <div className="panel-bottom scheme-preview-bottom">
-        <span className="muted">{preferred?'唯一通式已通过核对，可用作基础稿。':'请先核对唯一通式的连接位置和正文。'}</span>
+        <span className="muted">{preferred?'唯一通式已通过核对，可直接确认为基础稿。':'请先核对唯一通式的连接位置和正文。'}</span>
         {version.can_save_total_formula&&<button className="button primary small" type="button" disabled={batchAction||Boolean(total?.model_reason)}
-          onClick={saveTotalFormula}>将唯一通式设为基础稿</button>}
+          onClick={saveTotalFormula}>{reviewable?(onLayering?'确认为基础稿并进入分层撰写':'确认为基础稿'):'将唯一通式设为基础稿'}</button>}
       </div>}
       {version && !old && !previewingTotal && !viewingGroupedReference && !chainAiPending && <div className="panel-bottom">
         {version.revision.reviewed_at ? <Badge tone="good">{version.revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge> : !reviewable ? <span className="muted">由项目审核人确认本版本。</span> : <>
@@ -713,7 +721,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         {reviewable&&version.revision.reviewed_at&&version.revision.stage===1&&<>
           <button type="button" className="button primary small" disabled={!onLayering} onClick={onLayering}
             aria-describedby={onLayering?undefined:'layering-development-notice'}>
-            {onLayering?'进入分层拓展':'进入分层撰写'}<ArrowRight size={15}/>
+            进入分层撰写<ArrowRight size={15}/>
           </button>
           {onPrior&&<button type="button" className="button secondary small" onClick={onPrior}>
             进入{stageName[3]}<ArrowRight size={15}/>
@@ -814,7 +822,8 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       run(async()=>{
         await api(root+'/revisions/'+version.revision.id+'/review',{method:'POST',body:{note,acknowledge_differences}})
         setDialog(null);await refresh()
-      },'已记录人工复核。')}}>
+        if (version.revision.stage===1 && onLayering) onLayering()
+      },version.revision.stage===1&&onLayering?'已确认基础稿，正在进入分层撰写。':'已记录人工复核。')}}>
       {dialog.differences&&<div className="alert warn" role="status">
         当前草稿存在待复核差异（回拼一致 {outcome?.verified_ids?.length??0} / {source?.records.length??'—'}，漏覆盖 {outcome?.missing_ids?.length??0}，额外覆盖 {outcome?.extras?.length??0}{savedDraft?.text_audit?.ok===false?'，含成文待核对项':''}）。确认后仍可进入分层或导出 Word，导出的 Word 首页会提示待核对。
       </div>}
@@ -822,9 +831,9 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         <input type="checkbox" name="acknowledge_differences" required/>
         <span>已知悉以上差异，继续确认本版本</span>
       </label>}
-      {!!retainedStereo.length&&<p>本版有 {retainedStereo.length} 条按输入原样保留为立体信息未指定，请核对后确认。</p>}
+      {!!retainedStereo.length&&<p>本版有 {retainedStereo.length} 个分子未标明手性/顺反构型，已按原样纳入，请核对后确认。</p>}
       <Field label={version.revision.stage===3?'复核依据或处理结论':'复核说明（选填）'}><textarea name="note" rows={4} required={version.revision.stage===3}/></Field>
-      <button className="button primary">确认版本</button></form></Modal>}
+      <button className="button primary">{version.revision.stage===1&&onLayering?'确认并进入分层撰写':'确认版本'}</button></form></Modal>}
   </>
 }
 

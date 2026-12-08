@@ -12,6 +12,32 @@ import FeedbackDialog from './feedback'
 import './styles.css'
 
 const StructureEditor = lazy(() => import('./Editor'))
+window.addEventListener('vite:preloadError', event => {
+  event.preventDefault()
+  window.location.reload()
+})
+
+class EditorErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props)
+    this.state = { error: null }
+  }
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+  render() {
+    if (!this.state.error) return this.props.children
+    return <Modal title="编辑器载入失败" onClose={this.props.onClose}>
+      <div className="dialog-form">
+        <p className="alert error" role="alert">前端资源已更新或编辑器载入异常，请刷新页面后重试。</p>
+        <div className="modal-footer">
+          <button type="button" className="button secondary" onClick={this.props.onClose}>关闭</button>
+          <button type="button" className="button primary" onClick={() => window.location.reload()}>刷新页面</button>
+        </div>
+      </div>
+    </Modal>
+  }
+}
 const NAV = [
   { id: 'structure', label: '基础通式', icon: FlaskConical, stage: 1 },
   { id: 'layering', label: '分层撰写', icon: BookOpen, stage: 2 },
@@ -469,11 +495,13 @@ function Workspace({ user, onLogout }) {
       <Field label="项目角色"><select name="role"><option value="editor">编辑</option><option value="reviewer">IP 审核</option></select></Field>
       <button className="button primary" disabled={busy}>保存权限</button></form></Modal>}
     {feedback && <FeedbackDialog page={view} admin={user.admin} onClose={() => setFeedback(false)}/>}
-    {editing && <Suspense fallback={<Modal title="正在载入结构编辑器" onClose={() => setEditing(null)}><Busy>正在载入 Ketcher…</Busy></Modal>}>
-      <StructureEditor {...editing.options} value={editing.value} onClose={() => setEditing(null)} onSave={async value => {
-        await editing.onSave(value); setEditing(current=>current===editing?null:current)
-      }}/>
-    </Suspense>}
+    {editing && <EditorErrorBoundary onClose={() => setEditing(null)}>
+      <Suspense fallback={<Modal title="正在载入结构编辑器" onClose={() => setEditing(null)}><Busy>正在载入结构画板…</Busy></Modal>}>
+        <StructureEditor {...editing.options} value={editing.value} onClose={() => setEditing(null)} onSave={async value => {
+          await editing.onSave(value); setEditing(current=>current===editing?null:current)
+        }}/>
+      </Suspense>
+    </EditorErrorBoundary>}
   </div>
 }
 

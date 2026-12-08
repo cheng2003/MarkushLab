@@ -14,7 +14,8 @@ from .chemistry import coverage, decompose, identity, molecule, propose
 from .contracts import Revision
 from .linked_r_batch import CHAIN_AI_JOB, CHAIN_AI_SETTING, classify_chain_cuts, linked_r_chain
 from .ocr import recognize_pages
-from .pdf_quality import PDF_TEXT_VERSION, graphics_and_hidden_text, has_inline_structure_gaps, text_language, usable_body
+from .pdf_quality import (PDF_TEXT_VERSION, graphics_and_hidden_text, has_inline_structure_gaps,
+                          ocr_defect_count, text_language, usable_body)
 from .progress import start_timing, update_timing
 from .total_formula import ALIGNMENT_VERSION, checked_total_candidate, formula_metrics, propose_total_formula, same_formula
 from .storage import add_evidence, decode, encode, enqueue, save_revision, uid
@@ -22,7 +23,11 @@ from .storage import add_evidence, decode, encode, enqueue, save_revision, uid
 log = logging.getLogger(__name__)
 
 CLAIM = re.compile(r"(?im)(?:^|\n)[^\S\n]*(?:(?:权\s*利\s*要\s*求|claim)\s*(\d+)(?=[.．、:：\s]|$)|(\d{1,3})[.、．]\s*(?=一种|根据|如权利要求|a\b|an\b|the\b))")
-EXAMPLE = re.compile(r"(?im)(?:^|\n)\s*(?:实\s*施\s*例|(?:preparative )?example)\s*([A-Za-z0-9\-一二三四五六七八九十]+)")
+EXAMPLE = re.compile(
+    r"(?im)(?:^|\n)\s*(?:实\s*施\s*例|(?:preparative )?example)\s*"
+    r"(\d+[A-Za-z0-9-]*|[一二三四五六七八九十]+|(?-i:[A-Z])(?:\d+[A-Za-z0-9-]*|-[A-Za-z0-9]+)?|(?-i:[IVXLCDM]+))"
+    r"(?![A-Za-z0-9-])"
+)
 MAX_PAGES = 1200
 EXCERPT_LIMIT = 12000
 
@@ -90,6 +95,19 @@ def page_sections(text):
         title = ("权利要求 " if section == "claim" else "实施例 ") + number
         sections.extend(evidence_chunks(section, title, text[start:end]))
     return sections
+
+
+def vision_replacements(recognized, transcribed):
+    """Keep existing OCR when a new read loses numbered claims or adds known defects."""
+    replacements = {}
+    for page, text in transcribed.items():
+        previous = recognized.get(page, "")
+        existing_claims = {int(match[1] or match[2]) for match in CLAIM.finditer(previous)}
+        returned_claims = {int(match[1] or match[2]) for match in CLAIM.finditer(text)}
+        if existing_claims - returned_claims or (previous and ocr_defect_count(text) > ocr_defect_count(previous)):
+            continue
+        replacements[page] = text
+    return replacements
 
 
 def parse_document(store, document, progress):
@@ -643,6 +661,7 @@ class Worker:
                                 self.store.original(row["target"]), vision_targets, progress, self.stop,
                             )
                             vision_budget = max(0, vision_budget - len(vision_targets))
+                            vision_recognized = vision_replacements(recognized, vision_recognized)
                             if vision_recognized:
                                 wave_vision = set(vision_recognized)
                                 recognized.update(vision_recognized)
@@ -697,13 +716,13 @@ class Worker:
                         (row["target"],),
                     ).fetchall()
                 scan = decode(source["result"])
+                by_page = {}
+                for item in existing:
+                    by_page[item["page"]] = (by_page.get(item["page"], "") + "\n" + item["excerpt"]).strip()
                 requested = payload.get("pages")
                 if requested:
                     pages = sorted({int(p) for p in requested if 1 <= int(p) <= scan["pages"]})[:pdf_vision.MAX_MANUAL_PAGES]
                 else:
-                    by_page = {}
-                    for item in existing:
-                        by_page[item["page"]] = (by_page.get(item["page"], "") + "\n" + item["excerpt"]).strip()
                     pages = pdf_vision.select_vision_pages(
                         by_page, scan.get("pages_without_text", []),
                         embedded_ocr_pages=scan.get("embedded_ocr_pages", []),
@@ -728,6 +747,11 @@ class Worker:
                     )
                 if not vision_recognized and failed:
                     raise ValueError("AI 原页精读未能完成，请检查 WorkBuddy 配置或稍后重试。")
+                replacements = vision_replacements(by_page, vision_recognized)
+                retained = sorted(set(vision_recognized) - replacements.keys())
+                if retained and not replacements:
+                    raise ValueError("精读结果遗漏已有权利要求或增加了识别疑点，已保留原摘录。")
+                vision_recognized = replacements
                 vision_pages = set(vision_recognized)
                 sections = [(page, section, label, excerpt)
                             for page, text in vision_recognized.items()
@@ -740,6 +764,8 @@ class Worker:
                 replace_pages = vision_pages
                 replace_sources = ("pdf", "ocr", "llm_ocr", "embedded_ocr")
                 result = {"llm_ocr_pages": sorted(vision_pages), "failed_pages": sorted(failed)}
+                if retained:
+                    result["retained_pages"] = retained
             else:
                 raise ValueError("不支持的后台任务。")
             progress("正在保存基础草稿" if row["kind"] == "scaffolds" else "正在保存结果",

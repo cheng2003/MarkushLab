@@ -233,12 +233,16 @@ def candidate_rank(item):
             item["group"], item["site"], item["scaffold"])
 
 
+def definition_fragments(item):
+    return {fragment["smiles"] for option in item["options"] for fragment in option["fragments"]}
+
+
 def disjoint_candidates(candidates, *, limit, selected=()):
     covered = defaultdict(set)
     accepted = []
     for item in (*selected, *candidates):
         key = item["group"], item["site"]
-        fragments = {fragment["smiles"] for option in item["options"] for fragment in option["fragments"]}
+        fragments = definition_fragments(item)
         if fragments & covered[key]:
             continue
         covered[key].update(fragments)
@@ -259,19 +263,35 @@ def label_definitions(definitions):
     return result
 
 
-def select_definitions(candidates, choices, case_ids, support_ids, *, original_ids):
+def select_definitions(candidates, choices, case_ids, support_ids, *, original_ids, claim_reasons=None,
+                       paired_case_ids=()):
     by_id = {item["id"]: item for item in candidates}
     result = []
     for choice in choices:
         candidate = by_id.get(choice.candidate_id)
         if not candidate or not set(choice.case_ids) <= case_ids or not set(choice.support_ids) <= support_ids:
             continue
+        cited_case_ids = choice.case_ids
+        reason = choice.reason
+        cited_id_set = set(cited_case_ids)
+        if claim_reasons and cited_id_set.intersection(paired_case_ids):
+            pair = next((pair for pair in claim_reasons if set(pair) <= cited_id_set), None)
+            if pair is None:
+                continue
+            cited_case_ids = list(pair)
+            reason = claim_reasons[pair]
+            if not choice.support_ids:
+                fragments = definition_fragments(candidate)
+                candidate = next((item for item in candidates if item["group"] == candidate["group"]
+                                  and item["site"] == candidate["site"]
+                                  and len(item["variables"]) < len(candidate["variables"])
+                                  and definition_fragments(item) == fragments), candidate)
         category = candidate["category"]
         upper_carbons = (choice.category_max if category and choice.support_ids
                          and choice.category_max >= category["carbons"] else 0)
-        range_needs_source_check = bool(upper_carbons and not set(choice.case_ids + choice.support_ids) <= original_ids)
-        result.append({**candidate, "case_ids": choice.case_ids, "support_ids": choice.support_ids,
-                       "reason": choice.reason,
+        range_needs_source_check = bool(upper_carbons and not set(cited_case_ids + choice.support_ids) <= original_ids)
+        result.append({**candidate, "case_ids": cited_case_ids, "support_ids": choice.support_ids,
+                       "reason": reason,
                        "range_source_warning": RANGE_SOURCE_REVIEW if range_needs_source_check else "",
                        "category_max": 0 if range_needs_source_check else upper_carbons})
     return disjoint_candidates(result, limit=MAX_DEFINITIONS)
@@ -289,6 +309,18 @@ CASE_PATTERNS = (
     (3, re.compile(r"选自|selected\s+from", re.I)),
     (2, re.compile(r"一些实施方案|(?:certain|some)\s+embodiments", re.I)),
     (2, re.compile(r"式[（(]|如下(?:式|所示)|(?:groups?|structures?)\s+(?:shown|depicted)|formula\s*\(", re.I)),
+)
+CLAIM_SUBSTITUENT_LIMIT = re.compile(
+    r"(?<![A-Za-z0-9])(?P<site>R\s*(?:\d+[a-z]?|[a-z]\d*)?)\s*"
+    r"(?:为|选自|=|is\b|are\b|represents?\b|selected\s+from\b)", re.I,
+)
+CLAIM_LABEL = re.compile(r"权利要求\s*(\d{1,3})")
+CARBON_RANGE = re.compile(r"\bC\s*(\d+)\s*-\s*(\d+)\s*(?=[A-Za-z])", re.I)
+DIRECT_PARENT_CLAIM = re.compile(
+    r"^(?:(?:claim\s*|权利要求\s*)?\d{1,3}\s*[.、:]?\s*)?"
+    r"(?:(?:根据|如)权利要求|(?:(?:a|an|the)\s*)?compound(?:\s+for\s+use)?\s*"
+    r"(?:according\s*to|of|to|in\s+accordance\s+(?:with|to)|as\s+claimed\s+in)\s*claims?\s*)"
+    r"(\d{1,3})(?!\d|\s*(?:[-~至、,]|or\b|and\b|或|和)\s*\d)", re.I,
 )
 FAMILY_PATTERNS = {
     "烷基": re.compile(r"烷基|\balkyl\b", re.I),
@@ -332,16 +364,20 @@ def upper_case_ids(db, project, approved_hash=None, *, candidates=()):
                          LIMIT 3000""", {"project": project, "approved_hash": approved_hash,
                                          "parser": PDF_TEXT_VERSION}).fetchall()
     family_patterns = candidate_families(candidates)
-    page_rows, figures = {}, {}
+    page_rows, figures, structural_claim_pages = {}, {}, set()
     for row in rows:
         document = row["document_id"]
         if document not in figures:
             figures[document] = set(decode(row["figure_pages"]) if row["figure_pages"] else ())
-        text = normal_text(row["excerpt"])
-        score = sum(weight for weight, pattern in CASE_PATTERNS if pattern.search(text))
-        if score:
-            score += 3 * sum(bool(pattern.search(text)) for pattern in family_patterns)
+        text = CARBON_RANGE.sub(r"C\1-\2 ", normal_text(row["excerpt"]))
         key = document, row["page"]
+        structural_claim = row["section"] == "claim" and CLAIM_SUBSTITUENT_LIMIT.search(text)
+        score = sum(weight for weight, pattern in CASE_PATTERNS if pattern.search(text))
+        if score or structural_claim:
+            score += 3 * sum(bool(pattern.search(text)) for pattern in family_patterns)
+        if structural_claim:
+            score += 4
+            structural_claim_pages.add(key)
         rank = (row["text_source"] in IMAGE_TEXT_SOURCES, -score,
                 row["page"] not in figures[document], row["section"] != "claim")
         if key not in page_rows or rank < page_rows[key][0]:
@@ -357,6 +393,10 @@ def upper_case_ids(db, project, approved_hash=None, *, candidates=()):
         if len(selected) == 4:
             break
     selected.extend([key for key in text_pages if key not in selected][:4 - len(selected)])
+    if structural_claim_pages.isdisjoint(selected):
+        best_claim = next((key for key in text_pages if key in structural_claim_pages), None)
+        if best_claim:
+            selected = selected[:1] + [best_claim] + selected[1:3]
     for document, page in tuple(selected):
         neighbors = [(document, page + delta) for delta in (1, -1)]
         neighbors = [key for key in neighbors if key in page_rows and key not in selected
@@ -379,7 +419,46 @@ def upper_case_ids(db, project, approved_hash=None, *, candidates=()):
     return [page_rows[key][1] for key in selected]
 
 
-def case_image_pages(db, references):
+def case_claim_links(db, references):
+    """Keep a few direct compound-claim pairs touching the selected pages."""
+    selected_pages = defaultdict(set)
+    for ref in references:
+        selected_pages[ref["document_id"]].add(ref["page"])
+    links = defaultdict(list)
+    for document, pages in selected_pages.items():
+        rows = db.execute("""SELECT id,page,label,excerpt FROM evidence WHERE document_id=?
+                             AND section='claim' AND superseded=0 AND text_source IN ('pdf','ocr','llm_ocr')
+                             ORDER BY page,rowid""", (document,))
+        claims = {}
+        for row in rows:
+            label = CLAIM_LABEL.fullmatch(row["label"])
+            if not label:
+                continue
+            text = normal_text(row["excerpt"])
+            parent = DIRECT_PARENT_CLAIM.match(text)
+            values = {match["site"].strip().upper(): len(re.split(r"[.;]", text[match.end():], maxsplit=1)[0].strip())
+                      for match in CLAIM_SUBSTITUENT_LIMIT.finditer(text)}
+            claims.setdefault(int(label[1]), (row, values, int(parent[1]) if parent else None))
+        for number, (child, child_values, parent_number) in claims.items():
+            if parent_number is None or parent_number >= number or parent_number not in claims:
+                continue
+            parent, parent_values, _ = claims[parent_number]
+            shared_sites = parent_values.keys() & child_values.keys()
+            if not shared_sites or not ({parent["page"], child["page"]} & pages):
+                continue
+            anchor = child["page"] if child["page"] in pages else parent["page"]
+            # Prefer explicit shorter choices at a shared site without treating length as a coverage test.
+            reduction = max(parent_values[site] - child_values[site] for site in shared_sites)
+            links[(document, anchor)].append((-reduction, number, parent["id"], child["id"]))
+
+    selected = []
+    for key in dict.fromkeys((ref["document_id"], ref["page"]) for ref in references):
+        selected.extend({"parent_id": parent, "child_id": child}
+                        for _, _, parent, child in sorted(links[key])[:2])
+    return selected[:6]
+
+
+def case_image_pages(db, references, *, priority_ids=()):
     by_document = {}
     for ref in references:
         document = ref["document_id"]
@@ -393,7 +472,11 @@ def case_image_pages(db, references):
     supplements = pages[1:]
     supplements.sort(key=lambda ref: (ref["text_source"] not in IMAGE_TEXT_SOURCES,
                                       ref["text_source"] != "ocr"))
-    return pages[:1] + supplements[:2]
+    ordered = [ref for ref in pages if ref["id"] in priority_ids] + pages[:1] + supplements
+    unique = {}
+    for ref in ordered:
+        unique.setdefault((ref["document_id"], ref["page"]), ref)
+    return list(unique.values())[:3]
 
 
 def case_images(store, pages):

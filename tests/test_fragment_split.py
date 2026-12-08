@@ -196,9 +196,8 @@ def test_edit_child_value_and_template_rebuilds_only_the_selected_sub_definition
         draft = good(client.get(path))["stage1_draft"]
         definitions = {item["group"]: item for item in draft["sub_definitions"]}
         first, second = definitions["甲"], definitions["乙"]
-        shared = next(figure for figure in draft["fragments"] if figure["smiles"] == "C[*:2]")
-        linked_blocks = [block for block in draft["body"] if any(
-            ref["label"] == shared["label"] for part in block.get("display_parts", []) for ref in part.get("structures", []))]
+        linked_blocks = [block for block in draft["body"]
+                         if any(entry["smiles"] == "C[*:2]" for entry in (block.get("text_fragments") or {}).values())]
         assert {block.get("fragment_edit", {}).get("split_id") for block in linked_blocks} == {first["id"], second["id"], None}
 
         request = {"group": "甲", "split_id": first["id"], "original": "C[*:2]", "replacement": "N[*:2]"}
@@ -295,7 +294,7 @@ def test_hzx_146_r3_r5_multi_round_split_rewrites_clean_per_site_draft(tmp_path)
         limit_lines = [block["text"] for block in draft["body"] if block.get("role") == "limit"]
         assert len(limit_lines) == 7  # X1, X2, R1, R2, R3, R4, R5 — NOT 146 combination rows!
         assert any(line.startswith("在一些实施方案中，X1") for line in limit_lines)
-        assert any(line.startswith("在一些实施方案中，R3选自") and "连接骨架、R5" in line for line in limit_lines)
+        assert any(line.startswith("在一些实施方案中，R3选自") and "-NH-" in line and "-O-" in line for line in limit_lines)
         assert any(line.startswith("在一些实施方案中，R4选自") for line in limit_lines)
         assert any(line.startswith("在一些实施方案中，R5选自") and "连接R3" in line for line in limit_lines)
 

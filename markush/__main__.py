@@ -109,6 +109,7 @@ def main():
             if mailbox:
                 print(f"邮箱登录已启用：域名 {', '.join(mailbox['domains'])}；"
                       f"管理员 {', '.join(sorted(mailbox['admins']))}", file=sys.stderr)
+            os.environ.setdefault("MARKUSH_ENABLE_LAYERING", "admin")
             api = create_app(args.data, secure_cookie=protected, require_wal=protected,
                              local_preview=args.local_preview, mailbox=mailbox)
             uvicorn.run(api, host=args.host, port=args.port, workers=1, access_log=False,
