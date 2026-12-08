@@ -6,7 +6,7 @@ import re
 
 from . import workbuddy_sdk
 from .ocr import render_pages
-from .pdf_quality import ocr_needs_vision_review, usable_body
+from .pdf_quality import ocr_defect_count, ocr_needs_vision_review, usable_body
 
 
 DEFAULT_VISION_MODEL = "deepseek-v4.1-flash"
@@ -30,6 +30,7 @@ TRANSCRIBE_PROMPT = (
     "要求：\n"
     "1. 如果是双栏排版，严格先读完左栏（从上到下），再读右栏（从上到下），不要串栏。\n"
     "2. 准确还原权利要求编号（如 1.、1-10、1-7）、数值与单位（如 0.01mg-1000mg、C1-6）以及化学变量符号（如 R1、R1a、R2、X1、L1，上下标写作普通字符即可，例如 C1-6、R1a）。\n"
+    "   权利要求编号各起一行。即使一项的正文跨栏，也要读到它结束。看不清的字符用 [无法辨认] 标出，不要推断。\n"
     "3. 忽略页眉、页脚和孤立页码；如果正文行内嵌有化学结构图/通式图，在该位置写 [结构式]（带式号时写 [式I] 等），不要编造结构或省略前后的文字。\n"
     "4. 如果整页几乎全是化合物结构表或附图、没有权利要求或成段说明书文字，令 text 为空字符串且 page_type 为 figure_only。\n"
     '只输出一个 JSON 对象：{"text":"转写后的完整正文","page_type":"claim 或 description 或 figure_only"}。'
@@ -67,7 +68,8 @@ def select_vision_pages(
     if budget <= 0:
         return []
     claim_pages = sorted(page for page, text in recognized.items() if CLAIM_SIGNAL.search(text))
-    defective_claims = [page for page in claim_pages if ocr_needs_vision_review(recognized[page])]
+    defective_claims = sorted((page for page in claim_pages if ocr_needs_vision_review(recognized[page])),
+                              key=lambda page: (-ocr_defect_count(recognized[page]), page))
     other_claims = [page for page in claim_pages if page not in defective_claims]
     defective_other = sorted(
         page for page, text in recognized.items()

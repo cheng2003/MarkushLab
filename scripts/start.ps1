@@ -27,8 +27,12 @@ foreach ($domain in $MailboxDomain) { $LaunchArgs += @('--mailbox-domain', $doma
 foreach ($address in $AdminEmail) { $LaunchArgs += @('--admin-email', $address) }
 $OriginalDeepSeekKey = $env:DEEPSEEK_API_KEY
 $OriginalWorkBuddyKey = $env:WORKBUDDY_API_KEY
+$OriginalLayering = $env:MARKUSH_ENABLE_LAYERING
 Push-Location -LiteralPath $AppRoot
 try {
+    if (!$OriginalLayering) {
+        $env:MARKUSH_ENABLE_LAYERING = 'admin'
+    }
     if (!$OriginalWorkBuddyKey) {
         $WorkBuddyKeyPath = Join-Path $env:LOCALAPPDATA 'MarkushLab\workbuddy-api.clixml'
         if (Test-Path -LiteralPath $WorkBuddyKeyPath -PathType Leaf) {
@@ -60,6 +64,7 @@ try {
 } finally {
     $env:DEEPSEEK_API_KEY = $OriginalDeepSeekKey
     $env:WORKBUDDY_API_KEY = $OriginalWorkBuddyKey
+    $env:MARKUSH_ENABLE_LAYERING = $OriginalLayering
     Pop-Location
 }
 

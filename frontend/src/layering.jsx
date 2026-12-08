@@ -2,14 +2,14 @@ import React, { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Download, ExternalLink } from 'lucide-react'
 import { api, fileUrl, kindName, shortId, structureUrl } from './api'
 import { Badge, Busy, Field, Modal, Mol } from './common'
-import Materials, { MaterialUpload } from './materials'
+import Materials, { MaterialUpload, documentStatus } from './materials'
 import { RuleEditor } from './structures'
 
 const relation = {independent:'独立项',subset:'母项的真子集',equal:'与母项范围相同',
   outside_parent:'超出母项',empty:'空范围',partial:'范围关系待人工核对'}
 const evidenceRole = {case:'参考案例',support:'本案依据'}
 const changes = [['added','新增'],['retained','保留'],['removed','移除']]
-const referenceCategories = [['case',kindName.case],['support',kindName.support]]
+const referenceCategories = [['case',kindName.case]]
 
 function Reference({project, item, expanded=false}) {
   if (!item?.document_id) return <p className="muted">{item?.title||'原件引用不可用'}</p>
@@ -96,35 +96,269 @@ function DraftDetails({draft,upper=false}) {
   </details>
 }
 
-function UpperDraft({project,root,identifier,value}) {
+function RulesEditorModal({root, identifier, onClose, onApplied}) {
+  const [text,setText]=useState('')
+  const [defaultText,setDefaultText]=useState('')
+  const [loading,setLoading]=useState(true)
+  const [saving,setSaving]=useState(false)
+  const [error,setError]=useState('')
+
+  useEffect(()=>{
+    let alive=true
+    api(root+'/layering/rules')
+      .then(data=>{
+        if (!alive) return
+        setText(JSON.stringify(data.rules,null,2))
+        setDefaultText(JSON.stringify(data.default_rules,null,2))
+      })
+      .catch(err=>{if(alive)setError(err.message)})
+      .finally(()=>{if(alive)setLoading(false)})
+    return()=>{alive=false}
+  },[root])
+
+  async function saveAndRun(event) {
+    event.preventDefault()
+    setError('');setSaving(true)
+    try {
+      let parsed
+      try {parsed=JSON.parse(text)} catch {throw new Error('规则库 JSON 格式有误，请检查括号与逗号。')}
+      const updated=await api(root+'/layering/upper/'+identifier+'/regeneralize',{
+        method:'POST',body:{rules:parsed,save_rules:true},
+      })
+      onApplied(updated)
+      onClose()
+    } catch(err) {
+      setError(err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <Modal title="编辑上位概括规则库（rules.json）" onClose={()=>{if(!saving)onClose()}}>
+    <form className="dialog-form" onSubmit={saveAndRun}>
+      <p className="muted">可直接调整 <code>l3_rules</code> 中的碳数/元数约束，或在 <code>custom_rules</code> 中新增 SMARTS 规则，保存后立即重新概括，无需重跑大模型。</p>
+      {loading?<Busy>正在读取规则库…</Busy>:<>
+        <Field label="规则库 JSON">
+          <textarea className="code-area" rows={16} value={text} onChange={e=>setText(e.target.value)} spellCheck={false}/>
+        </Field>
+        {error&&<div className="alert error" role="alert">{error}</div>}
+        <div className="modal-footer">
+          <button type="button" className="button secondary small" disabled={saving||!defaultText}
+            onClick={()=>{setText(defaultText);setError('')}}>恢复默认规则</button>
+          <button type="submit" className="button primary small" disabled={saving}>
+            {saving?'正在重新概括…':'保存并重新概括'}
+          </button>
+        </div>
+      </>}
+    </form>
+  </Modal>
+}
+
+function GeneralizationVariable({formulaLabel, entry, isSub=false, onToggleSplit, busy=false}) {
+  const suggestGroups=(entry.l3_categories||[]).filter(cat=>cat.suggest?.length>0)
+  const dropped=entry.l3_without_support||[]
+  const splitActive=Boolean(entry.split_signal?.active)
+  return <div className={'gen-var'+(isSub?' gen-sub-var':'')}>
+    <div className="gen-var-head">
+      <strong>{formulaLabel&&!isSub?`${formulaLabel} · `:''}{entry.variable}</strong>
+      <Badge tone={entry.uncovered?.length?'warn':'good'}>
+        {entry.total_count?`L3 覆盖 ${entry.covered_count}/${entry.total_count} (${entry.coverage_pct}%)`:'仅 H'}
+      </Badge>
+    </div>
+    <div className="gen-l3-list">
+      {(entry.l3_categories||[]).map(cat=><span className="gen-l3-chip" key={cat.id}>
+        <span>{cat.name}</span>
+        <em>{cat.matched_count}</em>
+        {cat.heteroatom_note&&<small>{cat.heteroatom_note}</small>}
+        {cat.substituted_by?.length>0&&<small>任选被 {cat.substituted_by.join('、')} 取代</small>}
+        {cat.deuterated&&<small>任选含 D</small>}
+      </span>)}
+      {entry.has_h&&<span className="gen-l3-chip gen-l3-h"><span>H</span></span>}
+      {!entry.l3_categories?.length&&!entry.has_h&&<span className="muted">暂无匹配的默认 L3 类别</span>}
+    </div>
+    {entry.split_signal&&<div className="alert warn gen-split-alert">
+      <div className="gen-var-head">
+        <p>{entry.split_signal.message}</p>
+        {!isSub&&onToggleSplit&&entry.split_key&&<button type="button" className="button secondary small"
+          disabled={busy} onClick={()=>onToggleSplit(entry.split_key)}>
+          {splitActive?'取消按连接方式分句':'按连接方式分句'}
+        </button>}
+      </div>
+      {entry.split_signal.groups?.length>0&&<div className="gen-l3-list">
+        {entry.split_signal.groups.map(grp=><span className="gen-l3-chip gen-l3-h" key={grp.mode}>
+          <span>{grp.label}</span><em>{grp.count}</em>
+          {grp.l3_names?.length>0&&<small>{grp.l3_names.join('、')}</small>}
+        </span>)}
+      </div>}
+    </div>}
+    {entry.uncovered?.length>0&&<div className="gen-uncovered">
+      <strong>未覆盖片段（{entry.uncovered.length} 项 · 可在规则库放宽约束/新增规则或人工核对）</strong>
+      <div className="layer-molecules upper-fragment-grid">
+        {entry.uncovered.map(item=><div className="layer-molecule" key={item.smiles}>
+          <Mol compact monochrome substituent smiles={item.smiles} alt={entry.variable+' 未覆盖片段'}/>
+          {item.input_ids?.length>0&&<span>输入编号 {item.input_ids.join('、')}</span>}
+          <small className="muted">{item.reason}</small>
+        </div>)}
+      </div>
+    </div>}
+    {suggestGroups.length>0&&<details className="gen-suggest">
+      <summary>常见成员参考（仅参考，不进正文）</summary>
+      <ul>{suggestGroups.map(cat=><li key={cat.id}><strong>{cat.name}</strong>：{cat.suggest.join('、')}</li>)}</ul>
+    </details>}
+    {dropped.length>0&&<details className="gen-suggest">
+      <summary>已剔除无实施例支撑的 L3 类别（{dropped.length} 个 · 未进正文）</summary>
+      <p>{dropped.join('、')}</p>
+    </details>}
+  </div>
+}
+
+function GeneralizationPanel({draft, generalization, onOpenRules, onToggleSplit, busy=false}) {
+  if (!generalization?.groups?.length) return null
+  const summary=generalization.summary||{}
+  return <details className="layer-draft-details gen-panel">
+    <summary className="gen-summary">
+      <span>上位概括规则核对</span>
+      <Badge tone={summary.uncovered_fragments?'warn':'good'}>
+        L3 覆盖 {summary.covered_fragments||0}/{summary.total_fragments||0} ({summary.coverage_pct??100}%)
+      </Badge>
+      {summary.uncovered_fragments>0&&<Badge tone="warn">{summary.uncovered_fragments} 项待核对</Badge>}
+    </summary>
+    <div className="gen-body">
+      <div className="gen-var-head">
+        <p className="muted">
+          基于 {generalization.rule_count} 条上位规则自动归类。无实施例支撑的类别及 suggest 常见成员均不写入正文。
+        </p>
+        {onOpenRules&&<button type="button" className="button secondary small" disabled={busy} onClick={onOpenRules}>
+          编辑规则库并重跑
+        </button>}
+      </div>
+      {generalization.groups.map(group=>{
+        const formulaLabel=draft.structures?.[group.group]?.label||group.group
+        return <div className="gen-group" key={group.group}>
+          {group.variables.map(entry=><React.Fragment key={group.group+'-'+entry.variable}>
+            <GeneralizationVariable formulaLabel={formulaLabel} entry={entry} onToggleSplit={onToggleSplit} busy={busy}/>
+            {(entry.sub_variables||[]).map(sub=><GeneralizationVariable key={entry.variable+'-'+sub.variable} entry={sub} isSub/>)}
+          </React.Fragment>)}
+        </div>
+      })}
+    </div>
+  </details>
+}
+
+function PatentGuidancePanel({project, draft, guidance, refs}) {
+  const styles=guidance?.style_notes||[]
+  const plans=guidance?.site_plans||[]
+  if (!styles.length&&!plans.length) return null
+  return <details className="layer-draft-details gen-panel">
+    <summary className="gen-summary">
+      <span>参考专利分层借鉴</span>
+      <Badge tone="good">{styles.length+plans.length} 条依据</Badge>
+    </summary>
+    <div className="gen-body">
+      {styles.map((item,idx)=><div className="gen-var" key={'style-'+idx}>
+        <p>{item.note}</p>
+        {(item.case_ids||[]).map(id=><Reference key={id} project={project} item={refs.get(id)}/>)}
+      </div>)}
+      {plans.map((plan,idx)=>{
+        const formulaLabel=draft.structures?.[plan.group]?.label||plan.group
+        return <div className="gen-var" key={'plan-'+idx}>
+          <div className="gen-var-head">
+            <strong>{formulaLabel} · {plan.variable}</strong>
+            {plan.preferred_l3?.length>0&&<Badge tone="good">优选收窄：{plan.preferred_l3.join('、')}</Badge>}
+          </div>
+          {plan.note&&<p>{plan.note}</p>}
+          {(plan.case_ids||[]).map(id=><Reference key={id} project={project} item={refs.get(id)}/>)}
+        </div>
+      })}
+    </div>
+  </details>
+}
+
+function UpperDraft({project,root,identifier,value,onUpdated}) {
   const {draft,upper,references}=value
+  const [rulesOpen,setRulesOpen]=useState(false)
+  const [regenBusy,setRegenBusy]=useState(false)
+  const [regenError,setRegenError]=useState('')
   const refs=new Map(references.map(ref=>[ref.id,ref]))
-  const used=new Set(upper.definitions.flatMap(item=>[...item.case_ids,...(item.support_ids||[])]))
+  const guidance=upper.patent_guidance||{}
+  const guidanceRefs=[...(guidance.style_notes||[]),...(guidance.site_plans||[])].flatMap(item=>item.case_ids||[])
+  const used=new Set([...upper.definitions.flatMap(item=>[...item.case_ids,...(item.support_ids||[])]),...guidanceRefs])
+  const claimLinks=upper.case_claim_links||[]
+  const paired=new Set(claimLinks.flatMap(link=>[link.parent_id,link.child_id]))
+  const otherRefs=references.filter(ref=>!used.has(ref.id)&&!paired.has(ref.id))
+  const genSummary=upper.generalization?.summary
+
+  async function toggleSplit(splitKey) {
+    setRegenError('');setRegenBusy(true)
+    try {
+      const current=new Set(upper.generalization?.split_variables||[])
+      if (current.has(splitKey)) current.delete(splitKey)
+      else current.add(splitKey)
+      const next=await api(root+'/layering/upper/'+identifier+'/regeneralize',{
+        method:'POST',body:{split_variables:[...current]},
+      })
+      onUpdated?.(next)
+    } catch(err) {
+      setRegenError(err.message)
+    } finally {
+      setRegenBusy(false)
+    }
+  }
+
   return <>
     <div className="form-strip">
-      <h3>上位取代基实施方案草稿</h3>
-      <a className="button secondary small" href={'/api'+root+'/layering/upper/'+identifier+'/word?chemdraw=true&image_fallback=true'}>
+      <h3>上位分层实施方案草稿</h3>
+      {genSummary&&<Badge tone={genSummary.uncovered_fragments?'warn':'good'}>
+        L3 覆盖 {genSummary.coverage_pct??100}%
+      </Badge>}
+      <a className="button primary small" href={'/api'+root+'/layering/upper/'+identifier+'/word?chemdraw=true&image_fallback=true'}>
         <Download size={16}/>导出 Word
       </a>
     </div>
     {upper.notice&&<p className="alert warn" role="status">{upper.notice}</p>}
-    {upper.definitions.map(item=><details className="layer-claim" key={item.id}>
-      <summary>{draft.structures[item.group].label} R{item.site} · 核对 {item.options.length} 种片段与案例</summary>
-      <p>{item.reason}</p>
-      {item.category_max>0&&<p className="muted">上位类别的文字范围待核对本案支持。</p>}
-      {item.range_source_warning&&<p className="alert warn">{item.range_source_warning}</p>}
-      {[...item.case_ids,...(item.support_ids||[])].map(id=><Reference key={id} project={project} item={refs.get(id)}/>)}
-      <div className="layer-molecules upper-fragment-grid">{item.options.flatMap(option=>option.fragments.map(fragment=>
-        <div className="layer-molecule" key={fragment.smiles}>
-          <Mol compact monochrome substituent smiles={fragment.smiles} alt={'R'+item.site+' 具体结构'}/>
-          <span>输入编号 {fragment.input_ids.join('、')}</span>
-        </div>))}
-      </div>
-    </details>)}
+    {regenError&&<p className="alert error" role="alert">{regenError}</p>}
     <DraftDetails draft={draft} upper/>
-    {references.some(ref=>!used.has(ref.id))&&<details className="layer-general-references">
+    <GeneralizationPanel draft={draft} generalization={upper.generalization}
+      onOpenRules={()=>setRulesOpen(true)} onToggleSplit={toggleSplit} busy={regenBusy}/>
+    <PatentGuidancePanel project={project} draft={draft} guidance={guidance} refs={refs}/>
+    {rulesOpen&&<RulesEditorModal root={root} identifier={identifier}
+      onClose={()=>setRulesOpen(false)} onApplied={next=>onUpdated?.(next)}/>}
+    {upper.definitions.length>0&&<details className="layer-draft-details gen-panel">
+      <summary className="gen-summary">
+        <span>骨架拆分与原件核对</span>
+        <Badge>{upper.definitions.length} 组嵌套定义</Badge>
+      </summary>
+      <div className="gen-body">
+        {upper.definitions.map(item=><details className="layer-claim" key={item.id}>
+          <summary>{draft.structures[item.group].label} R{item.site} · 核对 {item.options.length} 种片段与案例</summary>
+          <p>{item.reason}</p>
+          {item.category_max>0&&<p className="muted">上位类别的文字范围待核对本案支持。</p>}
+          {item.range_source_warning&&<p className="alert warn">{item.range_source_warning}</p>}
+          {[...item.case_ids,...(item.support_ids||[])].map(id=><Reference key={id} project={project} item={refs.get(id)}/>)}
+          <div className="layer-molecules upper-fragment-grid">{item.options.flatMap(option=>option.fragments.map(fragment=>
+            <div className="layer-molecule" key={fragment.smiles}>
+              <Mol compact monochrome substituent smiles={fragment.smiles} alt={'R'+item.site+' 具体结构'}/>
+              <span>输入编号 {fragment.input_ids.join('、')}</span>
+            </div>))}
+          </div>
+        </details>)}
+      </div>
+    </details>}
+    {claimLinks.length>0&&<details className="layer-general-references">
+      <summary>参考专利的母项与从属项</summary>
+      {claimLinks.map(link=>{
+        const parent=refs.get(link.parent_id)
+        const child=refs.get(link.child_id)
+        return <details key={link.parent_id+'-'+link.child_id}>
+          <summary>{parent.label} → {child.label}</summary>
+          <Reference {...{project}} item={parent}/>
+          <Reference {...{project}} item={child}/>
+        </details>
+      })}
+    </details>}
+    {otherRefs.length>0&&<details className="layer-general-references">
       <summary>检索到的参考页</summary>
-      {references.filter(ref=>!used.has(ref.id)).map(item=><Reference key={item.id} {...{project,item}}/>)}
+      {otherRefs.map(item=><Reference key={item.id} {...{project,item}}/>)}
     </details>}
   </>
 }
@@ -197,6 +431,7 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const [progress,setProgress]=useState(null)
+  const [focusDoc,setFocusDoc]=useState(null)
   const materials=useRef(null)
   const revision=version?.revision
   const result=version?.job.result
@@ -240,9 +475,11 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
     try {localStorage.setItem('markush.upper.model',model)} catch {}
   },[model])
 
-  function showMaterials() {
+  function showMaterials(targetId=null) {
+    const id=typeof targetId==='string'?targetId:(referenceDocuments[0]?.id||null)
+    if (id) setFocusDoc(prev=>({id,seq:(prev?.seq||0)+1}))
     materials.current.open=true
-    materials.current.scrollIntoView({block:'start'})
+    materials.current.scrollIntoView({block:'start',behavior:'smooth'})
   }
   function openDialog(type) {
     setError('');setDialog(type)
@@ -323,14 +560,31 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
           {!isLayered&&<div className="layer-setup">
             <div className="toolbar layer-reference-tools">
               <MaterialUpload project={project} categories={referenceCategories} label="上传参考专利" disabled={busy} onUploaded={refresh}/>
-              {referenceDocuments.length>0&&<button type="button" className="text-button" onClick={showMaterials}>查看原件与条款</button>}
+              {referenceDocuments.length>0&&<button type="button" className="text-button" onClick={()=>showMaterials()}>查看原件与条款</button>}
             </div>
-            {referenceDocuments.length>0&&<ul className="layer-document-status" aria-label="参考专利解析状态">
-              {referenceDocuments.map(doc=><li key={doc.id}><span>{doc.filename||doc.title}</span>
-                <Badge tone={doc.status==='ready'?'good':'warn'}>
-                  {doc.indexing?'正在更新索引':doc.status==='ready'?(doc.ocr_status==='running'||doc.ocr_status==='queued'?'可用 · 正在补充 OCR':doc.ai_ocr_status==='running'||doc.ai_ocr_status==='queued'?'可用 · 正在 AI 精读':'解析完成'):
-                    doc.status==='failed'?'解析失败':'正在解析'}</Badge></li>)}
-            </ul>}
+            {referenceDocuments.length>0&&(()=>{
+              const readyCount=referenceDocuments.filter(doc=>!documentStatus(doc).busy&&doc.status==='ready').length
+              const pendingCount=referenceDocuments.filter(doc=>documentStatus(doc).busy).length
+              return <div className="layer-doc-box">
+                <div className="layer-doc-summary">
+                  <span>参考专利（共 {referenceDocuments.length} 份）</span>
+                  <small className="muted">{pendingCount>0
+                    ?`已就绪 ${readyCount} / ${referenceDocuments.length} 份，其余 ${pendingCount} 份正按顺序后台识别`
+                    :'已全部就绪 · 点击文件名查看提取的正文'}</small>
+                </div>
+                <ul className="layer-document-status" aria-label="参考专利解析状态">
+                  {referenceDocuments.map((doc,index)=>{
+                    const info=documentStatus(doc)
+                    return <li key={doc.id}>
+                      <button type="button" className="layer-doc-row" onClick={()=>showMaterials(doc.id)}>
+                        <span className="layer-doc-name"><em className="doc-index">{index+1}.</em> {doc.title||doc.filename}</span>
+                        <Badge tone={info.tone}>{info.badge}</Badge>
+                      </button>
+                    </li>
+                  })}
+                </ul>
+              </div>
+            })()}
             <div className="toolbar layer-generate">
               {generateAvailable&&models.length>0&&<select className="layer-model"
                 value={model} onChange={event=>setModel(event.target.value)} disabled={busy||upperPending} aria-label="分层生成模型">
@@ -366,7 +620,8 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
             {previewError?<div className="alert error" role="alert">{previewError}
               <button className="text-button" onClick={()=>setRetry(value=>value+1)}>重新核算建议</button></div>:
               !tested?<Busy>正在生成分层稿…</Busy>:isUpper?
-                <UpperDraft {...{project,root}} identifier={selected.id} value={tested}/>:<>
+                <UpperDraft {...{project,root}} identifier={selected.id} value={tested}
+                  onUpdated={next=>setPreview({id:selected.id,value:next})}/>:<>
                 <h3>分层稿（待采纳）</h3>
                 {selected.source==='program'&&<ProgramDraftNotice explanation={selected.body.fallback}
                   model={modelName(selected.body.fallback?.model)}/>}
@@ -390,7 +645,7 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
             {selectedSupport.length>0&&` · 本案依据 ${selectedSupport.length} 条`}</span>}
         </summary>
         <Materials {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}
-          layering automaticCase showUpload={isLayered}/>
+          layering automaticCase showUpload={isLayered} focusedDoc={focusDoc}/>
       </details>}
     {isLayered&&!current&&<div className="toolbar">
       {revision&&revision.batch_id===data.batch?.id&&onRestore&&<button type="button" className="button secondary small" onClick={()=>onRestore(revision)}>恢复为此版本</button>}

@@ -12,9 +12,10 @@ from . import stage1_assist
 from . import workbuddy_sdk
 from .candidate_comparison import DEMO_CSV
 from .chemdraw import EditableFigures, word_available
-from .chemistry import (ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count, atom_variable_positions, coverage,
-                        decompose, draft_attachment_atoms, import_csv, is_atom_variable, linked_r_layout, molecule,
-                        normalize_markush_smiles, rebuild, validate_draft_structure)
+from .chemistry import (ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count, atom_variable_positions,
+                        chain_length_sites, coverage, decompose, decompose_chain_length_core,
+                        draft_attachment_atoms, import_csv, is_atom_variable, linked_r_layout, molecule,
+                        normalize_markush_smiles, rebuild, serialize_draft_mol, validate_draft_structure)
 from .deepseek_layering import available as deepseek_available
 from .export import (DraftRenderingError, claim_content, draft_docx, fragment_sites, stage1_claim_body, stage1_draft,
                      structure_references)
@@ -183,8 +184,21 @@ def evidence_rows(db, project, ids, kind=None, allow_withdrawn=False):
     return result
 
 
+def layering_enabled_for(user):
+    mode = os.environ.get("MARKUSH_ENABLE_LAYERING", "admin").strip().lower()
+    if mode in {"1", "all", "true"}:
+        return True
+    if mode in {"0", "off", "false", "none"}:
+        return False
+    return bool(user and user.get("admin"))
+
+
+def require_layering_access(user):
+    if "MARKUSH_ENABLE_LAYERING" in os.environ and not layering_enabled_for(user):
+        raise HTTPException(403, "分层撰写功能目前仅对管理员开放。")
+
+
 def install_routes(api, store, worker, current):
-    layering_enabled = os.environ.get("MARKUSH_ENABLE_LAYERING") == "1"
     from .feedback import install_feedback
     from .layering import install_layering
     from .materials import install_materials
@@ -289,7 +303,7 @@ def install_routes(api, store, worker, current):
                    LEFT JOIN jobs o ON o.project_id=d.project_id AND o.request_key='pdf-ocr:'||d.id
                    LEFT JOIN jobs a ON a.project_id=d.project_id AND a.request_key='pdf-ai-ocr:'||d.id
                    WHERE d.project_id=? OR (d.kind='case' AND d.shared=1)
-                   ORDER BY d.created DESC,d.rowid DESC""", (project,))]
+                   ORDER BY d.created ASC,d.rowid ASC""", (project,))]
             for item in docs:
                 parsed = decode(item.pop("parsed")) or {}
                 ocr = decode(item.pop("ocr_result")) or {}
@@ -323,7 +337,7 @@ def install_routes(api, store, worker, current):
                         else "deepseek" if deepseek_ready else None)
             return {"project": dict(row), "batch": {**dict(batch), "records": decode(batch["records"])} if batch else None,
                     "versions": versions, "jobs": jobs, "documents": docs, "opinions": opinions,
-                    "layering_enabled": layering_enabled,
+                    "layering_enabled": layering_enabled_for(user),
                     "deepseek_layering": deepseek_ready,
                     "workbuddy_api": api_ready,
                     "layering_auto": api_ready or sdk_ready,
@@ -777,15 +791,36 @@ def install_routes(api, store, worker, current):
         return alternative
 
     @api.post("/api/projects/{project}/revisions/{revision}/total-formula/save", status_code=202)
-    def save_total_formula(project: str, revision: str, assisted: bool = False, user=Depends(current)):
-        with store.connection(write=True) as db:
+    def save_total_formula(project: str, revision: str, assisted: bool = False, confirm: bool = False,
+                           user=Depends(current)):
+        with store.connection() as db:
+            if confirm:
+                access(db, project, user, review=True)
             rules, records = editable_stage1_rules(db, project, revision, user)
             alternative = total_formula_for_save(db, project, revision, rules, records, assisted=assisted)
             candidate = total_formula_result(db, project, revision, assisted=assisted)
             if total_formula_review_reason(candidate, stage1_preview(alternative)):
                 raise HTTPException(409, "请先核对唯一通式的连接位置和正文，再设为基础稿。")
-            saved = save_revision(db, project, user["id"], alternative, records, [], "revision.total_formula")
-        worker.wake.set()
+        outcome = calculate(records, alternative, [], lambda _: None) if confirm else None
+        if confirm and (not outcome["exact"] or len(outcome["verified_ids"]) != len(records)):
+            raise HTTPException(409, "总通式未通过整批核算。")
+        with store.connection(write=True) as db:
+            if confirm:
+                access(db, project, user, review=True)
+            rules, records = editable_stage1_rules(db, project, revision, user)
+            alternative = total_formula_for_save(db, project, revision, rules, records, assisted=assisted)
+            candidate = total_formula_result(db, project, revision, assisted=assisted)
+            if total_formula_review_reason(candidate, stage1_preview(alternative)):
+                raise HTTPException(409, "请先核对唯一通式的连接位置和正文，再设为基础稿。")
+            saved = save_revision(db, project, user["id"], alternative, records, [], "revision.total_formula",
+                                  outcome=outcome)
+            if confirm:
+                db.execute("UPDATE revisions SET reviewed_by=?,reviewed_at=? WHERE id=?",
+                           (user["id"], now(), saved["revision_id"]))
+                audit(db, project, user["id"], "revision.review", saved["revision_id"])
+                saved["confirmed"] = True
+        if not confirm:
+            worker.wake.set()
         return saved
 
     @api.get("/api/projects/{project}/revisions/{revision}/total-formula/word")
@@ -938,8 +973,12 @@ def install_routes(api, store, worker, current):
                          assisted: bool = False, user=Depends(current)):
         with store.connection(write=True) as db:
             rules, records = editable_figure_rules(db, project, revision, user, total_job, assisted)
-            fragments = stage1_claim_body(rules, stage1_draft(rules))["fragments"]
-            if not any(item["smiles"] == body.original for item in fragments):
+            claim_body = stage1_claim_body(rules, stage1_draft(rules))
+            known_smiles = {item["smiles"] for item in claim_body["fragments"]}
+            for block in claim_body["body"]:
+                for entry in (block.get("text_fragments") or {}).values():
+                    known_smiles.add(entry["smiles"])
+            if body.original not in known_smiles:
                 raise HTTPException(404, "当前基础草稿未引用该片段。")
             replacement = validate_draft_structure(body.original, body.replacement, replacement_format=body.format)
             if body.linked_site is not None or body.split_id:
@@ -1050,24 +1089,31 @@ def install_routes(api, store, worker, current):
             new_sites = set(draft_attachment_atoms(new_mol))
             removed_sites = old_sites - new_sites
             added_sites = new_sites - old_sites
-            new_linked = bool(linked_r_layout(new_mol))
-            if dropped_x or removed_sites or (added_sites and not new_linked):
+            new_layout = linked_r_layout(new_mol)
+            new_linked = bool(new_layout)
+            chain_sites = chain_length_sites(new_mol)
+            old_chain_sites = chain_length_sites(molecule(old_core))
+            changed_chain_sites = {site for site, spec in chain_sites.items() if old_chain_sites.get(site) != spec}
+            chain_only_linked = bool(chain_sites) and set(new_layout) <= {f"R{num}" for num in chain_sites}
+            if dropped_x or removed_sites or chain_sites or (added_sites and not new_linked):
+                drop_sites = removed_sites | changed_chain_sites
                 def keep_part(part):
                     if dropped_x and is_atom_variable(part):
                         return False
-                    if not removed_sites:
+                    if not drop_sites:
                         return True
                     if match := LINKED_R_VALUE.fullmatch(part):
-                        return int(match[1][1:]) not in removed_sites
+                        return int(match[1][1:]) not in drop_sites
                     sites = set(fragment_sites(part))
-                    return not sites or not (sites <= removed_sites)
+                    return not sites or not (sites <= drop_sites)
 
                 decomposed = {}
-                if not new_linked:
+                if not new_linked or chain_only_linked:
                     group_records = [row for row in records if row["id"] in group["assignments"] and not row["problems"]]
                     if not x_sites:
                         try:
-                            split = decompose(group_records, new_core)
+                            split = (decompose_chain_length_core(group_records, new_core)
+                                     if chain_sites else decompose(group_records, new_core))
                             for part_group in split["groups"]:
                                 if part_group["core"] == new_core:
                                     decomposed.update(part_group["assignments"])
@@ -1093,8 +1139,10 @@ def install_routes(api, store, worker, current):
                                     atom.SetNumExplicitHs(0)
                                     atom.SetNoImplicit(False)
                                 Chem.SanitizeMol(concrete)
-                                concrete_smiles = Chem.MolToSmiles(concrete, isomericSmiles=True, canonical=True)
-                                split = decompose(subset, concrete_smiles)
+                                from .chemistry import serialize_draft_mol
+                                concrete_smiles = serialize_draft_mol(concrete)
+                                split = (decompose_chain_length_core(subset, concrete_smiles)
+                                         if chain_sites else decompose(subset, concrete_smiles))
                                 by_id = {row["id"]: row["key"] for row in subset}
                                 for part_group in split["groups"]:
                                     for identifier, parts in part_group["assignments"].items():

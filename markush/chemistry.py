@@ -5,7 +5,7 @@ import re
 import time
 from collections import Counter, defaultdict
 from functools import lru_cache
-from itertools import combinations, count
+from itertools import combinations, count, product
 from math import atan2, cos, hypot, pi, sin
 
 from rdkit import Chem, rdBase
@@ -133,12 +133,45 @@ def attachment_bond_types(mol):
 
 FULLWIDTH_SMILES = str.maketrans("（）［］：＊＝＃｜　", "()[]:*=#| ")
 CUSTOM_VAR_LABEL = re.compile(r"^[A-Za-z][A-Za-z0-9'_-]{0,11}$")
+CHAIN_LENGTH_LABEL = re.compile(r"^C(0|[1-9]\d?)-C([1-9]\d?)$")
 CUSTOM_SITE_AAM_OFFSET = 1000
 ELEMENT_SYMBOLS = frozenset(Chem.GetPeriodicTable().GetElementSymbol(z) for z in range(1, 119))
 CUSTOM_BRACKET_VAR = re.compile(
-    r"\[(R[1-9]\d*[a-zA-Z][A-Za-z0-9']*|R(?!(?:e|h|u|n|f|g)\])[a-z][a-z0-9']*|[XYZLQ]\d*|[AB][1-9]\d*|Ar\d*|Het\d*|Cy\d*)\]"
+    r"\[(R[1-9]\d*[a-zA-Z][A-Za-z0-9']*|R(?!(?:e|h|u|n|f|g)\])[a-z][a-z0-9']*|[XYZLQ]\d*|[AB][1-9]\d*|Ar\d*|Het\d*|Cy\d*|C(?:0|[1-9]\d?)-C[1-9]\d?)\]"
 )
 CUSTOM_CX_LABEL = re.compile(r"^_?([A-Za-z][A-Za-z0-9'_-]{0,11})$")
+
+
+def parse_chain_length_label(label):
+    if not label:
+        return None
+    match = CHAIN_LENGTH_LABEL.fullmatch(label.strip())
+    if not match:
+        return None
+    low, high = int(match[1]), int(match[2])
+    if low > high or high < 1 or high > 20:
+        return None
+    return low, high
+
+
+def chain_length_sites(mol):
+    """Return {site_num: (low, high, degree)} for C<min>-C<max> carbon chain length variables."""
+    if not mol:
+        return {}
+    result = {}
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() != 0 or not atom.GetAtomMapNum():
+            continue
+        bounds = parse_chain_length_label(custom_variable_label(atom))
+        if not bounds:
+            continue
+        degree = atom.GetDegree()
+        if degree not in (1, 2):
+            continue
+        if not all(bond.GetBondType() == Chem.BondType.SINGLE for bond in atom.GetBonds()):
+            continue
+        result[atom.GetAtomMapNum()] = (*bounds, degree)
+    return result
 V3000_ATOM_LINE = re.compile(r'^(M  V30 )(\d+) ("[^"]+"|\S+)(\s+.*)$')
 
 
@@ -332,9 +365,15 @@ def draft_smiles_molecule(text, *, auto_number=True):
             number = int(match[1])
             if number > 2_147_483_647:
                 raise ValueError("R 位编号过大。")
-            if atom.GetAtomMapNum() not in (0, number):
-                raise ValueError(f"R{number} 的文本标签和原子映射编号不一致。")
-            atom.SetAtomMapNum(number)
+            if atom.GetAtomMapNum() == 0:
+                atom.SetAtomMapNum(number)
+                atom.ClearProp("atomLabel")
+            elif atom.GetAtomMapNum() == number:
+                atom.ClearProp("atomLabel")
+            else:
+                # Allow renaming an existing numbered port to another R<n> display label
+                # (e.g. [*:6] displayed as R5) so existing assignments on port 6 stay intact.
+                atom.SetProp("atomLabel", f"R{number}")
         elif match := CUSTOM_CX_LABEL.fullmatch(raw_label):
             atom.SetProp("atomLabel", match[1])
 
@@ -689,6 +728,7 @@ def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
     combined = core
     pieces = [molecule(text) for text in fragments]
     pieces.extend(linked_fragments.values())
+    direct_links = []
     for mol in pieces:
         if not mol or len(Chem.GetMolFrags(mol)) != 1:
             raise ValueError("每个取代基需为一个有效的连接结构。")
@@ -701,7 +741,13 @@ def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
                 if atom.GetBonds()[0].GetBondType() != bond_types[number]:
                     raise ValueError(f"R{number} 的连接键型不一致。")
         observed.update(frag_labels)
-        combined = Chem.CombineMols(combined, mol)
+        if (mol.GetNumAtoms() == 2 and mol.GetNumBonds() == 1
+                and all(a.GetAtomicNum() == 0 for a in mol.GetAtoms())
+                and mol.GetBondWithIdx(0).GetBondType() == Chem.BondType.SINGLE):
+            ports = tuple(a.GetAtomMapNum() for a in mol.GetAtoms())
+            direct_links.append(ports)
+        else:
+            combined = Chem.CombineMols(combined, mol)
     if observed != required:
         mismatches = {site for site in required.keys() | observed.keys() if required[site] != observed[site]}
         names = "、".join(f"R{site}" for site in sorted(mismatches))
@@ -712,7 +758,23 @@ def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
         raise ValueError(f"连接标签不匹配：{names}")
     try:
         with rdBase.BlockLogs():
-            result = Chem.molzip(combined) if required else combined
+            if direct_links:
+                edited = Chem.RWMol(combined)
+                for p1, p2 in direct_links:
+                    a1 = next((a for a in edited.GetAtoms() if a.GetAtomicNum() == 0 and a.GetAtomMapNum() == p1), None)
+                    a2 = next((a for a in edited.GetAtoms() if a.GetAtomicNum() == 0 and a.GetAtomMapNum() == p2), None)
+                    if a1 is None or a2 is None or a1.GetDegree() != 1 or a2.GetDegree() != 1:
+                        raise ValueError("单键直接连接缺少对应的骨架端点。")
+                    n1, n2 = a1.GetNeighbors()[0].GetIdx(), a2.GetNeighbors()[0].GetIdx()
+                    if n1 == n2:
+                        raise ValueError("单键直接连接不能回到同一个原子。")
+                    if edited.GetBondBetweenAtoms(n1, n2) is None:
+                        edited.AddBond(n1, n2, Chem.BondType.SINGLE)
+                    for idx in sorted((a1.GetIdx(), a2.GetIdx()), reverse=True):
+                        edited.RemoveAtom(idx)
+                combined = edited.GetMol()
+            has_dummies = any(a.GetAtomicNum() == 0 for a in combined.GetAtoms())
+            result = Chem.molzip(combined) if has_dummies else combined
             Chem.SanitizeMol(result)
         if len(Chem.GetMolFrags(result)) != 1 or any(a.GetAtomicNum() == 0 for a in result.GetAtoms()):
             raise ValueError("回拼残留未连接的片段。")
@@ -840,10 +902,134 @@ def scaffold(mols, seed=None):
     return core, result.canceled
 
 
+def _instantiate_chain_sites(core, chain_choices, layout):
+    """Replace selected chain-length dummy sites with concrete straight carbon chains (n=0..20)."""
+    divalent_layout = {f"R{site}": layout[f"R{site}"] for site, (_, degree) in chain_choices.items() if degree == 2}
+    working = cut_linked_r_sites(core, divalent_layout) if divalent_layout else Chem.Mol(core)
+    assigned_parts = []
+    direct_links = []
+    pieces = []
+    for site, (n, degree) in sorted(chain_choices.items()):
+        if degree == 2:
+            p1, p2 = divalent_layout[f"R{site}"][0]["port"], divalent_layout[f"R{site}"][1]["port"]
+            if n == 0:
+                assigned_parts.append(f"R{site}=[*:{p1}]-[*:{p2}]")
+                direct_links.append((p1, p2))
+            else:
+                frag_text = f"[*:{p1}]{'C' * n}[*:{p2}]"
+                assigned_parts.append(f"R{site}={frag_text}")
+                pieces.append(molecule(frag_text))
+        else:
+            if n == 0:
+                assigned_parts.append(f"[H][*:{site}]")
+                pieces.append(molecule(f"[H][*:{site}]"))
+            else:
+                frag_text = f"{'C' * n}[*:{site}]"
+                assigned_parts.append(frag_text)
+                pieces.append(molecule(frag_text))
+
+    edited = Chem.RWMol(working)
+    for p1, p2 in direct_links:
+        a1 = next((a for a in edited.GetAtoms() if a.GetAtomicNum() == 0 and a.GetAtomMapNum() == p1), None)
+        a2 = next((a for a in edited.GetAtoms() if a.GetAtomicNum() == 0 and a.GetAtomMapNum() == p2), None)
+        if a1 is None or a2 is None or a1.GetDegree() != 1 or a2.GetDegree() != 1:
+            return None, assigned_parts
+        n1, n2 = a1.GetNeighbors()[0].GetIdx(), a2.GetNeighbors()[0].GetIdx()
+        if n1 == n2:
+            return None, assigned_parts
+        if edited.GetBondBetweenAtoms(n1, n2) is None:
+            edited.AddBond(n1, n2, Chem.BondType.SINGLE)
+        for idx in sorted((a1.GetIdx(), a2.GetIdx()), reverse=True):
+            edited.RemoveAtom(idx)
+    combined = edited.GetMol()
+
+    zip_ports = {a.GetAtomMapNum() for piece in pieces for a in piece.GetAtoms() if a.GetAtomicNum() == 0}
+    for piece in pieces:
+        combined = Chem.CombineMols(combined, piece)
+    with rdBase.BlockLogs():
+        if pieces:
+            for atom in combined.GetAtoms():
+                if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() not in zip_ports:
+                    atom.SetIntProp("_stash_map", atom.GetAtomMapNum())
+                    atom.SetAtomMapNum(0)
+            combined = Chem.molzip(combined)
+            for atom in combined.GetAtoms():
+                if atom.HasProp("_stash_map"):
+                    atom.SetAtomMapNum(atom.GetIntProp("_stash_map"))
+                    atom.ClearProp("_stash_map")
+        combined = Chem.RemoveHs(combined)
+        if Chem.SanitizeMol(combined, catchErrors=True):
+            return None, assigned_parts
+    return combined, assigned_parts
+
+
+def decompose_chain_length_core(records, core_text, *, name="系列", selected_ids=None,
+                                x_sites=0, atom_choices=None, max_trials=64):
+    """Decompose records against a core containing C<min>-C<max> chain-length variables."""
+    core = draft_smiles_molecule(core_text, auto_number=True)
+    if not core:
+        raise ValueError("无法解析候选骨架 SMILES。")
+    chain_sites = chain_length_sites(core)
+    if not chain_sites:
+        return decompose(records, core_text, name=name, selected_ids=selected_ids)
+    layout = linked_r_layout(core)
+    if any(site not in {f"R{num}" for num in chain_sites} for site in layout):
+        raise ValueError("可变碳链暂不支持与其他相连 R 位同时自动拆分，请先分别核对。")
+    canonical_core = serialize_draft_mol(core)
+    rows = [row for row in records if not row["problems"] and (selected_ids is None or row["id"] in selected_ids)]
+    site_items = sorted(chain_sites.items())
+    ranges = [range(low, high + 1) for _, (low, high, _) in site_items]
+    assignments = {}
+    remaining = {row["id"]: row for row in rows}
+    trials = 0
+    for lengths in product(*ranges):
+        if not remaining or trials >= max_trials:
+            break
+        trials += 1
+        choices = {site: (length, degree) for (site, (_, _, degree)), length in zip(site_items, lengths)}
+        concrete, chain_parts = _instantiate_chain_sites(core, choices, layout)
+        if concrete is None:
+            continue
+        has_other_r = any(a.GetAtomicNum() == 0 for a in concrete.GetAtoms())
+        if not has_other_r:
+            concrete_key = identity(concrete)
+            for identifier, row in list(remaining.items()):
+                if row["key"] != concrete_key:
+                    continue
+                try:
+                    if rebuild(canonical_core, chain_parts, x_sites=x_sites, atom_choices=atom_choices) == row["key"]:
+                        assignments[identifier] = list(chain_parts)
+                        del remaining[identifier]
+                except ValueError:
+                    continue
+        else:
+            concrete_smiles = serialize_draft_mol(concrete)
+            try:
+                split = decompose(list(remaining.values()), concrete_smiles, name=name)
+            except (ValueError, RuntimeError):
+                continue
+            for part_group in split["groups"]:
+                for identifier, other_parts in part_group["assignments"].items():
+                    if identifier not in remaining:
+                        continue
+                    candidate = [*chain_parts, *other_parts]
+                    try:
+                        if rebuild(canonical_core, candidate, x_sites=x_sites, atom_choices=atom_choices) == remaining[identifier]["key"]:
+                            assignments[identifier] = candidate
+                            del remaining[identifier]
+                    except ValueError:
+                        continue
+    pending = [{"id": identifier, "reason": "结构不符合指定骨架或碳链长度范围。"} for identifier in remaining]
+    groups = [{"name": name, "core": canonical_core, "assignments": assignments, "combinations": None}] if assignments else []
+    return {"groups": groups, "pending": pending}
+
+
 def decompose(records, core_text, name="系列", selected_ids=None):
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:
         raise ValueError("无法解析候选骨架 SMILES。请检查括号配对与键型，R 位可写作 [*:1]、[R1]、R1 或 *。")
+    if chain_length_sites(core):
+        return decompose_chain_length_core(records, serialize_draft_mol(core), name=name, selected_ids=selected_ids)
     explicit = labels(core, core=True)
     if any(count != 1 for count in explicit.values()):
         raise ValueError("同一 R 位不可重复。")

@@ -189,7 +189,8 @@ def test_hybrid_vision_polishes_ocr_and_supports_on_demand_ai_read(tmp_path, mon
 
     def fake_transcribe(path, pages, progress, stop, *, model=None):
         vision_calls.append(list(pages))
-        return {p: f"11. 一种药物组合物，包含权利要求1-10任意一项所述的化合物（第{p}页精读）。" for p in pages}, []
+        return {p: f"{1 if p == 1 else 11}. 一种药物组合物，包含权利要求1-10任意一项所述的化合物（第{p}页精读）。"
+                for p in pages}, []
 
     monkeypatch.setattr(pdf_vision, "transcribe_pages", fake_transcribe)
     app = create_app(tmp_path, run_worker=False, local_preview=True)
@@ -216,6 +217,31 @@ def test_hybrid_vision_polishes_ocr_and_supports_on_demand_ai_read(tmp_path, mon
         rows_after = good(client.get(document + "/evidence"))
         p1 = next(r for r in rows_after if r["page"] == 1)
         assert p1["text_source"] == "llm_ocr" and "第1页精读" in p1["excerpt"]
+
+        monkeypatch.setattr(pdf_vision, "transcribe_pages", lambda *_args, **_kwargs: ({2: "12. A compound."}, []))
+        good(client.post(document + "/ai-read", json={"pages": [2]}))
+        assert worker.once(ocr=True)
+        material = good(client.get(project))["documents"][0]
+        assert material["ai_ocr_status"] == "failed" and "保留原摘录" in material["ai_ocr_error"]
+        assert next(r for r in good(client.get(document + "/evidence")) if r["page"] == 2)["id"] == p2["id"]
+
+
+def test_visual_read_prioritizes_damaged_claims_and_keeps_known_numbers():
+    fewer_defects = "1. A compound wherein R1 is C,_,alkyl."
+    more_defects = "2. A compound wherein R1 is C,_,alkyl and R2 is C,_4alkyl.\n3. A compound of claim 2."
+    corrected = "2. A compound wherein R1 and R2 are C1-4 alkyl.\n3. A compound of claim 2."
+    original = {2: fewer_defects, 26: more_defects}
+    assert pdf_vision.select_vision_pages(original, [], limit=1) == [26]
+    assert work.vision_replacements(original, {26: corrected}) == {26: corrected}
+    assert work.vision_replacements(original, {26: corrected.splitlines()[0]}) == {}
+    assert work.vision_replacements({26: corrected}, {26: more_defects}) == {}
+
+
+def test_ordinary_example_phrase_does_not_start_a_new_section():
+    text = "example in the treatment of disease.\nExample as illustrated above.\nExample A-2: Preparation.\n实施例十一：合成。"
+    assert [(section, label) for section, label, _ in work.page_sections(text)] == [
+        ("description", "说明书"), ("example", "实施例 A-2"), ("example", "实施例 十一"),
+    ]
 
 
 def test_prioritize_ocr_waves_puts_claim_regions_first():

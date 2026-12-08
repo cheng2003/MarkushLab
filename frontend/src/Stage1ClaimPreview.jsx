@@ -225,13 +225,37 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     finally { setRemovingSplitId(null) }
   }
 
+  function renderTextSegment(text, textFragments, location, keyPrefix) {
+    const keys = textFragments ? Object.keys(textFragments) : []
+    if (!keys.length || !text) return text
+    const escaped = [...keys].sort((a, b) => b.length - a.length).map(item => item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    const pattern = new RegExp(`(?<=选自|为|、|或|（|，)(${escaped.join('|')})(?=、|或|。|，|）|；|$)`, 'g')
+    const nodes = []
+    let cursor = 0
+    for (const match of text.matchAll(pattern)) {
+      const start = match.index
+      const name = match[1]
+      if (start > cursor) nodes.push(text.slice(cursor, start))
+      const frag = textFragments[name]
+      nodes.push(<button type="button" className="draft-text-fragment" key={`${keyPrefix}-${start}`}
+        data-text-fragment={name}
+        title={(onEditFigure ? '点击编辑 ' : '点击查看 ') + name}
+        onClick={() => editFigure(frag, true, location)}>{name}</button>)
+      cursor = start + name.length
+    }
+    if (!nodes.length) return text
+    if (cursor < text.length) nodes.push(text.slice(cursor))
+    return nodes
+  }
+
   function definition(block) {
-    if (!block.display_parts) return block.text
-    return block.display_parts.map((part, index)=>'text' in part ? part.text :
-      <span className={'draft-structure-options'+(part.multiline?' multiline':'')} key={index}>
+    const location = block.fragment_edit
+    if (!block.display_parts) return renderTextSegment(block.text, block.text_fragments, location, 'plain')
+    return block.display_parts.map((part, index)=>'text' in part
+      ? <React.Fragment key={index}>{renderTextSegment(part.text, block.text_fragments, location, `part-${index}`)}</React.Fragment>
+      : <span className={'draft-structure-options'+(part.multiline?' multiline':'')} key={index}>
         {part.structures.map(({label,separator}, option)=>{
           const fragment = figures.get(label)
-          const location = block.fragment_edit
           const description = location?.split_id
             ? location.template_label === label
               ? `${location.site_label} 子位点骨架结构式`

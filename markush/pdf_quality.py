@@ -25,9 +25,11 @@ INLINE_STRUCTURE_GAP = re.compile(
     re.I,
 )
 OCR_DEFECT_PATTERNS = (
+    re.compile(r"\[无法辨认\]"),
     re.compile(r"凵\s*\d|权利要求\s*[^\d\s一二三四五六七八九十]"),
     re.compile(r"\bclaims?\s+\d+[a-z]\d+\b", re.I),
     re.compile(r"(?<![A-Za-z])C[Il]\s*[-–—]\s*\d"),
+    re.compile(r"(?<![A-Za-z0-9])C(?:[ \t]*[,._]){2,}[ \t]*(?=\d|alk|[a-z]alk)", re.I),
     re.compile(r"C\s*[\u3400-\u9fff]\s*\d+\s*烷"),
     re.compile(r"式\s*[（(]\s*1\s*[·.]\s*\d*[A-Za-z]"),
     re.compile(r"—-\(\)R|R[\"'”]{2}"),
@@ -88,13 +90,17 @@ def looks_like_wrong_language_ocr(text, recognized_language=None):
     return False
 
 
+def ocr_defect_count(text):
+    return sum(1 for pattern in OCR_DEFECT_PATTERNS for _ in pattern.finditer(text))
+
+
 def ocr_needs_vision_review(text):
     """Flag OCR pages that contain likely chemical/variable misreads worth Vision LLM transcription."""
     if not text:
         return True
     if looks_like_wrong_language_ocr(text):
         return True
-    if any(pattern.search(text) for pattern in OCR_DEFECT_PATTERNS):
+    if ocr_defect_count(text):
         return True
     han, ascii_letters = _script_counts(text)
     if ascii_letters >= 60 and 1 <= han <= 15:

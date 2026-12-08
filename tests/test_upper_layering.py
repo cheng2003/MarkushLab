@@ -1,6 +1,7 @@
 import io
 import json
 
+import httpx
 import pytest
 from docx import Document
 from fastapi.testclient import TestClient
@@ -10,11 +11,28 @@ from markush import review
 from markush.app import create_app
 from markush.chemistry import molecule, substituent_variable_label
 from markush.contracts import UpperLayeringChoice
-from markush.pdf_quality import PDF_TEXT_VERSION, usable_body
+from markush.pdf_quality import PDF_TEXT_VERSION, ocr_needs_vision_review, usable_body
 from markush.storage import add_evidence
-from markush.upper_layering import case_image_pages, select_definitions, upper_case_ids
+from markush.upper_layering import case_claim_links, case_image_pages, select_definitions, upper_case_ids
 from markush.work import reindex_case_documents
 from test_workflow import HEADERS, PASSWORD, good, login, pdf, upload, wait_job
+
+
+def test_deepseek_upper_request_explicitly_requests_json(monkeypatch):
+    def respond(request):
+        body = json.loads(request.content)
+        assert body["response_format"] == {"type": "json_object"}
+        assert any("json" in message["content"].lower() for message in body["messages"])
+        output = {"suggestions": [{"candidate_id": "U1", "case_ids": ["case-1"], "reason": "借鉴子变量写法。"}]}
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                                                      "message": {"content": json.dumps(output)}}]})
+
+    client_class = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **options: client_class(transport=httpx.MockTransport(respond), **options))
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "unit-test-key")
+    choice, = review.upper_model_choices("deepseek", '返回 {"suggestions":[]}。', None, None, [])
+    assert choice.candidate_id == "U1"
+    assert choice.case_ids == ["case-1"]
 
 
 @pytest.mark.parametrize("ocr_kind", [None, "case", "support"])
@@ -25,9 +43,19 @@ def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_
         assert candidate["site"] == "R3"
         assert candidate["child_values"] == ["H", "N#C[*:2]"]
         assert "optionally substituted" in payload["case_pages"][0]["text"]
-        return {"suggestions": [{"candidate_id": candidate["id"], "case_ids": [payload["case_pages"][0]["id"]],
-                                 "support_ids": [payload["support_pages"][0]["id"]],
-                                 "reason": "按案例用子变量定义任选取代。", "category_max": 3}]}
+        case_ids = [payload["case_pages"][0]["id"]]
+        suggestions = []
+        if ocr_kind is None:
+            link, = payload["case_claim_links"]
+            assert link == {"parent_id": case_ids[0], "child_id": dependent_id}
+            assert "methoxy" in payload["case_pages"][1]["text"]
+            suggestions.append({"candidate_id": candidate["id"], "case_ids": case_ids.copy(),
+                                "reason": "漏引从属项的模拟建议。"})
+            case_ids.append(dependent_id)
+        suggestions.append({"candidate_id": candidate["id"], "case_ids": case_ids,
+                            "support_ids": [payload["support_pages"][0]["id"]],
+                            "reason": "未经核实的模拟说明。", "category_max": 3})
+        return {"suggestions": suggestions}
 
     monkeypatch.setattr(review, "workbuddy_api_available", lambda *_: True)
     monkeypatch.setattr(review, "request_suggestions", propose)
@@ -48,13 +76,17 @@ def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_
         assert wait_job(client, project, saved["job_id"])["exact"]
         base = saved["revision_id"]
         good(client.post(project + f"/revisions/{base}/review", json={}))
-        upload(client, project, "case", "Claim 1. R3 is selected from C1-C3 alkoxy, optionally substituted by cyano.")
+        case_doc = upload(client, project, "case", "Claim 1. R3 is selected from C1-C3 alkoxy, optionally substituted by cyano.")
         upload(client, project, "support", "Example 1 - Cyano-substituted methoxy at the test position.")
         if ocr_kind:
             # Simulate a plausible OCR transcription without supplying an original page image to the model.
             with app.state.store.connection(write=True) as db:
                 db.execute("UPDATE evidence SET text_source='ocr' WHERE document_id IN "
                            "(SELECT id FROM documents WHERE kind=?)", (ocr_kind,))
+        else:
+            with app.state.store.connection(write=True) as db:
+                dependent_id = add_evidence(db, case_doc, 1, "claim", "权利要求 2",
+                                            "2. A compound of claim 1, wherein R3 is methoxy.", text_source="pdf")
 
         upper = project + "/layering/upper"
         result = good(client.post(upper, json={"revision_id": base}))
@@ -63,7 +95,7 @@ def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_
         definition, = preview["upper"]["definitions"]
         assert definition["category_max"] == (0 if ocr_kind else 3)
         assert bool(definition["range_source_warning"]) == bool(ocr_kind)
-        assert definition["case_ids"] + definition["support_ids"] == result["evidence_ids"]
+        assert set(definition["case_ids"] + definition["support_ids"]) == set(result["evidence_ids"])
         case_only = UpperLayeringChoice(candidate_id=definition["id"], case_ids=definition["case_ids"],
                                         reason="借鉴案例写法。", category_max=3)
         limited, = select_definitions([definition], [case_only], set(definition["case_ids"]), set(),
@@ -79,7 +111,8 @@ def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_
         docx = Document(io.BytesIO(document.content))
         paragraphs = [paragraph.text for paragraph in docx.paragraphs]
         parent = next(index for index, text in enumerate(paragraphs) if "其中 R3a 选自" in text)
-        assert len(docx.paragraphs[parent]._p.xpath(".//w:drawing")) == 2
+        assert "氰基" in paragraphs[parent]
+        assert len(docx.paragraphs[parent]._p.xpath(".//w:drawing")) == 1
         assert "上述含R3a的R3基团具体选自" in paragraphs[parent + 1]
         assert "在另一些实施方案中，R3选自" in paragraphs[parent + 2]
         if ocr_kind:
@@ -88,11 +121,41 @@ def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_
         else:
             assert "C1–C3 烷氧基" in paragraphs[parent - 1]
             assert any("待核对本案支持" in text for text in paragraphs)
+        assert "甲氧基" in paragraphs[parent + 1]
         group_smiles = {entry["label"]: entry["smiles"] for entry in preview["draft"]["fragments"]}
-        for index, expected in ((parent + 1, {"CO[*:3]", "N#CCO[*:3]"}), (parent + 2, {"COC[*:3]"})):
+        for index, expected in ((parent + 1, {"N#CCO[*:3]"}), (parent + 2, {"COC[*:3]"})):
             shapes = docx.paragraphs[index]._p.xpath(".//wp:docPr")
             assert {group_smiles[shape.get("descr")] for shape in shapes} == expected
         assert good(client.get(project))["project"]["head_id"] == base
+        if ocr_kind is None:
+            assert dependent_id in definition["case_ids"]
+            assert "权利要求 2引用权利要求 1" in definition["reason"]
+            assert not any("未经核实的模拟说明" in text for text in paragraphs)
+            assert any("权利要求 2" in text for text in paragraphs)
+            alternate = {**definition, "id": "U24", "variables": ["R3a", "R3b"]}
+            case_pair = tuple(definition["case_ids"])
+            paired_choice = UpperLayeringChoice(candidate_id="U24", case_ids=list(case_pair), reason="模拟双变量建议。")
+            simpler, = select_definitions([alternate, definition], [paired_choice], set(case_pair), set(),
+                                         original_ids=set(case_pair), claim_reasons={case_pair: "借鉴从属写法。"},
+                                         paired_case_ids=set(case_pair))
+            assert simpler["id"] == definition["id"]
+
+            def unavailable(*_):
+                raise review.WorkBuddyAPIError("分层模型暂时不可用。")
+
+            monkeypatch.setattr(review, "request_suggestions", unavailable)
+            fallback_id, = good(client.post(upper, json={"revision_id": base}))["ids"]
+            fallback_url = upper + "/" + fallback_id
+            fallback_preview = good(client.get(fallback_url))
+            fallback = fallback_preview["upper"]
+            assert fallback["source"] == "program"
+            assert "分层模型调用失败" in fallback["notice"]
+            assert fallback["definitions"] and all(not item["case_ids"] for item in fallback["definitions"])
+            assert dependent_id in {ref["id"] for ref in fallback_preview["references"]}
+            assert fallback["case_claim_links"][0]["child_id"] == dependent_id
+            fallback_word = Document(io.BytesIO(client.get(fallback_url + "/word").content))
+            assert any("母项 权利要求 1" in paragraph.text and "从属项 权利要求 2" in paragraph.text
+                       for paragraph in fallback_word.paragraphs)
 
 
 def test_parallel_upper_definitions_keep_only_observed_pairs_and_distinct_word_figures(tmp_path, monkeypatch):
@@ -162,9 +225,7 @@ def test_parallel_upper_definitions_keep_only_observed_pairs_and_distinct_word_f
         ):
             paragraph, = [p for p in docx.paragraphs if prefix in p.text]
             assert {labels[node.get("descr")] for node in paragraph._p.xpath(".//wp:docPr")} == set(expected)
-        assert any("在另一些实施方案中，R3选自" in p.text and
-                   any(labels[node.get("descr")] == "Br[*:3]" for node in p._p.xpath(".//wp:docPr"))
-                   for p in docx.paragraphs)
+        assert any("在另一些实施方案中，R3选自溴。" in p.text for p in docx.paragraphs)
 
 
 def test_upper_retrieval_keeps_definition_adjacent_figure_and_standalone_figure(tmp_path):
@@ -187,6 +248,8 @@ def test_upper_retrieval_keeps_definition_adjacent_figure_and_standalone_figure(
                                   "在一些实施方案中，芳基任选被 R⁴ᵃ 取代，R⁴ᵃ 选自下述基团。", text_source="pdf")
             adjacent = add_evidence(db, case, 6, "description", "后续结构图", "原件结构图", text_source="page_image")
             standalone = add_evidence(db, other, 12, "description", "图页", "原件结构图", text_source="page_image")
+            variable_claim = add_evidence(db, other, 13, "claim", "权利要求 2",
+                                          "Claim 2. R1 is H or C1-3alkyl.", text_source="llm_ocr")
             for doc, page in zip(docs, (6, 12)):
                 db.execute("UPDATE jobs SET result=json_set(result, '$.figure_pages', json_array(?),"
                            " '$.parser_version', ?) WHERE id=?", (page, PDF_TEXT_VERSION, doc["job_id"]))
@@ -194,6 +257,7 @@ def test_upper_retrieval_keeps_definition_adjacent_figure_and_standalone_figure(
                 "scaffold": "c1cc([*:2])ccc1[*:1]", "category": None,
             }])
             assert ids[0] == anchor
+            assert ids[1] == variable_claim
             assert {adjacent, standalone} <= set(ids)
             refs = review.evidence_rows(db, project, ids, kind="case")
             assert {ref["id"] for ref in case_image_pages(db, refs)} == {adjacent, standalone}
@@ -202,6 +266,21 @@ def test_upper_retrieval_keeps_definition_adjacent_figure_and_standalone_figure(
             assert {ref["id"] for ref in case_image_pages(db, ocr_refs + refs)} == {
                 ocr_refs[0]["id"], adjacent, standalone,
             }
+            dependent = add_evidence(db, other, 14, "claim", "权利要求 3",
+                                     "3. A compound ofclaim 2, wherein R1 is H.", text_source="ocr")
+            add_evidence(db, other, 14, "claim", "权利要求 4",
+                         "4. A compound of claims 2-3, wherein R1 is H.", text_source="ocr")
+            add_evidence(db, case, 6, "claim", "权利要求 4",
+                         "4. A compound of claim 2, wherein R1 is H.", text_source="ocr")
+            add_evidence(db, other, 14, "claim", "权利要求 5",
+                         "5. A composition of claim 2, wherein R1 is H.", text_source="ocr")
+            assert case_claim_links(db, refs) == [{"parent_id": variable_claim, "child_id": dependent}]
+            for page in (16, 18, 20, 22, 24):
+                add_evidence(db, case, page, "description", "上位定义",
+                             "在一些实施方案中，式（I）的芳基任选被 R4a 取代，R4a 选自下述基团。", text_source="pdf")
+            ranked = upper_case_ids(db, project, candidates=[{"scaffold": "CC([*:2])[*:1]",
+                                                             "category": {"name": "烷基"}}])
+            assert variable_claim in ranked[:4]
 
 
 def test_body_quality_flags_folios_and_unmapped_text_without_dropping_terms():
@@ -210,6 +289,8 @@ def test_body_quality_flags_folios_and_unmapped_text_without_dropping_terms():
     assert usable_body("CN 121991061 A\n在 一 些 实 施 方 案 中，R3 选 自 C1-C3 烷 氧 基。") == (
         "在一些实施方案中，R3 选自 C1-C3 烷氧基。"
     )
+    assert ocr_needs_vision_review("R1 is H, C,_,alkyl, CN, or Hal.")
+    assert not ocr_needs_vision_review("R1 is H, C1-4 alkyl, CN, or Hal.")
 
 
 def test_reindex_hides_old_ocr_from_search_and_keeps_historical_citation(tmp_path):
@@ -310,4 +391,31 @@ def test_cycloalkyl_category_and_min_carbon_range():
         labels={"[*:1]C1CCC([*:2])C1 |$;;;;;_R4a;$|": "片段 A1"},
     )
     assert any("C3–C6 环烷基" in item["text"] for item in lines)
+
+
+def test_admin_only_layering_mode_gates_ui_and_api(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "admin")
+    app = create_app(tmp_path, run_worker=False)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("boss", PASSWORD, admin=True)
+        app.state.store.add_user("colleague", PASSWORD, admin=False)
+
+        login(client, "boss")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "仅管理员分层测试"}))["id"]
+        assert good(client.get(project))["layering_enabled"] is True
+
+        good(client.post("/api/logout"))
+        login(client, "colleague")
+        p2 = "/api/projects/" + good(client.post("/api/projects", json={"name": "普通同事项目"}))["id"]
+        assert good(client.get(p2))["layering_enabled"] is False
+        denied = client.post(p2 + "/layering/upper", json={"revision_id": "missing"})
+        assert denied.status_code == 403
+
+        monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
+        assert good(client.get(p2))["layering_enabled"] is True
+        monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "0")
+        good(client.post("/api/logout"))
+        login(client, "boss")
+        assert good(client.get(project))["layering_enabled"] is False
+
 

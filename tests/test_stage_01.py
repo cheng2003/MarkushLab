@@ -423,7 +423,7 @@ def test_upload_and_calculate_stage1_csv(project_client, monkeypatch, filename, 
             fixed_cell = next(table.cell(0, 0) for table in skeleton.tables
                               if table.cell(0, 0).paragraphs[0].text == "化合物（F1）")
             assert sum(marker in fixed_cell.text for marker, _, _, _ in figures.files) == 1
-            assert any(b"<curve " in data for _, data, _, _ in figures.files)
+            assert any(b"<b " in data for _, data, _, _ in figures.files)
             return b"fixture-editable-draft"
 
         monkeypatch.setattr(routes, "word_available", lambda: True)
@@ -473,8 +473,8 @@ def test_correlated_csv_detects_equal_count_scope_error_and_exports_word(project
     assert CHOICE_INTRO not in [p.text for p in body]
     assert "CSV" not in "\n".join(p.text for p in body)
     site_rows = [p for p in body if p.text.startswith("在一些实施方案中，")]
-    assert [p.text for p in site_rows] == ["在一些实施方案中，R1选自或。", "在一些实施方案中，R2选自或。"]
-    assert [len(p._p.xpath(".//w:drawing")) for p in site_rows] == [2, 2]
+    assert [p.text for p in site_rows] == ["在一些实施方案中，R1选自氟或氯。", "在一些实施方案中，R2选自甲氧基或乙氧基。"]
+    assert [len(p._p.xpath(".//w:drawing")) for p in site_rows] == [0, 0]
     assert [read_claim_paragraph(p) for p in site_rows] == [
         b["text"] for b in preview["body"] if b.get("role") == "limit"
     ]
@@ -577,17 +577,18 @@ def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_
     preview = good(client.get(path))["stage1_draft"]
     assert preview["text_audit"]["ok"]
     assert [block["smiles"] for block in preview["body"] if block["kind"] == "formula"] == [core]
-    assert all(figure["linked_value"] and figure["input_ids"] for figure in preview["fragments"])
-    assert len(preview["fragments"]) == 4
+    text_frags = [entry for block in preview["body"] for entry in (block.get("text_fragments") or {}).values()]
+    assert all(entry["linked_value"] and entry["input_ids"] for entry in text_frags)
+    assert len(text_frags) == 4 and not preview["fragments"]
     response = client.get(path + "/word")
     assert response.status_code == 200, response.text
     exported = Document(io.BytesIO(response.content))
-    assert len(exported.inline_shapes) == 5  # Symbolic formula and four independently defined fragments.
+    assert len(exported.inline_shapes) == 1  # Symbolic formula; short acyclic linkers/groups render as Chinese text.
     with pytest.raises(ValueError, match="缺少可编辑 ChemDraw 对象"):
         verify_word(response.content, len(exported.inline_shapes))
     paragraphs = [read_claim_paragraph(paragraph) for paragraph in exported.paragraphs]
-    assert any("在一些实施方案中，R3选自片段" in p and "骨架" in p and "R6" in p for p in paragraphs)
-    assert any("在一些实施方案中，R6选自片段" in p and "连接R3" in p for p in paragraphs)
+    assert any("在一些实施方案中，R3选自亚甲基或-O-。" in p for p in paragraphs)
+    assert any("在一些实施方案中，R6选自甲基或乙基。" in p for p in paragraphs)
 
     monkeypatch.setattr(routes, "word_available", lambda: False)
     editable_path = path + "/word?chemdraw=true"
@@ -599,7 +600,6 @@ def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_
         assert len(figures.files) == len(exported.inline_shapes)
         template_text = "\n".join(p.text for p in Document(io.BytesIO(template)).paragraphs)
         assert all(marker in template_text for marker, _, _, _ in figures.files)
-        assert all(b'<curve ' in data for _, data, _, _ in figures.files[1:])
         return b"test-embedded-document"
 
     monkeypatch.setattr(routes, "word_available", lambda: True)
@@ -648,7 +648,7 @@ def test_linked_r_batch_preview_accepts_hydrogen_and_keeps_bridge_anchors(projec
     word = client.get(path + "/word")
     assert word.status_code == 200
     paragraphs = [read_claim_paragraph(p) for p in Document(io.BytesIO(word.content)).paragraphs]
-    assert any("R6" in paragraph and "H" in paragraph and "片段" in paragraph for paragraph in paragraphs)
+    assert any("R6" in paragraph and "H" in paragraph and "乙基" in paragraph for paragraph in paragraphs)
     assert any("连接R2、R6" in paragraph for paragraph in paragraphs)
 
 
@@ -741,7 +741,7 @@ def test_bridge_diagram_cut_order_matches_the_written_directions():
 
 
 def test_draft_gives_complex_fragment_more_room_in_word():
-    compact = "[*:1]C#N"
+    compact = "[*:1]C1CC1"
     complex_fragment = "[*:1]C(=O)NCC[C@H](O)c1ccc(-c2ccncc2)cc1"
     group = {"name": "取代基", "core": "c1c([*:1])cccc1", "x_sites": 0,
              "combinations": None, "assignments": {"A": [compact], "B": [complex_fragment]}}
@@ -762,7 +762,7 @@ def test_claim_audit_rejects_a_fragment_swapped_during_inline_layout(monkeypatch
     from markush import export
 
     group = {"name": "连接位", "core": "c1c([*:1])cccc1", "combinations": None,
-             "assignments": {"A": ["N#C[*:1]"], "B": ["COC[*:1]"]}}
+             "assignments": {"A": ["c1ccccc1[*:1]"], "B": ["COC[*:1]"]}}
     rules = {"groups": [group], "claims": [{"id": "C1"}]}
     resolve = export.claim_display_parts
 
@@ -842,8 +842,8 @@ def test_csv_bridge_spans_two_r_sites_as_one_fragment(project_client):
                         r"（图中波浪线端自左至右依次连接R1、R2）。", read_claim_paragraph(bridge))
     assert len(bridge._p.xpath(".//w:drawing")) == 2
     assert not any("片段 A" in text for text in body)
-    assert all(any(text.startswith(f"在一些实施方案中，R{site}选自") for text in body) for site in (1, 2))
-    assert len(exported.inline_shapes) == 5
+    assert all(any(text == f"在一些实施方案中，R{site}选自甲氧基。" for text in body) for site in (1, 2))
+    assert len(exported.inline_shapes) == 3
     assert all(shape.width.inches < 1.5 for shape in exported.inline_shapes if shape._inline.docPr.get("descr"))
     assert "结构核对记录" not in body
     assert exported.sections[0].footer._element.xpath('.//w:fldSimple/@w:instr') == ["PAGE"]
@@ -1306,3 +1306,24 @@ def test_restore_historical_revision_creates_new_head_and_rejects_current(projec
     assert view["revision"]["reviewed_at"] is None
     assert view["revision"]["data"]["groups"][0]["core"] == group["core"]
     assert f"恢复至版本 {first_rev[:8]}" in view["revision"]["data"]["reason"]
+
+
+def test_save_total_formula_with_confirm_marks_done_and_reviewed(project_client):
+    client, project = project_client
+    data = (b"id,SMILES\nA,Fc1ccc(Cc2ccccn2)cc1\nB,Fc1ccc(CCc2ccccn2)cc1\n"
+            b"C,Fc1ccc(COCc2ccccn2)cc1\n")
+    batch = good(client.post(project + "/imports", files={"file": ("linked-rings.csv", data, "text/csv")}))["batch_id"]
+    records = good(client.get(f"{project}/batches/{batch}"))["records"]
+    groups = [{"name": row["id"], "core": row["key"], "assignments": {row["id"]: []}, "combinations": None}
+              for row in records]
+    version, _ = save_rules(client, project, batch, groups)
+    route = f"{project}/revisions/{version}/total-formula"
+    job = good(client.post(route))["job_id"]
+    assert wait_job(client, project, job)["status"] == "verified"
+
+    saved = good(client.post(route + "/save?confirm=true"))
+    assert saved["confirmed"] is True
+    view = good(client.get(f"{project}/revisions/{saved['revision_id']}"))
+    assert view["job"]["status"] == "done" and view["job"]["result"]["exact"] is True
+    assert view["revision"]["reviewed_at"] is not None
+

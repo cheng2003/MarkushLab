@@ -83,6 +83,8 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         if request.url.path.startswith("/api/") and "Cache-Control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
+        elif request.url.path in ("/", "/index.html") and "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     def current(request: Request):

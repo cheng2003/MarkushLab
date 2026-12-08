@@ -6,12 +6,14 @@ import { Focus, ImageIcon, ScanLine, Type } from 'lucide-react'
 import 'ketcher-react/dist/index.css'
 import { Field, Modal, Mol } from './common'
 import { api } from './api'
+import { CHEMDRAW_CANVAS_SETTINGS, installKetcherLocalization, KETCHER_SIMPLIFIED_BUTTONS } from './ketcherConfig'
 
 const provider = new StandaloneStructServiceProvider()
 const CUSTOM_VAR_PATTERN = /^[A-Za-z][A-Za-z0-9'_-]{0,11}$/
 const CUSTOM_SITE_AAM_OFFSET = 1000
 const CORE_PRESETS = ['X', 'Y', 'Z', 'X1', 'X2', 'X3', 'Y1', 'Ra', 'Rb', 'R1a', 'R1b']
 const SPLIT_PRESETS = ['Ra', 'Rb', 'R1a', 'R1b', 'Y1', 'Y2', 'Z']
+const CHAIN_PRESETS = [[1, 6], [1, 4], [1, 3], [0, 4], [2, 6]]
 
 function formatAtomLabels(paper, count) {
   const drawText = paper.text.bind(paper)
@@ -192,9 +194,12 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
   const [previewing, setPreviewing] = useState(false)
   const [customVarInput, setCustomVarInput] = useState('')
   const [customVarNotice, setCustomVarNotice] = useState('')
+  const [chainMin, setChainMin] = useState('1')
+  const [chainMax, setChainMax] = useState('6')
   const [formulaImage, setFormulaImage] = useState(null)
   const [imagePreview, setImagePreview] = useState('')
   const [imageResult, setImageResult] = useState(null)
+  const [toolHint, setToolHint] = useState(null)
   const isFormula = formulaInput || formulaXSites !== null
   const isFragment = fragmentSites !== null
   const [drawingPanel, setDrawingPanel] = useState(isFragment ? 'reference' : isFormula ? 'variables' : hint ? 'reference' : null)
@@ -239,6 +244,8 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     shell.addEventListener('wheel', stopWheelChaining, { passive: false })
     return () => shell.removeEventListener('wheel', stopWheelChaining)
   }, [])
+
+  useEffect(() => installKetcherLocalization(shellRef.current, setToolHint), [ready])
 
   useEffect(() => {
     if (!formulaImage) {
@@ -422,9 +429,26 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       setError('不能改写接回主通式的波浪线端点，请选中要拆出的新支链端点。')
       return
     }
+    // Reject duplicate display names across two different atoms on the canvas.
+    let duplicateFound = false
+    let portInUseByOther = false
     const rMatch = label.match(/^R([1-9]\d*)$/)
     const rNum = rMatch ? Number(rMatch[1]) : 0
-    const isNativeR = rNum >= 1 && rNum <= 32 && (siteNum === 0 || siteNum === rNum)
+    ketcher.editor.struct().atoms.forEach((other, otherId) => {
+      if (otherId === aid) return
+      const otherAlias = (other.alias || '').trim()
+      const otherPseudo = other.isPseudo?.() ? (other.label || '').trim() : ''
+      const otherR = other.label === 'R#' && other.rglabel ? rGroupNumberFromMask(other.rglabel) : 0
+      const otherDisplay = otherAlias || otherPseudo || (otherR ? `R${otherR}` : '')
+      if (otherDisplay === label) duplicateFound = true
+      const otherPort = customPortsRef.current.get(otherId) || otherR || (other.aam > CUSTOM_SITE_AAM_OFFSET ? other.aam - CUSTOM_SITE_AAM_OFFSET : 0)
+      if (rNum > 0 && otherPort === rNum) portInUseByOther = true
+    })
+    if (duplicateFound) {
+      setError(`画布中已存在变量 ${label}，请换用其他名称或先修改原 ${label}。`)
+      return
+    }
+    const isNativeR = rNum >= 1 && rNum <= 32 && !portInUseByOther && (siteNum === 0 || siteNum === rNum)
     if (isNativeR) {
       customPortsRef.current.delete(aid)
     } else if (siteNum > 0) {
@@ -437,6 +461,40 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     ketcher.editor.update(action)
     setCustomVarInput(label)
     setCustomVarNotice(`已将选中位置设为 ${label}`)
+  }
+
+  function applyChainLength(minOverride, maxOverride) {
+    setError(''); setCustomVarNotice('')
+    const minVal = Number(minOverride ?? chainMin)
+    const maxVal = Number(maxOverride ?? chainMax)
+    if (!Number.isInteger(minVal) || !Number.isInteger(maxVal) || minVal < 0 || maxVal < 1 || maxVal > 20 || minVal > maxVal) {
+      setError('碳链长度范围需为 0～20 的整数，且最短碳数不大于最长碳数（如 C1-C6、C0-C4）。')
+      return
+    }
+    const ketcher = instance.current
+    if (!ketcher?.editor) return
+    const selectedAtoms = ketcher.editor.selection()?.atoms || []
+    if (!selectedAtoms.length) {
+      setError('请先在画布中点击选中两条键中间的碳原子（或末端碳），再设置碳链长度。')
+      return
+    }
+    if (selectedAtoms.length > 1) {
+      setError('一次请只选中 1 个碳原子节点。')
+      return
+    }
+    const aid = selectedAtoms[0]
+    const struct = ketcher.editor.struct()
+    const incident = []
+    struct.bonds.forEach(bond => {
+      if (bond.begin === aid || bond.end === aid) incident.push(bond)
+    })
+    if (incident.length < 1 || incident.length > 2 || incident.some(bond => bond.type !== 1)) {
+      setError('可变碳链仅支持连接 1～2 条单键的节点（例如两条斜线中间的碳或末端碳）。')
+      return
+    }
+    setChainMin(String(minVal))
+    setChainMax(String(maxVal))
+    applyCustomVar(`C${minVal}-C${maxVal}`)
   }
 
   async function save() {
@@ -535,10 +593,15 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
 
   const canvas = <div ref={shellRef} className="ketcher-shell">
     <Editor staticResourcesUrl="/ketcher/" structServiceProvider={provider}
+      disableMacromoleculesEditor
+      buttons={KETCHER_SIMPLIFIED_BUTTONS}
       onError={event => setError(String(event?.message || event))}
       onInit={async ketcher => {
         instance.current = ketcher
         try {
+          try {
+            ketcher.editor.render.updateOptions(JSON.stringify(CHEMDRAW_CANVAS_SETTINGS))
+          } catch { /* ignore unsupported render options */ }
           formatAtomLabels(ketcher.editor.render.paper, formulaXSites || 0)
           if (value) {
             await setMolecule(value)
@@ -565,6 +628,11 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       <button type="button" className="drawing-tool" disabled={!ready||saving||previewing} onClick={fitDrawing}>
         <Focus size={16} aria-hidden="true"/>适应画布
       </button>
+      <div className="drawing-tool-hint" aria-live="polite">
+        {toolHint
+          ? <><strong>{toolHint.label}</strong>{toolHint.tip&&<span>{toolHint.tip}</span>}</>
+          : <span>悬停或点击画板工具查看中文说明</span>}
+      </div>
       <div className="drawing-panel-controls">
         {(direct||isFormula)&&panelButton('smiles','SMILES','通过 SMILES 载入结构',null)}
         {isFormula&&panelButton('image','图片识别','从图片识别通式',ImageIcon)}
@@ -597,7 +665,7 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
               disabled={saving||previewing} onChange={event=>setSmilesInput(event.target.value)}/></Field>
             <button type="submit" className="button secondary" disabled={!ready||saving||previewing||!smilesInput.trim()}>载入画布</button>
           </form>
-          <p>支持 [*:1]、[R1]、R1、*、[Y1] 及 ChemDraw SMILES（含 CXSMILES）。{formulaXSites>0?'请沿用原 X 位原子映射编号。':''}</p>
+          <p>支持 [*:1]、[R1]、R1、*、[Y1]、[C1-C6] 及 ChemDraw SMILES（含 CXSMILES）。{formulaXSites>0?'请沿用原 X 位原子映射编号。':''}</p>
         </section>}
         {drawingPanel==='reference'&&<aside className="drawing-panel drawing-reference" aria-label={referenceLabel}>
           <h3>{isFragment?'正文片段原图':value&&isFormula?'编辑前的通式':'编辑说明'}</h3>
@@ -642,6 +710,29 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
                 }}>{preset}</button>)}
             </div>
           </div>
+          {isFormula && <div className="custom-var-presets chain-length-controls">
+            <strong>碳链长度（如 C1-C6）</strong>
+            <p className="muted">选中两条斜线中间的碳（或末端碳），设为可变长度直碳链。</p>
+            <div className="chain-range-row">
+              <label><span>C</span><input type="number" aria-label="最短碳数" min={0} max={20} value={chainMin}
+                disabled={!ready||saving||previewing} onChange={event=>{setChainMin(event.target.value); setCustomVarNotice('')}}/></label>
+              <span className="chain-range-sep">～</span>
+              <label><span>C</span><input type="number" aria-label="最长碳数" min={1} max={20} value={chainMax}
+                disabled={!ready||saving||previewing} onChange={event=>{setChainMax(event.target.value); setCustomVarNotice('')}}/></label>
+              <button type="button" className="button secondary small" disabled={!ready||saving||previewing}
+                onClick={()=>applyChainLength()}>设为碳链</button>
+            </div>
+            <div className="chips">
+              {CHAIN_PRESETS.map(([low, high]) => {
+                const tag = `C${low}-C${high}`
+                return <button type="button" key={tag} className="chip" disabled={!ready||saving||previewing}
+                  onClick={()=>{
+                    setChainMin(String(low)); setChainMax(String(high))
+                    if (instance.current?.editor?.selection()?.atoms?.length === 1) applyChainLength(low, high)
+                  }}>{tag}</button>
+              })}
+            </div>
+          </div>}
           {isFormula && formulaXSites > 0 && <div className="custom-var-presets">
             <strong>骨架 X 位</strong>
             <div className="chips">

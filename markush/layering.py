@@ -1,14 +1,15 @@
 import logging
 import re
 
-from fastapi import Depends, HTTPException
+from fastapi import Body, Depends, HTTPException
 from fastapi.responses import Response
 
 from . import contracts as c
 from .chemdraw import EditableFigures, word_available
 from .export import DraftRenderingError, fragment_sites, stage1_claim_body, stage1_draft, upper_draft_docx
-from .routes import access, evidence_rows, scoped, word_attachment
-from .storage import audit, decode, now, save_revision
+from .generalization import default_rule_config, generalize_rules, load_rule_config, save_rule_config, validate_rule_config
+from .routes import access, evidence_rows, require_layering_access, scoped, word_attachment
+from .storage import audit, decode, encode, now, save_revision
 from .work import calculate, coverage_snapshot, groups_for_claim, independent_expanded, range_comparison
 
 
@@ -294,19 +295,86 @@ def install_layering(api, store, current):
             upper = {**suggestion["upper_draft"], "model": suggestion["model"], "source": row["source"]}
             refs = evidence_rows(db, project, suggestion["evidence_ids"], allow_withdrawn=True)
         rules = decode(base["data"])
+        generalization = upper.get("generalization")
+        if generalization is None:
+            generalization = generalize_rules(rules, upper["definitions"], rule_config=load_rule_config(store.root))
+            upper = {**upper, "generalization": generalization}
         draft = stage1_draft(rules)
-        content = stage1_claim_body(rules, draft, upper=upper["definitions"])
+        content = stage1_claim_body(
+            rules, draft, upper=upper["definitions"],
+            generalization=generalization,
+            patent_guidance=upper.get("patent_guidance"),
+        )
         if any("片段插图或顺序与文字不一致" in issue for issue in content["text_audit"]["issues"]):
             raise HTTPException(409, "分层稿正文尚未通过结构图核对。")
         return head, base, {**draft, **content}, upper, refs
 
+    @api.get("/api/projects/{project}/layering/rules")
+    def get_generalization_rules(project: str, user=Depends(current)):
+        require_layering_access(user)
+        with store.connection() as db:
+            access(db, project, user)
+        return {"rules": load_rule_config(store.root), "default_rules": default_rule_config()}
+
+    @api.put("/api/projects/{project}/layering/rules")
+    def update_generalization_rules(project: str, payload: dict = Body(...), user=Depends(current)):
+        require_layering_access(user)
+        with store.connection() as db:
+            access(db, project, user)
+        config = default_rule_config() if payload.get("reset") else payload.get("rules")
+        try:
+            saved = save_rule_config(store.root, config)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        with store.connection(write=True) as db:
+            audit(db, project, user["id"], "generalization.rules.update", "default" if payload.get("reset") else "custom")
+        return {"rules": saved}
+
+    @api.post("/api/projects/{project}/layering/upper/{opinion}/regeneralize")
+    def regeneralize_upper(project: str, opinion: str, payload: dict = Body(default={}), user=Depends(current)):
+        require_layering_access(user)
+        rule_config = load_rule_config(store.root)
+        if "rules" in payload and payload["rules"] is not None:
+            try:
+                rule_config = validate_rule_config(payload["rules"])
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            if payload.get("save_rules", True):
+                save_rule_config(store.root, rule_config)
+
+        with store.connection(write=True) as db:
+            access(db, project, user)
+            row = scoped(db, "opinions", project, opinion)
+            packet = scoped(db, "packets", project, row["packet_id"])
+            if packet["task"] != "upper_layering":
+                raise HTTPException(404, "上位分层稿不存在。")
+            base = scoped(db, "revisions", project, row["revision_id"])
+            rules = decode(base["data"])
+            suggestion = decode(row["body"])
+            upper_draft = dict(suggestion["upper_draft"])
+            current_splits = (upper_draft.get("generalization") or {}).get("split_variables", [])
+            split_variables = payload["split_variables"] if "split_variables" in payload else current_splits
+            new_gen = generalize_rules(
+                rules, upper_draft.get("definitions", ()),
+                rule_config=rule_config, split_variables=split_variables,
+            )
+            upper_draft["generalization"] = new_gen
+            suggestion["upper_draft"] = upper_draft
+            db.execute("UPDATE opinions SET body=? WHERE id=?", (encode(suggestion), opinion))
+            audit(db, project, user["id"], "upper_layering.regeneralize", opinion)
+
+        _, base_row, draft, upper, refs = read_upper(project, opinion, user)
+        return {"draft": draft, "upper": upper, "references": refs, "revision_id": base_row["id"]}
+
     @api.get("/api/projects/{project}/layering/upper/{opinion}")
     def preview_upper(project: str, opinion: str, user=Depends(current)):
+        require_layering_access(user)
         _, base, draft, upper, refs = read_upper(project, opinion, user)
         return {"draft": draft, "upper": upper, "references": refs, "revision_id": base["id"]}
 
     @api.get("/api/projects/{project}/layering/upper/{opinion}/word")
     def export_upper(project: str, opinion: str, chemdraw: bool = False, image_fallback: bool = False, user=Depends(current)):
+        require_layering_access(user)
         head, base, draft, upper, refs = read_upper(project, opinion, user)
         data = None
         word_format = "images"
@@ -341,11 +409,13 @@ def install_layering(api, store, current):
 
     @api.get("/api/projects/{project}/layering/{opinion}/preview")
     def preview_layering(project: str, opinion: str, user=Depends(current)):
+        require_layering_access(user)
         draft, _ = preview(project, opinion, user)
         return {key: value for key, value in draft.items() if key != "rules"}
 
     @api.post("/api/projects/{project}/layering/{opinion}/apply", status_code=201)
     def apply_layering(project: str, opinion: str, body: c.ApplyLayering, user=Depends(current)):
+        require_layering_access(user)
         with store.connection() as db:
             access(db, project, user, review=True)
         draft, records = preview(project, opinion, user)
