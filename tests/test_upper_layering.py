@@ -217,7 +217,8 @@ def test_parallel_upper_definitions_keep_only_observed_pairs_and_distinct_word_f
         response = client.get(path + "/word")
         assert response.is_success
         docx = Document(io.BytesIO(response.content))
-        assert any("R3a和R3b 依次按以下组合取值" in p.text for p in docx.paragraphs)
+        assert any("R3a" in p.text and "R3b" in p.text and "选自" in p.text and "依次按以下组合取值" not in p.text
+                   for p in docx.paragraphs)
         labels = {figure["label"]: figure["smiles"] for figure in preview["draft"]["fragments"]}
         for prefix, expected in (
             ("上述含R3a和R3b的R3基团具体选自", aromatic),

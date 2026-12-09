@@ -47,14 +47,14 @@ CLAIM_START = re.compile(
     r"(?im)(?:^[^\S\n]*|[.;][^\S\n]+)(?:claim\s+|权\s*利\s*要\s*求\s*)?"
     r"(\d{1,3})[^\S\n]*[.．、:：]\s*(?:\d{1,2}[^\S\n]*\n\s*)?"
     r"(?=(?:(?:the|an|a)\s*)?(?:compound|composition|method|pharmaceutical|combination)\b|use\b"
-    r"|根\s*据|如权利要求|一种|式[（(]|通式|如下所示)"
+    r"|根\s*据|如?权利要求\s*\d|一种|式[（(]|通式|如下所示|药物组合物|化合物|治疗.{0,12}(?:方法|用途))"
 )
 EN_PARENT = re.compile(
     r"^(?:(?:the|an|a)\s*)?compound(?:\s*for\s*use)?\s*"
     r"(?:according(?:\s*to)?|of|to|in accordance (?:with|to)|as claimed in)\s*"
     r"(?:(?:any(?:\s*one)?|either)\s*of\s*(?:the\s*)?)?claims?\s*\d+", re.I
 )
-CN_PARENT = re.compile(r"^(?:根据|如)权利要求[\d]+(?:(?!用途|药物组合物).){0,75}?化合物")
+CN_PARENT = re.compile(r"^(?:根据|如)?权利要求[\d]+(?:(?!用途|药物组合物).){0,75}?化合物")
 FIGURE_GAP = re.compile(r"\bwherein\s+(?:is|are)\b|\bselected from the group consisting of:\s*$", re.I)
 PREVIEW_LIMIT = 3
 

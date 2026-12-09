@@ -6,10 +6,13 @@ function duration(seconds) {
   return value < 60 ? `${value} 秒` : `${Math.floor(value / 60)} 分 ${value % 60} 秒`
 }
 
-export default function GenerationProgress({ job, onRetry }) {
+export default function GenerationProgress({ job, onRetry, queueInfo = null }) {
+  const [startedFallback, setStartedFallback] = useState(() => Date.now() / 1000)
   const [now, setNow] = useState(() => Date.now() / 1000)
   useEffect(() => {
-    setNow(Date.now() / 1000)
+    const stamp = Date.now() / 1000
+    setStartedFallback(stamp)
+    setNow(stamp)
     if (!['queued', 'running'].includes(job.status)) return
     const timer = setInterval(() => setNow(Date.now() / 1000), 1000)
     return () => clearInterval(timer)
@@ -17,23 +20,26 @@ export default function GenerationProgress({ job, onRetry }) {
   const timing = job.timing
   const queued = job.status === 'queued'
   const failed = job.status === 'failed'
-  const elapsed = timing?.started_at ? Math.max(0, now - timing.started_at) : 0
+  const startedAt = timing?.started_at || (job.status === 'running' ? startedFallback : null)
+  const elapsed = startedAt ? Math.max(0, now - startedAt) : 0
   const estimate = timing?.estimate_seconds
   const totalFormula = job.kind === 'total_formula'
   const assisted = job.kind === 'total_formula_assisted'
   const chain = job.kind === 'linked_chain_ai'
+  const upper = job.kind === 'upper_layering'
   const hasTotal = Boolean(timing?.total)
-  const title = chain ? 'AI 正在归类并回拼' : assisted ? '正在查找模型通式' : totalFormula ? '正在试算总通式' : job.kind === 'scaffolds' ? '正在生成通式与基础草稿' : '正在核算基础草稿'
-  return <section className={'generation-progress panel' + (chain ? ' chain-job-progress' : '') + (failed ? ' failed' : '')}
-    aria-label={chain?'AI 归类进度':assisted?'模型通式进度':totalFormula?'总通式试算进度':'草稿处理进度'}>
+  const title = upper ? 'AI 正在生成上位分层草稿' : chain ? 'AI 正在归类并回拼' : assisted ? '正在查找模型通式' : totalFormula ? '正在试算总通式' : job.kind === 'scaffolds' ? '正在生成通式与基础草稿' : '正在核算基础草稿'
+  return <section className={'generation-progress panel' + (chain || upper ? ' chain-job-progress' : '') + (failed ? ' failed' : '')}
+    aria-label={upper?'分层稿生成进度':chain?'AI 归类进度':assisted?'模型通式进度':totalFormula?'总通式试算进度':'草稿处理进度'}>
     <div className="generation-progress-head">
-      <strong>{failed ? (assisted?'模型请求失败':'通式生成失败') : <Busy>{title}</Busy>}</strong>
+      <strong>{failed ? (upper?'分层稿生成失败':assisted?'模型请求失败':'通式生成失败') : <Busy>{title}</Busy>}</strong>
       <span>{queued ? '排队中' : `已用 ${duration(failed ? timing?.elapsed_seconds || 0 : elapsed)}`}</span>
     </div>
     <div className="generation-progress-stage" role="status">
       {failed ? job.error : queued ? '等待前面的任务完成后开始处理' : job.progress}
+      {!failed && queueInfo?.waiting > 0 && `（当前 AI 通道忙碌 ${queueInfo.active}/${queueInfo.max_concurrency}，已自动排队）`}
     </div>
-    {!failed && <progress aria-label={chain?'AI 归类与回拼进度':totalFormula?'总通式处理阶段':job.kind === 'scaffolds' ? '通式生成进度' : '覆盖核算进度'}
+    {!failed && <progress aria-label={upper?'分层稿生成阶段':chain?'AI 归类与回拼进度':totalFormula?'总通式处理阶段':job.kind === 'scaffolds' ? '通式生成进度' : '覆盖核算进度'}
       max={timing?.total || 1} value={queued || !hasTotal ? undefined : timing.completed}/>}
     {chain ? (!failed && !queued && hasTotal && <div className="generation-progress-meta">
       已回拼检查 {timing.completed} / {timing.total} 条候选

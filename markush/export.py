@@ -196,30 +196,71 @@ def word_variable_pattern(names):
     return re.compile(rf"(?<![A-Za-z0-9_])(?:{alternatives})(?![A-Za-z0-9_])")
 
 
-def add_word_text(paragraph, text, variable_pattern=None, *, bold=None):
-    if variable_pattern is None:
-        paragraph.add_run(text).bold = bold
-        return
+CARBON_RANGE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])C(\d+)(?:([-–])(C?)(\d+))?(?![A-Za-z0-9_])")
+BODY_VARIABLE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])(?:R[1-9]\d*[a-z]?|X[1-9]\d*)(?![A-Za-z0-9_])")
+
+
+def _add_formatted_runs(paragraph, text, *, bold=None):
+    """Add text with standard chemical subscript formatting for carbon ranges (e.g. C1-C6 -> C₁-C₆)."""
     start = 0
-    for match in variable_pattern.finditer(text):
+    for match in CARBON_RANGE_TOKEN.finditer(text):
         if match.start() > start:
             paragraph.add_run(text[start:match.start()]).bold = bold
-        for segment in re.split(r"([0-9]+)", match[0]):
-            if segment:
-                run = paragraph.add_run(segment)
-                run.bold = bold
-                if segment.isdigit():
-                    run.font.superscript = True
+        paragraph.add_run("C").bold = bold
+        sub1 = paragraph.add_run(match.group(1))
+        sub1.bold = bold
+        sub1.font.subscript = True
+        if match.group(2) is not None:
+            paragraph.add_run(match.group(2)).bold = bold
+            if match.group(3):
+                paragraph.add_run(match.group(3)).bold = bold
+            sub2 = paragraph.add_run(match.group(4))
+            sub2.bold = bold
+            sub2.font.subscript = True
         start = match.end()
     if start < len(text):
         paragraph.add_run(text[start:]).bold = bold
 
 
-def draft_word_variables(draft, figures):
+def add_word_text(paragraph, text, variable_pattern=None, *, bold=None):
+    if variable_pattern is None:
+        _add_formatted_runs(paragraph, text, bold=bold)
+        return
+    start = 0
+    for match in variable_pattern.finditer(text):
+        if match.start() > start:
+            _add_formatted_runs(paragraph, text[start:match.start()], bold=bold)
+        token = match[0]
+        parts = re.match(r"^([A-Za-z]+)([0-9]+[a-z]?)$", token)
+        if parts:
+            paragraph.add_run(parts.group(1)).bold = bold
+            sup = paragraph.add_run(parts.group(2))
+            sup.bold = bold
+            sup.font.superscript = True
+        else:
+            for segment in re.split(r"([0-9]+)", token):
+                if segment:
+                    run = paragraph.add_run(segment)
+                    run.bold = bold
+                    if segment.isdigit():
+                        run.font.superscript = True
+        start = match.end()
+    if start < len(text):
+        _add_formatted_runs(paragraph, text[start:], bold=bold)
+
+
+def draft_word_variables(draft, figures, body=()):
+    body_vars = [
+        token
+        for block in body
+        if isinstance(block, dict) and block.get("kind") == "text"
+        for token in BODY_VARIABLE_TOKEN.findall(block.get("text") or "")
+    ]
     return word_variable_pattern([
         *(site for reference in draft["structures"].values()
           for field in ("sites", "display_sites") for site in reference.get(field, ())),
         *(name for figure in figures for name in figure.get("sub_variables", ())),
+        *body_vars,
     ])
 
 
@@ -742,12 +783,18 @@ def upper_definition_paragraphs(definition, labels, *, site_names=None):
             limit = f"{variables[0]} 为{choices[0]}"
         else:
             limit = f"{variables[0]} 选自" + "、".join(choices[:-1]) + "或" + choices[-1]
-    elif definition.get("display_mode") == "independent":
-        limit = "；".join(format_choices(variable, [row[index] for row in terms])
-                         for index, variable in enumerate(variables))
     else:
-        pairs = ["（" + "，".join(row) + "）" for row in terms]
-        limit = f"{'和'.join(variables)} 依次按以下组合取值" + "、".join(pairs)
+        columns = [sort_choices(row[index] for row in terms) for index in range(len(variables))]
+        if all(col == columns[0] for col in columns[1:]):
+            var_list = "、".join(variables[:-1]) + "和" + variables[-1]
+            choices = columns[0]
+            if len(choices) == 1:
+                limit = f"{var_list}均为{choices[0]}"
+            else:
+                limit = f"{var_list}各自独立地选自" + "、".join(choices[:-1]) + "或" + choices[-1]
+        else:
+            limit = "；".join(format_choices(variable, columns[index])
+                             for index, variable in enumerate(variables))
     out.append(attach_text_frags(
         {"text": f"{start}{term}，其中 {limit}。", "role": "limit"},
         [item for row in terms for item in row],
@@ -1445,10 +1492,14 @@ def add_claim_definition(doc, block, figures, draw, variable_pattern):
     paragraph = doc.add_paragraph()
     formatting = paragraph.paragraph_format
     role = block["role"]
-    formatting.space_after = Pt(2 if role in {"summary-lead", "summary-item"} else 4)
+    formatting.space_after = Pt(3 if role in {"summary-lead", "summary-item"} else 5)
     formatting.widow_control = True
-    indent = 0.36 if role == "subchoice" else 0.20 if role in {"choice", "choice-heading", "summary-item"} else 0
+    indent = 0.36 if role == "subchoice" else 0.20 if role in {"choice", "choice-heading"} else 0
     formatting.left_indent = Inches(indent)
+    if role in {"claim", "intro", "summary-lead", "summary-item", "upper-limit", "limit", "plain"}:
+        formatting.first_line_indent = Pt(WORD_FONT_SIZE * 2)
+        if role not in {"summary-lead", "claim"}:
+            formatting.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     section = doc.sections[-1]
     row_width = (section.page_width - section.left_margin - section.right_margin) / Inches(1) - indent - 0.12
     parts = block.get("display_parts", [{"text": block["text"]}])
@@ -1481,7 +1532,7 @@ def add_claim_definition(doc, block, figures, draw, variable_pattern):
 
 def add_stage1_claims(doc, draft, content, draw, dedupe=False):
     figures = {figure["label"]: figure for figure in content["fragments"]}
-    variable_pattern = draft_word_variables(draft, figures.values())
+    variable_pattern = draft_word_variables(draft, figures.values(), content.get("body", ()))
     drawn = set()
     for block in content["body"]:
         if block["kind"] == "formula":
@@ -1519,6 +1570,7 @@ def upper_draft_docx(project, revision, draft, upper, refs, *, draw=add_structur
     doc.add_heading("上位取代基实施方案草稿", 0)
     doc.add_paragraph(f"{project['name']} · 供 IP 审阅")
     add_stage1_claims(doc, draft, draft, draw, dedupe=True)
+    doc.add_page_break()
     doc.add_heading("结构与案例核对", 1)
     doc.add_paragraph(f"基础稿版本 {revision['id']}。逐图回拼核对以此版本的原始片段为准。")
     if upper.get("model"):

@@ -252,3 +252,37 @@ def test_prioritize_ocr_waves_puts_claim_regions_first():
     assert sorted(flattened) == list(range(1, 81)) and len(flattened) == 80
 
 
+def test_translated_chinese_patent_claims_are_classified_as_claims():
+    text = (
+        "1.式(I)的化合物：\n或其药学上可接受的盐，其中R1为烷基。\n"
+        "2.权利要求1的化合物或其药学上可接受的盐，其中R1为甲基。\n"
+        "19.药物组合物，其包含权利要求1-2中任一项的化合物。\n"
+        "20.治疗需要治疗的对象的癌症的方法，其包括施用权利要求1的化合物。"
+    )
+    sections = [(section, label) for section, label, _ in work.page_sections(text)]
+    assert sections == [
+        ("claim", "权利要求 1"),
+        ("claim", "权利要求 2"),
+        ("claim", "权利要求 19"),
+        ("claim", "权利要求 20"),
+    ]
+    assert pdf_vision.CLAIM_SIGNAL.search("1.式(I)的化合物：")
+    assert pdf_vision.CLAIM_SIGNAL.search("2.权利要求1的化合物或其药学上可接受的盐")
+
+
+def test_noisy_chemical_table_ocr_is_filtered_out():
+    noisy = (
+        "说 N N N 0 明 0 氯 $ ， 2 甲基环戊基卜 2-111-( 甲 基磺酰基啶 4 基基吡啶并卩适嘧 啶訂在酮 "
+        "实施例 49 的对映异构体 H N M MH',CDClj) & 42 13 HZ„ 2 》 l) ， 4 £ 4 @， 莘 6 H7.„ H). "
+        "N N N 0 环戊基氧代丞二氢吡啶并 《 2 ， 3 ． 嘧啶 ÷ 2 一基 ） 氨基卜斗甲基哌啶 丨 丶 丿 乛 凵 @ №"
+    )
+    clean = (
+        "1. 一种式(I)化合物或其药学上可接受的盐，其中R1选自C1-C6烷基、C3-C8环烷基或3-10元杂环基，"
+        "所述基团任选被一个或多个独立选自F、Cl、OH、CN和C1-C4烷氧基的取代基取代。"
+    )
+    assert pdf_quality.looks_like_noisy_ocr(noisy)
+    assert ocr.ocr_body(noisy) == ""
+    assert not pdf_quality.looks_like_noisy_ocr(clean)
+    assert ocr.ocr_body(clean) == clean
+
+

@@ -85,7 +85,7 @@ def resolve_layering_model(provider, requested):
         if requested:
             raise HTTPException(400, "当前分层接口的模型由 WorkBuddy Agent 或 DeepSeek 固定配置，不能切换。")
         return None
-    model = requested or layering_models.DEFAULT_MODEL
+    model = requested or layering_models.configured_default()
     if not layering_models.allowed(model):
         raise HTTPException(400, "请选择工作台列出的 WorkBuddy 模型。")
     return model
@@ -241,11 +241,22 @@ def upper_model_response(provider, prompt, store, model, images, *, on_wait=None
         response = request_suggestions(prompt, store.root)
     elif provider == "workbuddy_sdk":
         arguments = {"images": images} if images else {}
-        output, _ = workbuddy_sdk.complete(
-            prompt, model=model, timeout=90,
-            priority=workbuddy_sdk.PRIORITY_INTERACTIVE, on_wait=on_wait, **arguments,
-        )
-        response = workbuddy_sdk.parse_json(output)
+        candidates = layering_models.fallback_chain(model, vision=bool(images))
+        response = None
+        last_error = None
+        for candidate in candidates:
+            try:
+                output, _ = workbuddy_sdk.complete(
+                    prompt, model=candidate, timeout=None,
+                    priority=workbuddy_sdk.PRIORITY_INTERACTIVE, on_wait=on_wait, **arguments,
+                )
+                response = workbuddy_sdk.parse_json(output)
+                break
+            except workbuddy_sdk.WorkBuddySDKError as exc:
+                last_error = exc
+                continue
+        if response is None and last_error is not None:
+            raise last_error
     else:
         response = ask_deepseek(prompt, max_tokens=2400)
     choices = []
@@ -368,7 +379,9 @@ def execute_upper_layering(store, project, revision_id, user, *, model=None, pro
         claim_reasons = {(parent, child): f"借鉴参考专利中{evidence_labels[child]}引用{evidence_labels[parent]}的从属写法。"
                          for parent, child in claim_pairs}
 
-    requested_model = model or (layering_models.VISION_MODEL if image_refs else None)
+    requested_model = model or (
+        layering_models.configured_default(vision=bool(image_refs)) if provider == "workbuddy_sdk" else None
+    )
     chosen_model = resolve_layering_model(provider, requested_model)
     source = provider
     images, definitions = [], []

@@ -6,9 +6,13 @@ works. Update this table when the account's WorkBuddy model catalog changes; the
 workbench only accepts these ids.
 """
 
+import os
+
 DEFAULT_MODEL = "deepseek-v4.1-flash"
 VISION_MODEL = "deepseek-v4.1-flash"
 VISION_MODELS = ("deepseek-v4.1-flash", "minimax-m3-pay", "glm-5v-turbo")
+VISION_FALLBACKS = ("deepseek-v4.1-flash", "minimax-m3-pay")
+TEXT_FALLBACKS = ("deepseek-v4.1-flash", "minimax-m3-pay", "deepseek-v4-pro")
 
 MODELS = (
     ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "DeepSeek"),
@@ -40,3 +44,19 @@ def allowed(model):
 
 def label(model):
     return next((name for identifier, name, _ in MODELS if identifier == model), model)
+
+
+def configured_default(*, vision=False):
+    raw = os.environ.get("MARKUSH_LAYERING_MODEL", "").strip()
+    if raw and allowed(raw) and (not vision or raw in VISION_MODELS):
+        return raw
+    return VISION_MODEL if vision else DEFAULT_MODEL
+
+
+def fallback_chain(primary, *, vision=False):
+    candidates = VISION_FALLBACKS if vision else TEXT_FALLBACKS
+    ordered = [primary] if primary else []
+    for candidate in candidates:
+        if candidate not in ordered:
+            ordered.append(candidate)
+    return ordered

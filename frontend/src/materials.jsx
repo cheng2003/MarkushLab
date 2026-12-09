@@ -129,8 +129,6 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
   const [docId,setDocId]=useState(focusedDoc?.id||null)
   const [sectionFilter,setSectionFilter]=useState('all')
   const [q,setQ]=useState('')
-  const [tag,setTag]=useState('')
-  const [kind,setKind]=useState('')
   const [smiles,setSmiles]=useState('')
   const [error,setError]=useState('')
   const [formError,setFormError]=useState('')
@@ -159,8 +157,6 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
   const canQueueOcr=current?.project_id===project&&!current.indexing&&!ocrPending&&
     (uncertainPages.length>0||missingPages.length>0&&
       (!current.ocr_status||current.ocr_status==='failed'||current.ocr_failed_page_count>0))
-  const canQueueAiRead=Boolean(data.pdf_vision_available)&&current?.project_id===project&&
-    current.status==='ready'&&!current.indexing&&!ocrPending&&!aiOcrPending
   const visible = category => priorOnly ? category==='prior' : !layering || category!=='prior'
   const categories=Object.entries(kindName).filter(([id])=>visible(id))
   const documents=data.documents.filter(doc=>visible(doc.kind))
@@ -188,12 +184,12 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
   function addEvidence(page=1, structure=false) {
     setFormError('');setEvidencePage(page);setStructureRequired(structure);setSmiles('');setDialog('evidence')
   }
-  async function getRows(document,query=q,category=kind,tagFilter=tag) {
+  async function getRows(document,query=q) {
     const id=++request.current
     setError('')
     try {
       const found=await api(document?root+'/documents/'+document+'/evidence':
-        root+'/evidence?'+new URLSearchParams({q:query,kind:priorOnly?'prior':category,tag:tagFilter}))
+        root+'/evidence?'+new URLSearchParams({q:query,kind:priorOnly?'prior':''}))
       if (id===request.current) setRows(found)
     } catch(error){if(id===request.current) setError(error.message)}
   }
@@ -243,17 +239,8 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
       {current?<>
         {!showProcessingPlaceholder&&<div className="panel-padding material-tools">
           <a className="button secondary small" target="_blank" rel="noreferrer" href={fileUrl(project,current.id)}><ExternalLink size={15}/>打开原件</a>
-          {canQueueAiRead&&<button className="button secondary small" onClick={()=>run(async()=>{
-            await api(root+'/documents/'+current.id+'/ai-read',{method:'POST',body:{}})
-            await refresh()
-          },'已提交 AI 精读关键页任务。')}>AI 精读关键页</button>}
           {priorOnly&&reviewable&&current.status==='ready'&&
             <button className="button secondary small" onClick={()=>addEvidence(1,true)}><FilePlus2 size={15}/>录入结构证据</button>}
-          {current.status==='ready'&&!isDocProcessing&&current.project_id===project&&<details className="material-extra">
-            <summary>更多操作</summary>
-            <button className="button secondary small" onClick={()=>addEvidence()}><FilePlus2 size={15}/>手工录入条款</button>
-            {reviewable&&current.kind==='case'&&<button className="button secondary small" onClick={()=>setDialog('share')}>{current.shared?'撤回共享':'发布到部门案例库'}</button>}
-          </details>}
         </div>}
         {current.status==='failed'&&<div className="alert error" role="alert">解析失败。{current.message} 可上传可读的 PDF 重试。</div>}
         {showProcessingPlaceholder?<div className="material-processing-card" role="status">
@@ -268,7 +255,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
             <span className="muted">下方已可先查看已提取的正文。</span>
           </div>}
           {!aiOcrPending&&aiOcrError&&<div className="alert warn" role="status">{aiOcrError}</div>}
-          {!isDocProcessing&&unparsedPages.length>0&&(unparsedPages.length<=3?
+          {!isDocProcessing&&unparsedPages.length>0&&unparsedPages.length<=3&&
             <div className="alert warn scan-notice">
               <div><strong>{missingPages.length?'以下原件页缺少可检索文字':'以下原件页的文字层待核对'}</strong>
                 {ocrError&&<p>{ocrError}</p>}
@@ -279,25 +266,10 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
                 })}>{current.ocr_status?'重新识别扫描页':'识别缺文字页'}</button>}
                 <MissingPages {...{pages:unparsedPages,project,document:current,addEvidence}}/>
               </div>
-            </div>:
-            <details className="scan-notice scan-notice-compact">
-              <summary>另有 {unparsedPages.length} 页未提取文字（多为附图、图谱或未精读说明书页）· 点击展开按需查看或补录</summary>
-              <div className="scan-notice-body">
-                {ocrError&&<p>{ocrError}</p>}
-                <p className="muted">不影响已提取权利要求的使用。需要核对某一页时，可直接打开对应原件页或手工补录。</p>
-                {canQueueOcr&&<button className="button secondary small" onClick={()=>run(async()=>{
-                  await api(root+'/documents/'+current.id+'/ocr',{method:'POST'})
-                  await refresh()
-                })}>{current.ocr_status?'重新识别扫描页':'识别缺文字页'}</button>}
-                <MissingPages {...{pages:unparsedPages,project,document:current,addEvidence}}/>
-              </div>
-            </details>)}
+            </div>}
         </>}
       </> : <form className="search-form panel-padding" onSubmit={e=>{e.preventDefault();getRows(null)}}>
         <div className="search-input"><Search size={17}/><input aria-label="检索条款" value={q} onChange={e=>setQ(e.target.value)} placeholder="搜索条款、实施例或关键词"/></div>
-        <select aria-label="材料类别" value={kind} onChange={e=>setKind(e.target.value)}><option value="">全部类别</option>
-          {categories.map(([id,label])=><option value={id} key={id}>{label}</option>)}</select>
-        <input aria-label="结构标签" value={tag} onChange={e=>setTag(e.target.value)} placeholder="结构标签"/>
         <button className="button secondary small">检索</button>
       </form>}
       {error&&<div className="alert error">{error}</div>}
@@ -309,7 +281,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
         {sectionCounts.example>0&&<button type="button" className={'chip '+(sectionFilter==='example'?'selected':'')} onClick={()=>setSectionFilter('example')}>实施例 ({sectionCounts.example})</button>}
         {sectionCounts.figure>0&&<button type="button" className={'chip '+(sectionFilter==='figure'?'selected':'')} onClick={()=>setSectionFilter('figure')}>附图 ({sectionCounts.figure})</button>}
       </div>}
-      {!showProcessingPlaceholder&&(filteredRows.length===0?<Empty title={current?'暂未提取到可读文字':'暂无可展示的条款'} Icon={FileText}><p>{current?'可点击上方「AI 精读关键页」或打开原件查看。':'请先上传参考专利，或调整搜索条件。'}</p></Empty>:
+      {!showProcessingPlaceholder&&(filteredRows.length===0?<Empty title={current?'暂未提取到可读文字':'暂无可展示的条款'} Icon={FileText}><p>{current?'可点击上方「打开原件」查看原件页面。':'请先上传参考专利，或调整搜索条件。'}</p></Empty>:
         <div className="evidence-list">{filteredRows.map(row=><article key={row.id} className="evidence-item">
           <div className="form-strip">{priorOnly?<strong>{row.label}</strong>:<label className="check-inline"><input type="checkbox" checked={selectedRefs.some(ref=>ref.id===row.id)}
             onChange={()=>select(row)}/><strong>{row.label}</strong></label>}
@@ -317,11 +289,6 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
             {row.text_source==='llm_ocr'&&<Badge tone="good" title="AI 视觉精读原页，可点击右侧对照原件">AI 精读</Badge>}
             {row.text_source==='ocr'&&<Badge tone="warn" title="扫描识别摘录，建议对照原件核对">扫描识别</Badge>}
             {row.text_source==='embedded_ocr'&&<Badge tone="warn" title="来自原件内嵌文字层，建议对照原件核对">原件文字层</Badge>}
-            {canQueueAiRead&&current&&row.document_id===current.id&&row.text_source!=='manual'&&
-              <button type="button" className="text-button" onClick={()=>run(async()=>{
-                await api(root+'/documents/'+current.id+'/ai-read',{method:'POST',body:{pages:[row.page]}})
-                await refresh()
-              },`已提交第 ${row.page} 页 AI 精读。`)}>AI 重读此页</button>}
             {!current&&<span className="muted">{row.title}</span>}
             <a target="_blank" rel="noreferrer" href={fileUrl(project,row.document_id,row.page)}>原件第 {row.page} 页 <ExternalLink size={13}/></a></div>
           <p>{row.excerpt}</p>
@@ -330,9 +297,6 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
           </div>}{row.smiles&&<div className="evidence-mol"><Mol compact smiles={row.smiles}/><code>{row.smiles}</code></div>}
         </article>)}</div>)}
     </section>
-    {dialog==='share'&&current&&<Modal title={current.shared?'撤回共享案例':'发布到部门案例库'} onClose={()=>setDialog(null)}>
-      <div className="dialog-form"><p>{current.shared?'撤回后，其他项目只能看到历史引用标记。':'发布后，部门工作台账号可以查看此案例的原件与证据。请核对发布范围。'}</p>
-      <button className="button primary" onClick={()=>run(async()=>{await api(root+'/documents/'+current.id+'/share?shared='+!current.shared,{method:'PUT'});setDialog(null);await refresh()},'部门案例库已更新。')}>{current.shared?'撤回':'发布案例'}</button></div></Modal>}
     {dialog==='evidence'&&current&&<Modal title="录入原件证据" onClose={()=>setDialog(null)}><form className="dialog-form" onSubmit={event=>{
       event.preventDefault();const values=Object.fromEntries(new FormData(event.currentTarget))
       const body={...values,page:Number(values.page),smiles:smiles.trim()||null}

@@ -212,3 +212,26 @@ export function Field({ label, children }) {
   return <label className="field"><span>{label}</span>{children}</label>
 }
 
+const PATENT_TOKEN_RE = /(?<![A-Za-z0-9_])(?:(C)(\d+)(?:([-–])(C?)(\d+))?|(R|X)(\d+[a-z]?))(?![A-Za-z0-9_])/g
+
+export function formatPatentText(text, keyPrefix = '') {
+  if (!text) return text
+  const out = []
+  let last = 0
+  for (const match of text.matchAll(PATENT_TOKEN_RE)) {
+    const idx = match.index
+    if (idx > last) out.push(text.slice(last, idx))
+    const key = keyPrefix ? `${keyPrefix}-${idx}` : idx
+    if (match[1]) {
+      out.push(<React.Fragment key={key}>C<sub>{match[2]}</sub>{match[3] && <>{match[3]}{match[4]}<sub>{match[5]}</sub></>}</React.Fragment>)
+    } else {
+      out.push(<React.Fragment key={key}>{match[6]}<sup>{match[7]}</sup></React.Fragment>)
+    }
+    last = idx + match[0].length
+  }
+  if (!out.length) return text
+  if (last < text.length) out.push(text.slice(last))
+  return out
+}
+
+
