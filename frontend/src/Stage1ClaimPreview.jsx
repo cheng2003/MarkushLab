@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Download, FileText, Layers3 } from 'lucide-react'
 import { api, structureUrl } from './api'
-import { Modal, Mol } from './common'
+import { Modal, Mol, formatPatentText } from './common'
 import { ChainClassPreview } from './LinkedRChoices'
 import GenerationProgress from './GenerationProgress'
 
@@ -227,7 +227,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
 
   function renderTextSegment(text, textFragments, location, keyPrefix) {
     const keys = textFragments ? Object.keys(textFragments) : []
-    if (!keys.length || !text) return text
+    if (!keys.length || !text) return formatPatentText(text, keyPrefix)
     const escaped = [...keys].sort((a, b) => b.length - a.length).map(item => item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     const pattern = new RegExp(`(?<=选自|为|、|或|（|，)(${escaped.join('|')})(?=、|或|。|，|）|；|$)`, 'g')
     const nodes = []
@@ -235,16 +235,20 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     for (const match of text.matchAll(pattern)) {
       const start = match.index
       const name = match[1]
-      if (start > cursor) nodes.push(text.slice(cursor, start))
+      if (start > cursor) {
+        nodes.push(<React.Fragment key={`${keyPrefix}-t-${cursor}`}>{formatPatentText(text.slice(cursor, start), `${keyPrefix}-t-${cursor}`)}</React.Fragment>)
+      }
       const frag = textFragments[name]
       nodes.push(<button type="button" className="draft-text-fragment" key={`${keyPrefix}-${start}`}
         data-text-fragment={name}
         title={(onEditFigure ? '点击编辑 ' : '点击查看 ') + name}
-        onClick={() => editFigure(frag, true, location)}>{name}</button>)
+        onClick={() => editFigure(frag, true, location)}>{formatPatentText(name, `${keyPrefix}-f-${start}`)}</button>)
       cursor = start + name.length
     }
-    if (!nodes.length) return text
-    if (cursor < text.length) nodes.push(text.slice(cursor))
+    if (!nodes.length) return formatPatentText(text, keyPrefix)
+    if (cursor < text.length) {
+      nodes.push(<React.Fragment key={`${keyPrefix}-t-${cursor}`}>{formatPatentText(text.slice(cursor), `${keyPrefix}-t-${cursor}`)}</React.Fragment>)
+    }
     return nodes
   }
 

@@ -318,7 +318,7 @@ CLAIM_LABEL = re.compile(r"权利要求\s*(\d{1,3})")
 CARBON_RANGE = re.compile(r"\bC\s*(\d+)\s*-\s*(\d+)\s*(?=[A-Za-z])", re.I)
 DIRECT_PARENT_CLAIM = re.compile(
     r"^(?:(?:claim\s*|权利要求\s*)?\d{1,3}\s*[.、:]?\s*)?"
-    r"(?:(?:根据|如)权利要求|(?:(?:a|an|the)\s*)?compound(?:\s+for\s+use)?\s*"
+    r"(?:(?:根据|如)?权利要求|(?:(?:a|an|the)\s*)?compound(?:\s+for\s+use)?\s*"
     r"(?:according\s*to|of|to|in\s+accordance\s+(?:with|to)|as\s+claimed\s+in)\s*claims?\s*)"
     r"(\d{1,3})(?!\d|\s*(?:[-~至、,]|or\b|and\b|或|和)\s*\d)", re.I,
 )
@@ -427,7 +427,7 @@ def case_claim_links(db, references):
     links = defaultdict(list)
     for document, pages in selected_pages.items():
         rows = db.execute("""SELECT id,page,label,excerpt FROM evidence WHERE document_id=?
-                             AND section='claim' AND superseded=0 AND text_source IN ('pdf','ocr','llm_ocr')
+                             AND section='claim' AND superseded=0 AND text_source IN ('pdf','ocr','llm_ocr','embedded_ocr')
                              ORDER BY page,rowid""", (document,))
         claims = {}
         for row in rows:

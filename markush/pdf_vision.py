@@ -17,7 +17,9 @@ VISION_LONG_EDGE = 1800
 
 CLAIM_SIGNAL = re.compile(
     r"(?im)(?:^|\n)\s*(?:权\s*利\s*要\s*求\s*书?|claims?\b|what\s+is\s+claimed|we\s+claim|"
-    r"(?:权\s*利\s*要\s*求\s*|claim\s*)?\d{1,3}[.．、:：]\s*(?:一种|根据|如权利要求|a\b|an\b|the\b|compound\b))",
+    r"(?:权\s*利\s*要\s*求\s*|claim\s*)?\d{1,3}[.．、:：]\s*(?:"
+    r"一种|根据|如?权利要求\s*\d|式\s*[（(]|通式|药物组合物|化合物|"
+    r"a\b|an\b|the\b|compound\b))",
 )
 
 TRANSCRIBE_SYSTEM = (

@@ -48,9 +48,32 @@ def timing_for_job(db, kind, payload):
             "stage_seconds": {}}
 
 
+def upper_layering_timing(db):
+    samples = []
+    for row in db.execute("""SELECT timing FROM jobs WHERE kind='upper_layering' AND status='done' AND timing IS NOT NULL
+                             ORDER BY created DESC,rowid DESC LIMIT 20"""):
+        previous = decode(row["timing"])
+        duration = previous.get("elapsed_seconds")
+        if previous.get("finished_at") and duration:
+            samples.append(duration)
+    samples = samples[:8]
+    estimate = None
+    if samples:
+        middle = statistics.median(samples)
+        estimate = [max(5, math.floor(min(min(samples), middle * 0.7))),
+                    max(10, math.ceil(max(max(samples), middle * 1.5)))]
+    return {"estimate_seconds": estimate, "estimate_samples": len(samples),
+            "started_at": None, "finished_at": None, "elapsed_seconds": 0,
+            "completed": 0, "total": 4, "stage_seconds": {}}
+
+
 def start_timing(db, row, payload):
-    timing = ({"completed": 0, "total": 0, "stage_seconds": {}} if row["kind"] == "linked_chain_ai"
-              else timing_for_job(db, row["kind"], payload))
+    if row["kind"] == "linked_chain_ai":
+        timing = {"completed": 0, "total": 0, "stage_seconds": {}}
+    elif row["kind"] == "upper_layering":
+        timing = upper_layering_timing(db)
+    else:
+        timing = timing_for_job(db, row["kind"], payload)
     if timing:
         timing["started_at"] = time.time()
     return timing

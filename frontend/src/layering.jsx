@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Download, ExternalLink } from 'lucide-react'
 import { api, fileUrl, kindName, shortId, structureUrl } from './api'
-import { Badge, Busy, Field, Modal, Mol } from './common'
+import { Badge, Busy, Field, Modal, Mol, formatPatentText } from './common'
+import GenerationProgress from './GenerationProgress'
 import Materials, { MaterialUpload, documentStatus } from './materials'
 import { RuleEditor } from './structures'
 
@@ -56,12 +57,12 @@ function Structures({items,inputIds}) {
   </div>)}</div>
 }
 
-function DraftPaper({draft}) {
+export function DraftPaper({draft}) {
   if (!draft?.body?.length) return null
   const figures = new Map((draft.fragments || []).map(item => [item.label, item]))
   const definition = block => {
-    if (!block.display_parts) return block.text
-    return block.display_parts.map((part, index) => 'text' in part ? part.text :
+    if (!block.display_parts) return formatPatentText(block.text)
+    return block.display_parts.map((part, index) => 'text' in part ? <React.Fragment key={index}>{formatPatentText(part.text)}</React.Fragment> :
       <span className={'draft-structure-options'+(part.multiline?' multiline':'')} key={index}>{part.structures.map(({label, separator}, option) => {
         const fragment = figures.get(label)
         return <span className="draft-structure-option" key={option}>
@@ -274,7 +275,7 @@ function PatentGuidancePanel({project, draft, guidance, refs}) {
   </details>
 }
 
-function UpperDraft({project,root,identifier,value,onUpdated}) {
+function UpperDraft({project,root,identifier,value,onUpdated,readOnly=false}) {
   const {draft,upper,references}=value
   const [rulesOpen,setRulesOpen]=useState(false)
   const [regenBusy,setRegenBusy]=useState(false)
@@ -308,9 +309,6 @@ function UpperDraft({project,root,identifier,value,onUpdated}) {
   return <>
     <div className="form-strip">
       <h3>上位分层实施方案草稿</h3>
-      {genSummary&&<Badge tone={genSummary.uncovered_fragments?'warn':'good'}>
-        L3 覆盖 {genSummary.coverage_pct??100}%
-      </Badge>}
       <a className="button primary small" href={'/api'+root+'/layering/upper/'+identifier+'/word?chemdraw=true&image_fallback=true'}>
         <Download size={16}/>导出 Word
       </a>
@@ -318,11 +316,7 @@ function UpperDraft({project,root,identifier,value,onUpdated}) {
     {upper.notice&&<p className="alert warn" role="status">{upper.notice}</p>}
     {regenError&&<p className="alert error" role="alert">{regenError}</p>}
     <DraftDetails draft={draft} upper/>
-    <GeneralizationPanel draft={draft} generalization={upper.generalization}
-      onOpenRules={()=>setRulesOpen(true)} onToggleSplit={toggleSplit} busy={regenBusy}/>
     <PatentGuidancePanel project={project} draft={draft} guidance={guidance} refs={refs}/>
-    {rulesOpen&&<RulesEditorModal root={root} identifier={identifier}
-      onClose={()=>setRulesOpen(false)} onApplied={next=>onUpdated?.(next)}/>}
     {upper.definitions.length>0&&<details className="layer-draft-details gen-panel">
       <summary className="gen-summary">
         <span>骨架拆分与原件核对</span>
@@ -330,7 +324,7 @@ function UpperDraft({project,root,identifier,value,onUpdated}) {
       </summary>
       <div className="gen-body">
         {upper.definitions.map(item=><details className="layer-claim" key={item.id}>
-          <summary>{draft.structures[item.group].label} R{item.site} · 核对 {item.options.length} 种片段与案例</summary>
+          <summary>{draft.structures?.[item.group]?.label||item.group} R{item.site} · 核对 {item.options.length} 种片段与案例</summary>
           <p>{item.reason}</p>
           {item.category_max>0&&<p className="muted">上位类别的文字范围待核对本案支持。</p>}
           {item.range_source_warning&&<p className="alert warn">{item.range_source_warning}</p>}
@@ -350,7 +344,7 @@ function UpperDraft({project,root,identifier,value,onUpdated}) {
         const parent=refs.get(link.parent_id)
         const child=refs.get(link.child_id)
         return <details key={link.parent_id+'-'+link.child_id}>
-          <summary>{parent.label} → {child.label}</summary>
+          <summary>{parent?.label||'原件条款'} → {child?.label||'原件条款'}</summary>
           <Reference {...{project}} item={parent}/>
           <Reference {...{project}} item={child}/>
         </details>
@@ -430,7 +424,6 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const [dialog,setDialog]=useState(null)
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
-  const [progress,setProgress]=useState(null)
   const [focusDoc,setFocusDoc]=useState(null)
   const materials=useRef(null)
   const revision=version?.revision
@@ -444,40 +437,34 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const [opinionTab,setOpinionTab]=useState(null)
   const selected=(opinionTab==='upper_layering'&&latestUpper)||(opinionTab==='layering'&&latestCombo)||openOpinions[0]
   const isUpper=selected?.task==='upper_layering'
+  const historyUpper=Boolean(!current&&revision?.stage===1&&selected)
+  const canRestore=Boolean(!current&&revision&&revision.batch_id===data.batch?.id&&onRestore)
   const application=revision?.data.layering_application
   const selectedCase=selectedRefs.filter(ref=>ref.kind==='case')
   const selectedSupport=selectedRefs.filter(ref=>ref.kind==='support')
   const generateAvailable=(data.layering_auto||data.deepseek_layering)&&revision?.stage===1
   const referenceDocuments=data.documents.filter(doc=>doc.kind==='case')
-  const hasCase=referenceDocuments.some(doc=>doc.status==='ready'&&!doc.indexing)
+  const hasReadyCase=referenceDocuments.some(doc=>doc.status==='ready'&&!documentStatus(doc).busy)
+  const hasPendingCase=referenceDocuments.some(doc=>documentStatus(doc).busy)
+  const hasCase=hasReadyCase
   const upperJob=data.jobs?.find(item=>item.kind==='upper_layering'&&item.target===revision?.id)
   const upperPending=upperJob?.status==='queued'||upperJob?.status==='running'
   const models=data.layering_models||[]
-  const [model,setModel]=useState(()=>{
-    try {return localStorage.getItem('markush.upper.model')||''} catch {return ''}
-  })
   const modelName=id=>models.find(item=>item.id===id)?.name||({'deepseek-flash':'DeepSeek Flash'}[id])||id
 
   useEffect(()=>{
     let alive=true
     setPreview(null);setPreviewError('')
-    if (active&&selected) api(root+(isUpper?'/layering/upper/'+selected.id:'/layering/'+selected.id+'/preview'))
+    if ((active||historyUpper)&&selected) api(root+(isUpper?'/layering/upper/'+selected.id:'/layering/'+selected.id+'/preview'))
       .then(value=>{if(alive)setPreview({id:selected.id,value})})
       .catch(error=>{if(alive)setPreviewError(error.message)})
     return()=>{alive=false}
-  },[root,active,selected?.id,isUpper,retry])
-
-  useEffect(()=>{
-    if (model&&!models.some(item=>item.id===model)) setModel('')
-  },[model,models])
-
-  useEffect(()=>{
-    try {localStorage.setItem('markush.upper.model',model)} catch {}
-  },[model])
+  },[root,active,historyUpper,selected?.id,isUpper,retry])
 
   function showMaterials(targetId=null) {
     const id=typeof targetId==='string'?targetId:(referenceDocuments[0]?.id||null)
     if (id) setFocusDoc(prev=>({id,seq:(prev?.seq||0)+1}))
+    if (!materials.current) return
     materials.current.open=true
     materials.current.scrollIntoView({block:'start',behavior:'smooth'})
   }
@@ -494,10 +481,7 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
 
   function generateDraft() {
     return submit(async()=>{
-      const chosenModel=models.find(item=>item.id===model)
-      const payload={revision_id:revision.id}
-      if (chosenModel) payload.model=chosenModel.id
-      await api(root+'/layering/upper?background=true',{method:'POST',body:payload})
+      await api(root+'/layering/upper?background=true',{method:'POST',body:{revision_id:revision.id}})
     })
   }
 
@@ -511,9 +495,20 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
     setDialog({rules})
   }
 
-  if (!active && revision?.stage!==2) return <section className="panel"><div className="panel-head">
-    <div><h2>分层撰写</h2><p>请先完成基础草稿的覆盖核算，并由项目审核人确认版本。</p></div>
-    <button className="button secondary small" onClick={onStructure}>查看基础草稿</button></div></section>
+  const historyBanner = !current && revision && <div className="alert warn">
+    <span>正在查看历史版本 {shortId(revision.id)}。</span>
+    {canRestore && <button type="button" className="button secondary small" onClick={()=>onRestore(revision)}>恢复为此版本</button>}
+    <button type="button" className="text-button" onClick={onLatest}>返回当前版本</button>
+  </div>
+
+  if (!active && !historyUpper && revision?.stage!==2) return <div className="layer-workspace">
+    {historyBanner}
+    <section className="panel"><div className="panel-head">
+      <div><h2>分层撰写</h2><p>{!current&&revision
+        ? '该历史基础稿尚未生成分层稿。'
+        : '请先完成基础草稿的覆盖核算，并由项目审核人确认版本。'}</p></div>
+      <button className="button secondary small" onClick={onStructure}>查看基础草稿</button></div></section>
+  </div>
 
   const tested=preview?.id===selected?.id?preview?.value:null
   const isLayered=revision.stage===2
@@ -523,15 +518,17 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const reviewBlocked=!result||result.issues.length||result.pending.length||result.unassigned_ids.length||result.missing_ids.length||
     result.claim_blockers?.length||result.scope==='finite'&&(!result.complete||result.claim_issues.length)
   return <div className="layer-workspace">
+    {historyBanner}
     <section className="panel">
-      <div className="panel-head"><div><h2>分层撰写</h2>
-        <p>{isLayered?'分层稿':'已确认基础稿'} {shortId(revision.id)}{isLayered&&' · 改前版本 '+shortId(revision.parent_id)}</p></div>
+      <div className="panel-head"><div><h2>分层撰写</h2></div>
         <div className="toolbar">
           {isLayered&&current&&<button type="button" className="button secondary small" disabled={busy}
             onClick={editRules}>编辑分层稿</button>}
           {isLayered&&result&&<a className="button secondary small" href={'/api'+root+'/revisions/'+revision.id+'/word'}><Download size={16}/>导出 Word</a>}
           {confirmed&&<Badge tone="good">{revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge>}
           {isLayered&&!confirmed&&<Badge tone="warn">待 IP 确认</Badge>}
+          {confirmed&&current&&onPrior&&!isLayered&&<button type="button" className="button secondary small" onClick={onPrior}>
+            进入现有技术对照 <ArrowRight size={15}/></button>}
         </div>
       </div>
       <div className="panel-padding stack">
@@ -556,8 +553,8 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
             <button className="button primary small" onClick={onPrior}>进入现有技术对照 <ArrowRight size={15}/></button>
           </div>}
         </>}
-        {active&&(!isLayered||selected)&&<section className="layer-advice">
-          {!isLayered&&<div className="layer-setup">
+        {((active&&(!isLayered||selected))||historyUpper)&&<section className="layer-advice">
+          {active&&!isLayered&&<div className="layer-setup">
             <div className="toolbar layer-reference-tools">
               <MaterialUpload project={project} categories={referenceCategories} label="上传参考专利" disabled={busy} onUploaded={refresh}/>
               {referenceDocuments.length>0&&<button type="button" className="text-button" onClick={()=>showMaterials()}>查看原件与条款</button>}
@@ -586,30 +583,18 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
               </div>
             })()}
             <div className="toolbar layer-generate">
-              {generateAvailable&&models.length>0&&<select className="layer-model"
-                value={model} onChange={event=>setModel(event.target.value)} disabled={busy||upperPending} aria-label="分层生成模型">
-                <option value="">自动选择模型</option>
-                {[...new Set(models.map(item=>item.vendor))].map(vendor=><optgroup key={vendor} label={vendor}>
-                  {models.filter(item=>item.vendor===vendor).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
-                </optgroup>)}
-              </select>}
               <button className="button primary small" disabled={!generateAvailable||busy||upperPending||!hasCase} onClick={generateDraft}>
-                {busy||upperPending?'正在生成分层稿…':selected?'重新生成分层稿':'生成分层稿'} <ArrowRight size={15}/></button>
+                {busy||upperPending?'AI 正在生成分层稿…':selected?'AI 重新生成分层稿':'AI 生成分层稿'} <ArrowRight size={15}/></button>
             </div>
           </div>}
-          {(progress||upperPending)&&<div className="form-strip" role="status">
-            <Busy>{progress?progress.phase:(upperJob?.progress||'正在生成分层稿…')}</Busy>
-            {progress?<span className="muted">{progress.elapsed} 秒</span>:
-              data.ai_queue?.waiting>0&&<span className="muted">当前 AI 通道忙碌（{data.ai_queue.active}/{data.ai_queue.max_concurrency}），已自动排队</span>}
-          </div>}
-          {!upperPending&&upperJob?.status==='failed'&&upperJob.error&&!error&&
-            <p className="alert error" role="alert">{upperJob.error}</p>}
-          {!isLayered&&!generateAvailable&&<p className="alert warn" role="status">分层模型当前不可用。请联系工作台管理员检查 WorkBuddy 配置。</p>}
-          {generateAvailable&&!hasCase&&<p className="muted">上传参考专利并等解析完成后即可生成。</p>}
-          {error&&generateAvailable&&!dialog&&<p className="alert error" role="alert">{error}</p>}
-          {confirmed&&current&&onPrior&&!isLayered&&<div className="toolbar">
-            <button type="button" className="button secondary small" onClick={onPrior}>进入现有技术对照 <ArrowRight size={15}/></button>
-          </div>}
+          {busy&&!upperPending&&<div className="form-strip" role="status"><Busy>正在提交分层生成任务…</Busy></div>}
+          {(upperPending||(!upperPending&&upperJob?.status==='failed'&&!error))&&
+            <GenerationProgress job={upperJob} queueInfo={data.ai_queue}
+              onRetry={generateAvailable&&hasCase&&!busy?generateDraft:undefined}/>}
+          {active&&!isLayered&&!generateAvailable&&<p className="alert warn" role="status">分层模型当前不可用。请联系工作台管理员检查 WorkBuddy 配置。</p>}
+          {active&&generateAvailable&&!hasCase&&<p className="muted">{hasPendingCase?'参考专利正在后台识别中，完成后即可生成分层稿。':'上传参考专利并等解析完成后即可生成。'}</p>}
+          {active&&generateAvailable&&hasCase&&hasPendingCase&&<p className="muted">尚有参考专利在后台识别，可先用已就绪专利生成，或等待全部就绪后再生成。</p>}
+          {active&&error&&generateAvailable&&!dialog&&<p className="alert error" role="alert">{error}</p>}
           {latestUpper&&latestCombo&&<div className="chips" role="tablist" aria-label="切换分层草稿类型">
             <button type="button" className={'chip '+(isUpper?'selected':'')} aria-pressed={isUpper}
               onClick={()=>setOpinionTab('upper_layering')}>上位取代基草稿</button>
@@ -619,8 +604,8 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
           {selected&&<>
             {previewError?<div className="alert error" role="alert">{previewError}
               <button className="text-button" onClick={()=>setRetry(value=>value+1)}>重新核算建议</button></div>:
-              !tested?<Busy>正在生成分层稿…</Busy>:isUpper?
-                <UpperDraft {...{project,root}} identifier={selected.id} value={tested}
+              !tested?<Busy>正在加载分层稿…</Busy>:isUpper?
+                <UpperDraft {...{project,root}} identifier={selected.id} value={tested} readOnly={!current}
                   onUpdated={next=>setPreview({id:selected.id,value:next})}/>:<>
                 <h3>分层稿（待采纳）</h3>
                 {selected.source==='program'&&<ProgramDraftNotice explanation={selected.body.fallback}
@@ -632,7 +617,7 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
                 <DraftDetails draft={tested.draft}/>
                 <LayerResults key={selected.id} comparison={tested.comparison} result={tested.result} draft={tested.draft}
                   project={project} layerNotes={tested.layer_notes} refs={tested.references}/>
-                {reviewable&&<button className="button primary small" disabled={tested.gaps.length>0}
+                {current&&reviewable&&<button className="button primary small" disabled={tested.gaps.length>0}
                   onClick={()=>openDialog('apply')}>采纳并保存分层稿</button>}
               </>}
           </>}

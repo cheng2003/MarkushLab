@@ -13,7 +13,7 @@ from time import monotonic
 
 from PIL import Image
 
-from .pdf_quality import looks_like_wrong_language_ocr, usable_body
+from .pdf_quality import looks_like_noisy_ocr, looks_like_wrong_language_ocr, usable_body
 
 
 def pdf_command():
@@ -64,7 +64,8 @@ def tesseract_languages(program):
         result = subprocess.run([program, *tesseract_data_args(program), "--list-langs"], capture_output=True, encoding="utf-8",
                                 errors="replace", timeout=8, check=True,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return set(result.stdout.splitlines()) & {"eng", "chi_sim"}
+        lines = {line.strip() for line in f"{result.stdout}\n{result.stderr}".splitlines() if line.strip()}
+        return lines & {"eng", "chi_sim"}
     except (OSError, subprocess.SubprocessError):
         return set()
 
@@ -75,7 +76,9 @@ def language_hint(languages, page):
 
 def ocr_body(text):
     body = usable_body(text.replace("\x00", "").strip())
-    return body if sum(character.isalpha() for character in body) >= 60 else ""
+    if sum(character.isalpha() for character in body) < 60 or looks_like_noisy_ocr(body):
+        return ""
+    return body
 
 
 def readable_tsv(tsv, *, include_partial=True, column=None):
@@ -211,8 +214,8 @@ def recognize_tesseract(path, pages, progress, stop, languages):
             plan[page] = "eng"
         elif hint == "zh" and "chi_sim" in available:
             plan[page] = "chi_sim+eng" if "eng" in available else "chi_sim"
-        elif not hint and available == {"eng", "chi_sim"}:
-            plan[page] = "chi_sim+eng"
+        elif not hint and available:
+            plan[page] = "chi_sim+eng" if available == {"eng", "chi_sim"} else next(iter(sorted(available)))
     recognized = {}
     selected = list(plan)
     workers = min(4, max(1, os.cpu_count() or 2))

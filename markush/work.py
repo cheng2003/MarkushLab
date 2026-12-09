@@ -22,7 +22,14 @@ from .storage import add_evidence, decode, encode, enqueue, save_revision, uid
 
 log = logging.getLogger(__name__)
 
-CLAIM = re.compile(r"(?im)(?:^|\n)[^\S\n]*(?:(?:权\s*利\s*要\s*求|claim)\s*(\d+)(?=[.．、:：\s]|$)|(\d{1,3})[.、．]\s*(?=一种|根据|如权利要求|a\b|an\b|the\b))")
+CLAIM = re.compile(
+    r"(?im)(?:^|\n)[^\S\n]*(?:"
+    r"(?:权\s*利\s*要\s*求|claim)\s*(\d+)(?=[.．、:：\s]|$)"
+    r"|(\d{1,3})[.、．]\s*(?="
+    r"一种|根据|如?权利要求\s*\d|式\s*[（(]|通式|药物组合物|组合物|化合物|"
+    r"治疗.{0,12}(?:方法|用途)|制备.{0,12}方法|使用.{0,12}(?:方法|用途)|"
+    r"a\b|an\b|the\b))"
+)
 EXAMPLE = re.compile(
     r"(?im)(?:^|\n)\s*(?:实\s*施\s*例|(?:preparative )?example)\s*"
     r"(\d+[A-Za-z0-9-]*|[一二三四五六七八九十]+|(?-i:[A-Z])(?:\d+[A-Za-z0-9-]*|-[A-Za-z0-9]+)?|(?-i:[IVXLCDM]+))"

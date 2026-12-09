@@ -63,7 +63,7 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   await baseWord.saveAs(testInfo.outputPath('基础稿回读.docx'))
   await page.getByRole('button',{name:'进入分层撰写',exact:true}).click()
   await expect(page.getByText('分层模型当前不可用。',{exact:false})).toBeVisible()
-  await expect(page.getByRole('button',{name:'生成分层稿',exact:true})).toBeDisabled()
+  await expect(page.getByRole('button',{name:'AI 生成分层稿',exact:true})).toBeDisabled()
   await expect(page.getByText('更多撰写操作',{exact:true})).toHaveCount(0)
   await expect(page.getByLabel('粘贴建议 JSON')).toBeHidden()
   await expect(page.getByRole('button',{name:'编辑分层稿'})).toBeHidden()

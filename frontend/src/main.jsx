@@ -45,6 +45,7 @@ const NAV = [
 ]
 const workspaceLabel = {prior:'现有技术对照与修订',materials:'专利材料',review:'审核意见'}
 const stageWorkspace = {1:'structure',2:'layering',3:'prior'}
+const workspaceTabs = new Set([...NAV.map(item => item.id), ...Object.keys(workspaceLabel)])
 
 function Brand() {
   return <div className="brand"><div className="brand-icon"><Hexagon size={25}/><span/></div>
@@ -128,10 +129,16 @@ function Login({ onLogin }) {
   </form></div>
 }
 
-function HistoryPanel({ versions, headId, onVersion, onReview, layeringEnabled }) {
+function HistoryPanel({ versions, opinions = [], headId, onVersion, layeringEnabled }) {
+  const upperRevIds = new Set(
+    layeringEnabled
+      ? opinions.filter(row => row.task === 'upper_layering').map(row => row.revision_id)
+      : []
+  )
   return <section className="panel">
-    <div className="panel-head"><h2>草稿版本</h2>
-      {onReview&&versions.length>0?<button type="button" className="button secondary small" onClick={onReview}>审核意见</button>:<History size={18}/>}
+    <div className="panel-head">
+      <div><h2>草稿版本</h2><p>点击任意历史版本，可直接切换查看该版的基础稿及对应的分层稿。</p></div>
+      <History size={18}/>
     </div>
     {!versions.length && <Empty title="尚无草稿版本"/>}
     {versions.map(v => <button key={v.id} type="button" className="list-link" disabled={v.stage>1&&!layeringEnabled}
@@ -140,6 +147,7 @@ function HistoryPanel({ versions, headId, onVersion, onReview, layeringEnabled }
       <div className="chips">
         {v.id === headId && <Badge tone="good">当前</Badge>}
         <Badge tone={v.reviewed_at ? 'good' : ''}>{v.reviewed_at ? '已确认' : '待审核'}</Badge>
+        {upperRevIds.has(v.id) && <Badge tone="good">含分层稿</Badge>}
       </div>
     </button>)}
   </section>
@@ -177,16 +185,12 @@ function Workspace({ user, onLogout }) {
     } finally { setBusy(false) }
   }, [onLogout])
 
-  const openProject = useCallback((id, tab = null) => {
+  const openProject = useCallback((id, tab = null, versionId = null) => {
     if (projectSelection.current?.id === id) return
     projectSelection.current = {id, requested:0, applied:0}
-    try {
-      if (id) window.sessionStorage.setItem(projectStorageKey, id)
-      else window.sessionStorage.removeItem(projectStorageKey)
-    } catch { /* The project stays selectable when storage is unavailable. */ }
-    setData(null); setVersionId(null); setVersion(null); setSelectedRefs([])
+    setData(null); setVersionId(versionId); setVersion(null); setSelectedRefs([])
     setProject(id); setTab(tab)
-  }, [projectStorageKey])
+  }, [])
 
   useEffect(() => {
     run(async () => {
@@ -194,10 +198,28 @@ function Workspace({ user, onLogout }) {
       setProjects(list)
       if (projectSelection.current) return
       let saved
-      try { saved = window.sessionStorage.getItem(projectStorageKey) } catch { /* Use the default project. */ }
-      openProject(list.find(item=>item.id===saved)?.id ?? list[0]?.id ?? null)
+      try {
+        const stored = window.sessionStorage.getItem(projectStorageKey)
+        saved = stored?.startsWith('{') ? JSON.parse(stored) : {project:stored}
+      } catch { /* Use the default project. */ }
+      const previous = list.find(item => item.id === saved?.project)
+      if (previous) {
+        const restoredTab = workspaceTabs.has(saved.tab) ? saved.tab : null
+        const restoredVersion = typeof saved.versionId === 'string' ? saved.versionId : null
+        openProject(previous.id, restoredTab, restoredVersion)
+      } else {
+        openProject(list[0]?.id ?? null)
+      }
     }).finally(() => setLoading(false))
   }, [openProject, projectStorageKey, run])
+
+  useEffect(() => {
+    if (projectSelection.current?.id !== project) return
+    try {
+      if (project) window.sessionStorage.setItem(projectStorageKey, JSON.stringify({project, tab, versionId}))
+      else window.sessionStorage.removeItem(projectStorageKey)
+    } catch { /* Navigation remains available without browser storage. */ }
+  }, [project, projectStorageKey, tab, versionId])
 
   const refresh = useCallback(async () => {
     const selection = projectSelection.current
@@ -251,7 +273,10 @@ function Workspace({ user, onLogout }) {
   const latestAvailable = !layeringEnabled && head?.stage > 1
     ? data.versions.find(item => item.stage === 1 && item.batch_id === data.batch?.id)
     : head
-  const currentVersion = activeData ? (versionId || latestAvailable?.id) : null
+  const selectedVersion = activeData && versionId
+    ? data.versions.find(item => item.id === versionId && (layeringEnabled || item.stage === 1))
+    : null
+  const currentVersion = activeData ? (selectedVersion?.id ?? latestAvailable?.id) : null
   const version = loadedVersion?.revision.id === currentVersion ? loadedVersion : null
   const currentJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'coverage')?.status
   const currentChainJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'linked_chain_ai')?.status
@@ -267,11 +292,15 @@ function Workspace({ user, onLogout }) {
   const selectVersion = id => {
     const selected = data.versions.find(item=>item.id===id)
     if (!selected || (selected.stage>1&&!layeringEnabled)) return
-    setVersionId(id)
+    setVersionId(id === data?.project.head_id ? null : id)
     setTab(stageWorkspace[selected.stage])
   }
   function openStage(stage) {
     if (stage>1&&!layeringEnabled) return
+    if (selectedVersion && selectedVersion.stage===1 && (stage===1 || stage===2)) {
+      setTab(stageWorkspace[stage])
+      return
+    }
     const target = data?.versions.find(item=>item.stage===stage&&item.batch_id===data.batch?.id)
     setVersionId(target?.id===data?.project.head_id ? null : target?.id ?? null)
     setTab(stageWorkspace[stage])
@@ -285,11 +314,19 @@ function Workspace({ user, onLogout }) {
   const status = data?.jobs.find(j => j.status === 'running' || j.status === 'queued')
   const phase = data?.versions.find(item=>item.id===currentVersion)?.stage ?? 1
   const progressPhase = latestAvailable?.stage ?? 1
-  const view = tab === 'review' && !layeringEnabled ? 'history' : tab || stageWorkspace[phase]
+  const allowedTab = !layeringEnabled && (tab === 'layering' || tab === 'prior') ? null : tab
+  const view = allowedTab === 'review' && !layeringEnabled ? 'history' : allowedTab || stageWorkspace[phase]
   const hasPriorWork = layeringEnabled &&
     Boolean(data?.documents.some(item=>item.kind==='prior') || data?.versions.some(item=>item.stage===3 || item.reviewed_at))
   const openPrior = hasPriorWork ? ()=>setTab('prior') : undefined
-  const stageStatus = i => i < progressPhase ? 'complete' : i === progressPhase ? 'active' : ''
+  const hasUpperDraft = Boolean(layeringEnabled && latestAvailable &&
+    data?.opinions.some(row => row.task === 'upper_layering' && row.revision_id === latestAvailable.id))
+  const activeStage = view === 'prior' ? 3 : view === 'layering' ? 2 : view === 'structure' ? 1 : progressPhase
+  const completedStages = new Set()
+  if (progressPhase > 1 || latestAvailable?.reviewed_at) completedStages.add(1)
+  if (progressPhase > 2 || (progressPhase === 2 && latestAvailable?.reviewed_at) || hasUpperDraft) completedStages.add(2)
+  if (progressPhase === 3 && latestAvailable?.reviewed_at) completedStages.add(3)
+  const stageStatus = i => i === activeStage ? 'active' : completedStages.has(i) ? 'complete' : ''
 
   function openProjectDialog(type) {
     setProjectFormError('')
@@ -438,7 +475,7 @@ function Workspace({ user, onLogout }) {
               <button className="button primary" disabled={busy} onClick={() => moleculeInput.current.click()}><Upload size={17}/>导入分子</button></div>}
           </div>
           <div className="stage-track">{[1,2,3].map(i => <div key={i} className={'stage ' + stageStatus(i)}>
-            <span className="stage-number">{i===3&&!hasPriorWork?'后续':i<progressPhase?<CircleCheck size={18}/>:'0'+i}</span>
+            <span className="stage-number">{i===3&&!hasPriorWork?'后续':i!==activeStage&&completedStages.has(i)?<CircleCheck size={18}/>:'0'+i}</span>
             <div><strong>{NAV.find(n=>n.stage===i)?.label || stageName[i]}</strong>
               <small>{['','通式 · R 位 · 覆盖核算',layeringEnabled?'案例 · 本案依据 · 分层建议':'功能开发中','指定材料 · 对照 · 修订'][i]}</small></div>
             {i < 3 && <ChevronRight className="stage-arrow" size={18}/>}</div>)}</div>
@@ -454,8 +491,8 @@ function Workspace({ user, onLogout }) {
               onStructure={()=>setTab('structure')}/>)}
           {view === 'materials' && <Materials key={project} {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}/>}
           {view === 'review' && <Reviews key={project} {...{project,data,version,selectedRefs,reviewable,run,refresh}} onMaterials={() => setTab('materials')}/>}
-          {view === 'history' && <HistoryPanel versions={data.versions} headId={data.project.head_id} layeringEnabled={layeringEnabled}
-            onVersion={selectVersion} onReview={layeringEnabled?()=>setTab('review'):undefined}/>}
+          {view === 'history' && <HistoryPanel versions={data.versions} opinions={data.opinions}
+            headId={data.project.head_id} layeringEnabled={layeringEnabled} onVersion={selectVersion}/>}
         </>}
       </div>
     </main>

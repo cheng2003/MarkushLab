@@ -38,6 +38,7 @@ OCR_DEFECT_PATTERNS = (
 
 
 VISION_PLACEHOLDER = re.compile(r"\[(?:多个)?(?:环)?结构式\]|\[式[^\]\n]{1,16}\]")
+OCR_NOISE_GLYPHS = re.compile(r"[《》@№$£¥丨丶丿乛凵冖亠丷巛卩÷]|(?:^|\s)N(?:\s+N){2,}")
 
 
 def _script_counts(text):
@@ -88,6 +89,19 @@ def looks_like_wrong_language_ocr(text, recognized_language=None):
     if lang == "en" and han >= 20:
         return True
     return False
+
+
+def looks_like_noisy_ocr(text):
+    """Reject severe OCR gibberish produced by scanning dense chemical structure tables."""
+    if not text:
+        return False
+    non_space = sum(not c.isspace() for c in text)
+    if non_space < 80:
+        return False
+    hits = len(OCR_NOISE_GLYPHS.findall(text))
+    tokens = text.split()
+    short_ratio = sum(len(t) <= 2 for t in tokens) / max(1, len(tokens))
+    return hits >= 10 and hits / non_space >= 0.015 and short_ratio >= 0.50
 
 
 def ocr_defect_count(text):
