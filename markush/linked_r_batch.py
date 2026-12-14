@@ -1576,9 +1576,11 @@ def classify_chain_cuts(group, records, edges, instruction="", *, progress=None)
             "remaining_groups": sum(len(row["cuts"]) > 1 for row in pending) - len(recommendations)}
 
 
-def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=False, feedback=None, graph=None):
+def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=False, feedback=None, graph=None,
+                       max_rounds=2):
     if not workbuddy_sdk.available():
         raise ValueError("当前工作台尚未配置 WorkBuddy，仍可在分组中选择切法。")
+    max_rounds = max(1, min(int(max_rounds), 3))
     single_edge = len(edges) == 1
     if graph is not None:
         from .linked_r_graph import graph_split_plan
@@ -1607,11 +1609,12 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
             ambiguous.append(pending)
     sites = core_site_labels(molecule(group["core"]))
     labels = {site: sites.get(int(site[1:]), site) for site in chain_sites(edges)}
-    submitted, lines, characters = {}, [], 0
+    submitted, payload_lines, characters = {}, {}, 0
+    header_lines = []
     if feedback is not None:
         diagnostics = json.dumps({"batch_diagnostics": feedback.summary()}, ensure_ascii=False, separators=(",", ":"))
         if len(diagnostics) < MAX_AI_CHARACTERS:
-            lines.append(diagnostics)
+            header_lines.append(diagnostics)
             characters += len(diagnostics) + 1
     for index, entry in enumerate(ambiguous, 1):
         if len(submitted) >= MAX_AI_GROUPS:
@@ -1633,12 +1636,11 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
         if characters + len(line) + 1 > MAX_AI_CHARACTERS:
             continue
         submitted[code] = entry
-        lines.append(line)
+        payload_lines[code] = line
         characters += len(line) + 1
 
-    selected, rules, summary = {}, {}, ""
-    if submitted:
-        allow_new_rules = any(entry.get("terminal_paths") for entry in submitted.values())
+    def build_prompt(target_codes, retry_errors=None, accepted_notes=None):
+        allow_new_rules = any(submitted[code].get("terminal_paths") for code in target_codes)
         problem = ("有些候选表示在候选环上位点取 H，或把中间连接段设为单键。"
                    "候选类型按 candidate_kinds 的顺序给出。请结合失败原因和用户给出的变量定义，"
                    "只建议有依据的位置。并列位置缺乏判据时省略该组。" if exceptions else "")
@@ -1659,7 +1661,14 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
                         "missing_sites 表示缺位，not_emitted 表示正文遗漏，mapping_ambiguous 表示原子归属存在歧义。"
                         "如有 verified_examples，请保持已验证的变量含义，结合 affected_examples 的原分子与现有取值判断。"
                         "回拼成功不能单独证明位置正确，多个位置同样合理时省略。")
-        prompt = (
+        extra_lines = list(header_lines)
+        if accepted_notes:
+            extra_lines.append(json.dumps({"verified_previous_round": accepted_notes}, ensure_ascii=False, separators=(",", ":")))
+        if retry_errors:
+            extra_lines.append(json.dumps({"previous_round_rejected": retry_errors}, ensure_ascii=False, separators=(",", ":")))
+            problem += "previous_round_rejected 为上一轮建议未通过程序校验的原因，请仅修正这些组；若仍无确切依据请省略该组。"
+        extra_lines.extend(payload_lines[code] for code in target_codes)
+        return (
             task +
             "请根据整批已提供的结构变化和候选诊断判断变量归属，优先处理 diagnostics 显示相同失败原因或缺位模式的相似组；"
             "verified_examples 若存在，作为已确认的变量语义约束，不要因待修分子的片段缺失而移动其他变量。"
@@ -1675,56 +1684,100 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
             + "\n格式 " + example
             + ("\n涉及变量：" + "、".join(labels.values()) if graph is not None else "\n变量顺序：" + "—".join(labels.values()))
             + "\n用户归属要求：" + (instruction.strip() or "无，按本批候选的共同结构位置判断")
-            + "\n" + "\n".join(lines)
-        )
+            + "\n" + "\n".join(extra_lines)
+        ), allow_new_rules
+
+    assignments, recommendations = {}, []
+    summary = ""
+    rounds_used = 0
+    retried_groups = 0
+    pending_codes = list(submitted.keys())
+    retry_errors = None
+    accepted_notes = []
+
+    while pending_codes and rounds_used < max_rounds:
+        rounds_used += 1
+        prompt, allow_new_rules = build_prompt(pending_codes, retry_errors, accepted_notes if retry_errors else None)
         try:
             response, _ = workbuddy_sdk.complete(prompt, timeout=300, priority=workbuddy_sdk.PRIORITY_INTERACTIVE)
             parsed = workbuddy_sdk.parse_json(response)
         except workbuddy_sdk.WorkBuddySDKError as exc:
-            raise ValueError(str(exc)) from exc
+            if rounds_used == 1:
+                raise ValueError(str(exc)) from exc
+            break
         if not isinstance(parsed, dict):
-            raise ValueError("WorkBuddy 未返回可核对的候选编号，请重新生成建议。")
+            if rounds_used == 1:
+                raise ValueError("WorkBuddy 未返回可核对的候选编号，请重新生成建议。")
+            break
         selected = parsed.get("choices", {} if allow_new_rules and "rules" in parsed else None)
         rules = parsed.get("rules", {})
         if not isinstance(selected, dict) or not isinstance(rules, dict):
-            raise ValueError("WorkBuddy 未返回可核对的候选或位点，请重新生成建议。")
-        if isinstance(parsed.get("summary"), str):
+            if rounds_used == 1:
+                raise ValueError("WorkBuddy 未返回可核对的候选或位点，请重新生成建议。")
+            break
+        if isinstance(parsed.get("summary"), str) and parsed["summary"].strip():
             summary = parsed["summary"].strip()[:300]
 
-    assignments, recommendations = {}, []
-    for code, entry in submitted.items():
-        option = selected.get(code)
-        rule = rules.get(code)
-        if code in rules:
-            if code in selected or not entry.get("terminal_paths"):
+        next_retry_codes = []
+        next_retry_errors = []
+        for code in pending_codes:
+            entry = submitted[code]
+            option = selected.get(code)
+            rule = rules.get(code)
+            proposed = (code in selected) or (code in rules)
+            if not proposed:
+                # Model intentionally omitted ambiguous group -> hand directly to user without forcing a guess.
                 continue
-            cut = execute_terminal_hydrogen_rule(entry["terminal_paths"], edges[-1], rule)
-            if cut is None:
+            if code in rules:
+                if code in selected or not entry.get("terminal_paths"):
+                    next_retry_codes.append(code)
+                    next_retry_errors.append({"group": code, "error": "同一组不能同时出现在 choices 与 rules 中，或该组不支持 terminal_paths。"})
+                    continue
+                cut = execute_terminal_hydrogen_rule(entry["terminal_paths"], edges[-1], rule)
+                if cut is None:
+                    next_retry_codes.append(code)
+                    next_retry_errors.append({"group": code, "attempted": rule, "error": "指定的 path 或 ring_atoms 无法生成合法化学结构。"})
+                    continue
+            elif type(option) is int and 1 <= option <= len(entry["cuts"]):
+                cut = entry["cuts"][option - 1]
+            else:
+                next_retry_codes.append(code)
+                next_retry_errors.append({"group": code, "attempted": option, "error": f"选项编号无效，必须是 1 到 {len(entry['cuts'])} 的整数。"})
                 continue
-        elif type(option) is int and 1 <= option <= len(entry["cuts"]):
-            cut = entry["cuts"][option - 1]
-        else:
-            continue
-        if graph is not None:
-            subset = {key: group["assignments"][key] for key in entry["ids"]}
-            verified = graph_split_plan({**group, "assignments": subset}, records, graph, review_cut=cut)["assignments"]
-        else:
-            verified = verify_reviewed_cut(group, records, edges, entry["ids"], cut, terminal_rule=rule)
-        if len(verified) != len(entry["ids"]):
-            continue
-        assignments.update(verified)
-        recommendation = {"ids": entry["ids"], "sites": entry["sites"], "cut": cut, "option": option}
-        if rule is not None:
-            recommendation.update(original=entry["original"], kind="terminal_ring_hydrogen",
-                                  reason="保留前序切分，末位在图示的环上连接位置取 H。")
-        elif exceptions:
-            recommendation.update(
-                original=entry["original"], kind=entry["kinds"][option - 1],
-                option=option + entry["offset"], reason=entry["reason"],
-            )
-        recommendations.append(recommendation)
+            if graph is not None:
+                subset = {key: group["assignments"][key] for key in entry["ids"]}
+                verified = graph_split_plan({**group, "assignments": subset}, records, graph, review_cut=cut)["assignments"]
+            else:
+                verified = verify_reviewed_cut(group, records, edges, entry["ids"], cut, terminal_rule=rule)
+            if len(verified) != len(entry["ids"]):
+                next_retry_codes.append(code)
+                next_retry_errors.append({
+                    "group": code,
+                    "attempted": rule if rule is not None else option,
+                    "error": f"仅 {len(verified)}/{len(entry['ids'])} 条通过整分子回拼校验，请改选其他候选或省略该组。",
+                })
+                continue
+            assignments.update(verified)
+            recommendation = {"ids": entry["ids"], "sites": entry["sites"], "cut": cut, "option": option}
+            if rule is not None:
+                recommendation.update(original=entry["original"], kind="terminal_ring_hydrogen",
+                                      reason="保留前序切分，末位在图示的环上连接位置取 H。")
+            elif exceptions:
+                recommendation.update(
+                    original=entry["original"], kind=entry["kinds"][option - 1],
+                    option=option + entry["offset"], reason=entry["reason"],
+                )
+            recommendations.append(recommendation)
+            accepted_notes.append({"group": code, "cut": list(cut)})
+
+        if not next_retry_codes or rounds_used >= max_rounds:
+            break
+        retried_groups += len(next_retry_codes)
+        pending_codes = next_retry_codes
+        retry_errors = next_retry_errors
 
     return {"assignments": assignments, "recommendations": recommendations, "summary": summary,
+            "rounds": rounds_used, "retried_groups": retried_groups,
             "skipped_groups": len(ambiguous) - len(submitted),
             "remaining_groups": len(pending_groups) - len(recommendations)}
 

@@ -52,11 +52,12 @@ function FormulaThumbnail({ group, label, active, viewLabel, onView }) {
 }
 
 export default function TotalFormulaComparison({ root, version, job, result, loadError, current, refresh,
-                                                 preferred, viewingUnique, onPreview, outcome, alreadyUnique,
-                                                 groupedReference, selectedGroup, completeGrouping, compact = false }) {
+                                                 preferred, viewingUnique, onPreview, onSwitchScheme, switchingScheme = false,
+                                                 onViewOriginal, outcome, alreadyUnique, groupedReference, schemes, inputCount,
+                                                 selectedGroup, completeGrouping, compact = false }) {
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
-  const [original, setOriginal] = useState(null)
+  const [localOriginal, setLocalOriginal] = useState(null)
   const path = root+'/revisions/'+version.revision.id+'/total-formula'
 
   async function post(address) {
@@ -69,31 +70,46 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
   }
 
   function viewOriginal(mode, group, label) {
-    onPreview(mode, mode==='grouped'?group.name:undefined)
-    setOriginal({group, title:`${mode==='grouped'?(completeGrouping?'分组通式':'通式'):'唯一通式'} ${label}`})
+    const payload = {group, title:`${mode==='grouped'?'分组通式':'唯一通式'} ${label}`}
+    if (onViewOriginal) onViewOriginal(payload)
+    else setLocalOriginal(payload)
+    if (onSwitchScheme && current) onSwitchScheme(mode, mode==='grouped'?group.name:undefined)
+    else onPreview(mode, mode==='grouped'?group.name:undefined)
   }
 
   const tried = result?.status === 'verified' && Boolean(result.draft)
   const processing = job && ['queued','running','failed'].includes(job.status)
-  const useSavedUnique = groupedReference || (compact && alreadyUnique)
-  const uniqueGroup = useSavedUnique ? version.revision.data.groups[0] : tried ? result.group : null
-  const uniqueDraft = useSavedUnique ? version.stage1_draft : result?.draft
-  const uniqueLabel = uniqueGroup && uniqueDraft?.structures[uniqueGroup.name]?.label
-  const uniquePreview = uniqueLabel&&<ul className="scheme-formulas" aria-label="唯一通式结构">
-    <FormulaThumbnail group={uniqueGroup} label={uniqueLabel} active={viewingUnique||compact}
-      viewLabel={'查看唯一通式 '+uniqueLabel} onView={()=>viewOriginal('total',uniqueGroup,uniqueLabel)}/>
+  const uniqueTrack = schemes?.unique || null
+  const groupedTrack = schemes?.grouped || null
+  const useSavedUnique = Boolean(uniqueTrack || groupedReference || (compact && alreadyUnique))
+  const uniqueFormulas = uniqueTrack?.formulas?.length
+    ? uniqueTrack.formulas
+    : useSavedUnique
+      ? (version.revision.data.groups || [])
+          .filter(item=>version.stage1_draft?.structures[item.name]?.kind==='formula')
+          .map(item=>({name:item.name, core:item.core, label:version.stage1_draft?.structures[item.name]?.label,
+            x_sites:item.x_sites, x1:item.x1}))
+      : tried && result.group
+        ? [{name:result.group.name, core:result.group.core,
+            label:result.draft?.structures[result.group.name]?.label || '式（I-1）',
+            x_sites:result.group.x_sites, x1:result.group.x1}]
+        : []
+  const uniquePreview = uniqueFormulas.length>0&&<ul className="scheme-formulas" aria-label="唯一通式结构">
+    {uniqueFormulas.map(item=>
+      <FormulaThumbnail key={item.name} group={item} label={item.label} active={viewingUnique||compact}
+        viewLabel={'查看唯一通式 '+item.label} onView={()=>viewOriginal('total',item,item.label)}/>)}
   </ul>
-  const originalPreview = original&&<Modal title={original.title+'原图'} wide onClose={()=>setOriginal(null)}>
+  const originalPreview = !onViewOriginal&&localOriginal&&<Modal title={localOriginal.title+'原图'} wide onClose={()=>setLocalOriginal(null)}>
     <div className="scheme-original">
-      <Mol smiles={original.group.core} monochrome xSites={original.group.x_sites ?? (original.group.x1 ? 1 : 0)} alt={original.title+'结构图'}/>
+      <Mol smiles={localOriginal.group.core} monochrome xSites={localOriginal.group.x_sites ?? (localOriginal.group.x1 ? 1 : 0)} alt={localOriginal.title+'结构图'}/>
     </div>
   </Modal>
 
   if (compact) {
     const message = alreadyUnique
-      ? `当前基础稿已经是整批单一通式，回拼一致 ${outcome.verified_ids.length} 条。`
+      ? `当前已是「唯一通式」（1 套带变量通式，回拼一致 ${outcome.verified_ids.length} 条）。`
       : !outcome?.exact
-        ? '当前草稿尚未完成精确覆盖，整批总通式对比暂不可用。'
+        ? '当前草稿存在待核对项或额外结构，处理完（或开启关联限定）后即可试算唯一通式。'
         : outcome.generated_count<2
           ? '当前批次只有一种结构。'
           : result?.message || '尚未试算整批总通式。'
@@ -113,77 +129,118 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
     </section>
   }
 
-  const ready = Boolean(groupedReference || tried)
-  const uniqueVerified = groupedReference ? outcome.verified_ids.length : result?.check?.verified
-  const uniqueCount = groupedReference ? uniqueVerified : Object.keys(result?.group?.assignments || {}).length
+  const ready = Boolean(uniqueTrack || groupedReference || tried)
+  const totalCount = inputCount ?? outcome?.verified_ids?.length ?? Object.keys(result?.group?.assignments || {}).length
+  const uniqueVerified = uniqueTrack ? uniqueTrack.verified
+    : groupedReference ? outcome.verified_ids.length
+    : result?.check?.verified
+  const uniqueExact = uniqueTrack ? uniqueTrack.exact : Boolean(groupedReference || tried)
+  const uniqueCoverage = uniqueVerified == null ? '核算中'
+    : uniqueExact ? `已列组合精确覆盖 ${uniqueVerified} / ${totalCount || uniqueVerified}`
+    : `回拼一致 ${uniqueVerified} / ${totalCount || uniqueVerified}`
   const groupedVersion = groupedReference || version
-  const references = groupedVersion.stage1_draft.structures
-  const formulas = groupedVersion.revision.data.groups.filter(group=>references[group.name]?.kind==='formula')
-  const baseLabel = completeGrouping ? '分组通式' : '基础草稿'
-  const ungroupedCount = new Set(groupedVersion.revision.data.groups
-    .filter(group=>references[group.name]?.kind==='fixed').flatMap(group=>Object.keys(group.assignments))).size
-  const groupedOutcome = groupedReference?.job.result || outcome
-  const groupedCoverage = groupedOutcome?.exact
-    ? `已列组合精确覆盖 ${groupedOutcome.verified_ids.length} / ${uniqueCount || groupedOutcome.verified_ids.length}`
-    : groupedOutcome?.scope==='open' ? '部分核算' : '待核对差异'
-  const alignmentNeedsRefresh = result?.needs_update || !result?.alignment
+  const references = groupedVersion.stage1_draft?.structures || {}
+  const groupedFormulas = groupedTrack?.formulas?.length
+    ? groupedTrack.formulas
+    : (groupedVersion.revision.data.groups || [])
+        .filter(group=>references[group.name]?.kind==='formula')
+        .map(group=>({name:group.name, core:group.core, label:references[group.name]?.label,
+          x_sites:group.x_sites, x1:group.x1}))
+  const baseLabel = '分组通式'
+  const ungroupedCount = groupedTrack
+    ? groupedTrack.fixed_count
+    : new Set((groupedVersion.revision.data.groups || [])
+        .filter(group=>references[group.name]?.kind==='fixed').flatMap(group=>Object.keys(group.assignments))).size
+  const groupedVerified = groupedTrack ? groupedTrack.verified : (groupedReference?.job.result || outcome)?.verified_ids?.length
+  const groupedExact = groupedTrack ? groupedTrack.exact : (groupedReference?.job.result || outcome)?.exact
+  const groupedScope = groupedTrack ? groupedTrack.scope : (groupedReference?.job.result || outcome)?.scope
+  const groupedCoverage = groupedExact
+    ? `已列组合精确覆盖 ${groupedVerified} / ${totalCount || groupedVerified}`
+    : groupedScope==='open' ? '部分核算'
+    : groupedVerified != null ? `回拼一致 ${groupedVerified} / ${totalCount || groupedVerified}` : '待核对差异'
+  const alignmentNeedsRefresh = !uniqueTrack && (result?.needs_update || !result?.alignment)
+  const canTryTotal = Boolean(!uniqueTrack && outcome?.exact && outcome?.generated_count>1)
+  const switchTo = mode => {
+    if (onSwitchScheme && current) onSwitchScheme(mode)
+    else onPreview(mode)
+  }
 
   return <section className="panel total-comparison" aria-labelledby="total-comparison-title">
-    <div className="panel-head"><h2 id="total-comparison-title">基础通式方案</h2></div>
+    <div className="panel-head"><h2 id="total-comparison-title">基础通式方案</h2>
+      {switchingScheme&&<span className="muted" role="status">正在切换方案…</span>}</div>
     <div className="total-comparison-grid">
       <article className={'total-option scheme-option'+(viewingUnique&&ready?' selected':'')} aria-label="唯一通式">
-        <button className="scheme-selector" type="button" aria-label="查看唯一通式方案" aria-pressed={viewingUnique&&ready} disabled={!ready}
-          onClick={()=>onPreview('total')}>
+        <button className="scheme-selector" type="button" aria-label="查看唯一通式方案" aria-pressed={viewingUnique&&ready}
+          disabled={!ready||switchingScheme} onClick={()=>switchTo('total')}>
           <span className="total-option-heading">
             <span className="scheme-title"><FlaskConical size={17}/>唯一通式</span>
-            <span className="scheme-badges"><Badge tone={!groupedReference&&tried&&!preferred?'warn':''}>
-              {groupedReference?(current?'当前基础稿':'历史基础稿'):tried?(preferred?'优先方案':'待核对'):result?'未找到':'优先试算'}</Badge>
-              {viewingUnique&&ready&&<Badge tone="good">当前查看</Badge>}</span>
+            <span className="scheme-badges">
+              <Badge tone={!uniqueTrack&&!groupedReference&&((tried&&!preferred)||(!tried&&!canTryTotal))?'warn':''}>
+                {uniqueTrack
+                  ? (uniqueTrack.reviewed_at ? '已确认' : viewingUnique ? '当前草稿' : '独立草稿')
+                  : groupedReference ? (current?'当前基础稿':'历史基础稿')
+                  : tried ? (preferred?'可切换编辑':'待核对')
+                  : !canTryTotal ? '需先核对'
+                  : result ? '未找到' : '可试算'}
+              </Badge>
+              {viewingUnique&&ready&&<Badge tone="good">当前编辑</Badge>}
+            </span>
           </span>
-          <span className="total-option-description">整批分子共用一套通式，R 位和 X 位按输入中出现的整组取值限定。</span>
+          <span className="total-option-description">{!uniqueTrack&&!groupedReference&&!tried&&!canTryTotal
+            ? '处理完当前草稿的待核对项（或开启关联限定消除额外结构）后，即可试算唯一通式。'
+            : uniqueTrack
+              ? '独立的单一通式正式草稿，与分组通式互不覆盖，可随时切换并完整编辑。'
+              : '整批分子共用一套通式；点击即可切换为独立正式草稿并完整编辑。'}</span>
           {ready&&<span className="scheme-metrics">
-            <span><strong>1</strong> 套带变量通式</span>
-            <span className="scheme-coverage">已列组合精确覆盖 {uniqueVerified} / {uniqueCount}</span>
+            <span><strong>{uniqueTrack ? uniqueTrack.formula_count : 1}</strong> 套带变量通式</span>
+            {uniqueTrack?.fixed_count>0&&<span><strong>{uniqueTrack.fixed_count}</strong> 个固定结构</span>}
+            <span className="scheme-coverage">{uniqueCoverage}</span>
           </span>}
         </button>
         {uniquePreview}
-        {!groupedReference&&(error||loadError)&&<div className="alert error" role="alert">{error||loadError}</div>}
-        {!groupedReference&&!job&&<div className="total-option-actions"><button className="button primary small" type="button" disabled={working||!current}
+        {!uniqueTrack&&!groupedReference&&(error||loadError)&&<div className="alert error" role="alert">{error||loadError}</div>}
+        {!uniqueTrack&&!groupedReference&&!job&&canTryTotal&&<div className="total-option-actions"><button className="button primary small" type="button" disabled={working||!current}
           onClick={()=>post(path)}><FlaskConical size={15}/>{working?'正在提交…':'试算唯一通式'}</button></div>}
-        {!groupedReference&&processing&&<GenerationProgress job={job} onRetry={working?undefined:()=>post(root+'/jobs/'+job.id+'/retry')}/>}
-        {!groupedReference&&job?.status==='done'&&!result&&!loadError&&<p className="muted" role="status">正在载入试算结果…</p>}
-        {!groupedReference&&result&&!tried&&<div className="alert warn" role="status"><p>{result.message}</p>
+        {!uniqueTrack&&!groupedReference&&processing&&<GenerationProgress job={job} onRetry={working?undefined:()=>post(root+'/jobs/'+job.id+'/retry')}/>}
+        {!uniqueTrack&&!groupedReference&&job?.status==='done'&&!result&&!loadError&&<p className="muted" role="status">正在载入试算结果…</p>}
+        {!uniqueTrack&&!groupedReference&&result&&!tried&&<div className="alert warn" role="status"><p>{result.message}</p>
           {result.status==='search_limited'&&<button className="button secondary small" type="button" disabled={working}
             onClick={()=>post(path+'?refresh=true')}>重新试算唯一通式</button>}</div>}
-        {!groupedReference&&tried&&alignmentNeedsRefresh&&<div className="alert warn" role="status">
+        {!uniqueTrack&&!groupedReference&&tried&&alignmentNeedsRefresh&&<div className="alert warn" role="status">
           <p>请重新试算以核对旧结果的连接位置。</p>
           <button className="button secondary small" type="button" disabled={working||!current}
             onClick={()=>post(path)}>重新试算唯一通式</button>
         </div>}
-        {!groupedReference&&tried&&!alignmentNeedsRefresh&&result.alignment.status!=='consistent'&&
+        {!uniqueTrack&&!groupedReference&&tried&&!alignmentNeedsRefresh&&result.alignment.status!=='consistent'&&
           <p className="alert warn" role="status">{result.alignment.message||'通式连接位置待核对。'}</p>}
       </article>
       <article className={'total-option scheme-option'+(!viewingUnique?' selected':'')} aria-label={baseLabel}>
-        <button className="scheme-selector" type="button" aria-label={completeGrouping?'查看分组通式方案':'查看基础草稿'}
-          aria-pressed={!viewingUnique} onClick={()=>onPreview('grouped')}>
+        <button className="scheme-selector" type="button" aria-label="查看分组通式方案"
+          aria-pressed={!viewingUnique} disabled={switchingScheme} onClick={()=>switchTo('grouped')}>
           <span className="total-option-heading">
             <span className="scheme-title"><Layers size={17}/>{baseLabel}</span>
-            <span className="scheme-badges"><Badge>{groupedReference?.automatic_grouping?'自动归组':
-              groupedReference?(completeGrouping?'原分组方案':'原基础稿'):current?'当前基础稿':'历史草稿'}</Badge>
-              {!viewingUnique&&<Badge tone="good">当前查看</Badge>}</span>
+            <span className="scheme-badges">
+              <Badge>{groupedTrack
+                ? (groupedTrack.reviewed_at ? '已确认' : !viewingUnique ? '当前草稿' : '独立草稿')
+                : groupedReference?.automatic_grouping ? '自动归组'
+                : groupedReference ? '原分组方案' : current ? '当前草稿' : '历史草稿'}</Badge>
+              {!viewingUnique&&<Badge tone="good">当前编辑</Badge>}
+            </span>
           </span>
-          <span className="total-option-description">{completeGrouping?'按共同骨架分组，由各组通式覆盖全部输入。':
-            `${ungroupedCount} 条输入未能归入通式，具体结构可在基础草稿中核对。`}</span>
+          <span className="total-option-description">{ungroupedCount===0
+            ? '独立的分组通式正式草稿，与唯一通式互不覆盖，可随时切换并完整编辑。'
+            : `按共同骨架分组，另有 ${ungroupedCount} 条输入以固定结构保留，与唯一通式独立编辑。`}</span>
           <span className="scheme-metrics">
-            <span><strong>{formulas.length}</strong> 套带变量通式</span>
+            <span><strong>{groupedFormulas.length}</strong> 套带变量通式</span>
+            {ungroupedCount>0&&<span><strong>{ungroupedCount}</strong> 个固定结构</span>}
             <span className="scheme-coverage">{groupedCoverage}</span>
           </span>
         </button>
-        {formulas.length>0&&<ul className="scheme-formulas" aria-label={completeGrouping?'分组通式结构':'基础草稿中的通式'}>
-          {formulas.map(group=>{
-            const {label} = references[group.name]
+        {groupedFormulas.length>0&&<ul className="scheme-formulas" aria-label="分组通式结构">
+          {groupedFormulas.map(group=>{
+            const label = group.label || references[group.name]?.label
             return <FormulaThumbnail key={group.name} group={group} label={label} active={!viewingUnique&&selectedGroup===group.name}
-              viewLabel={(completeGrouping?'查看分组 ':'查看通式 ')+label} onView={()=>viewOriginal('grouped',group,label)}/>
+              viewLabel={'查看分组 '+label} onView={()=>viewOriginal('grouped',group,label)}/>
           })}
         </ul>}
       </article>

@@ -281,7 +281,14 @@ function Workspace({ user, onLogout }) {
     ? data.versions.find(item => item.id === versionId && (layeringEnabled || item.stage === 1))
     : null
   const currentVersion = activeData ? (selectedVersion?.id ?? latestAvailable?.id) : null
-  const version = loadedVersion?.revision.id === currentVersion ? loadedVersion : null
+  const currentMeta = activeData ? data?.versions.find(item => item.id === currentVersion) : null
+  const keepPreviousVersion = Boolean(
+    currentVersion && loadedVersion && activeData
+    && data?.versions.some(item => item.id === loadedVersion.revision.id)
+    && loadedVersion.revision.stage === currentMeta?.stage
+  )
+  const version = loadedVersion?.revision.id === currentVersion ? loadedVersion : (keepPreviousVersion ? loadedVersion : null)
+  const versionSwitching = Boolean(currentVersion && loadedVersion?.revision.id !== currentVersion)
   const currentJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'coverage')?.status
   const currentChainJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'linked_chain_ai')?.status
   const currentReviewed = data?.versions.find(v => v.id === currentVersion)?.reviewed_at
@@ -483,7 +490,7 @@ function Workspace({ user, onLogout }) {
             <div><strong>{NAV.find(n=>n.stage===i)?.label || stageName[i]}</strong>
               <small>{['','通式 · R 位 · 覆盖核算',layeringEnabled?'案例 · 本案依据 · 分层建议':'功能开发中','指定材料 · 对照 · 修订'][i]}</small></div>
             {i < 3 && <ChevronRight className="stage-arrow" size={18}/>}</div>)}</div>
-          {view === 'structure' && <StructureWorkspace key={project} {...{project,data,version,versionId,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
+          {view === 'structure' && <StructureWorkspace key={project} {...{project,data,version,versionId,versionSwitching,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
             onLatest={openLatest} onRestore={requestRestore} onLayering={layeringEnabled?()=>openStage(2):undefined} onPrior={openPrior}/>}
           {layeringEnabled&&view === 'layering' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
             <Layering key={project} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}

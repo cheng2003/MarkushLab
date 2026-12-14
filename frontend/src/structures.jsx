@@ -37,7 +37,7 @@ function LinkedCutSuggestionButton({group,issues,assignments,onClick}) {
     assignments.some(item=>linkedRepairStatuses.has(item.status))
   const layout=useLinkedRSites(repairable ? group?.core : null)
   if (!repairable||!layout?.sites||layout.error||!Object.keys(layout.sites).length) return null
-  return <button type="button" className="text-button" onClick={onClick}>查看切法建议</button>
+  return <button type="button" className="button secondary small" onClick={onClick}>查看切法建议</button>
 }
 
 export function RuleEditor({ initial, initialGroup, focusMoleculeId, data, stage, firstDraft, root, batchId, records, candidates, selectedRefs, existingRefs, onClose, onSubmit, openEditor, refresh }) {
@@ -328,18 +328,22 @@ function useTotalResponse(path, job) {
   return response?.id===job?.id ? response : null
 }
 
-export default function StructureWorkspace({ project,data,version,selectedRefs,reviewable,run,refresh,openEditor,onLatest,onLayering,onPrior,onRestore }) {
+export default function StructureWorkspace({ project,data,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onLatest,onLayering,onPrior,onRestore }) {
   const root='/projects/'+project
   const batch=data.batch
   const [selected,setSelected]=useState(null)
   const [selectedDraftGroup,setSelectedDraftGroup]=useState(null)
+  const pendingDraftGroupRef=useRef(null)
   const [candidate,setCandidate]=useState('')
   const coreInput=useRef(null)
+  const differencesRef=useRef(null)
   const [candidateResult,setCandidateResult]=useState(null)
   const [choices,setChoices]=useState({})
   const [candidateError,setCandidateError]=useState('')
   const [dialog,setDialog]=useState(null)
   const [batchAction,setBatchAction]=useState(false)
+  const [switchingScheme,setSwitchingScheme]=useState(false)
+  const [schemeOriginal,setSchemeOriginal]=useState(null)
   const [historicalBatch,setHistoricalBatch]=useState(null)
   const [atoms,setAtoms]=useState(null)
   const [schemeChoice,setSchemeChoice]=useState(null)
@@ -364,7 +368,11 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   useEffect(()=>{
     setSelected(null);setAtoms(null)
   },[batch?.id])
-  useEffect(()=>{setSelectedDraftGroup(null)},[version?.revision.id])
+  useEffect(()=>{
+    if (!version?.revision.id) return
+    setSelectedDraftGroup(pendingDraftGroupRef.current)
+    pendingDraftGroupRef.current=null
+  },[version?.revision.id])
   useEffect(()=>{
     if (old&&version.revision.batch_id!==batch?.id) api(root+'/batches/'+version.revision.batch_id)
       .then(setHistoricalBatch).catch(()=>setHistoricalBatch(null))
@@ -413,12 +421,15 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   const savedGroups=version?.revision.data.groups??proposals
   const savedDraft=version?.stage1_draft
   const alreadyUnique=Boolean(savedDraft&&outcome?.exact&&savedGroups.length===1&&hasVariables(savedGroups[0]))
-  const groupedReference=version?.grouped_stage1_reference
+  const schemes=version?.revision.stage===1 ? version?.stage1_schemes : null
+  const activeScheme=schemes?.active || (alreadyUnique ? 'unique' : 'grouped')
+  const hasUniqueTrack=Boolean(schemes?.unique)
+  const hasGroupedTrack=Boolean(schemes?.grouped)
+  const groupedReference=old ? version?.grouped_stage1_reference : null
   const chosenScheme=schemeChoice?.revision===revisionId ? schemeChoice?.mode : null
-  const viewingGroupedReference=Boolean(groupedReference&&chosenScheme==='grouped')
+  const viewingGroupedReference=Boolean(old&&groupedReference&&chosenScheme==='grouped')
   const assistedReady=Boolean(assistedResponse?.result?.status==='verified'&&assistedResponse?.result?.draft)
-  const autoSelectAssisted=Boolean(!chosenScheme&&!old&&!version?.revision.reviewed_at&&assistedReady)
-  const showingAssisted=Boolean(assistedReady&&(chosenScheme==='assisted'||autoSelectAssisted))
+  const showingAssisted=Boolean(old&&assistedReady&&chosenScheme==='assisted')
   const totalFormulaJob=showingAssisted ? assistedJob : programTotalJob
   const response=showingAssisted ? assistedResponse : programResponse
   const total = response?.result
@@ -427,20 +438,20 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
   const needsModelFormula=programTotalJob?.status==='failed'||
     (programTotalJob?.status==='done'&&Boolean(programTotal?.model_reason))
   const canRequestModel=Boolean(data.stage1_model_available&&!old&&version?.revision.stage===1&&
-    outcome?.exact&&outcome.generated_count>1&&needsModelFormula)
-  const showAssistedPanel=!groupedReference&&(canRequestModel||Boolean(assistedJob))
-  const compareFormulas=Boolean(groupedReference||savedDraft&&outcome?.exact&&
+    !hasUniqueTrack&&outcome?.exact&&outcome.generated_count>1&&needsModelFormula)
+  const showAssistedPanel=!hasUniqueTrack&&!groupedReference&&(canRequestModel||Boolean(assistedJob))
+  const compareFormulas=Boolean((hasUniqueTrack&&hasGroupedTrack)||groupedReference||savedDraft&&
     (savedGroups.length>1||(alreadyUnique&&total?.draft&&!total.equivalent)))
   const comparisonStructures=Object.values((groupedReference?.stage1_draft||savedDraft)?.structures||{})
   const completeGrouping=comparisonStructures.length>0&&comparisonStructures.every(item=>item.kind==='formula')
   const preferred=total?.preferred ??
     (total?.alignment?.status==='consistent'&&!total.needs_update&&total.draft?.text_audit?.ok)
-  const verifiedTotal=Boolean(total?.status==='verified'&&total?.draft&&!total.equivalent)
-  const preferTotal=(preferred||verifiedTotal)&&!old&&!version?.revision.reviewed_at
-  const previewingTotal=Boolean(!groupedReference&&compareFormulas&&total?.draft&&
-    (showingAssisted||chosenScheme==='total'||(!chosenScheme&&preferTotal)))
-  const viewingUnique=previewingTotal||Boolean(groupedReference&&!viewingGroupedReference)
-  const schemeLabel=viewingUnique||(alreadyUnique&&!compareFormulas)?'唯一通式':compareFormulas&&completeGrouping?'分组通式':undefined
+  const previewingTotal=Boolean(old&&!groupedReference&&compareFormulas&&outcome?.exact&&total?.draft&&
+    (showingAssisted||chosenScheme==='total'))
+  const viewingUnique=old
+    ? (previewingTotal||Boolean(groupedReference&&!viewingGroupedReference))
+    : (activeScheme==='unique')
+  const schemeLabel=viewingUnique||(alreadyUnique&&!compareFormulas)?'唯一通式':compareFormulas?'分组通式':undefined
   const previewVersion=viewingGroupedReference ? groupedReference : version
   const chainAiJob=!old&&!previewingTotal&&!viewingGroupedReference&&data.jobs.find(
     item=>item.kind==='linked_chain_ai'&&item.target===previewVersion?.revision.id)
@@ -554,7 +565,34 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     setSchemeChoice({revision:revisionId,mode})
     selectDraftGroup(groupName)
   }
-  function openDraftFigure(item, fragment = false, fromTotal = false, location = undefined) {
+  async function switchStage1Scheme(mode, groupName = null) {
+    const targetScheme = mode === 'grouped' ? 'grouped' : 'unique'
+    const isAssisted = mode === 'assisted'
+    if (old || !version || version.revision.stage !== 1) {
+      choosePreview(mode, groupName)
+      return
+    }
+    if (targetScheme === activeScheme && !isAssisted) {
+      if (groupName !== undefined) selectDraftGroup(groupName)
+      return
+    }
+    if (switchingScheme) return
+    setSwitchingScheme(true)
+    try {
+      await run(async()=>{
+        await api(root+'/stage1-scheme/switch', {
+          method:'POST',
+          body:{scheme:targetScheme, assisted:isAssisted, recreate:isAssisted},
+        })
+        pendingDraftGroupRef.current=groupName
+        setSchemeChoice(null)
+        selectDraftGroup(groupName)
+        onLatest()
+        await refresh()
+      })
+    } finally { setSwitchingScheme(false) }
+  }
+  function openDraftFigure(item, fragment = false, fromTotal = false, location = undefined, initialMode = 'replace') {
     const sourceLabel = fromTotal ? '唯一通式' : '基础草稿'
     const query = fromTotal ? '?'+new URLSearchParams({
       total_job:totalFormulaJob.id, ...(showingAssisted?{assisted:'true'}:{}),
@@ -610,7 +648,25 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       fragmentSites:fragment?(item.end_order || item.sites):null,
       fragmentConnectionNote:connectionNote,
       splitConfig,
+      initialMode,
     })
+  }
+  async function toggleCombinationLimits(enable) {
+    if (!version || old || batchAction || stage1CoverageBusy) return
+    setBatchAction(true)
+    try {
+      const next = copy(version.revision.data)
+      delete next.layering_application
+      delete next.prior_review
+      next.write_combination_limits = Boolean(enable)
+      await run(async () => {
+        await api(root + '/revisions', {
+          method: 'POST',
+          body: { ...next, stage: 1, batch_id: version.revision.batch_id, parent_id: version.revision.id },
+        })
+        onLatest(); await refresh()
+      }, enable ? '已写入关联限定并重新核算。' : '已取消关联限定并重新核算。')
+    } finally { setBatchAction(false) }
   }
   async function removeFragmentSplit(split) {
     await run(async()=>{
@@ -719,6 +775,18 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
     })
     onLatest();await refresh()
   }
+  async function saveChainRepair(groupName,proposedAssignments,repairIds) {
+    const target=version?.revision?.data?.groups?.find(item=>item.name===groupName)
+    if (!target) throw new Error('未找到对应的通式分组，请刷新后重试。')
+    await api(root+'/revisions/'+revisionId+'/linked-r-splits/save-repair',{
+      method:'POST',
+      body:{
+        group:{...target,assignments:{...target.assignments,...proposedAssignments}},
+        repair_ids:repairIds,
+      },
+    })
+    onLatest();await refresh()
+  }
   const linkedGroup=dialog?.focusedLinked ? dialog.initial.groups.find(item=>item.name===dialog.initialGroup) : null
   const canRestore=old&&version.revision.batch_id===batch?.id&&Boolean(onRestore)
   return <>
@@ -754,28 +822,40 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         <div className="stat"><div><span>额外覆盖</span><FlaskConical size={18}/></div><strong>{outcome?.extras.length??'—'}</strong><small>{outcome?.exact?'精确覆盖':'相对于导入分子'}</small></div>
       </>}
     </div>
-    {stage1Structure&&version&&outcome&&<TotalFormulaComparison key={version.revision.id}
-      {...{root,version,refresh,preferred,viewingUnique,outcome,alreadyUnique,groupedReference}} result={total} loadError={response?.error}
+    {stage1Structure&&version&&outcome&&<TotalFormulaComparison key={batch?.id||project}
+      {...{root,version,refresh,preferred,viewingUnique,outcome,alreadyUnique,groupedReference,schemes}}
+      switchingScheme={switchingScheme||versionSwitching}
+      result={total} loadError={response?.error} inputCount={source?.records.length}
       job={totalFormulaJob} current={!old} compact={!compareFormulas} selectedGroup={group?.name}
       completeGrouping={completeGrouping}
+      onSwitchScheme={switchStage1Scheme}
+      onViewOriginal={setSchemeOriginal}
       onPreview={(mode,groupName)=>choosePreview(mode==='total'&&showingAssisted?'assisted':mode,groupName)}/>}
+    {schemeOriginal&&<Modal title={schemeOriginal.title+'原图'} wide onClose={()=>setSchemeOriginal(null)}>
+      <div className="scheme-original">
+        <Mol smiles={schemeOriginal.group.core} monochrome xSites={schemeOriginal.group.x_sites ?? (schemeOriginal.group.x1 ? 1 : 0)} alt={schemeOriginal.title+'结构图'}/>
+      </div>
+    </Modal>}
     {stage1Structure&&version&&outcome&&showAssistedPanel&&
       <AssistedFormulaControls key={revisionId+':assisted'} root={root} path={totalFormulaPath}
         available={canRequestModel} job={assistedJob} response={assistedResponse} selected={showingAssisted}
         reason={programTotal?.model_reason}
-        canViewLocal={Boolean(programResponse?.result?.draft)} onPreview={choosePreview} refresh={refresh}/>}
+        canViewLocal={Boolean(programResponse?.result?.draft)} onPreview={mode=>switchStage1Scheme(mode)} refresh={refresh}/>}
     <section className="panel workspace-panel">
       <div className="panel-head"><div><h2>结构与权利要求</h2>
         <p>{schemeLabel||version?.revision.title||'候选通式与实际取代组合'}</p></div>
         <div className="toolbar">
           {!stage1Structure&&version?.job.status==='done'&&<a className="button secondary small" href={'/api'+root+'/revisions/'+version.revision.id+'/word'}><Download size={16}/>导出 Word</a>}
+          {stage1Structure&&editVisibleFigures&&group&&<button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy||switchingScheme}
+            onClick={()=>openGroupFigure(group,groupRef?.label||group.name,previewingTotal)}>
+            <Pencil size={14}/>{fixedStructure?'编辑固定结构':'编辑母核 / 变量'}
+          </button>}
           {!old&&!previewingTotal&&!viewingGroupedReference&&!waitingForVersion&&(version||!buildingCandidates)&&(
-            version&&stage1Structure ? <details className="inline-details">
-              <summary>更多操作</summary>
-              <button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy}
-                onClick={()=>edit(1)}>编辑完整规则</button>
-            </details> : <button className="button secondary small" disabled={batchAction||stage1CoverageBusy}
-              onClick={()=>edit(version?.revision.stage||1)}><Pencil size={16}/>{version?'编辑规则':'手动生成草稿'}</button>
+            <button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy||switchingScheme}
+              onClick={()=>edit(version?.revision.stage||1)}>
+              {!(version&&stage1Structure)&&<Pencil size={16}/>}
+              {version ? (stage1Structure ? '编辑完整规则' : '编辑规则') : '手动生成草稿'}
+            </button>
           )}
         </div></div>
       <div className={'structure-columns'+(draft?' with-draft-document':'')}>
@@ -793,9 +873,10 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
           </details> : <code className="smiles">{row?.raw||'—'}</code>}
           {row?.problems.map(p=><Badge key={p} tone="warn">{issueName[p]||p}</Badge>)}
           {row?.warnings?.includes('unspecified_stereo')&&<Badge tone="warn">未标手性/顺反</Badge>}
-          {row&&stage1Structure&&version&&!previewingTotal&&!viewingGroupedReference&&
-            <InputAssignmentTrace key={version.revision.id+':'+row.line} line={row.line}
-              path={root+'/revisions/'+version.revision.id+'/input-traces/'+row.line}/>}
+          {row&&stage1Structure&&previewVersion?.revision?.id&&!previewingTotal&&
+            <InputAssignmentTrace key={previewVersion.revision.id+':'+row.line} line={row.line}
+              path={root+'/revisions/'+previewVersion.revision.id+'/input-traces/'+row.line}
+              onHighlight={setAtoms} activeAtoms={atoms}/>}
         </div>
         <div className="structure-card"><div className="card-heading"><h3>{fixedStructure?'固定结构':atomSiteCount(group)?'通式与变量':'通式与 R 位'}</h3>{group&&<Badge>{groupRef?.label||group.name}</Badge>}</div>
           {group ? <><Mol smiles={group.core} xSites={atomSiteCount(group)} monochrome={stage1Structure} alt={fixedStructure?'固定结构':'通式骨架'}
@@ -837,12 +918,18 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       {draft&&<Stage1ClaimPreview key={previewVersion.revision.id+':'+(showingAssisted?'assisted':previewingTotal?'total':'saved')}
         {...{draft,source}} version={previewVersion} outcome={previewVersion.job.result}
         selectedGroup={group?.name} onSelectGroup={selectDraftGroup} onLocate={id=>{selectMolecule(id);setAtoms(null)}}
-        onEditFigure={editVisibleFigures ? (item,fragment,location)=>openDraftFigure(item,fragment,previewingTotal,location) : undefined}
+        onEditFigure={editVisibleFigures ? (item,fragment,location,initialMode)=>openDraftFigure(item,fragment,previewingTotal,location,initialMode) : undefined}
         onEditLinked={editLinkedRules ? name=>edit(1,undefined,name) : undefined}
+        onToggleLimits={editSavedFigures&&!previewingTotal&&!viewingGroupedReference&&!version?.revision.reviewed_at&&variableCount>0 ? toggleCombinationLimits : undefined}
+        limitsBusy={batchAction||stage1CoverageBusy}
+        limitsEnabled={Boolean(previewVersion?.revision?.data?.write_combination_limits)}
+        issueCount={stage1Structure&&!previewingTotal&&!viewingGroupedReference ? issueCount : 0}
+        onJumpToIssues={()=>differencesRef.current?.scrollIntoView({behavior:'smooth',block:'start'})}
         linkedSplitPath={editLinkedRules ? root+'/revisions/'+previewVersion.revision.id+'/linked-r-splits' : null}
         chainAiJob={chainAiJob}
         chainReport={previewingTotal||viewingGroupedReference?null:previewVersion?.linked_chain_report}
         onApplyChain={editVisibleFigures&&!previewingTotal?applyChainReport:undefined}
+        onSaveChainRepair={editVisibleFigures&&!previewingTotal?saveChainRepair:undefined}
         onRemoveSplit={!previewingTotal&&editSavedFigures ? removeFragmentSplit : undefined}
         schemeLabel={schemeLabel}
         comparing={compareFormulas}
@@ -860,9 +947,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
         {version.revision.data.reason&&<p>修改理由 · {version.revision.data.reason}</p>}
       </details>}
       {version && !old && previewingTotal && <div className="panel-bottom scheme-preview-bottom">
-        <span className="muted">{!totalClean?'先保存待核对稿，再核对变量归属及成文范围。':preferred?'唯一通式已通过核对，可直接确认为基础稿。':'请先核对唯一通式的连接位置和正文。'}</span>
-        {version.can_save_total_formula&&<button className="button primary small" type="button" disabled={batchAction||Boolean(total?.model_reason)}
-          onClick={saveTotalFormula}>{!totalClean?'保存为待核对稿':reviewable?(onLayering?'确认为基础稿并进入分层撰写':'确认为基础稿'):'将唯一通式设为基础稿'}</button>}
+        <span className="muted">{!totalClean?'点击上方「保存为待核对稿」后，可继续核对变量归属及成文范围。':preferred?'唯一通式已通过核对，可在上方直接确认为基础稿。':'请核对唯一通式的连接位置和正文，确认无误后在上方设为当前基础稿。'}</span>
       </div>}
       {version && !old && !previewingTotal && !viewingGroupedReference && !chainAiPending && <div className="panel-bottom">
         {version.revision.reviewed_at ? <Badge tone={stage1ReviewBlock?'warn':'good'}>{stage1ReviewBlock?'已审核 · 差异待核对':version.revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge> : !reviewable ? <span className="muted">由项目审核人确认本版本。</span> : <>
@@ -892,7 +977,7 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
       </div>}
     </section>
     {(showDifferences||showCandidateTools)&&<div className={showDifferences&&showCandidateTools?'two-col lower-panels':'lower-panels'}>
-      {showDifferences&&<section className="panel"><div className="panel-head"><div><h2>待确认与覆盖差异</h2><p>按编号、位置和结构查看。</p></div>
+      {showDifferences&&<section className="panel" ref={differencesRef}><div className="panel-head"><div><h2>待确认与覆盖差异</h2><p>按编号、位置和结构查看。</p></div>
         <Badge tone={findings.length||missing.length?'warn':'good'}>
           {stage1Structure&&issueCount ? `${issueCount} 条分子待核对` : `${issueCount||otherReasons.length} 项待确认`}
         </Badge></div>
@@ -902,11 +987,11 @@ export default function StructureWorkspace({ project,data,version,selectedRefs,r
             const repairGroup=repairGroupFor(item)
             const linkedIssues=(item.validationIssues||[]).filter(issue=>issue.group===repairGroup?.name)
             const linkedAssignments=(item.validationAssignments||[]).filter(assignment=>assignment.group===repairGroup?.name)
-            return <React.Fragment key={index}><div className="list-row">
+            return <React.Fragment key={index}><div className="list-row finding-row">
              <div><strong>{item.id?'分子 '+item.id:item.line!=null?`输入第 ${item.line} 行`:item.claim_id||item.group||'规则'}</strong>
               <small>{(item.reasons||[item.reason]).map(reason=>issueName[reason]||reason).join('；')}</small></div>
              {(item.id||item.line!=null)&&<><button className="text-button" onClick={()=>{selectMolecule(item.id,item.line);setAtoms(item.atoms?.[0]||null)}}>定位</button>
-               {repairGroup&&<button type="button" className="text-button"
+               {repairGroup&&<button type="button" className="button primary small"
                  onClick={()=>edit(1,undefined,repairGroup.name,item.id)}>修正取值</button>}
                {repairGroup&&<LinkedCutSuggestionButton group={repairGroup} issues={linkedIssues} assignments={linkedAssignments}
                  onClick={()=>openLinkedSuggestions(repairGroup.name,item.id)}/>}</>}</div>

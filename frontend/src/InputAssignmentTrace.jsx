@@ -71,36 +71,121 @@ function Assignment({item, onHighlight}) {
   </div>
 }
 
-export default function InputAssignmentTrace({path, line}) {
+function sameAtoms(left, right) {
+  return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, i) => value === right[i])
+}
+
+function shortValueLabel(term) {
+  if (valueLabels[term.kind]) return valueLabels[term.kind]
+  const text = term.value || ''
+  return text.length > 18 ? text.slice(0, 16) + '…' : text
+}
+
+export default function InputAssignmentTrace({path, line, onHighlight, activeAtoms}) {
   const [opened,setOpened] = useState(false)
   const [result,setResult] = useState(null)
   const [error,setError] = useState('')
   const [highlight,setHighlight] = useState(null)
   useEffect(()=>{
-    if (!opened || result) return
     let active = true
     setError('')
     api(path).then(value=>{if (active) setResult(value)})
       .catch(err=>{if (active) setError(err.message)})
     return ()=>{active = false}
-  },[opened,path,result])
+  },[path])
 
-  return <details className="inline-details input-assignment-trace" onToggle={event=>setOpened(event.currentTarget.open)}>
-    <summary>查看逐分子取值与追溯</summary>
-    {opened&&!result&&!error&&<Busy>正在核对原始结构与取值…</Busy>}
-    {error&&<p role="alert" className="field-error">{error}</p>}
-    {result&&<>
-      <p>输入第 {line} 行 · {statusLabels[result.status]}</p>
-      {coverageLabels[result.listed_coverage]&&<p>{coverageLabels[result.listed_coverage]}</p>}
-      {draftCoverageLabels[result.draft_coverage]&&<p>{draftCoverageLabels[result.draft_coverage]}</p>}
-      {result.issues?.map((issue,index)=><p className="field-error" key={index}>{issue.sites.join('、')} {issue.reason}</p>)}
-      {result.problems.map(reason=><p key={reason}>{issueName[reason]||reason}</p>)}
-      {result.assignments.map(item=><Assignment key={item.group} item={item} onHighlight={setHighlight}/>)}
-      {result.previous_assignment&&<details>
-        <summary>{result.previous_assignment.version_distance===1?'上一版本':'更早版本'}可回拼的完整取值</summary>
-        <Assignment item={result.previous_assignment} onHighlight={setHighlight}/>
-      </details>}
-      {highlight&&<Mol compact smiles={result.source.raw||result.source.key} atoms={highlight} alt="原分子中的片段位置"/>}
-    </>}
-  </details>
+  function toggleHighlight(atoms) {
+    if (!atoms?.length) return
+    if (onHighlight) {
+      onHighlight(sameAtoms(activeAtoms, atoms) ? null : atoms)
+    } else {
+      setHighlight(current => sameAtoms(current, atoms) ? null : atoms)
+    }
+  }
+
+  const primary = result?.assignments?.length === 1 ? result.assignments[0] : null
+  const quickItems = []
+  if (primary) {
+    for (const term of primary.terms || []) {
+      const atoms = (term.atom_indices?.length ? term.atom_indices : term.attachment_atoms) || []
+      quickItems.push({
+        key: 't-' + term.term,
+        label: term.sites.join('、') || '片段',
+        value: shortValueLabel(term),
+        atoms: term.alignment === 'unique' ? atoms : [],
+        examples: term.mapping_examples || [],
+        warn: ['ambiguous', 'limit', 'unavailable'].includes(term.alignment),
+        sub: false,
+      })
+    }
+    for (const def of primary.sub_definitions || []) {
+      for (let i = 0; i < (def.values || []).length; i += 1) {
+        const val = def.values[i]
+        const pos = def.positions?.[i]
+        const atoms = (pos?.atom_indices?.length ? pos.atom_indices : pos?.attachment_atoms) || []
+        quickItems.push({
+          key: `s-${def.id}-${i}`,
+          label: val.name,
+          value: val.kind === 'hydrogen' ? 'H' : (val.value ? (val.value.length > 16 ? val.value.slice(0, 14) + '…' : val.value) : '待核对'),
+          atoms: pos?.alignment === 'unique' ? atoms : [],
+          examples: pos?.mapping_examples || [],
+          warn: def.status !== 'verified' || (pos && pos.alignment !== 'unique'),
+          sub: true,
+        })
+      }
+    }
+  }
+
+  return <>
+    {result && (quickItems.length > 0 || result.status !== 'rebuilt') && <div className="trace-quick-bar" aria-label="当前分子变量映射">
+      <div className="trace-quick-head">
+        <span className={'trace-status-dot ' + (result.status === 'rebuilt' && !result.issues?.length ? 'ok' : 'warn')}>
+          {statusLabels[result.status] || result.status}
+        </span>
+        {onHighlight && quickItems.some(item => item.atoms.length > 0 || item.examples.length > 0) &&
+          <small className="muted">点击变量直接高亮上方原分子位置</small>}
+        {onHighlight && activeAtoms?.length > 0 &&
+          <button type="button" className="text-button" onClick={()=>onHighlight(null)}>清除高亮</button>}
+      </div>
+      {quickItems.length > 0 && <div className="trace-chip-list">
+        {quickItems.map(item => {
+          const clickable = item.atoms.length > 0
+          const active = clickable && sameAtoms(activeAtoms, item.atoms)
+          return <span key={item.key} className={'trace-chip-group' + (item.sub ? ' sub' : '')}>
+            <button type="button" disabled={!clickable}
+              className={'trace-chip' + (active ? ' active' : '') + (item.warn ? ' warn' : '')}
+              title={clickable ? '点击在上方原分子图高亮对应原子' : item.value}
+              onClick={()=>toggleHighlight(item.atoms)}>
+              <strong>{item.label}</strong>
+              <span>{item.value}</span>
+            </button>
+            {item.examples.length > 0 && item.examples.map((view, idx) => {
+              const viewAtoms = view.atom_indices?.length ? view.atom_indices : view.attachment_atoms
+              return <button key={idx} type="button"
+                className={'trace-pos-btn' + (sameAtoms(activeAtoms, viewAtoms) ? ' active' : '')}
+                onClick={()=>toggleHighlight(viewAtoms)}>位{idx+1}</button>
+            })}
+          </span>
+        })}
+      </div>}
+    </div>}
+    <details className="inline-details input-assignment-trace" onToggle={event=>setOpened(event.currentTarget.open)}>
+      <summary>查看逐分子取值与追溯</summary>
+      {opened&&!result&&!error&&<Busy>正在核对原始结构与取值…</Busy>}
+      {error&&<p role="alert" className="field-error">{error}</p>}
+      {result&&<>
+        <p>输入第 {line} 行 · {statusLabels[result.status]}</p>
+        {coverageLabels[result.listed_coverage]&&<p>{coverageLabels[result.listed_coverage]}</p>}
+        {draftCoverageLabels[result.draft_coverage]&&<p>{draftCoverageLabels[result.draft_coverage]}</p>}
+        {result.issues?.map((issue,index)=><p className="field-error" key={index}>{issue.sites.join('、')} {issue.reason}</p>)}
+        {result.problems.map(reason=><p key={reason}>{issueName[reason]||reason}</p>)}
+        {result.assignments.map(item=><Assignment key={item.group} item={item} onHighlight={atoms=>{setHighlight(atoms); onHighlight?.(atoms)}}/>)}
+        {result.previous_assignment&&<details>
+          <summary>{result.previous_assignment.version_distance===1?'上一版本':'更早版本'}可回拼的完整取值</summary>
+          <Assignment item={result.previous_assignment} onHighlight={atoms=>{setHighlight(atoms); onHighlight?.(atoms)}}/>
+        </details>}
+        {highlight&&<Mol compact smiles={result.source.raw||result.source.key} atoms={highlight} alt="原分子中的片段位置"/>}
+      </>}
+    </details>
+  </>
 }

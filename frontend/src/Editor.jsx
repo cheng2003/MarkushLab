@@ -180,7 +180,7 @@ function showFragmentAttachments(render, attachmentSites) {
 export default function StructureEditor({ value, onSave, onClose, title = 'Ketcher 结构编辑',
                                           hint, submitLabel = '使用此结构', direct = false, cdxmlUrl,
                                           formulaXSites = null, fragmentSites = null, fragmentConnectionNote, splitConfig = null,
-                                          outputMolfile = false, formulaInput = false }) {
+                                          outputMolfile = false, formulaInput = false, initialMode = 'replace' }) {
   const instance = useRef(null)
   const shellRef = useRef(null)
   const customPortsRef = useRef(new Map())
@@ -188,7 +188,7 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [smilesInput, setSmilesInput] = useState(value || '')
-  const [mode, setMode] = useState('replace')
+  const [mode, setMode] = useState(initialMode === 'split' && splitConfig ? 'split' : 'replace')
   const [displayMode, setDisplayMode] = useState(splitConfig?.nested?'paired':'independent')
   const [splitPreview, setSplitPreview] = useState(null)
   const [previewing, setPreviewing] = useState(false)

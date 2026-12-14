@@ -178,10 +178,17 @@ class LinkedRClassSelection(Strict):
     class_ids: list[str] | None = Field(None, min_length=1, max_length=1000)
 
 
+class SchemeSwitch(Strict):
+    scheme: Literal["unique", "grouped"]
+    assisted: bool = False
+    recreate: bool = False
+
+
 class Revision(Strict):
     parent_id: str | None = None
     batch_id: str
     stage: Literal[1, 2, 3]
+    scheme: Literal["unique", "grouped"] | None = None
     title: str = Field(min_length=1, max_length=160)
     scope: Literal["finite", "open"] = "finite"
     write_combination_limits: bool = False

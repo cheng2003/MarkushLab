@@ -189,6 +189,7 @@ def test_standalone_core_edit_validation_scope_and_word_export(project_client):
     after = wait_job(client, project, edited["job_id"])
     assert after["exact"] and set(after["verified_ids"]) == {"A", "B", "C"}
     assert not after["validation"]["issues"]
+
     # Default prose allows 3 cross-product extras (>= MAX_SCOPE_EXAMPLES), so status is partial until
     # combination limits are enabled.
     assert after["validation"]["status"] in {"expanded", "partial"}
@@ -527,4 +528,159 @@ def test_standalone_core_edit_with_x_sites(project_client):
     after = wait_job(client, project, edited["job_id"])
     assert after["exact"] and set(after["verified_ids"]) == {"A", "B", "C"}
     assert not after["validation"]["issues"]
+
+
+def test_independent_stage1_scheme_tracks_switch_and_edit(project_client):
+    client, project = project_client
+    csv = (
+        b"id,SMILES\n"
+        b"A,Fc1ccc(Cc2ccccn2)cc1\n"
+        b"B,Clc1ccc(Cc2ccccn2)cc1\n"
+        b"C,Fc1ccc(CCc2ccccn2)cc1\n"
+        b"D,Clc1ccc(CCc2ccccn2)cc1\n"
+    )
+    batch = upload(client, project, csv)
+    grouped_groups = [
+        {
+            "name": "G1",
+            "core": "[*:1]c1ccc(Cc2ccccn2)cc1",
+            "assignments": {"A": ["[*:1]F"], "B": ["[*:1]Cl"]},
+            "combinations": None,
+        },
+        {
+            "name": "G2",
+            "core": "[*:1]c1ccc(CCc2ccccn2)cc1",
+            "assignments": {"C": ["[*:1]F"], "D": ["[*:1]Cl"]},
+            "combinations": None,
+        },
+    ]
+    g1, g1_res = save_rules(client, project, batch, grouped_groups)
+    assert g1_res["exact"]
+
+    # Compute total formula on grouped draft, then switch to unique scheme -> materializes independent unique draft.
+    total_job = good(client.post(f"{project}/revisions/{g1}/total-formula"))
+    wait_job(client, project, total_job["job_id"])
+    switched = good(client.post(f"{project}/stage1-scheme/switch", json={"scheme": "unique"}))
+    assert switched["created"] is True
+    assert switched["scheme"] == "unique"
+    u1 = switched["revision_id"]
+    assert u1 != g1
+
+    u1_view = good(client.get(f"{project}/revisions/{u1}"))
+    assert u1_view["stage1_schemes"]["active"] == "unique"
+    assert u1_view["stage1_schemes"]["unique"]["revision_id"] == u1
+    assert u1_view["stage1_schemes"]["grouped"]["revision_id"] == g1
+    # Unique track supports full trace and full rule editing independently.
+    trace = good(client.get(f"{project}/revisions/{u1}/input-traces/2"))
+    assert trace["status"] == "rebuilt"
+
+    u1_rules = u1_view["revision"]["data"]
+    u2_saved = good(client.post(f"{project}/revisions", json={
+        **u1_rules,
+        "parent_id": u1,
+        "write_combination_limits": True,
+        "reason": "唯一通式独立开启关联限定",
+    }))
+    u2 = u2_saved["revision_id"]
+    wait_job(client, project, u2_saved["job_id"])
+
+    # Switch back to grouped track -> returns untouched g1 without recreating.
+    back = good(client.post(f"{project}/stage1-scheme/switch", json={"scheme": "grouped"}))
+    assert back["created"] is False
+    assert back["revision_id"] == g1
+
+    g1_view = good(client.get(f"{project}/revisions/{g1}"))
+    assert g1_view["stage1_schemes"]["active"] == "grouped"
+    assert g1_view["stage1_schemes"]["unique"]["revision_id"] == u2
+    assert g1_view["revision"]["data"]["write_combination_limits"] is False
+
+    # Edit grouped track independently -> creates g2 without affecting u2.
+    g2_saved = good(client.post(f"{project}/revisions", json={
+        **g1_view["revision"]["data"],
+        "parent_id": g1,
+        "title": "分组通式独立修订",
+        "reason": "分组通式独立修改",
+    }))
+    g2 = g2_saved["revision_id"]
+    wait_job(client, project, g2_saved["job_id"])
+
+    # Switch back to unique -> lands on u2 with its own edits intact; grouped pointer is now g2.
+    reenter = good(client.post(f"{project}/stage1-scheme/switch", json={"scheme": "unique"}))
+    assert reenter["created"] is False
+    assert reenter["revision_id"] == u2
+    u2_view = good(client.get(f"{project}/revisions/{u2}"))
+    assert u2_view["revision"]["data"]["write_combination_limits"] is True
+    assert u2_view["stage1_schemes"]["grouped"]["revision_id"] == g2
+
+
+def test_suggest_chain_cuts_retries_rejected_group_once_and_preserves_round1(monkeypatch):
+    from markush import linked_r_batch, workbuddy_sdk
+    from markush.chemistry import molecule
+    linked_r_chain = linked_r_batch.linked_r_chain
+
+    core = "c1ccccc1[*:1][*:2][*:3]"
+    assignments = {
+        "A": ["[*:1]Cc1ccncc1CO"],
+        "B": ["[*:1]CCc1ccncc1CO"],
+    }
+    group = {"name": "G", "core": core, "assignments": assignments, "combinations": None}
+    records = import_csv(b"id,SMILES\nA,c1ccccc1Cc2ccncc2CO\nB,c1ccccc1CCc2ccncc2CO\n")
+    edges = linked_r_chain(molecule(core))
+    plan = linked_r_batch.chain_split_plan(group, records, edges)
+    assert len(plan["pending_groups"]) == 2
+
+    prompts = []
+    # Round 1: F1 valid option 1, F2 invalid out-of-range option 99 -> triggers round 2 for F2 only.
+    # Round 2: F2 fixed to valid option 1.
+    responses = [
+        '{"choices":{"F1":1,"F2":99},"summary":"第一轮尝试"}',
+        '{"choices":{"F2":1},"summary":"第二轮修正 F2"}',
+    ]
+
+    def fake_complete(prompt, **kwargs):
+        prompts.append(prompt)
+        return responses[len(prompts) - 1], {}
+
+    monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
+    monkeypatch.setattr(workbuddy_sdk, "complete", fake_complete)
+
+    res = linked_r_batch.suggest_chain_cuts(group, records, edges)
+    assert res["rounds"] == 2
+    assert res["retried_groups"] == 1
+    assert len(prompts) == 2
+    assert "previous_round_rejected" in prompts[1]
+    assert "F2" in prompts[1]
+    assert set(res["assignments"]) == {"A", "B"}
+    assert res["remaining_groups"] == 0
+
+
+def test_suggest_chain_cuts_does_not_force_retry_when_ai_omits_ambiguous_group(monkeypatch):
+    from markush import linked_r_batch, workbuddy_sdk
+    from markush.chemistry import molecule
+    linked_r_chain = linked_r_batch.linked_r_chain
+
+    core = "c1ccccc1[*:1][*:2][*:3]"
+    assignments = {"A": ["[*:1]Cc1ccncc1CO"]}
+    group = {"name": "G", "core": core, "assignments": assignments, "combinations": None}
+    records = import_csv(b"id,SMILES\nA,c1ccccc1Cc2ccncc2CO\nB,c1ccccc1CCc2ccncc2CO\n")
+    edges = linked_r_chain(molecule(core))
+
+    calls = 0
+
+    def fake_complete(prompt, **kwargs):
+        nonlocal calls
+        calls += 1
+        return '{"choices":{},"summary":"存在多个合理切法，交由人工确认"}', {}
+
+    monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
+    monkeypatch.setattr(workbuddy_sdk, "complete", fake_complete)
+
+    res = linked_r_batch.suggest_chain_cuts(group, records, edges)
+    assert calls == 1
+    assert res["rounds"] == 1
+    assert res["retried_groups"] == 0
+    assert res["assignments"] == {}
+    assert res["remaining_groups"] == 1
+
+
 
