@@ -334,7 +334,8 @@ def _validate_upper_request(store, project, revision_id, user, requested_model=N
         coverage = coverage_snapshot(db, project, base, records)
         if not coverage:
             raise HTTPException(409, "请先等待基础稿完成结构核算。")
-        partial_base = not coverage["exact"]
+        from .stage1_validation import clean_stage1
+        partial_base = not clean_stage1(coverage)
         approved = approved_documents(batch, store.root) if provider == "deepseek" else None
         if provider == "deepseek" and not deepseek_available(batch, store.root):
             raise HTTPException(409, "分层模型尚未配置，或当前批次未获准使用 DeepSeek。")
@@ -459,7 +460,7 @@ def execute_upper_layering(store, project, revision_id, user, *, model=None, pro
             source = provider
 
     if partial_base:
-        notice = (notice + " 当前基础稿含待复核的覆盖差异，以下上位定义仅基于已可识别的片段归纳。").strip()
+        notice = (notice + " 当前基础稿含待复核的覆盖差异，变量归属或成文范围尚未完整核验。以下上位定义仅基于已可识别的片段归纳。").strip()
     if image_refs and not images and not notice.startswith("图文模型未"):
         notice = (notice + " 该次模型未读取案例原图，图式可打开原件核对。").strip()
     evidence_ids.extend(ref["id"] for ref in linked_refs)

@@ -1112,7 +1112,7 @@ def generalize_rules(rules, definitions=(), *, rule_config=None, split_variables
         upper_sites = {defn["site"] for defn in definitions if defn["group"] == name}
         manual_defs = [
             defn for defn in group.get("sub_definitions", [])
-            if defn["site"] not in upper_sites
+            if defn["site"] not in upper_sites and not defn.get("parent_id")
         ]
         group_defs = defaultdict(list)
         for defn in [*(d for d in definitions if d["group"] == name), *manual_defs]:

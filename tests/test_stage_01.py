@@ -22,7 +22,7 @@ from markush.chemdraw import verify_word
 from markush.chemistry import (FRAGMENT_CUT_FRACTION, atom_variable_count, draft_figure_molfile, draw_substituent,
                                fragment_endpoint_order, identity, labels, molecule, rebuild, validate_draft_structure)
 from markush.export import draft_docx, stage1_claim_body, stage1_draft, stage1_formula_content
-from markush.stage1_text import CHOICE_INTRO, audit_formula_text
+from markush.stage1_text import CHOICE_INTRO, COMBINATION_LIMIT_INTRO, audit_formula_text, read_combination_limits
 from scripts import stage1_atom_benchmark
 from scripts.stage1_mixed_benchmark import PANELS, panel
 
@@ -439,7 +439,10 @@ def test_upload_and_calculate_stage1_csv(project_client, monkeypatch, filename, 
         }
 
     confirmation = client.post(f"{project}/revisions/{revision}/review", json={})
-    assert confirmation.status_code == (409 if pending else 200)
+    expected = {"01_correlated_sites.csv": "expanded", "07_alkene_geometry.csv": "expanded",
+                "11_panel_120.csv": "partial"}.get(filename, "needs_correction" if pending else "verified")
+    assert result["validation"]["status"] == expected
+    assert confirmation.status_code == (200 if expected == "verified" else 409)
 
 
 def custom_groups(client, project, batch, core):
@@ -900,6 +903,107 @@ def test_stage1_decompose_selection_only_checks_requested_valid_ids(project_clie
                        json={**body, "input_ids": ["V-03"]}).status_code == 400
 
 
+def test_draft_scope_checks_emitted_values_independently_of_listed_combinations(project_client):
+    client, project = project_client
+    core = "c1nc([*:1])ccc1[*:2]"
+    combinations = {
+        "A": ["F[*:1]", "C[*:2]"],
+        "B": ["Cl[*:1]", "O[*:2]"],
+        "C": ["F[*:1]", "O[*:2]"],
+        "D": ["Br[*:1]", "C[*:2]"],
+    }
+    csv_data = "id,SMILES\n" + "".join(f"{identifier},{rebuild(core, parts)}\n"
+                                       for identifier, parts in combinations.items())
+    upload = good(client.post(project + "/imports", files={"file": ("scope.csv", csv_data.encode())}))
+    revision, outcome = save_rules(client, project, upload["batch_id"], [{
+        "name": "式 I", "core": core, "assignments": {identifier: combinations[identifier] for identifier in ("A", "B")},
+    }])
+    assert outcome["verified_ids"] == ["A", "B"] and outcome["missing_ids"] == ["C", "D"]
+    scope = outcome["draft_scope"]
+    assert scope["complete"] and scope["covered_ids"] == ["A", "B", "C"] and scope["missing_ids"] == ["D"]
+    assert {example["smiles"] for example in scope["extra_examples"]} == {
+        rebuild(core, combinations["C"]), rebuild(core, ["Cl[*:1]", "C[*:2]"]),
+    }
+    trace = good(client.get(f"{project}/revisions/{revision}/input-traces/4"))
+    assert trace["listed_coverage"] == "not_listed" and trace["draft_coverage"] == "covered"
+    response = client.get(f"{project}/revisions/{revision}/word")
+    assert response.status_code == 200
+    document = Document(io.BytesIO(response.content))
+    assert any("已列组合之外的结构" in paragraph.text for paragraph in document.paragraphs)
+    with client.app.state.store.connection(write=True) as db:
+        db.execute("UPDATE jobs SET result=json_remove(result, '$.draft_scope') WHERE target=? AND kind='coverage'",
+                   (revision,))
+    legacy = Document(io.BytesIO(client.get(f"{project}/revisions/{revision}/word").content))
+    assert any("已列组合之外的结构" in paragraph.text for paragraph in legacy.paragraphs)
+
+    current = good(client.get(f"{project}/revisions/{revision}"))["revision"]["data"]
+    group = current["groups"][0]
+    group["assignments"]["C"] = combinations["C"]
+    group["combinations"] = [combinations["A"], combinations["B"]]
+    changed = good(client.post(project + "/revisions", json={
+        **current, "parent_id": revision, "write_combination_limits": True,
+    }))
+    updated = wait_job(client, project, changed["job_id"])
+    strict = updated["draft_scope"]
+    assert strict["complete"] and strict["limited_groups"] == ["式 I"]
+    assert strict["covered_ids"] == ["A", "B"] and strict["missing_ids"] == ["C", "D"]
+    assert not strict["extra_examples"]
+    assert updated["verified_ids"] == ["A", "B", "C"]
+    path = f"{project}/revisions/{changed['revision_id']}"
+    trace = good(client.get(path + "/input-traces/4"))
+    assert trace["status"] == "rebuilt" and trace["listed_coverage"] == "not_listed"
+    assert trace["draft_coverage"] == "missing"
+    detail = good(client.get(path))
+    assert detail["revision"]["data"]["write_combination_limits"]
+    assert detail["stage1_draft"]["text_audit"]["ok"]
+    paragraphs = [paragraph.text for paragraph in Document(io.BytesIO(client.get(path + "/word").content)).paragraphs]
+    assert "本式各变量的取值须符合下列任一组限定。每组内各项同时满足。" in paragraphs
+    assert "1）R1为氟，R2为甲基。" in paragraphs and "2）R1为氯，R2为羟基。" in paragraphs
+    assert not any("已列组合之外的结构" in paragraph for paragraph in paragraphs)
+
+
+def test_combination_limit_reader_rejects_a_cross_product_in_the_written_condition():
+    terms = {"R1": {"氟": "F[*:1]", "氯": "Cl[*:1]"}, "R2": {"甲基": "C[*:2]", "羟基": "O[*:2]"}}
+    allowed = [("C[*:2]", "F[*:1]"), ("Cl[*:1]", "O[*:2]")]
+    paragraphs = [{"text": COMBINATION_LIMIT_INTRO}, {"text": "1）R1选自氟或氯，R2选自甲基或羟基。"}]
+    with pytest.raises(ValueError, match="额外或重复"):
+        read_combination_limits(paragraphs, terms, allowed)
+
+
+def test_input_trace_retains_duplicate_rows_and_checks_listed_coverage_separately(project_client):
+    client, project = project_client
+    upload = good(client.post(project + "/imports", files={
+        "file": ("trace.csv", b"id,SMILES\nA,CO\nB,CO\nD,CF\n,CC\nQ,CC\nQ,CCC\n"),
+    }))
+    rules = {"batch_id": upload["batch_id"], "stage": 1, "title": "逐行追溯",
+             "groups": [{"name": "式 I", "core": "C[*:1]", "assignments": {"A": ["O[*:1]"]}}]}
+    base = good(client.post(project + "/revisions", json=rules))
+    wait_job(client, project, base["job_id"])
+    path = f"{project}/revisions/{base['revision_id']}/input-traces/"
+    same_structure = good(client.get(path + "3"))
+    assert same_structure["source"]["id"] == "B"
+    assert same_structure["status"] == "unassigned" and same_structure["listed_coverage"] == "covered"
+    assert good(client.get(path + "4"))["listed_coverage"] == "not_listed"
+    assert good(client.get(path + "5"))["problems"] == ["missing_id"]
+    for line, smiles in ((6, "CC"), (7, "CCC")):
+        trace = good(client.get(path + str(line)))
+        assert trace["status"] == "input_issue" and trace["problems"] == ["duplicate_id"]
+        assert trace["source"]["raw"] == smiles and trace["source"]["line"] == line
+
+    rules["groups"][0]["assignments"]["A"] = ["F[*:1]"]
+    edited = base
+    for _ in range(2):
+        rules["parent_id"] = edited["revision_id"]
+        edited = good(client.post(project + "/revisions", json=rules))
+        wait_job(client, project, edited["job_id"])
+    trace = good(client.get(f"{project}/revisions/{edited['revision_id']}/input-traces/2"))
+    assert trace["status"] == "rebuild_mismatch"
+    assert trace["previous_assignment"]["revision_id"] == base["revision_id"]
+    assert trace["previous_assignment"]["version_distance"] == 2
+    term, = trace["previous_assignment"]["terms"]
+    assert term["atom_indices"] == [1] and term["attachment_atoms"] == [0]
+
+
 def test_keep_unspecified_stereo_keeps_source_and_other_flags(project_client):
     client, project = project_client
     batch, _ = import_batch(client, project, "04_import_flags.csv")
@@ -1005,7 +1109,10 @@ def test_total_formula_is_exact_and_separate_until_saved(project_client):
     grouped = view["grouped_stage1_reference"]
     assert grouped["revision"]["id"] == version
     assert grouped["revision"]["data"]["groups"] == good(client.get(f"{project}/revisions/{version}"))["revision"]["data"]["groups"]
-    assert grouped["job"]["result"] == {"exact": True, "verified_ids": base["verified_ids"]}
+    assert grouped["job"]["result"] == {
+        "exact": True, "verified_ids": base["verified_ids"], "draft_scope": base["draft_scope"],
+        "validation": {key: value for key, value in base["validation"].items() if key != "rows"},
+    }
     assert len(good(client.get(f"{project}/revisions/{version}"))["revision"]["data"]["groups"]) == 3
     assert client.post(route+"/save").status_code == 409
 
@@ -1062,7 +1169,10 @@ def test_auto_draft_queues_unique_formula_and_keeps_the_grouped_version(project_
     assert result["status"] == status
     if status == "verified":
         preview = good(client.get(route))
-        assert preview["preferred"] and preview["equivalent"]
+        assert preview["equivalent"] and not preview["preferred"]
+        assert preview["check"]["validation"]["status"] == "expanded"
+        assert client.post(route + "/save?confirm=true").status_code == 409
+        assert good(client.get(project))["project"]["head_id"] == version
     assert good(client.post(route))["job_id"] == unique["id"]
     assert good(client.get(project))["project"]["head_id"] == version
 

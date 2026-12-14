@@ -39,7 +39,7 @@ async function layeredProject(page) {
   const {batch_id}=await post(page,root+'/demo')
   const assignments={'1':['F[*:1]','C[*:2]'],'2':['F[*:1]','CC[*:2]'],'3':['Cl[*:1]','C[*:2]']}
   const group={name:'内部测试组名',core:'[*:1]c1nccc([*:2])c1',assignments}
-  const base=await post(page,root+'/revisions',{stage:1,title:'合成基础稿',batch_id,groups:[group]})
+  const base=await post(page,root+'/revisions',{stage:1,title:'合成基础稿',batch_id,groups:[group],write_combination_limits:true})
   await waitJob(page,root,base.job_id)
   await post(page,root+'/revisions/'+base.revision_id+'/review',{})
   const source=await seedDocument(page,root,'case','合成参考案例','Claim 1. A layered structure rule.')
@@ -70,7 +70,7 @@ test('Stage 3 · 指定原件、命中回查、试算修订和导出',async({pag
   await layeredProject(page)
   await page.getByText('准备现有技术材料',{exact:false}).click()
   await page.getByRole('button',{name:'上传 PDF',exact:true}).click()
-  const upload=page.getByRole('dialog',{name:'上传申请材料'})
+  const upload=page.getByRole('dialog',{name:'上传现有技术 PDF'})
   await expect(upload.getByLabel('材料标题',{exact:true})).toHaveCount(0)
   await upload.getByLabel('公开号',{exact:true}).fill('SYN-PA-01')
   await upload.getByLabel('公开日',{exact:true}).fill('2020-01-01')

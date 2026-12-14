@@ -189,7 +189,7 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
   const [error, setError] = useState('')
   const [smilesInput, setSmilesInput] = useState(value || '')
   const [mode, setMode] = useState('replace')
-  const [displayMode, setDisplayMode] = useState('independent')
+  const [displayMode, setDisplayMode] = useState(splitConfig?.nested?'paired':'independent')
   const [splitPreview, setSplitPreview] = useState(null)
   const [previewing, setPreviewing] = useState(false)
   const [customVarInput, setCustomVarInput] = useState('')
@@ -623,7 +623,7 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
         <button type="button" role="tab" className={'chip '+(mode==='replace'?'selected':'')} aria-selected={mode==='replace'}
           disabled={saving||previewing} onClick={()=>switchMode('replace')}>修改此片段</button>
         <button type="button" role="tab" className={'chip '+(mode==='split'?'selected':'')} aria-selected={mode==='split'}
-          disabled={saving||previewing} onClick={()=>switchMode('split')}>拆分为子 R 位</button>
+          disabled={saving||previewing} onClick={()=>switchMode('split')}>{splitConfig.nested?'继续拆分子 R 位':'拆分为子 R 位'}</button>
       </div>}
       <button type="button" className="drawing-tool" disabled={!ready||saving||previewing} onClick={fitDrawing}>
         <Focus size={16} aria-hidden="true"/>适应画布
@@ -680,14 +680,14 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
         {allowCustomVar&&drawingPanel==='variables'&&<section className="drawing-panel" aria-label="变量设置">
           <h3>变量设置</h3>
           {mode==='split'&&canSplit&&<>
-            <p>保留 R{splitSite} 的波浪线端，用左侧 R-Group 工具在切口增加 1～4 个子 R 位，可选 {suggestedLabels} 等。保存后批量拆分同组片段。</p>
-            <Field label="多子位点写法">
+            <p>保留 R{splitSite} 的波浪线端，用左侧 R-Group 工具在切口增加子 R 位，可选 {suggestedLabels} 等。保存后批量拆分同组片段。</p>
+            {!splitConfig.nested&&<Field label="多子位点写法">
               <select value={displayMode} disabled={saving||previewing}
                 onChange={event=>{setDisplayMode(event.target.value); setSplitPreview(null)}}>
                 <option value="independent">按子位点分别列举（专利常规写法）</option>
                 <option value="paired">按实际配对组合列举</option>
               </select>
-            </Field>
+            </Field>}
           </>}
           <p>先在画布选中一个原子，再应用自定义名称或点选常用标签。</p>
           <div className="drawing-fields">
@@ -750,12 +750,18 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     {mode==='split'&&splitPreview&&<section className="fragment-split-preview" aria-label="子 R 位拆分预览">
       <div className="split-preview-head">
         <strong>拆分匹配结果</strong>
-        <span role="status">已匹配同组 {splitPreview.matched_count} / {splitPreview.total_site_fragments} 种 R{splitPreview.site} 片段（覆盖 {splitPreview.matched_molecule_count} 个分子）
+        <span role="status">已匹配同组 {splitPreview.matched_count} / {splitPreview.total_site_fragments} 种 {splitPreview.site_label || `R${splitPreview.site}`} 片段（覆盖 {splitPreview.matched_molecule_count} 个分子）
           {splitPreview.unmatched_count>0?`，其余 ${splitPreview.unmatched_count} 种保留为具体基团`:''}。</span>
       </div>
+      {!!splitPreview.limited_fragments?.length&&<details>
+        <summary>搜索达到上限，已保留 {splitPreview.limited_fragments.length} 种原片段</summary>
+        {splitPreview.limited_fragments.map(item=><p key={item.smiles}>
+          {item.input_ids.join('、')}　<code>{item.smiles}</code>　{item.reason}
+        </p>)}
+      </details>}
       <div className="split-preview-grid">
         <div className="split-preview-card">
-          <strong>R{splitPreview.site} 骨架（含 {splitPreview.variables.join('、')}）</strong>
+          <strong>{splitPreview.site_label || `R${splitPreview.site}`} 骨架（含 {splitPreview.variables.join('、')}）</strong>
           <Mol smiles={splitPreview.figure} compact monochrome substituent alt="拆分后的子位点骨架"/>
         </div>
         {splitPreview.per_variable_values.map(entry=><div className="split-preview-card" key={entry.name}>

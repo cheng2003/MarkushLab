@@ -129,7 +129,7 @@ function Login({ onLogin }) {
   </form></div>
 }
 
-function HistoryPanel({ versions, opinions = [], headId, onVersion, layeringEnabled }) {
+function HistoryPanel({ versions, opinions = [], headId, onVersion, layeringEnabled, onReview }) {
   const upperRevIds = new Set(
     layeringEnabled
       ? opinions.filter(row => row.task === 'upper_layering').map(row => row.revision_id)
@@ -138,7 +138,9 @@ function HistoryPanel({ versions, opinions = [], headId, onVersion, layeringEnab
   return <section className="panel">
     <div className="panel-head">
       <div><h2>草稿版本</h2><p>点击任意历史版本，可直接切换查看该版的基础稿及对应的分层稿。</p></div>
-      <History size={18}/>
+      {layeringEnabled && versions.length>0
+        ? <button type="button" className="button secondary small" onClick={onReview}>审核意见</button>
+        : <History size={18}/>}
     </div>
     {!versions.length && <Empty title="尚无草稿版本"/>}
     {versions.map(v => <button key={v.id} type="button" className="list-link" disabled={v.stage>1&&!layeringEnabled}
@@ -146,7 +148,9 @@ function HistoryPanel({ versions, opinions = [], headId, onVersion, layeringEnab
       <div><strong>{v.title}</strong><small>{stageName[v.stage]} · {shortId(v.id)} · {dateTime(v.created)}</small></div>
       <div className="chips">
         {v.id === headId && <Badge tone="good">当前</Badge>}
-        <Badge tone={v.reviewed_at ? 'good' : ''}>{v.reviewed_at ? '已确认' : '待审核'}</Badge>
+        {v.reviewed_at && v.stage===1 && v.validation_status!=='verified'
+          ? <Badge tone="warn">{v.validation_status?'已审核 · 差异待核对':'已审核 · 需重新核对'}</Badge>
+          : <Badge tone={v.reviewed_at ? 'good' : ''}>{v.reviewed_at ? '已确认' : '待审核'}</Badge>}
         {upperRevIds.has(v.id) && <Badge tone="good">含分层稿</Badge>}
       </div>
     </button>)}
@@ -323,7 +327,7 @@ function Workspace({ user, onLogout }) {
     data?.opinions.some(row => row.task === 'upper_layering' && row.revision_id === latestAvailable.id))
   const activeStage = view === 'prior' ? 3 : view === 'layering' ? 2 : view === 'structure' ? 1 : progressPhase
   const completedStages = new Set()
-  if (progressPhase > 1 || latestAvailable?.reviewed_at) completedStages.add(1)
+  if (progressPhase > 1 || (latestAvailable?.reviewed_at && latestAvailable.validation_status==='verified')) completedStages.add(1)
   if (progressPhase > 2 || (progressPhase === 2 && latestAvailable?.reviewed_at) || hasUpperDraft) completedStages.add(2)
   if (progressPhase === 3 && latestAvailable?.reviewed_at) completedStages.add(3)
   const stageStatus = i => i === activeStage ? 'active' : completedStages.has(i) ? 'complete' : ''
@@ -492,7 +496,7 @@ function Workspace({ user, onLogout }) {
           {view === 'materials' && <Materials key={project} {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}/>}
           {view === 'review' && <Reviews key={project} {...{project,data,version,selectedRefs,reviewable,run,refresh}} onMaterials={() => setTab('materials')}/>}
           {view === 'history' && <HistoryPanel versions={data.versions} opinions={data.opinions}
-            headId={data.project.head_id} layeringEnabled={layeringEnabled} onVersion={selectVersion}/>}
+            headId={data.project.head_id} layeringEnabled={layeringEnabled} onVersion={selectVersion} onReview={()=>setTab('review')}/>}
         </>}
       </div>
     </main>

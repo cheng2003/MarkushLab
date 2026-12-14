@@ -10,6 +10,7 @@ from . import layering_models
 from . import pdf_vision
 from . import stage1_assist
 from . import workbuddy_sdk
+from .assignment_trace import input_assignment_trace
 from .candidate_comparison import DEMO_CSV
 from .chemdraw import EditableFigures, word_available
 from .chemistry import (ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count, atom_variable_positions,
@@ -26,22 +27,27 @@ from .linked_r_batch import (
     ai_split_linked_r,
     apply_position_split,
     apply_review_cut,
-    apply_chain_suggestions,
     auto_split_linked_r,
     batch_split,
     chain_review_summary,
     chain_split_plan,
     classify_chain_cuts,
     linked_r_chain,
+    linked_r_graph,
     matches_before_chain_extension,
+    pending_terminal_hydrogen_paths,
+    preview_similar_chain_cuts,
     remerge_linked_r_assignments,
     suggest_chain_cuts,
     summarize_applied_chain_cuts,
     update_linked_chain,
 )
+from .linked_r_graph import graph_split_plan, update_linked_graph
+from .stage1_mutations import migrate_limits, migrate_revision_limits
 from .managed_agents import available as workbuddy_api_available
 from .shared_layout import absorb_fixed_structures
 from .spreadsheet import import_xlsx
+from .stage1_validation import VERSION as VALIDATION_VERSION, clean_stage1, current_validation
 from .storage import LOCAL_PREVIEW_USER, audit, decode, digest, encode, enqueue, now, reusable_guidance, save_revision, uid
 from .total_formula import ALIGNMENT_VERSION
 from .upper_layering import option_values
@@ -108,6 +114,35 @@ def stage1_preview(rules, *, inherit=False):
     return draft
 
 
+def validation_summary(result):
+    """Keep per-atom data in the job snapshot; expose only compact abnormal row summaries."""
+    validation = result["validation"]
+    summary = {key: value for key, value in validation.items() if key != "rows"}
+    abnormal_rows = []
+    for row in validation.get("rows", ()):
+        abnormal = [
+            {"group": assignment["group"], "status": assignment["status"],
+             **({"reason": assignment["reason"]} if assignment.get("reason") else {})}
+            for assignment in row.get("assignments", ())
+            if assignment.get("status") != "rebuilt"
+        ]
+        if row.get("status") != "rebuilt" or abnormal:
+            abnormal_rows.append({
+                "line": row.get("line"),
+                "id": row.get("id"),
+                "status": row.get("status"),
+                "assignments": abnormal,
+            })
+    if abnormal_rows:
+        summary["abnormal_rows"] = abnormal_rows
+    return summary
+
+
+def grouping_check(result):
+    return {"exact": result["exact"], "verified_ids": result["verified_ids"],
+            "draft_scope": result["draft_scope"], "validation": validation_summary(result)}
+
+
 def grouped_stage1_reference(db, revision):
     reference = db.execute("""WITH RECURSIVE ancestors(id, parent_id, depth) AS (
         SELECT id, parent_id, 0 FROM revisions
@@ -116,7 +151,7 @@ def grouped_stage1_reference(db, revision):
         SELECT r.id, r.parent_id, a.depth+1 FROM ancestors a JOIN revisions r ON r.id=a.parent_id
         WHERE r.project_id=:project AND r.batch_id=:batch AND r.stage=1
     )
-    SELECT r.*, j.status AS coverage_status, json_extract(j.result, '$.verified_ids') AS verified_ids
+    SELECT r.*, j.result AS coverage_result
     FROM ancestors a JOIN revisions r ON r.id=a.id
     JOIN jobs j ON j.project_id=r.project_id AND j.target=r.id AND j.kind='coverage'
     WHERE json_array_length(r.data, '$.groups')>1 AND j.status='done'
@@ -127,10 +162,15 @@ def grouped_stage1_reference(db, revision):
     if reference is None:
         return None
     view = version_view(reference)
-    view.pop("coverage_status")
-    verified_ids = decode(view.pop("verified_ids"))
+    checked = decode(view.pop("coverage_result"))
+    if not current_validation(checked):
+        from .work import calculate
+        batch = scoped(db, "batches", revision["project_id"], revision["batch_id"])
+        checked = calculate(decode(batch["records"]), view["data"], [], lambda _: None)
+        if not checked["exact"]:
+            return None
     return {"revision": view, "stage1_draft": stage1_preview(view["data"]),
-            "job": {"status": reference["coverage_status"], "result": {"exact": True, "verified_ids": verified_ids}}}
+            "job": {"status": "done", "result": grouping_check(checked)}}
 
 
 def checked_draft_docx(*args, chemdraw=False, image_fallback=False, **kwargs):
@@ -204,6 +244,7 @@ def install_routes(api, store, worker, current):
     from .materials import install_materials
     from .prior_art import evidence_signature, install_prior_art, prior_documents, scope_blocked
     from .review import install_review
+    from .stage1_repair import RepairFeedback, evaluate_repair, preview_repair, repair_group
     from .work import calculate, compare_prior, coverage_snapshot, enqueue_total_formula, groups_for_claim, range_comparison
     install_feedback(api, store, current)
     install_materials(api, store, worker, current)
@@ -291,7 +332,12 @@ def install_routes(api, store, worker, current):
             row = access(db, project, user)
             batch = scoped(db, "batches", project, row["batch_id"]) if row["batch_id"] else None
             versions = [version_view(item, False) for item in db.execute(
-                "SELECT * FROM revisions WHERE project_id=? ORDER BY created DESC,rowid DESC", (project,))]
+                """SELECT r.*, (SELECT json_extract(j.result,'$.validation.status') FROM jobs j
+                       WHERE j.project_id=r.project_id AND j.target=r.id AND j.kind='coverage'
+                         AND j.status='done' AND json_extract(j.result,'$.validation.version')=?
+                       ORDER BY j.created DESC,j.rowid DESC LIMIT 1) AS validation_status
+                   FROM revisions r WHERE r.project_id=? ORDER BY r.created DESC,r.rowid DESC""",
+                (VALIDATION_VERSION, project))]
             jobs = [job_view(item, False) for item in db.execute(
                 "SELECT * FROM jobs WHERE project_id=? ORDER BY created DESC,rowid DESC LIMIT 40", (project,))]
             docs = [dict(item) for item in db.execute(
@@ -521,7 +567,9 @@ def install_routes(api, store, worker, current):
                 previous_rules = decode(parent["data"])
 
                 def independent_scope(draft):
-                    return [(claim["id"], groups_for_claim(draft, claim)) for claim in draft["claims"] if not claim["parent"]]
+                    return [(claim["id"], [c.Group.model_validate(group).model_dump()
+                                           for group in groups_for_claim(draft, claim)])
+                            for claim in draft["claims"] if not claim["parent"]]
 
                 if body.scope != "finite" or previous_rules["scope"] != "finite" or independent_scope(rules) != independent_scope(previous_rules):
                     raise HTTPException(400, "手动改动独立项的限定时，请关联本案依据。")
@@ -535,6 +583,8 @@ def install_routes(api, store, worker, current):
                 raise HTTPException(400, "现有技术材料在第三阶段绑定。")
             prior = prior_documents(db, project, body.prior_document_ids)
             records = decode(batch["records"])
+            if body.stage == 1 and parent:
+                migrate_revision_limits(decode(parent["data"]), rules, records)
             if prior:
                 previous = coverage_snapshot(db, project, parent, records)
                 if not previous:
@@ -553,6 +603,9 @@ def install_routes(api, store, worker, current):
             rules = decode(row["data"])
             job = db.execute("SELECT * FROM jobs WHERE project_id=? AND kind='coverage' AND target=?", (project, revision)).fetchone()
             result = decode(job["result"]) or {}
+            if row["stage"] == 1 and result and not current_validation(result):
+                records = decode(scoped(db, "batches", project, row["batch_id"])["records"])
+                result = calculate(records, rules, [], lambda _: None)
             parent = db.execute("SELECT result FROM jobs WHERE project_id=? AND kind='coverage' AND target=?",
                                 (project, row["parent_id"])).fetchone()
             baseline = decode(parent["result"]) if parent else None
@@ -578,12 +631,15 @@ def install_routes(api, store, worker, current):
                         adjusted_rules, adjusted_draft, adjusted_result = preview
                         grouped_reference["revision"]["data"] = adjusted_rules
                         grouped_reference["stage1_draft"] = adjusted_draft
-                        grouped_reference["job"]["result"] = {"exact": True, "verified_ids": adjusted_result["verified_ids"]}
+                        grouped_reference["job"]["result"] = grouping_check(adjusted_result)
                         grouped_reference["automatic_grouping"] = True
             total_job = total_formula_job(db, project, revision) if row["stage"] == 1 else None
             assisted_job = total_formula_job(db, project, revision, assisted=True) if row["stage"] == 1 else None
             chain_report = linked_chain_report(db, row, rules) if row["stage"] == 1 else None
-            return {"revision": version_view(row), "job": job_view(job), "delta": delta,
+            display_result = result or None
+            if row["stage"] == 1 and result:
+                display_result = {**result, "validation": validation_summary(result)}
+            return {"revision": version_view(row), "job": {**job_view(job, False), "result": display_result}, "delta": delta,
                     "layering_comparison": comparison if row["stage"] == 2 else None,
                     "prior_comparison": comparison if row["stage"] == 3 else None,
                     "review_note": review_note(db, project, row),
@@ -596,6 +652,51 @@ def install_routes(api, store, worker, current):
                     "can_save_total_formula": row["stage"] == 1 and can_save_total_formula(rules),
                     "layering_draft": draft if row["stage"] >= 2 else None,
                     "references": evidence_rows(db, project, rules["case_evidence_ids"] + rules["support_evidence_ids"], allow_withdrawn=True)}
+
+    @api.get("/api/projects/{project}/revisions/{revision}/input-traces/{line}")
+    def view_input_trace(project: str, revision: str, line: int, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user)
+            version = scoped(db, "revisions", project, revision)
+            if version["stage"] != 1:
+                missing()
+            batch = scoped(db, "batches", project, version["batch_id"])
+            records = decode(batch["records"])
+            record = next((item for item in records if item["line"] == line), None)
+            if record is None:
+                missing()
+            check = coverage_snapshot(db, project, version, records)
+            earlier = None
+            if version["parent_id"] and not record["problems"]:
+                earlier = db.execute("""
+                    WITH RECURSIVE ancestors(id, parent_id, depth) AS (
+                        SELECT id, parent_id, 1 FROM revisions WHERE project_id=? AND batch_id=? AND id=? AND stage=1
+                        UNION ALL
+                        SELECT r.id, r.parent_id, a.depth+1 FROM revisions r JOIN ancestors a ON r.id=a.parent_id
+                        WHERE r.project_id=? AND r.batch_id=? AND r.stage=1
+                    )
+                    SELECT a.id, r.data, a.depth, EXISTS (
+                        SELECT 1 FROM jobs j, json_each(j.result, '$.verified_ids') verified
+                        WHERE j.project_id=? AND j.target=a.id AND j.kind='coverage' AND j.status='done'
+                          AND verified.value=?
+                    ) AS was_verified
+                    FROM ancestors a JOIN revisions r ON r.id=a.id
+                    WHERE a.depth=1 OR was_verified
+                    ORDER BY was_verified DESC, a.depth LIMIT 1
+                """, (project, batch["id"], version["parent_id"], project, batch["id"], project, record["id"])).fetchone()
+        report = check["validation"] if check and current_validation(check) else None
+        snapshot = next((r for r in report["rows"] if r["line"] == line and r["id"] == record["id"]), None) if report else None
+        trace = input_assignment_trace(record, decode(version["data"]), decode(earlier["data"]) if earlier else None,
+                                       check, snapshot=snapshot)
+        if report:
+            trace["issues"] = [issue for issue in report["issues"] if issue.get("line") == line]
+        if check and (scope := check.get("draft_scope")) and not record["problems"]:
+            trace["draft_coverage"] = ("covered" if record["id"] in scope["covered_ids"]
+                                       else "missing" if record["id"] in scope["missing_ids"] else "unverified")
+        if "previous_assignment" in trace:
+            trace["previous_assignment"]["revision_id"] = earlier["id"]
+            trace["previous_assignment"]["version_distance"] = earlier["depth"]
+        return {**trace, "revision_id": revision, "batch_id": batch["id"]}
 
     def linked_chain_report(db, revision, rules):
         result_row = db.execute("""
@@ -617,6 +718,7 @@ def install_routes(api, store, worker, current):
             edges = linked_r_chain(molecule(current["core"]))
             classes = summarize_applied_chain_cuts(previous, current, decode(records["records"]), edges)
         return {"job_id": result_row["id"], "group": group_name, "status": result["status"],
+                "skipped_families": result.get("skipped_families", 0),
                 "source": result.get("source", "workbuddy"), "assigned": result["assigned"], "classes": classes}
 
     def editable_stage1_rules(db, project, revision, user):
@@ -737,6 +839,7 @@ def install_routes(api, store, worker, current):
             if ids:
                 reason += label + "：" + "、".join(ids[:20]) + (f"等 {len(ids)} 条。" if len(ids) > 20 else "。")
         rule = c.Revision(batch_id=original["batch_id"], stage=1, parent_id=revision, title="唯一通式草稿",
+                          write_combination_limits=original.get("write_combination_limits", False),
                           groups=[group], reason=reason)
         return rule.model_dump(), check
 
@@ -775,11 +878,13 @@ def install_routes(api, store, worker, current):
             batch = scoped(db, "batches", project, base["batch_id"])
             rules, _ = verified_total_rules(revision, decode(base["data"]), decode(batch["records"]), candidate)
         draft = stage1_preview(rules)
+        checked = calculate(decode(batch["records"]), rules, [], lambda _: None)
         needs_update = candidate.get("algorithm_version", 1) < ALIGNMENT_VERSION
         model_reason = total_formula_review_reason(candidate, draft)
-        preferred = not needs_update and model_reason is None
+        preferred = not needs_update and model_reason is None and clean_stage1(checked)
         return {**candidate, "needs_update": needs_update, "preferred": preferred, "model_reason": model_reason,
-                "draft": draft}
+                "draft": draft, "check": {**candidate["check"], "draft_scope": checked["draft_scope"],
+                                           "validation": validation_summary(checked)}}
 
     def total_formula_for_save(db, project, revision, rules, records, expected_job=None, *, assisted=False):
         if not can_save_total_formula(rules):
@@ -792,24 +897,27 @@ def install_routes(api, store, worker, current):
 
     @api.post("/api/projects/{project}/revisions/{revision}/total-formula/save", status_code=202)
     def save_total_formula(project: str, revision: str, assisted: bool = False, confirm: bool = False,
+                           total_job: str | None = None,
                            user=Depends(current)):
         with store.connection() as db:
             if confirm:
                 access(db, project, user, review=True)
             rules, records = editable_stage1_rules(db, project, revision, user)
-            alternative = total_formula_for_save(db, project, revision, rules, records, assisted=assisted)
-            candidate = total_formula_result(db, project, revision, assisted=assisted)
+            job = total_formula_job(db, project, revision, assisted)
+            expected_job = total_job or (job["id"] if job else None)
+            alternative = total_formula_for_save(db, project, revision, rules, records, expected_job, assisted=assisted)
+            candidate = total_formula_result(db, project, revision, expected_job, assisted=assisted)
             if total_formula_review_reason(candidate, stage1_preview(alternative)):
                 raise HTTPException(409, "请先核对唯一通式的连接位置和正文，再设为基础稿。")
         outcome = calculate(records, alternative, [], lambda _: None) if confirm else None
-        if confirm and (not outcome["exact"] or len(outcome["verified_ids"]) != len(records)):
-            raise HTTPException(409, "总通式未通过整批核算。")
+        if confirm and not clean_stage1(outcome):
+            raise HTTPException(409, "唯一通式存在变量归属或成文范围差异，请先保存为待核对草稿。")
         with store.connection(write=True) as db:
             if confirm:
                 access(db, project, user, review=True)
             rules, records = editable_stage1_rules(db, project, revision, user)
-            alternative = total_formula_for_save(db, project, revision, rules, records, assisted=assisted)
-            candidate = total_formula_result(db, project, revision, assisted=assisted)
+            alternative = total_formula_for_save(db, project, revision, rules, records, expected_job, assisted=assisted)
+            candidate = total_formula_result(db, project, revision, expected_job, assisted=assisted)
             if total_formula_review_reason(candidate, stage1_preview(alternative)):
                 raise HTTPException(409, "请先核对唯一通式的连接位置和正文，再设为基础稿。")
             saved = save_revision(db, project, user["id"], alternative, records, [], "revision.total_formula",
@@ -832,7 +940,9 @@ def install_routes(api, store, worker, current):
             base = scoped(db, "revisions", project, revision)
             batch = scoped(db, "batches", project, base["batch_id"])
             candidate = total_formula_result(db, project, revision, assisted=assisted)
-            alternative, check = verified_total_rules(revision, decode(base["data"]), decode(batch["records"]), candidate)
+            records = decode(batch["records"])
+            alternative, check = verified_total_rules(revision, decode(base["data"]), records, candidate)
+        check = {**calculate(records, alternative, [], lambda _: None), "alignment": check["alignment"]}
         data, word_format = checked_draft_docx({**p, "name": p["name"] + " · 唯一通式"},
                                                {"id": revision + " · 比较稿", "stage": 1}, alternative, check, [],
                                                chemdraw=chemdraw, image_fallback=image_fallback)
@@ -900,17 +1010,51 @@ def install_routes(api, store, worker, current):
             group = next((item for item in rules["groups"] if item["name"] == body.group), None)
             if group is None:
                 raise HTTPException(404, "当前基础草稿未引用该通式。")
+            saved_group = group
             saved_ids = group["assignments"].keys()
+            if body.include_repair_structures and not body.review_exceptions:
+                raise ValueError("仅生成异常建议时可附带示例结构。")
+            if body.review_exceptions or body.ai_classify:
+                if body.assignments is not None and not body.assignments.keys() <= saved_ids:
+                    raise ValueError("建议只能使用当前通式已有的编号。")
+                version = scoped(db, "revisions", project, revision)
+                previous = coverage_snapshot(db, project, version, records)
             if body.assignments is not None:
                 group = {**group, "assignments": body.assignments}
-        edges = linked_r_chain(molecule(group["core"]))
+        core = molecule(group["core"])
+        graph = linked_r_graph(core)
+        edges = graph.edges if graph else linked_r_chain(core)
+        if body.review_exceptions:
+            if (not edges or not body.ai_assign or body.ai_classify or body.reference_id
+                    or body.review_cut or body.summary_only or body.remerge or body.strategy or body.retained_fragment):
+                raise ValueError("仅可对待处理的相连变量请求 AI 异常建议。")
+            feedback = RepairFeedback(saved_group, records, previous, body.include_repair_structures)
+            proposal = suggest_chain_cuts(group, records, edges, body.instruction, exceptions=True,
+                                          feedback=feedback, graph=graph)
+            return preview_repair(rules, records, previous, group, proposal)
+        if graph:
+            if (body.ai_assign or body.ai_classify or body.reference_id
+                    or body.remerge or body.strategy or body.retained_fragment):
+                raise ValueError("当前通式按实际连接端点拆分，请从候选中确认切法。")
+            cut = tuple(body.review_cut) if body.review_cut is not None else None
+            plan = graph_split_plan(group, records, graph, review_cut=cut)
+            if body.summary_only:
+                return chain_review_summary(group, records, graph.edges, plan=plan)
+            eligible = any(len(p["cuts"]) > 1 and not p.get("more_segments") for p in plan["pending_groups"])
+            return {**plan, "ai_available": eligible and workbuddy_sdk.available()}
+        if body.reference_id is not None:
+            if (not edges or not body.review_cut or body.summary_only or body.remerge
+                    or body.ai_assign or body.ai_classify or body.strategy or body.retained_fragment):
+                raise ValueError("请先选择一组相连变量的切法。")
+            return preview_similar_chain_cuts(group, records, edges, body.reference_id, tuple(body.review_cut))
         if body.summary_only and len(edges) <= 1:
             return None
         if len(edges) > 1:
             if body.remerge or body.strategy or body.retained_fragment:
                 raise ValueError("多个串联变量请按连接顺序拆分，并核对有歧义的分组。")
             if body.ai_classify:
-                return classify_chain_cuts(group, records, edges, body.instruction)
+                proposal = classify_chain_cuts(group, records, edges, body.instruction)
+                return preview_repair(rules, records, previous, group, proposal)
             if body.ai_assign:
                 return suggest_chain_cuts(group, records, edges, body.instruction)
             cut = tuple(body.review_cut) if body.review_cut is not None else None
@@ -924,7 +1068,11 @@ def install_routes(api, store, worker, current):
                 if retained:
                     summary["retainable"] = len(retained["original"]["assignments"])
                 return summary
-            return {**plan, "ai_available": workbuddy_sdk.available(), "retained_formula": retained}
+            ai_available = workbuddy_sdk.available()
+            return {**plan, "ai_available": ai_available, "retained_formula": retained,
+                    "terminal_rule_available": ai_available and any(
+                        pending_terminal_hydrogen_paths(entry, edges) for entry in plan["pending_groups"]
+                    )}
         merged = None
         if body.remerge:
             merged = remerge_linked_r_assignments(group)
@@ -942,30 +1090,64 @@ def install_routes(api, store, worker, current):
         result = batch_split(group, records, body.retained_fragment)
         return {**result, **({"merged_assignments": merged} if merged is not None else {})}
 
+    @api.post("/api/projects/{project}/revisions/{revision}/linked-r-splits/save-repair", status_code=202)
+    def save_linked_repair(project: str, revision: str, body: c.LinkedRRepairSave, user=Depends(current)):
+        with store.connection() as db:
+            rules, records = editable_stage1_rules(db, project, revision, user)
+            version = scoped(db, "revisions", project, revision)
+            if version["reviewed_at"]:
+                raise HTTPException(409, "该版本已审核，请刷新后重新核对。")
+            previous = coverage_snapshot(db, project, version, records)
+        original = repair_group(rules, body.group.name)
+        if body.group.model_dump(exclude={"assignments"}) != c.Group.model_validate(original).model_dump(
+                exclude={"assignments"}):
+            raise ValueError("批量修正只能更新逐分子取值。通式或允许组合的改动请单独核对。")
+        draft, outcome = evaluate_repair(rules, records, previous, body.group.name,
+                                         body.group.assignments, body.repair_ids)
+        draft.update(parent_id=revision, reason="采用相连变量修正建议并整批复核")
+        with store.connection(write=True) as db:
+            editable_stage1_rules(db, project, revision, user)
+            if scoped(db, "revisions", project, revision)["reviewed_at"]:
+                raise HTTPException(409, "核算期间草稿已审核，请刷新后重新核对。")
+            return save_revision(db, project, user["id"], draft, records, [], "revision.repair", outcome=outcome)
+
     @api.post("/api/projects/{project}/revisions/{revision}/linked-r-splits/apply-ai", status_code=202)
     def apply_linked_r_classes(project: str, revision: str, body: c.LinkedRClassSelection, user=Depends(current)):
-        with store.connection(write=True) as db:
+        with store.connection() as db:
             rules, records = editable_stage1_rules(db, project, revision, user)
+            version = scoped(db, "revisions", project, revision)
+            if version["reviewed_at"]:
+                raise HTTPException(409, "该版本已审核，请从当前待核对的草稿重新试算。")
             job = scoped(db, "jobs", project, body.job_id)
             result = decode(job["result"]) or {}
             if (job["target"] != revision or job["kind"] != CHAIN_AI_JOB or job["status"] != "done"
                     or result.get("status") != "ready"):
                 raise HTTPException(409, "建议已更新，请刷新草稿后再确认。")
-            classes = result["classes"]
-            if body.class_ids is not None:
-                selected = set(body.class_ids)
-                classes = [item for item in classes if item["ids"][0] in selected]
-                if len(classes) != len(selected):
-                    raise ValueError("请选择当前建议中的类别。")
-            assignments = {identifier: result["assignments"][identifier] for item in classes for identifier in item["ids"]}
-            group = next(item for item in rules["groups"] if item["name"] == result["group"])
-            apply_chain_suggestions(group, rules["claims"], assignments)
-            prune_group_sub_definitions(group)
-            rules.update(parent_id=revision, reason="确认串联变量的批量归类建议")
-            saved = save_revision(db, project, user["id"], rules, records, [], "revision.chain_ai")
+            previous = coverage_snapshot(db, project, version, records)
+        classes = result["classes"]
+        if body.class_ids is not None:
+            selected = set(body.class_ids)
+            classes = [item for item in classes if item["ids"][0] in selected]
+            if len(classes) != len(selected):
+                raise ValueError("请选择当前建议中的类别。")
+        identifiers = [identifier for item in classes for identifier in item["ids"]]
+        group = next(item for item in rules["groups"] if item["name"] == result["group"])
+        if (len(set(identifiers)) != len(identifiers)
+                or not set(identifiers) <= group["assignments"].keys() & result["assignments"].keys()):
+            raise ValueError("建议中的编号重复或与当前通式不符。")
+        assignments = {identifier: result["assignments"][identifier] for identifier in identifiers}
+        rules, outcome = evaluate_repair(rules, records, previous, group["name"],
+                                         {**group["assignments"], **assignments}, identifiers)
+        rules.update(parent_id=revision, reason="确认串联变量的批量归类建议")
+        with store.connection(write=True) as db:
+            editable_stage1_rules(db, project, revision, user)
+            latest = scoped(db, "jobs", project, body.job_id)
+            if (latest["status"] != "done" or latest["result"] != job["result"]
+                    or scoped(db, "revisions", project, revision)["reviewed_at"]):
+                raise HTTPException(409, "核算期间草稿或建议已更新，请刷新后重新核对。")
+            saved = save_revision(db, project, user["id"], rules, records, [], "revision.chain_ai", outcome=outcome)
             result.update(status="applied", assigned=len(assignments), classes=classes, revision_id=saved["revision_id"])
             db.execute("UPDATE jobs SET result=? WHERE id=?", (encode(result), job["id"]))
-        worker.wake.set()
         return saved
 
     @api.post("/api/projects/{project}/revisions/{revision}/fragment", status_code=202)
@@ -986,7 +1168,19 @@ def install_routes(api, store, worker, current):
                 after = draft_attachment_atoms(molecule(replacement))
                 if before.keys() != after.keys() or any(atom.GetDegree() != 1 for atom in after.values()):
                     raise ValueError("请保留全部原有连接端点及编号，每个端点只接一条键。")
+                if body.split_id and any(before[port].GetBonds()[0].GetBondType() != atom.GetBonds()[0].GetBondType()
+                                         for port, atom in after.items()):
+                    raise ValueError("请保留所有子变量连接端点原有的键型。")
             groups = [group for group in rules["groups"] if not body.group or group["name"] == body.group]
+            if not body.group:
+                groups = [g for g in groups if any(
+                    body.original in combo for combo in (
+                        *g["assignments"].values(), *(g.get("combinations") or ()),
+                        *(parts for c in rules["claims"] for parts in c["combinations"].get(g["name"], ()))
+                    )
+                )]
+                if len(groups) > 1:
+                    raise HTTPException(409, "多个通式引用这个片段，请指定要修改的通式。")
             found = False
             for group in groups:
                 if body.split_id:
@@ -995,7 +1189,7 @@ def install_routes(api, store, worker, current):
                     if not definition or (body.original != definition["figure"] and
                                           not any(body.original in option_values(option) for option in definition["options"])):
                         raise HTTPException(404, "当前通式的子 R 位定义未引用该片段。")
-                    replacements = replace_sub_definition_structure(definition, body.original, replacement)
+                    replacements = replace_sub_definition_structure(group, definition, body.original, replacement)
                 elif body.linked_site is not None:
                     prefix = f"R{body.linked_site}="
                     updated = prefix + replacement
@@ -1019,7 +1213,7 @@ def install_routes(api, store, worker, current):
             rules, _ = editable_figure_rules(db, project, revision, user, total_job, assisted)
         return preview_fragment_split(
             rules, body.original, body.template,
-            replacement_format=body.format, group_name=body.group, display_mode=body.display_mode,
+            replacement_format=body.format, group_name=body.group, display_mode=body.display_mode, parent_id=body.parent_id,
         )
 
     @api.post("/api/projects/{project}/revisions/{revision}/fragment-split", status_code=202)
@@ -1029,7 +1223,7 @@ def install_routes(api, store, worker, current):
             rules, records = editable_figure_rules(db, project, revision, user, total_job, assisted)
             preview = preview_fragment_split(
                 rules, body.original, body.template,
-                replacement_format=body.format, group_name=body.group, display_mode=body.display_mode,
+                replacement_format=body.format, group_name=body.group, display_mode=body.display_mode, parent_id=body.parent_id,
             )
             target = next((item for item in rules["groups"] if item["name"] == preview["group"]), None)
             if target is None:
@@ -1038,7 +1232,7 @@ def install_routes(api, store, worker, current):
             label = "、".join(preview["variables"])
             rules.update(
                 parent_id=revision,
-                reason=f"将 R{preview['site']} 片段拆分为子变量 {label}",
+                reason=f"将 {preview['site_label']} 片段拆分为子变量 {label}",
             )
             result = save_revision(db, project, user["id"], rules, records, [], "revision.fragment_split")
         worker.wake.set()
@@ -1070,6 +1264,7 @@ def install_routes(api, store, worker, current):
             group = next((item for item in rules["groups"] if item["name"] == body.group), None)
             if group is None:
                 raise HTTPException(404, "当前基础草稿未引用该结构。")
+            before = dict(group)
             old_core = group["core"]
             x_sites = atom_variable_count(group)
             new_core = validate_draft_structure(old_core, body.replacement, core=True,
@@ -1095,7 +1290,9 @@ def install_routes(api, store, worker, current):
             old_chain_sites = chain_length_sites(molecule(old_core))
             changed_chain_sites = {site for site, spec in chain_sites.items() if old_chain_sites.get(site) != spec}
             chain_only_linked = bool(chain_sites) and set(new_layout) <= {f"R{num}" for num in chain_sites}
-            if dropped_x or removed_sites or chain_sites or (added_sites and not new_linked):
+            standalone = new_linked and not chain_sites and all(
+                p["atom_index"] is not None for ports in new_layout.values() for p in ports)
+            if dropped_x or removed_sites or chain_sites or (added_sites and not new_linked) or standalone:
                 drop_sites = removed_sites | changed_chain_sites
                 def keep_part(part):
                     if dropped_x and is_atom_variable(part):
@@ -1108,8 +1305,18 @@ def install_routes(api, store, worker, current):
                     return not sites or not (sites <= drop_sites)
 
                 decomposed = {}
-                if not new_linked or chain_only_linked:
+                if not new_linked or chain_only_linked or standalone:
                     group_records = [row for row in records if row["id"] in group["assignments"] and not row["problems"]]
+                    if standalone:
+                        # Keep a user's valid allocation when only a label or drawing changed.
+                        for row in group_records:
+                            parts = group["assignments"][row["id"]]
+                            try:
+                                if rebuild(new_core, parts, x_sites=x_sites, atom_choices=group.get("atom_choices")) == row["key"]:
+                                    decomposed[row["id"]] = parts
+                            except ValueError:
+                                pass
+                        group_records = [row for row in group_records if row["id"] not in decomposed]
                     if not x_sites:
                         try:
                             split = (decompose_chain_length_core(group_records, new_core)
@@ -1118,7 +1325,7 @@ def install_routes(api, store, worker, current):
                                 if part_group["core"] == new_core:
                                     decomposed.update(part_group["assignments"])
                         except (ValueError, RuntimeError):
-                            decomposed = {}
+                            pass  # Keep original parts where a new cut could not be verified.
                     else:
                         from rdkit import Chem
                         by_x = {}
@@ -1168,21 +1375,19 @@ def install_routes(api, store, worker, current):
                     identifier: decomposed[identifier] if identifier in decomposed else [p for p in combo if keep_part(p)]
                     for identifier, combo in group["assignments"].items()
                 }
-                if removed_sites or dropped_x:
-                    if group["combinations"] is not None:
-                        group["combinations"] = [[p for p in combo if keep_part(p)] for combo in group["combinations"]]
-                    for claim in rules["claims"]:
-                        if group["name"] in claim.get("combinations", {}):
-                            claim["combinations"][group["name"]] = [
-                                [p for p in combo if keep_part(p)] for combo in claim["combinations"][group["name"]]
-                            ]
             has_ambiguity = False
-            if new_linked:
-                edges = linked_r_chain(new_mol)
-                if len(edges) > 1:
-                    has_ambiguity = update_linked_chain(group, records, old_core, edges, rules["claims"])
-                elif len(edges) == 1:
-                    group["assignments"] = auto_split_linked_r(group, records)
+            edges = linked_r_chain(new_mol) if new_linked else ()
+            if len(edges) > 1:
+                has_ambiguity = update_linked_chain(group, records, before, edges, rules["claims"])
+            elif edges:
+                group["assignments"] = auto_split_linked_r(group, records)
+                # Additional allowed rows have no batch evidence for choosing a position rule.
+                migrate_limits(before, group, rules["claims"], rules["claims"], records,
+                               planner=lambda draft, rows: chain_split_plan(draft, rows, edges))
+            elif new_linked and (graph := linked_r_graph(new_mol)):
+                update_linked_graph(group, records, before, graph, rules["claims"])
+            else:
+                migrate_limits(before, group, rules["claims"], rules["claims"], records)
             prune_group_sub_definitions(group)
             rules.update(parent_id=revision, reason="修改总通式备选的结构" if total_job else "修改基础稿结构")
             result = save_revision(db, project, user["id"], rules, records, [], "revision.core_edit")
@@ -1228,7 +1433,7 @@ def install_routes(api, store, worker, current):
                 raise HTTPException(409, "请审核当前版本。")
             if version["reviewed_at"]:
                 raise HTTPException(409, "该版本已确认。")
-            task = db.execute("SELECT status,result FROM jobs WHERE project_id=? AND target=? AND kind='coverage'",
+            task = db.execute("SELECT id,status,result FROM jobs WHERE project_id=? AND target=? AND kind='coverage'",
                               (project, revision)).fetchone()
             if not task or task["status"] != "done":
                 raise HTTPException(409, "等待核算完成。")
@@ -1236,8 +1441,11 @@ def install_routes(api, store, worker, current):
             acknowledged = False
             if version["stage"] == 1:
                 rules = decode(version["data"])
-                text_ok = stage1_preview(rules)["text_audit"]["ok"]
-                if not result["exact"] or not text_ok:
+                if not current_validation(result):
+                    records = decode(scoped(db, "batches", project, version["batch_id"])["records"])
+                    result = calculate(records, rules, [], lambda _: None)
+                    db.execute("UPDATE jobs SET result=? WHERE id=?", (encode(result), task["id"]))
+                if not clean_stage1(result):
                     if not body.acknowledge_differences:
                         raise HTTPException(409, "基础版本存在覆盖差异、待确认项或成文待核对项。请核对差异，或勾选确认差异后继续。")
                     acknowledged = True
@@ -1270,6 +1478,7 @@ def install_routes(api, store, worker, current):
     @api.get("/api/projects/{project}/revisions/{revision}/word")
     def word(project: str, revision: str, chemdraw: bool = False, image_fallback: bool = False,
              grouped_preview: bool = False, user=Depends(current)):
+        legacy_records = None
         with store.connection() as db:
             p = dict(access(db, project, user))
             row = dict(scoped(db, "revisions", project, revision))
@@ -1290,8 +1499,12 @@ def install_routes(api, store, worker, current):
                 if not preview:
                     raise HTTPException(409, "当前没有通过核对的完整分组通式。")
                 rules, _, outcome = preview
+            if row["stage"] == 1 and result and result["status"] == "done" and not current_validation(outcome):
+                legacy_records = decode(scoped(db, "batches", project, row["batch_id"])["records"])
             comparison = revision_comparison(db, project, row, outcome)
             note = review_note(db, project, row) if row["stage"] == 3 else ""
+        if legacy_records is not None:
+            outcome = calculate(legacy_records, rules, [], lambda _: None)
         data, word_format = checked_draft_docx(p, row, rules, outcome, refs, comparison=comparison, review_note=note,
                                                chemdraw=chemdraw, image_fallback=image_fallback)
         with store.connection(write=True) as db:

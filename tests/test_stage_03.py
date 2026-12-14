@@ -91,8 +91,8 @@ def test_prior_workbench_binds_selected_evidence_and_review(tmp_path):
         word = Document(io.BytesIO(client.get(view + "/word").content))
         paragraphs = [p.text for p in word.paragraphs]
         assert sum(not shape._inline.docPr.get("descr") for shape in word.inline_shapes) == 1
-        assert any(p.text.startswith("在一些实施方案中，R1选自") and p._p.xpath(".//w:drawing")
-                   for p in word.paragraphs)
+        assert "在一些实施方案中，R1选自氟或氯。" in paragraphs
+        assert "在一些实施方案中，R2选自甲基或乙基。" in paragraphs
         assert "2. 根据权利要求1所述的化合物，其结构如式（I-1）所示。" in paragraphs
         assert any("改前命中 · 确认的实施例 7 · 原件第 1 页" in p for p in paragraphs)
         assert note in paragraphs

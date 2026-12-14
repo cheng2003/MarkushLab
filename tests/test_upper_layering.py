@@ -200,7 +200,8 @@ def test_parallel_upper_definitions_keep_only_observed_pairs_and_distinct_word_f
         }))
         assert wait_job(client, project, saved["job_id"])["exact"]
         base = saved["revision_id"]
-        good(client.post(project + f"/revisions/{base}/review", json={}))
+        assert client.post(project + f"/revisions/{base}/review", json={}).status_code == 409
+        good(client.post(project + f"/revisions/{base}/review", json={"acknowledge_differences": True}))
         upload(client, project, "case", "Claim 1. R is aryl, wherein R10a and R10b are selected in pairs.")
         upper = project + "/layering/upper"
         result = good(client.post(upper, json={"revision_id": base}))

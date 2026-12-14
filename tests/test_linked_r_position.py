@@ -1,5 +1,7 @@
 import csv
 import io
+import json
+import re
 import time
 from pathlib import Path
 from threading import Event
@@ -8,6 +10,7 @@ import pytest
 from docx import Document
 from docx.oxml.ns import qn
 from fastapi.testclient import TestClient
+from rdkit import Chem
 
 from markush import workbuddy_sdk
 from markush.app import create_app
@@ -19,12 +22,18 @@ from markush.linked_r_batch import (
     apply_review_cut,
     auto_split_linked_r,
     batch_split,
+    chain_candidates,
     chain_split_plan,
     classify_chain_cuts,
+    exceptional_cut_matches,
     linked_r_chain,
+    linked_r_graph,
+    pending_ring_exceptions,
+    preview_similar_chain_cuts,
     segment_fragment_units,
     split_connection,
 )
+from markush.linked_r_graph import graph_split_plan
 from test_workflow import HEADERS, PASSWORD, good, login, wait_job
 
 
@@ -61,7 +70,7 @@ def test_two_unit_heterogeneous_fragments_split_deterministically():
         assert rebuild(core, parts) == expected
 
 
-def test_multi_unit_position_strategies_and_ai_assign_unify_heterogeneous_rings():
+def test_multi_unit_position_strategies_and_ai_assign_unify_heterogeneous_rings(monkeypatch):
     """Different linkers (-NH-, -O-) and different rings (piperidine, F-piperidine, spiro) at the same position unify into R3."""
     core = "Cc1ncc([*:3][*:5])cc1"
     rows = [
@@ -91,7 +100,8 @@ def test_multi_unit_position_strategies_and_ai_assign_unify_heterogeneous_rings(
     assert set(strict["assignments"]) == {"A1", "A2", "A3", "A4"}
     pending_group, = strict["pending_groups"]
     assert pending_group["ids"] == ["A5", "A6"]
-    candidate, = pending_group["cuts"]
+    candidate, = [cut for cut in pending_group["cuts"] if cut.get("kind") != "ring_hydrogen"]
+    assert any(cut.get("kind") == "ring_hydrogen" for cut in pending_group["cuts"])
     selected = {**repeated, "assignments": {mid: repeated["assignments"][mid] for mid in pending_group["ids"]}}
     invalid = apply_review_cut(selected, repeated_records, (candidate["near"], "C"))
     assert not invalid["assignments"]
@@ -100,11 +110,14 @@ def test_multi_unit_position_strategies_and_ai_assign_unify_heterogeneous_rings(
     assert not applied["pending_groups"]
 
     # AI assign: 2-unit molecule A5 deterministic + 3+ unit A1..A4 assigned cleanly with 100% rebuild exactness.
+    monkeypatch.setattr(workbuddy_sdk, "available", lambda: False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     ai_res = ai_split_linked_r(group, records, instruction="连接基和第一个环归 R3，外侧基团归 R5")
     assert len(ai_res["assignments"]) == 5
     assert not ai_res["pending"]
     assert ai_res["stats"]["two_unit"] == 1
     assert ai_res["stats"]["multi_unit"] == 4
+    assert ai_res["stats"]["local"] == 4 and ai_res["stats"]["model"] == 0
     for mid, parts in ai_res["assignments"].items():
         expected = next(r["key"] for r in records if r["id"] == mid)
         assert rebuild(core, parts) == expected
@@ -197,6 +210,22 @@ def test_chain_ai_applies_one_class_to_distinct_structures_and_checks_every_assi
     local = classify_chain_cuts(group, records, edges)
     assert local["source"] == "local" and len(local["classes"]) == 1
     assert set(local["classes"][0]["ids"]) == {"private-A", "private-B"}
+    example = local["classes"][0]["examples"][0]
+    reference_id = example["ids"][0]
+    manual = preview_similar_chain_cuts(group, records, edges, reference_id, example["cut"])
+    assert manual["source_ids"] == [reference_id]
+    assert set(manual["similar_ids"]) == set(group["assignments"]) - {reference_id}
+    assert manual["assignments"] == local["assignments"]
+    assert manual["examples"][0]["ids"] == manual["similar_ids"]
+    unrelated_id = "private-C"
+    extended_group = {**group, "assignments": {
+        **group["assignments"], unrelated_id: [f"R3=O([*:3])[*:{join}]", f"R5=CCO[*:{join}]"],
+    }}
+    unrelated = {"id": unrelated_id, "key": identity(molecule("Oc1ccc(OOCC)cc1")), "problems": []}
+    assert preview_similar_chain_cuts(extended_group, [*records, unrelated], edges, reference_id,
+                                      example["cut"])["assignments"] == manual["assignments"]
+    with pytest.raises(ValueError, match="选择需要复用的切法"):
+        preview_similar_chain_cuts(group, records, edges, reference_id, ("C", "O"))
     monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
 
     def complete(prompt, **kwargs):
@@ -218,6 +247,308 @@ def test_chain_ai_applies_one_class_to_distinct_structures_and_checks_every_assi
     ]
     assert all(rebuild(core, result["assignments"][item["id"]]) == item["key"] for item in records)
     assert all(len(parts) == 2 for parts in group["assignments"].values())
+
+
+@pytest.mark.parametrize(("site_count", "kind", "expected"), [
+    (2, "ring_hydrogen_cuts", ["B"]),
+    (3, "ring_hydrogen_cuts", ["B"]),
+    (3, "optional_bond_cuts", ["B", "C"]),
+])
+def test_reuse_exception_requires_a_unique_port_alignment(site_count, kind, expected):
+    core = "Oc1ccc([*:3][*:8])cc1" if site_count == 2 else "Oc1ccc([*:3][*:8][*:9])cc1"
+    edges = linked_r_chain(molecule(core))
+    connection = edges[-1]
+    examples = {
+        "A": "C2CCCC2",
+        "B": "C2CC(=O)CC2",
+        "C": "C2C(=O)CCC2",  # Two equally valid orientations at the second ring carbon.
+        "D": "C2CCOCC2",
+        "E": "C2CCC2",
+    }
+    prefix = ["R3=O([*:3])[*:1]"] if site_count == 3 else []
+    label = "R8=" if prefix else ""
+    assignments = {identifier: [*prefix, f"{label}[*:{connection.anchor}]{smiles}"]
+                   for identifier, smiles in examples.items()}
+    records = [{"id": identifier, "key": identity(molecule(f"Oc1ccc({'O' if prefix else ''}{smiles})cc1")),
+                "problems": []} for identifier, smiles in examples.items()]
+    group = {"core": core, "assignments": assignments}
+    pending = (pending_ring_exceptions(group, records, edges) if site_count == 2
+               else chain_split_plan(group, records, edges)["pending_groups"])
+    source = next(row for row in pending if row["ids"] == ["A"])
+    if kind == "optional_bond_cuts":
+        cut, = source[kind]
+    else:
+        # Use the ring H two bonds away from the original attachment.
+        def distance(smiles):
+            fragment = molecule(smiles)
+            ports = [a.GetIdx() for a in fragment.GetAtoms() if not a.GetAtomicNum()]
+            return len(Chem.GetShortestPath(fragment, *ports)) - 3
+
+        cut, = [candidate for candidate in source[kind] if distance(candidate[0]) == 2]
+        ambiguous = next(row for row in pending if row["ids"] == ["C"])
+        assert sum(exceptional_cut_matches(cut, candidate, kind) for candidate in ambiguous[kind]) == 2
+    preview = preview_similar_chain_cuts(group, records, edges, "A", cut)
+    assert preview["kind"] == kind
+    assert preview["source_ids"] == ["A"] and preview["similar_ids"] == expected
+    assert preview["pending_count"] == len(records) - 1 - len(expected)
+    keys = {row["id"]: row["key"] for row in records}
+    for identifier, parts in preview["assignments"].items():
+        assert parts[:len(prefix)] == prefix
+        assert rebuild(core, parts) == keys[identifier]
+    assert group["assignments"] == assignments
+
+
+def test_branch_decomposition_keeps_ambiguity_for_different_leaf_assignments():
+    core = "Oc1ccc([*:14]([*:22])[*:31]([*:42])[*:53])cc1"
+    source = "Oc1ccc(C(F)C(Cl)Br)cc1"
+    key = identity(molecule(source))
+    rows = [{"id": "A", "key": key, "problems": []}]
+    graph = linked_r_graph(molecule(core))
+    assert len(graph.edges) == 4 and not linked_r_chain(molecule(core))
+    parts = ["[*:14]C(F)C(Cl)Br"]
+    group = {"core": core, "assignments": {"A": parts}}
+    plan = graph_split_plan(group, rows, graph)
+    option, = plan["pending_groups"]
+    assert not plan["assignments"] and len(option["cuts"]) == 2
+    for cut in option["cuts"]:
+        reviewed = graph_split_plan(group, rows, graph, review_cut=cut)
+        assert rebuild(core, reviewed["assignments"]["A"]) == key
+    invalid = graph_split_plan(group, rows, graph, review_cut=("C",) * 5)
+    assert invalid["assignments"] == {}
+    assert decompose(rows, core)["pending"][0]["id"] == "A"
+
+
+def test_branch_core_edit_splits_unique_rows_and_reviews_ambiguous_rows_through_word(tmp_path):
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "支链分组"}))["id"]
+        csv = b"id,SMILES\nA,Oc1ccc(C(F)F)cc1\nB,Oc1ccc(C(F)Cl)cc1\nC,Oc1ccc(C(Cl)F)cc1\n"
+        batch = good(client.post(project + "/imports", files={"file": ("branch.csv", csv)}))["batch_id"]
+        group = {"name": "series", "core": "Oc1ccc([*:14])cc1",
+                 "assignments": {"A": ["[*:14]C(F)F"], "B": ["[*:14]C(F)Cl"], "C": ["[*:14]C(Cl)F"]}}
+        group["combinations"] = list(group["assignments"].values())
+        claims = [{"id": "base"}, {"id": "child", "parent": "base",
+                                  "combinations": {"series": [group["assignments"]["B"]]}}]
+        initial = good(client.post(project + "/revisions", json={
+            "batch_id": batch, "stage": 1, "title": "原片段", "groups": [group], "claims": claims,
+        }))
+        assert _wait_job_long(client, project, initial["job_id"])["exact"]
+        new_core = molecule("Oc1ccc([*:14]([*:22])[*:31])cc1")
+        for atom in new_core.GetAtoms():
+            if atom.GetAtomMapNum() in (14, 22, 31):
+                atom.SetProp("atomLabel", {14: "L", 22: "Ra", 31: "Rb"}[atom.GetAtomMapNum()])
+        edited = good(client.post(f"{project}/revisions/{initial['revision_id']}/core", json={
+            "group": "series", "replacement": serialize_draft_mol(new_core),
+        }))
+        outcome = _wait_job_long(client, project, edited["job_id"])
+        assert outcome["verified_ids"] == ["A"] and outcome["missing_ids"] == ["B", "C"]
+        revision = f"{project}/revisions/{edited['revision_id']}"
+        path = revision + "/linked-r-splits"
+        summary = good(client.post(path, json={"group": "series", "summary_only": True}))
+        assert summary["choices"] == 2 and summary["manual"] == 0
+        before = good(client.get(revision))
+        block = next(item for item in before["stage1_draft"]["body"] if item.get("kind") == "formula")
+        assert block["linked_graph"] and block["linked_r_pending"] and block["linked_sites"] == ["L", "Ra", "Rb"]
+        plan = good(client.post(path, json={"group": "series"}))
+        pending, = plan["pending_groups"]
+        assert pending["ids"] == ["B", "C"] and len(pending["cuts"]) == 2
+        cut = next(option for option in pending["cuts"] if option[1].startswith("F"))
+        confirmed = good(client.post(path, json={"group": "series", "review_cut": cut}))
+        assert set(confirmed["assignments"]) == {"B", "C"}
+        assert _wait_job_long(client, project, edited["job_id"])["verified_ids"] == ["A"]
+        rules = before["revision"]["data"]
+        rules["groups"][0]["assignments"].update(confirmed["assignments"])
+        saved = good(client.post(project + "/revisions", json={
+            **rules, "parent_id": edited["revision_id"], "write_combination_limits": True,
+        }))
+        result = _wait_job_long(client, project, saved["job_id"])
+        assert result["exact"] and result["draft_scope"]["complete"]
+        assert result["draft_scope"]["covered_ids"] == ["A", "B", "C"]
+        final = f"{project}/revisions/{saved['revision_id']}"
+        final_rules = good(client.get(final))["revision"]["data"]
+        final_group, = final_rules["groups"]
+        assert final_group["combinations"] == list(final_group["assignments"].values())
+        assert final_rules["claims"][1]["combinations"]["series"] == [final_group["assignments"]["B"]]
+        trace = good(client.get(final + "/input-traces/3"))
+        terms = {item["sites"][0]: item for item in trace["assignments"][0]["terms"]}
+        assert trace["status"] == "rebuilt" and terms["Ra"]["value"].startswith("F")
+        word_response = client.get(final + "/word")
+        assert word_response.status_code == 200
+        word = Document(io.BytesIO(word_response.content))
+        assert any("Ra" in p.text and "Rb" in p.text and "波浪线" in p.text for p in word.paragraphs)
+
+
+def test_multi_anchor_graph_splits_a_bridge_and_keeps_explicit_combinations(tmp_path):
+    old_core = "c1nccc([*:22])c1[*:14]"
+    new_core = "c1nccc2c1[*:14][*:22]2"
+    originals = {"A": ["[*:14]OC[*:22]"], "B": ["[*:14]NC[*:22]"]}
+    records = [{"id": identifier, "key": rebuild(old_core, parts), "problems": []}
+               for identifier, parts in originals.items()]
+    proposal = decompose(records, new_core)
+    group, = proposal["groups"]
+    assert not proposal["pending"] and set(group["assignments"]) == {"A", "B"}
+    assert linked_r_graph(molecule(new_core)) and not linked_r_chain(molecule(new_core))
+
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "桥接拆分"}))["id"]
+        csv = "id,SMILES\n" + "\n".join(f"{row['id']},{row['key']}" for row in records)
+        batch = good(client.post(project + "/imports", files={"file": ("bridge.csv", csv.encode())}))["batch_id"]
+        initial = good(client.post(project + "/revisions", json={
+            "batch_id": batch, "stage": 1, "title": "双端桥接", "write_combination_limits": True,
+            "groups": [{"name": "series", "core": old_core, "assignments": originals,
+                        "combinations": list(originals.values())}],
+        }))
+        assert _wait_job_long(client, project, initial["job_id"])["exact"]
+        edited = good(client.post(f"{project}/revisions/{initial['revision_id']}/core", json={
+            "group": "series", "replacement": new_core,
+        }))
+        outcome = _wait_job_long(client, project, edited["job_id"])
+        assert outcome["exact"] and outcome["draft_scope"]["complete"]
+        assert outcome["draft_scope"]["covered_ids"] == ["A", "B"]
+        assert outcome["draft_scope"]["limited_groups"] == ["series"]
+        path = f"{project}/revisions/{edited['revision_id']}"
+        detail = good(client.get(path))
+        updated, = detail["revision"]["data"]["groups"]
+        assert updated["combinations"] == list(updated["assignments"].values())
+        for row in records:
+            assignments = updated["assignments"][row["id"]]
+            assert rebuild(updated["core"], assignments) == row["key"]
+            assert "[*:14]" in assignments[0] and "[*:22]" in assignments[1]
+        exported = client.get(path + "/word")
+        assert exported.status_code == 200
+        body = "\n".join(paragraph.text for paragraph in Document(io.BytesIO(exported.content)).paragraphs)
+        assert "R14" in body and "R22" in body and "本式各变量的取值须符合下列任一组限定" in body
+
+
+def test_cycle_graph_rejects_acyclic_input_and_preserves_ring_stereochemistry():
+    old_core = "Oc1ccc([*:14])cc1"
+    new_core = "Oc1ccc([*:14]2[*:22][*:31]2)cc1"
+    originals = {"A": ["[*:14]C2CC2"], "B": ["[*:14][C@H]2CO2"], "C": ["[*:14]CCC"]}
+    records = [{"id": identifier, "key": rebuild(old_core, parts), "problems": []}
+               for identifier, parts in originals.items()]
+    graph = linked_r_graph(molecule(new_core))
+    assert graph.closure and not linked_r_chain(molecule(new_core))
+    assert len(linked_r_graph(molecule("Oc1ccc([*:14]23[*:22]([*:31]2)[*:42]3)cc1")).closures) == 2
+    group = {"core": new_core, "assignments": originals}
+    plan = graph_split_plan(group, records, graph)
+    assert set(plan["assignments"]) == {"A"}
+    chiral, acyclic = plan["pending_groups"]
+    assert chiral["ids"] == ["B"] and len(chiral["cuts"]) == 2
+    assert acyclic["ids"] == ["C"] and not acyclic["cuts"] and "环键" in acyclic["reason"]
+    for cut in chiral["cuts"]:
+        chosen = graph_split_plan(group, records, graph, review_cut=cut)
+        assert rebuild(new_core, chosen["assignments"]["B"]) == records[1]["key"]
+        assert "C" not in chosen["assignments"]
+    wrong = {**records[1], "key": rebuild(old_core, ["[*:14][C@@H]2CO2"])}
+    assert records[1]["key"] != wrong["key"]
+    assert not graph_split_plan(group, [wrong], graph, review_cut=chiral["cuts"][0])["assignments"]
+    direct = decompose(records, new_core)
+    assert direct["groups"][0]["assignments"] == plan["assignments"]
+    assert {item["id"] for item in direct["pending"]} == {"B", "C"}
+
+
+def test_cycle_graph_can_keep_a_branch_on_a_specified_ring_variable():
+    core = "Oc1ccc([*:3]2[*:8]([*:5])[*:9][*:10]2)cc1"
+    key = rebuild("Oc1ccc([*:3])cc1", ["[*:3]C2C(F)CC2"])
+    rows = [{"id": "A", "key": key, "problems": []}]
+    result = decompose(rows, core)
+    group, = result["groups"]
+    assert not result["pending"]
+    parts = group["assignments"]["A"]
+    assert len(parts) == 5 and any(part.startswith("R5=F") for part in parts)
+    assert rebuild(group["core"], parts) == key
+
+
+def test_cycle_core_edit_and_review_preserve_custom_limits_and_word_endpoints(tmp_path):
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "变量闭环核对"}))["id"]
+        csv = b"id,SMILES\nA,Oc1ccc(C2CC2)cc1\nB,Oc1ccc(C2CO2)cc1\nC,Oc1ccc(C2CO2)cc1\n"
+        batch = good(client.post(project + "/imports", files={"file": ("cycle.csv", csv)}))["batch_id"]
+        group = {"name": "series", "core": "Oc1ccc([*:14])cc1",
+                 "assignments": {"A": ["[*:14]C2CC2"], "B": ["[*:14]C2CO2"], "C": ["[*:14]C2CO2"]},
+                 "combinations": [["[*:14]C2CC2"], ["[*:14]C2CO2"]]}
+        initial = good(client.post(project + "/revisions", json={
+            "batch_id": batch, "stage": 1, "title": "原环状片段", "groups": [group], "write_combination_limits": True,
+        }))
+        assert _wait_job_long(client, project, initial["job_id"])["exact"]
+        edited = good(client.post(f"{project}/revisions/{initial['revision_id']}/core", json={
+            "group": "series", "replacement": "Oc1ccc([*:14]2[*:22][*:31]2)cc1",
+        }))
+        assert _wait_job_long(client, project, edited["job_id"])["verified_ids"] == ["A"]
+        path = f"{project}/revisions/{edited['revision_id']}"
+        split_path = path + "/linked-r-splits"
+        summary = good(client.post(split_path, json={"group": "series", "summary_only": True}))
+        assert summary["choices"] == 2 and summary["manual"] == 0
+        pending, = good(client.post(split_path, json={"group": "series"}))["pending_groups"]
+        assert pending["ids"] == ["B", "C"] and len(pending["cuts"]) == 2
+        confirmed = good(client.post(split_path, json={"group": "series", "review_cut": pending["cuts"][0]}))
+        assert set(confirmed["assignments"]) == {"B", "C"}
+        before = good(client.get(path))["revision"]["data"]
+        before["groups"][0]["assignments"].update(confirmed["assignments"])
+        saved = good(client.post(project + "/revisions", json={**before, "parent_id": edited["revision_id"]}))
+        outcome = _wait_job_long(client, project, saved["job_id"])
+        assert outcome["exact"] and outcome["draft_scope"]["complete"]
+        assert outcome["draft_scope"]["covered_ids"] == ["A", "B", "C"]
+        assert not outcome["draft_scope"]["extra_examples"]
+        final = f"{project}/revisions/{saved['revision_id']}"
+        detail = good(client.get(final))
+        rules = detail["revision"]["data"]
+        assert len(rules["groups"][0]["combinations"]) == 2 and detail["stage1_draft"]["text_audit"]["ok"]
+        trace = good(client.get(final + "/input-traces/3"))
+        assert trace["status"] == "rebuilt" and trace["draft_coverage"] == "covered"
+        exported = client.get(final + "/word")
+        assert exported.status_code == 200
+        body = "\n".join(paragraph.text for paragraph in Document(io.BytesIO(exported.content)).paragraphs)
+        assert "图中波浪线端自左至右依次连接R22、骨架、R31" in body
+        assert "本式各变量的取值须符合下列任一组限定" in body
+
+
+def test_extending_a_chain_to_a_branch_keeps_confirmed_prefix_after_port_renumbering(tmp_path):
+    old_core = "Oc1ccc([*:3][*:8])cc1"
+    new_core = "Oc1ccc([*:3][*:8]([*:1])[*:9])cc1"
+    originals = {"A": ["R3=O([*:3])[*:1]", "R8=FC(F)[*:1]"],
+                 "B": ["R3=O([*:3])[*:1]", "R8=FC(Cl)[*:1]"]}
+    records = [{"id": identifier, "key": rebuild(old_core, parts), "problems": []}
+               for identifier, parts in originals.items()]
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "保留已确认的前段"}))["id"]
+        csv = "id,SMILES\n" + "\n".join(f"{row['id']},{row['key']}" for row in records)
+        batch = good(client.post(project + "/imports", files={"file": ("extension.csv", csv.encode())}))["batch_id"]
+        initial = good(client.post(project + "/revisions", json={
+            "batch_id": batch, "stage": 1, "title": "原串联稿",
+            "groups": [{"name": "series", "core": old_core, "assignments": originals}],
+        }))
+        assert _wait_job_long(client, project, initial["job_id"])["exact"]
+        edited = good(client.post(f"{project}/revisions/{initial['revision_id']}/core", json={
+            "group": "series", "replacement": new_core,
+        }))
+        assert _wait_job_long(client, project, edited["job_id"])["verified_ids"] == ["A"]
+        path = f"{project}/revisions/{edited['revision_id']}"
+        detail = good(client.get(path))
+        updated, = detail["revision"]["data"]["groups"]
+        port = linked_r_graph(molecule(updated["core"])).edges[0].join
+        assert port != 1
+        expected = "R3=" + Chem.MolToSmiles(molecule(f"O([*:3])[*:{port}]"))
+        assert updated["assignments"]["A"][0] == updated["assignments"]["B"][0] == expected
+        assert len(updated["assignments"]["A"]) == 4 and len(updated["assignments"]["B"]) == 2
+        split_path = path + "/linked-r-splits"
+        plan = good(client.post(split_path, json={"group": "series"}))
+        pending, = plan["pending_groups"]
+        assert pending["ids"] == ["B"] and len(pending["cuts"]) == 2
+        confirmed = good(client.post(split_path, json={"group": "series", "review_cut": pending["cuts"][0]}))
+        picked = confirmed["assignments"]["B"]
+        assert picked[0] == expected and rebuild(updated["core"], picked) == records[1]["key"]
 
 
 def test_extend_existing_chain_preserves_first_cut_groups_ambiguity_and_exports(tmp_path, monkeypatch):
@@ -303,8 +634,10 @@ def test_extend_existing_chain_preserves_first_cut_groups_ambiguity_and_exports(
         assert normal.element.rPr.rFonts.get(qn("w:eastAsia")) == "宋体"
         assert normal.paragraph_format.line_spacing == 1.25
         for variable in ("R3", "R3a", "R3b"):
-            paragraph = next(item for item in document.paragraphs if f"，{variable}" in item.text)
-            assert any(run.text == "3" and run.font.superscript for run in paragraph.runs)
+            mention = re.compile(rf"(?<![A-Za-z0-9]){variable}(?![A-Za-z0-9])")
+            assert any(mention.search(paragraph.text) and
+                       any(run.text == variable[1:] and run.font.superscript for run in paragraph.runs)
+                       for paragraph in document.paragraphs)
 
 
 @pytest.mark.parametrize("scenario", ["applied", "failed", "stale"])
@@ -389,7 +722,7 @@ def test_save_automatically_resolves_chain_without_overwriting_newer_draft(tmp_p
         assert good(client.get(source))["job"]["result"]["verified_ids"] == ["A"]
 
 
-def test_chain_retains_ring_as_a_second_formula_and_fills_unique_terminal_hydrogen(tmp_path):
+def test_chain_retains_ring_as_a_second_formula_and_fills_unique_terminal_hydrogen(tmp_path, monkeypatch):
     app = create_app(tmp_path)
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("editor", PASSWORD)
@@ -414,10 +747,44 @@ def test_chain_retains_ring_as_a_second_formula_and_fills_unique_terminal_hydrog
         outcome = _wait_job_long(client, project, edited["job_id"])
         assert outcome["verified_ids"] == ["A", "B"] and outcome["missing_ids"] == ["C"]
         path = f"{project}/revisions/{edited['revision_id']}"
+        hydrogen = good(client.get(path + "/input-traces/3"))
+        assert hydrogen["status"] == "rebuilt"
+        assert hydrogen["listed_coverage"] == "covered"
+        term, = [item for item in hydrogen["assignments"][0]["terms"] if item["sites"] == ["R9"]]
+        assert term["kind"] == "hydrogen" and term["alignment"] == "unique"
+        source = molecule(hydrogen["source"]["raw"])
+        anchor, = term["attachment_atoms"]
+        assert source.GetAtomWithIdx(anchor).GetAtomicNum() == 6
+
+        partial = good(client.get(path + "/input-traces/4"))
+        assert partial["source"]["id"] == "C" and partial["status"] == "rebuild_failed"
+        assert partial["listed_coverage"] == "not_listed"
+        assert partial["assignments"][0]["missing_sites"] == ["R9"]
+        old_fragment, = [part for part in partial["previous_assignment"]["terms"] if part["sites"] == ["R8"]]
+        assert molecule(old_fragment["value"]).GetRingInfo().NumRings() == 1
+        assert old_fragment["alignment"] == "unique" and len(old_fragment["atom_indices"]) == 3
+        assert partial["previous_assignment"]["revision_id"] == first["revision_id"]
+        assert client.get(path + "/input-traces/5").status_code == 404
         split_path = path + "/linked-r-splits"
         summary = good(client.post(split_path, json={"group": "式 I", "summary_only": True}))
         assert summary["retainable"] == 1
-        result = good(client.post(split_path, json={"group": "式 I"}))["retained_formula"]
+        plan = good(client.post(split_path, json={"group": "式 I"}))
+        ring_group, = plan["pending_groups"]
+        assert ring_group["ids"] == ["C"] and not ring_group["cuts"]
+        assert len(ring_group["ring_hydrogen_cuts"]) > 1
+        chosen = good(client.post(split_path, json={
+            "group": "式 I", "review_cut": ring_group["ring_hydrogen_cuts"][0],
+        }))
+        assert set(chosen["assignments"]) == {"C"} and not chosen["pending_groups"]
+        assert any(part.startswith("R9=[H]") for part in chosen["assignments"]["C"])
+        monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
+        monkeypatch.setattr(workbuddy_sdk, "complete", lambda *_args, **_kwargs: ('{"choices":{"F1":1}}', {}))
+        advice = good(client.post(split_path, json={"group": "式 I", "ai_assign": True, "review_exceptions": True}))
+        assert advice["assignments"] == chosen["assignments"]
+        assert advice["recommendations"][0]["kind"] == "ring_hydrogen"
+        expected_prefix = next(part for part in partial["assignments"][0]["terms"] if part["sites"] == ["R3"])
+        assert expected_prefix["term"] in chosen["assignments"]["C"]
+        result = plan["retained_formula"]
         assert set(result["extended"]["assignments"]) == {"A", "B"}
         assert set(result["original"]["assignments"]) == {"C"}
         assert any(part.startswith("R9=[H]") for part in result["extended"]["assignments"]["B"])
@@ -429,7 +796,174 @@ def test_chain_retains_ring_as_a_second_formula_and_fills_unique_terminal_hydrog
         assert good(client.get(f"{project}/revisions/{confirmed['revision_id']}"))["stage1_draft"]["text_audit"]["ok"]
 
 
-def test_hzx_146_position_split_covers_all_146_in_one_click_and_rewrites_draft(tmp_path):
+def test_chain_offers_middle_single_bond_and_traces_the_saved_choice(tmp_path, monkeypatch):
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "可省略连接基"}))["id"]
+        csv_data = b"id,SMILES\nA,Oc1ccc(CF)cc1\nB,Oc1ccc(CF)cc1\n"
+        batch = good(client.post(project + "/imports", files={"file": ("optional.csv", csv_data)}))["batch_id"]
+        core = "Oc1ccc([*:3][*:8])cc1"
+        edge, = linked_r_chain(molecule(core))
+        parts = [f"R3=C([*:{edge.anchor}])[*:{edge.join}]", f"R8=F[*:{edge.join}]"]
+        first = good(client.post(project + "/revisions", json={
+            "batch_id": batch, "stage": 1, "title": "原通式", "groups": [{
+                "name": "式 I", "core": core, "assignments": {"A": parts, "B": parts},
+            }],
+        }))
+        assert _wait_job_long(client, project, first["job_id"])["exact"]
+        path = f"{project}/revisions/{first['revision_id']}"
+        edited = good(client.post(path + "/core", json={
+            "group": "式 I", "replacement": "Oc1ccc([*:3][*:8][*:9])cc1",
+        }))
+        assert not _wait_job_long(client, project, edited["job_id"])["verified_ids"]
+        path = f"{project}/revisions/{edited['revision_id']}"
+        preview = good(client.post(path + "/linked-r-splits", json={"group": "式 I"}))
+        assert not preview["assignments"]
+        pending, = preview["pending_groups"]
+        assert pending["ids"] == ["A", "B"] and pending["sites"] == ["R8", "R9"]
+        cut, = pending["optional_bond_cuts"]
+        assert cut[1].startswith("F")
+        request = {"group": "式 I", "ai_assign": True, "review_exceptions": True}
+        monkeypatch.setattr(workbuddy_sdk, "available", lambda: False)
+        assert client.post(path + "/linked-r-splits", json=request).status_code == 400
+        monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
+
+        def suggest_optional_bond(prompt, **kwargs):
+            assert '"candidate_kinds":["single_bond"]' in prompt
+            assert '"reason":"候选可用单键代替相连变量' in prompt
+            assert '"ids"' not in prompt
+            return '{"choices":{"F1":1,"F999":99},"summary":"保留前段并核对单键"}', {}
+
+        monkeypatch.setattr(workbuddy_sdk, "complete", suggest_optional_bond)
+        suggested = good(client.post(path + "/linked-r-splits", json=request))
+        advice, = suggested["recommendations"]
+        assert advice["kind"] == "single_bond" and advice["cut"] == cut
+        assert set(suggested["assignments"]) == {"A", "B"}
+        assert not _wait_job_long(client, project, edited["job_id"])["verified_ids"]
+        monkeypatch.setattr(workbuddy_sdk, "complete", lambda *_args, **_kwargs: ('{"choices":{"F1":2}}', {}))
+        assert not good(client.post(path + "/linked-r-splits", json=request))["assignments"]
+        invalid = good(client.post(path + "/linked-r-splits", json={
+            "group": "式 I", "review_cut": [cut[0].replace("-", "="), cut[1]],
+        }))
+        assert not invalid["assignments"]
+        picked = good(client.post(path + "/linked-r-splits", json={"group": "式 I", "review_cut": cut}))
+        assert set(picked["assignments"]) == {"A", "B"}
+        draft = good(client.get(path))["revision"]["data"]
+        original = draft["groups"][0]["assignments"]["A"]
+        assert picked["assignments"]["A"][0] == original[0]
+        draft["groups"][0]["assignments"] = picked["assignments"]
+        saved = good(client.post(project + "/revisions", json={
+            **draft, "parent_id": edited["revision_id"], "write_combination_limits": True,
+        }))
+        outcome = _wait_job_long(client, project, saved["job_id"])
+        assert outcome["exact"] and outcome["draft_scope"]["covered_ids"] == ["A", "B"]
+        assert outcome["draft_scope"]["limited_groups"] == ["式 I"]
+        final_path = f"{project}/revisions/{saved['revision_id']}"
+        trace = good(client.get(final_path + "/input-traces/2"))
+        direct, = [term for term in trace["assignments"][0]["terms"] if term["kind"] == "single_bond"]
+        source = molecule(trace["source"]["raw"])
+        bond = source.GetBondWithIdx(direct["bond_indices"][0])
+        assert sorted(atom.GetAtomicNum() for atom in (bond.GetBeginAtom(), bond.GetEndAtom())) == [6, 9]
+        assert direct["attachment_atoms"] == sorted([bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()])
+        word = Document(io.BytesIO(client.get(final_path + "/word").content))
+        assert any("R8为单键" in paragraph.text for paragraph in word.paragraphs)
+        assert any(paragraph.text.startswith("1）") and "R8为单键，R9为氟" in paragraph.text
+                   for paragraph in word.paragraphs)
+
+
+def test_ai_terminal_hydrogen_rule_builds_a_new_cut_and_checks_every_input(tmp_path, monkeypatch):
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "末端环新切法"}))["id"]
+        source = "Oc1ccc(OC2CCCCC2)cc1"
+        csv = f"id,SMILES\nprivate-A,{source}\nprivate-B,{source}\n".encode()
+        batch = good(client.post(project + "/imports", files={"file": ("ring.csv", csv)}))["batch_id"]
+        initial = good(client.post(project + "/revisions", json={
+            "batch_id": batch, "stage": 1, "title": "原通式",
+            "groups": [{"name": "series", "core": "Oc1ccc([*:3])cc1",
+                        "assignments": {identifier: ["[*:3]OC2CCCCC2"] for identifier in ("private-A", "private-B")}}],
+        }))
+        assert _wait_job_long(client, project, initial["job_id"])["exact"]
+        core = "Oc1ccc([*:3][*:8][*:9])cc1"
+        edited = good(client.post(f"{project}/revisions/{initial['revision_id']}/core", json={
+            "group": "series", "replacement": core,
+        }))
+        assert not _wait_job_long(client, project, edited["job_id"])["verified_ids"]
+        current = f"{project}/revisions/{edited['revision_id']}"
+        path = current + "/linked-r-splits"
+        monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
+        catalog = good(client.post(path, json={"group": "series"}))
+        assert catalog["terminal_rule_available"]
+        row, = catalog["pending_groups"]
+        assert not row["cuts"] and not row.get("ring_hydrogen_cuts") and row["optional_bond_cuts"]
+
+        def propose(prompt, **kwargs):
+            assert "private-A" not in prompt and "private-B" not in prompt
+            entry, = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"group"')]
+            assert set(entry["candidate_kinds"]) == {"single_bond"}
+            terminal, = entry["terminal_paths"]
+            return json.dumps({"rules": {entry["group"]: {
+                "path": terminal["path"], "atom": terminal["ring_atoms"][0],
+            }}}), {}
+
+        monkeypatch.setattr(workbuddy_sdk, "complete", propose)
+        request = {"group": "series", "ai_assign": True, "review_exceptions": True}
+        advice = good(client.post(path, json=request))
+        recommendation, = advice["recommendations"]
+        assert recommendation["kind"] == "terminal_ring_hydrogen"
+        assert recommendation["cut"] not in row["optional_bond_cuts"]
+        assert recommendation["cut"][2] == "[H][*:2]"
+        assert advice["remaining_groups"] == 0
+        assert set(advice["assignments"]) == {"private-A", "private-B"}
+        assert all(rebuild(core, parts) == identity(molecule(source)) for parts in advice["assignments"].values())
+        assert not _wait_job_long(client, project, edited["job_id"])["verified_ids"]
+
+        for invalid in (
+            {"path": True, "atom": 2}, {"path": 1, "atom": 999}, {"path": 1, "atom": 2, "smiles": "O"},
+        ):
+            monkeypatch.setattr(workbuddy_sdk, "complete", lambda *_args, **_kwargs: (
+                json.dumps({"rules": {"F1": invalid}}), {},
+            ))
+            rejected = good(client.post(path, json=request))
+            assert not rejected["assignments"] and rejected["remaining_groups"] == 1
+
+        distinct = good(client.get(current))["revision"]["data"]
+        distinct["groups"][0]["assignments"] = advice["assignments"]
+        saved = good(client.post(project + "/revisions", json={**distinct, "parent_id": edited["revision_id"]}))
+        outcome = _wait_job_long(client, project, saved["job_id"])
+        assert outcome["exact"] and outcome["draft_scope"]["covered_ids"] == ["private-A", "private-B"]
+        final_path = f"{project}/revisions/{saved['revision_id']}"
+        assert good(client.get(final_path))["stage1_draft"]["text_audit"]["ok"]
+        exported = client.get(final_path + "/word")
+        assert exported.status_code == 200
+        word = Document(io.BytesIO(exported.content))
+        assert any("R9" in paragraph.text and ("H" in paragraph.text or "氢" in paragraph.text)
+                   for paragraph in word.paragraphs)
+        assert client.post(path, json=request).status_code == 409
+
+
+def test_consecutive_optional_linkers_preserve_chirality_and_reject_double_bond_skips():
+    core = "N[C@@H](C)[*:3][*:8][*:9][*:10]"
+    first, second, third = linked_r_chain(molecule(core))
+    parts = [
+        f"R3=[*:{first.anchor}]-[*:{first.join}]",
+        f"R8=[*:{second.anchor}]-[*:{second.join}]",
+        f"R9=[*:{third.anchor}]O[*:{third.join}]",
+        f"R10=C[*:{third.join}]",
+    ]
+    assert rebuild(core, parts) == identity(molecule("N[C@@H](C)OC"))
+
+    double_core = "Oc1ccc([*:3][*:8]=[*:9])cc1"
+    _, edge = linked_r_chain(molecule(double_core))
+    cuts, _ = chain_candidates(f"F[*:{edge.anchor}]", (edge,), optional_bond=True)
+    assert not cuts
+
+
+def test_hzx_146_position_split_covers_all_146_in_one_click_and_rewrites_draft(tmp_path, monkeypatch):
     """On real datasets/HZX_146.csv, position-based splitting covers 146/146 with heterogeneous rings unified in 1 click."""
     csv_path = Path(__file__).resolve().parents[1] / "datasets" / "HZX_146.csv"
     with csv_path.open(encoding="utf-8-sig") as handle:
@@ -524,6 +1058,44 @@ def test_hzx_146_position_split_covers_all_146_in_one_click_and_rewrites_draft(t
         pending_ids = {mid for row in strict["pending_groups"] for mid in row["ids"]}
         assert len(pending_ids) == 4
         assert pending_ids.isdisjoint(strict["assignments"])
+        assert len(strict["assignments"]) == 142
+        assert set(strict["assignments"]) | pending_ids == assignments.keys()
+
+        # Exercise explicit selection only. Several ring positions round-trip;
+        # this fixture checks that every candidate retains the same molecule.
+        complete_assignments = dict(strict["assignments"])
+        for pending_group in strict["pending_groups"]:
+            hydrogen_cuts = [cut for cut in pending_group["cuts"] if cut.get("kind") == "ring_hydrogen"]
+            assert len(hydrogen_cuts) > 1
+            assert pending_group["original"]
+            original_assignments = {identifier: strict["merged_assignments"][identifier]
+                                    for identifier in pending_group["ids"]}
+            for index, cut in enumerate(hydrogen_cuts):
+                assert cut["far"].startswith("[H]")
+                reviewed = good(client.post(f"{project}/revisions/{rev2}/linked-r-splits", json={
+                    "group": "式 I", "assignments": original_assignments, "review_cut": [cut["near"], cut["far"]],
+                }))
+                assert reviewed["assignments"].keys() == original_assignments.keys()
+                assert not reviewed["pending_groups"]
+                if index == 0:
+                    complete_assignments.update(reviewed["assignments"])
+
+        def choose_ring_candidates(prompt, **kwargs):
+            options = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"group"')]
+            assert len(options) == len(strict["pending_groups"])
+            for row in options:
+                assert set(row["candidate_kinds"]) == {"ring_hydrogen"}
+                assert "ids" not in row
+            return json.dumps({"choices": {row["group"]: 1 for row in options}}), {}
+
+        monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
+        monkeypatch.setattr(workbuddy_sdk, "complete", choose_ring_candidates)
+        advice = good(client.post(f"{project}/revisions/{rev2}/linked-r-splits", json={
+            "group": "式 I", "ai_assign": True, "review_exceptions": True,
+            "assignments": {mid: strict["merged_assignments"][mid] for mid in pending_ids},
+        }))
+        assert advice["assignments"] == {mid: complete_assignments[mid] for mid in pending_ids}
+        assert advice["remaining_groups"] == 0
 
         # Verify draft & Word export on rev2.
         detail = good(client.get(f"{project}/revisions/{rev2}"))
@@ -538,3 +1110,28 @@ def test_hzx_146_position_split_covers_all_146_in_one_click_and_rewrites_draft(t
         doc = Document(io.BytesIO(word.content))
         body_text = "\n".join(p.text for p in doc.paragraphs)
         assert "R3选自" in body_text and "R3a选自" in body_text
+
+        # Test a single finite draft assembled from explicit trial choices.
+        # The round-trip check does not select the intended patent positions.
+        rules = detail["revision"]["data"]
+        checked = good(client.post(project+"/revisions", json={
+            **rules, "parent_id": rev2, "groups": [{**rules["groups"][0], "assignments": complete_assignments}],
+        }))
+        coverage = _wait_job_long(client, project, checked["job_id"])
+        assert coverage["exact"] and len(coverage["verified_ids"]) == 146
+        assert len(coverage["draft_scope"]["covered_ids"]) == 146
+        assert coverage["draft_scope"]["extra_examples"]
+        completed = good(client.get(f"{project}/revisions/{checked['revision_id']}"))["stage1_draft"]
+        assert len(completed["structures"]) == 1 and completed["text_audit"]["ok"]
+
+        constrained = good(client.post(project+"/revisions", json={
+            **rules, "parent_id": checked["revision_id"], "write_combination_limits": True,
+            "groups": [{**rules["groups"][0], "assignments": complete_assignments}],
+        }))
+        strict = _wait_job_long(client, project, constrained["job_id"])["draft_scope"]
+        assert strict["complete"] and strict["limited_groups"] == ["式 I"]
+        assert len(strict["covered_ids"]) == 146 and not strict["extra_examples"]
+        constrained_path = f"{project}/revisions/{constrained['revision_id']}"
+        authored = good(client.get(constrained_path))["stage1_draft"]
+        assert authored["text_audit"]["ok"]
+        assert any(block.get("role") == "choice" and "R3a" in block["text"] for block in authored["body"])

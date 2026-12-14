@@ -1,0 +1,257 @@
+import json
+
+from rdkit import Chem
+
+from .chemistry import (
+    ASSIGNMENT_TERM,
+    ATOM_VARIABLE,
+    DIRECT_ASSIGNMENT_TERMS,
+    LINKED_R_VALUE,
+    atom_variable_count,
+    chain_length_sites,
+    core_site_labels,
+    direct_bond_type,
+    identity,
+    linked_r_layout,
+    linked_r_outer_bonds,
+    molecule,
+    rebuild_molecule,
+)
+from .fragment_split import child_ownership_query, trace_sub_definitions
+from .stage1_mutations import combo_key
+
+MAX_ALIGNMENTS = 128
+
+
+def _term_on(item):
+    return item.GetProp(ASSIGNMENT_TERM) if item.HasProp(ASSIGNMENT_TERM) else None
+
+
+def _take_ownership(query, raw, *, parent=None):
+    """Project each reconstructed fragment onto atom and bond indices in the source SMILES."""
+    # Remember the heavy atom adjacent to a labeled hydrogen before removing H.
+    hydrogen_anchors = {}
+    for atom in query.GetAtoms():
+        atom.SetIntProp("_trace_index", atom.GetIdx())
+        if atom.GetAtomicNum() == 1 and atom.GetDegree() == 1 and (term := _term_on(atom)):
+            hydrogen_anchors[term] = atom.GetNeighbors()[0].GetIdx()
+    query = Chem.RemoveHs(query)
+    Chem.AssignStereochemistry(query, cleanIt=True, force=True)
+    source = molecule(raw)
+    if source is None:
+        return {}, "unavailable"
+    params = Chem.SubstructMatchParameters()
+    params.uniquify = False
+    params.useChirality = True
+    params.maxMatches = MAX_ALIGNMENTS + 1
+    if parent is not None:
+        # The parent location is already known. Identical motifs elsewhere in the
+        # input must not appear as alternative positions for its children.
+        ports = [a.GetIdx() for a in query.GetAtoms() if not a.GetAtomicNum()]
+        if len(ports) != 1 or len(parent["attachment_atoms"]) != 1:
+            return {}, "unavailable"
+        port, = ports
+        anchor, = parent["attachment_atoms"]
+        allowed = {*parent["atom_indices"], anchor}
+        if len(allowed) != query.GetNumAtoms():
+            return {}, "unavailable"
+        editable = Chem.RWMol(query)
+        editable.ReplaceAtom(port, Chem.AtomFromSmarts("*"), preserveProps=True)
+        query = editable.GetMol()
+        params.setExtraFinalCheck(lambda _, match: match[port] == anchor and set(match) == allowed)
+    matches = source.GetSubstructMatches(query, params)
+    if len(matches) > MAX_ALIGNMENTS:
+        return {}, "limit"
+    if not matches:
+        return {}, "unavailable"
+
+    atom_terms = [_term_on(atom) for atom in query.GetAtoms()]
+    query_indices = {atom.GetIntProp("_trace_index"): atom.GetIdx() for atom in query.GetAtoms()}
+    projections = {}
+    for match in matches:
+        atoms, bonds, attachments = {}, {}, {}
+        for index, term in enumerate(atom_terms):
+            if term is not None:
+                atoms.setdefault(term, set()).add(match[index])
+        for bond in query.GetBonds():
+            begin, end = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+            source_bond = source.GetBondBetweenAtoms(match[begin], match[end]).GetIdx()
+            if bond.HasProp(DIRECT_ASSIGNMENT_TERMS):
+                for term in json.loads(bond.GetProp(DIRECT_ASSIGNMENT_TERMS)):
+                    bonds.setdefault(term, set()).add(source_bond)
+                    attachments.setdefault(term, set()).update((match[begin], match[end]))
+            left, right = atom_terms[begin], atom_terms[end]
+            if left is not None:
+                bonds.setdefault(left, set()).add(source_bond)
+                if left != right:
+                    attachments.setdefault(left, set()).add(match[end])
+            if right is not None and left != right:
+                bonds.setdefault(right, set()).add(source_bond)
+                attachments.setdefault(right, set()).add(match[begin])
+        for term, anchor in hydrogen_anchors.items():
+            if anchor in query_indices:
+                attachments.setdefault(term, set()).add(match[query_indices[anchor]])
+        for term in atoms.keys() | bonds.keys() | attachments.keys():
+            projections.setdefault(term, set()).add(tuple(tuple(sorted(group.get(term, ())))
+                                                          for group in (atoms, bonds, attachments)))
+    return projections, "mapped"
+
+
+def _record_position(entry, views, alignment):
+    if len(views) == 1:
+        atoms, bonds, attachments = next(iter(views))
+        entry.update(alignment="unique", atom_indices=atoms, bond_indices=bonds, attachment_atoms=attachments)
+        return
+    entry["alignment"] = "ambiguous" if views else alignment if alignment != "mapped" else "unavailable"
+    if views:
+        entry["mapping_count"] = len(views)
+        entry["mapping_examples"] = [
+            {"atom_indices": atoms, "bond_indices": bonds, "attachment_atoms": anchors}
+            for atoms, bonds, anchors in sorted(views)[:3]
+        ]
+
+
+def _project_children(nested, terms, raw):
+    parents = {term["term"]: term for term in terms}
+    locations = {}
+    for definition in nested:
+        if definition["status"] != "verified":
+            continue
+        if definition["parent_id"]:
+            parent = locations.get((definition["parent_id"], definition["parent_index"]))
+        else:
+            parent = parents.get(definition["fragment"])
+        if not parent or parent.get("alignment") != "unique":
+            definition["position_status"] = "parent_unresolved"
+            continue
+        projections, alignment = {}, "unavailable"
+        try:
+            query = child_ownership_query(definition)
+            if query is not None:
+                projections, alignment = _take_ownership(query, raw, parent=parent)
+        except (ValueError, RuntimeError, IndexError):
+            # Retain verified concrete values even when projection cannot be proved.
+            pass
+        positions = []
+        for index, value in enumerate(definition["values"]):
+            name = value["name"]
+            position = {"name": name}
+            _record_position(position, projections.get(name, ()), alignment)
+            positions.append(position)
+            locations[definition["id"], index] = position
+        definition["positions"] = positions
+
+
+def _term_details(group, parts):
+    core = molecule(group["core"])
+    labels = core_site_labels(core) if core else {}
+    chain_sites = chain_length_sites(core) if core else {}
+    layout = linked_r_layout(core) if core else {}
+    outer = linked_r_outer_bonds(core, layout) if core else {}
+    required = {f"R{number}": label for number, label in labels.items()}
+    required.update({f"X{i}": f"X{i}" for i in range(1, atom_variable_count(group) + 1)})
+    entries = []
+    defined = set()
+    for term in parts:
+        linked = LINKED_R_VALUE.fullmatch(term)
+        if atom := ATOM_VARIABLE.fullmatch(term):
+            slot = f"X{atom[1]}"
+            defined.add(slot)
+            entries.append({"term": term, "slots": [slot], "sites": [slot], "value": atom[2], "kind": "atom"})
+            continue
+        value = linked[2] if linked else term
+        fragment = molecule(value)
+        ports = sorted({a.GetAtomMapNum() for a in fragment.GetAtoms() if not a.GetAtomicNum()}) if fragment else []
+        numbers = [int(linked[1][1:]), *(p for p in ports if p in outer)] if linked else ports
+        slots = [f"R{number}" for number in numbers]
+        if linked:
+            defined.update(slots)
+        else:
+            defined.update(slot for slot in slots if slot not in layout)
+        kind = "fragment"
+        if fragment and not fragment.GetNumHeavyAtoms():
+            if any(atom.GetAtomicNum() == 1 for atom in fragment.GetAtoms()):
+                kind = "hydrogen"
+            elif (direct := direct_bond_type(fragment)) is not None:
+                kind = str(direct).lower() + "_bond"
+            elif fragment.GetNumAtoms() == 1:
+                kind = "absent"
+            if kind in ("hydrogen", "single_bond") and len(numbers) == 1 and numbers[0] in chain_sites:
+                kind = "repeat_zero"
+        entries.append({"term": term, "slots": slots, "sites": [required.get(slot, slot) for slot in slots],
+                        "value": value, "kind": kind})
+    missing = [name for slot, name in required.items() if slot not in defined]
+    return entries, missing
+
+
+def _trace_assignment(record, group):
+    parts = group["assignments"][record["id"]]
+    nested = trace_sub_definitions(group, parts) if group.get("sub_definitions") else []
+    try:
+        terms, missing_sites = _term_details(group, parts)
+    except ValueError as error:
+        return {"group": group["name"], "core": group["core"], "terms": [
+            {"term": term, "value": term, "kind": "unresolved", "sites": [], "slots": []} for term in parts
+        ], "missing_sites": [], "status": "rebuild_failed", "reason": str(error),
+                **({"sub_definitions": nested} if nested else {})}
+    result = {"group": group["name"], "core": group["core"], "terms": terms, "missing_sites": missing_sites}
+    if nested:
+        result["sub_definitions"] = nested
+    try:
+        product = rebuild_molecule(group["core"], parts, x_sites=atom_variable_count(group),
+                                   atom_choices=group.get("atom_choices"), trace=True)
+    except ValueError as error:
+        return {**result, "status": "rebuild_failed", "reason": str(error)}
+    if identity(product) != record["key"]:
+        return {**result, "status": "rebuild_mismatch", "reason": "按编号回拼不一致。"}
+    projections, alignment = _take_ownership(product, record.get("raw") or record["key"])
+    for entry in terms:
+        if entry["kind"] == "absent":
+            entry["alignment"] = "not_applicable"
+            continue
+        _record_position(entry, projections.get(entry["term"], ()), alignment)
+    if nested:
+        _project_children(nested, terms, record.get("raw") or record["key"])
+    return {**result, "status": "rebuilt"}
+
+
+def _listed_coverage(record, check):
+    if record["problems"]:
+        return "input_issue"
+    if not check:
+        return "pending"
+    if record["id"] in check["covered_ids"]:
+        return "covered"
+    if check["scope"] == "finite" and not check["truncated"]:
+        return "not_listed"
+    return "partial"
+
+
+def input_assignment_trace(record, rules, previous_rules=None, coverage_result=None, *, snapshot=None):
+    source = {key: record.get(key) for key in ("id", "line", "raw", "key")}
+    result = {"source": source, "problems": record["problems"], "warnings": record.get("warnings", []),
+              "listed_coverage": _listed_coverage(record, coverage_result)}
+    if record["problems"]:
+        return {**result, "status": "input_issue", "assignments": []}
+    assignments = snapshot["assignments"] if snapshot else [
+        _trace_assignment(record, group) for group in rules["groups"] if record["id"] in group["assignments"]
+    ]
+    if not assignments:
+        status = "unassigned"
+    elif len(assignments) > 1:
+        status = "multiple_assignments"
+    else:
+        status = assignments[0]["status"]
+    result.update(status=status, assignments=assignments)
+    if previous_rules:
+        for group in previous_rules["groups"]:
+            if record["id"] in group["assignments"]:
+                if (status == "rebuilt" and group["core"] == assignments[0]["core"]
+                        and combo_key(group["assignments"][record["id"]]) ==
+                        combo_key(t["term"] for t in assignments[0]["terms"])):
+                    continue
+                original = _trace_assignment(record, group)
+                if original["status"] == "rebuilt":
+                    result["previous_assignment"] = original
+                    break
+    return result

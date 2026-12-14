@@ -124,7 +124,7 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
     .filter(group=>references[group.name]?.kind==='fixed').flatMap(group=>Object.keys(group.assignments))).size
   const groupedOutcome = groupedReference?.job.result || outcome
   const groupedCoverage = groupedOutcome?.exact
-    ? `精确覆盖 ${groupedOutcome.verified_ids.length} / ${uniqueCount || groupedOutcome.verified_ids.length}`
+    ? `已列组合精确覆盖 ${groupedOutcome.verified_ids.length} / ${uniqueCount || groupedOutcome.verified_ids.length}`
     : groupedOutcome?.scope==='open' ? '部分核算' : '待核对差异'
   const alignmentNeedsRefresh = result?.needs_update || !result?.alignment
 
@@ -143,7 +143,7 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
           <span className="total-option-description">整批分子共用一套通式，R 位和 X 位按输入中出现的整组取值限定。</span>
           {ready&&<span className="scheme-metrics">
             <span><strong>1</strong> 套带变量通式</span>
-            <span className="scheme-coverage">精确覆盖 {uniqueVerified} / {uniqueCount}</span>
+            <span className="scheme-coverage">已列组合精确覆盖 {uniqueVerified} / {uniqueCount}</span>
           </span>}
         </button>
         {uniquePreview}

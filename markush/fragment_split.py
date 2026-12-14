@@ -1,6 +1,7 @@
 """Manual splitting of Stage 1 substituent fragments into hierarchical sub-R variables."""
 
 from collections import defaultdict
+from functools import lru_cache
 from itertools import permutations, product
 import re
 
@@ -8,6 +9,7 @@ from rdkit import Chem, rdBase
 from rdkit.Chem import rdqueries
 
 from .chemistry import (
+    ASSIGNMENT_TERM,
     LINKED_R_VALUE,
     core_site_labels,
     custom_variable_label,
@@ -21,10 +23,19 @@ from .storage import uid
 from .upper_layering import UPPER_PORT, canonical, join_branch, normalized_fragment, option_values
 
 
-MAX_SUB_VARIABLES = 4
+# Bound actual search work, independently of the number of positions in a template.
+MAX_TEMPLATE_STATES = 4096
 _smiles_params = Chem.SmilesParserParams()
 _smiles_params.removeHs = False
-HYDROGEN = {port: Chem.MolFromSmiles(f"[H][*:{port}]", _smiles_params) for port in range(UPPER_PORT, UPPER_PORT + MAX_SUB_VARIABLES)}
+
+
+@lru_cache(maxsize=128)
+def _hydrogen(port):
+    return Chem.MolFromSmiles(f"[H][*:{port}]", _smiles_params)
+
+
+class TemplateSearchLimit(ValueError):
+    """No match may be selected from a truncated template search."""
 
 
 def sub_variable_name(site, offset):
@@ -59,7 +70,7 @@ def molfile_to_mapped_smiles(molfile):
 
 
 def parse_fragment_template(original_smiles, template_input, *, replacement_format="molfile", return_labels=False):
-    """Validate a user-edited fragment template containing 1..4 new sub-R positions."""
+    """Validate the parent attachment and derive child positions from the drawing."""
     before = molecule(original_smiles)
     if before is None or not before.GetNumAtoms():
         raise ValueError("原片段结构无法解析。")
@@ -101,8 +112,6 @@ def parse_fragment_template(original_smiles, template_input, *, replacement_form
 
     if not sub_candidates:
         raise ValueError("请在要拆分的位置至少放置 1 个新的子 R 位（例如用左侧 R-Group 工具放置 R1、R2 等）。")
-    if len(sub_candidates) > MAX_SUB_VARIABLES:
-        raise ValueError(f"单次拆分最多支持 {MAX_SUB_VARIABLES} 个子 R 位。")
     if after.GetNumHeavyAtoms() < 1:
         raise ValueError("模板中至少须保留 1 个骨架原子。")
 
@@ -149,8 +158,10 @@ def rejoin_template(template_scaffold, branches):
     """Reassemble a normalized template scaffold and its sub-variable branches."""
     rebuilt = template_scaffold
     for port, branch in enumerate(branches, UPPER_PORT):
-        piece = molecule(branch) if branch else HYDROGEN[port]
-        if piece is None:
+        if branch is not None and not branch.strip():
+            return None
+        piece = molecule(branch) if branch is not None else _hydrogen(port)
+        if piece is None or [a.GetAtomMapNum() for a in piece.GetAtoms() if not a.GetAtomicNum()] != [port]:
             return None
         rebuilt = join_branch(molecule(rebuilt), piece)
         if not rebuilt:
@@ -158,18 +169,31 @@ def rejoin_template(template_scaffold, branches):
     return rebuilt
 
 
-def replace_sub_definition_structure(definition, original, replacement):
-    """Update the decomposition and return replacements for its complete R fragments."""
-    editing_scaffold = original == definition["figure"]
-    scaffold = replacement if editing_scaffold else definition["scaffold"]
+def child_ownership_query(definition):
+    """Keep each branch's provenance through zipping, including explicit terminal H."""
+    combined = molecule(definition["scaffold"])
+    for port, value in enumerate(definition["values"], UPPER_PORT):
+        branch = Chem.Mol(_hydrogen(port)) if value["kind"] == "hydrogen" else molecule(value["value"])
+        for atom in branch.GetAtoms():
+            if atom.GetAtomicNum():
+                atom.SetProp(ASSIGNMENT_TERM, value["name"])
+        combined = Chem.CombineMols(combined, branch)
+    with rdBase.BlockLogs():
+        joined = Chem.molzip(combined)
+        if joined is None or Chem.SanitizeMol(joined, catchErrors=True):
+            return None
+    return joined
+
+
+def _rewrite_sub_definition(definition, endpoint, transform_values, scaffold_override=None):
+    scaffold = scaffold_override if scaffold_override is not None else definition["scaffold"]
     replacements = {}
     options = {}
-    site = definition["site"]
     for option in definition["options"]:
         before = tuple(option_values(option))
-        values = tuple(replacement if not editing_scaffold and value == original else value for value in before)
+        values = transform_values(before)
         target = options.setdefault(values, {})
-        changed = editing_scaffold or values != before
+        changed = scaffold_override is not None or values != before
         if changed:
             try:
                 text = rejoin_template(scaffold, values)
@@ -179,7 +203,7 @@ def replace_sub_definition_structure(definition, original, replacement):
             ports = draft_attachment_atoms(full) if full is not None else {}
             if ports.keys() != {1} or ports[1].GetDegree() != 1:
                 raise ValueError("修改后的子 R 位结构无法拼成单一完整片段，请检查连接方向和键型。")
-            ports[1].SetAtomMapNum(site)
+            ports[1].SetAtomMapNum(endpoint)
             assembled = canonical(full)
             if len(assembled) > 4000:
                 raise ValueError("拼接后的完整片段超出 SMILES 长度限制。")
@@ -198,6 +222,37 @@ def replace_sub_definition_structure(definition, original, replacement):
         for values, fragments in options.items()
     ]
     return replacements
+
+
+def replace_sub_definition_structure(group, definition, original, replacement):
+    """Reconstruct edited values in their ancestor templates up to the complete R fragment."""
+    by_id = {item["id"]: item for item in group.get("sub_definitions", ())}
+    visited = set()
+
+    def propagate(current, transform, scaffold=None):
+        identifier = current["id"]
+        if identifier in visited:
+            raise ValueError("子变量定义存在循环，请核对父子关系。")
+        visited.add(identifier)
+        parent_id = current.get("parent_id")
+        if not parent_id:
+            return _rewrite_sub_definition(current, current["site"], transform, scaffold)
+        parent = by_id.get(parent_id)
+        index = current.get("parent_index")
+        if (not parent or index is None or not 0 <= index < len(parent["variables"])
+                or parent["site"] != current["site"]):
+            raise ValueError("当前子变量的父定义或连接端点已失效，请刷新后核对。")
+        replacements = _rewrite_sub_definition(current, UPPER_PORT + index, transform, scaffold)
+
+        def update_parent(values):
+            return tuple(replacements.get(value, value) if position == index else value
+                         for position, value in enumerate(values))
+
+        return propagate(parent, update_parent)
+
+    if original == definition["figure"]:
+        return propagate(definition, lambda values: values, replacement)
+    return propagate(definition, lambda values: tuple(replacement if value == original else value for value in values))
 
 
 def _build_template_query(template_mol, sub_count):
@@ -259,7 +314,7 @@ def _build_template_query(template_mol, sub_count):
     return query, q_mother, q_mother_neighbor, mother_bond_type, anchor_ports, query_bonds
 
 
-def match_fragment_to_template(fragment_smiles, template_scaffold, sub_count, *, _compiled=None):
+def match_fragment_to_template(fragment_smiles, template_scaffold, sub_count, *, _compiled=None, require_unique=False):
     """Decompose an observed substituent fragment against a template with exact round-trip check."""
     frag = normalized_fragment(fragment_smiles)
     if frag is None:
@@ -280,12 +335,15 @@ def match_fragment_to_template(fragment_smiles, template_scaffold, sub_count, *,
     if frag_mother is None:
         return None
 
-    matches = frag.GetSubstructMatches(query, uniquify=False, useChirality=False)
+    matches = frag.GetSubstructMatches(query, uniquify=False, useChirality=False, maxMatches=MAX_TEMPLATE_STATES + 1)
+    if len(matches) > MAX_TEMPLATE_STATES:
+        raise TemplateSearchLimit("模板匹配达到搜索上限，请缩小拆分范围。原片段已保留。")
     if not matches:
         return None
 
     sub_ports = list(range(UPPER_PORT, UPPER_PORT + sub_count))
     best = None
+    budget = MAX_TEMPLATE_STATES
 
     for match in matches:
         if match[q_mother] != frag_mother:
@@ -339,15 +397,16 @@ def match_fragment_to_template(fragment_smiles, template_scaffold, sub_count, *,
         for q_anchor, ports_list in sorted(anchor_ports.items()):
             ext = anchor_ext_bonds[q_anchor]
             k_ports = len(ports_list)
-            # Pad external bonds with None (meaning H at that port).
-            padded = list(ext) + [None] * (k_ports - len(ext))
+            # Assign only real bonds. Permuting identical hydrogen placeholders
+            # would multiply the work by the factorial of their count.
             valid_here = []
-            seen_assign = set()
-            for perm in permutations(padded, k_ports):
-                key = tuple(b.GetIdx() if b is not None else None for b in perm)
-                if key in seen_assign:
-                    continue
-                seen_assign.add(key)
+            for indices in permutations(range(k_ports), len(ext)):
+                budget -= 1
+                if budget < 0:
+                    raise TemplateSearchLimit("子位点分配达到搜索上限，请缩小拆分范围。原片段已保留。")
+                perm = [None] * k_ports
+                for index, bond in zip(indices, ext):
+                    perm[index] = bond
                 ok = True
                 for bond, (_, req_type) in zip(perm, ports_list):
                     if bond is None:
@@ -367,6 +426,9 @@ def match_fragment_to_template(fragment_smiles, template_scaffold, sub_count, *,
             continue
 
         for combo in product(*per_anchor_options):
+            budget -= 1
+            if budget < 0:
+                raise TemplateSearchLimit("子位点组合达到搜索上限，请缩小拆分范围。原片段已保留。")
             port_to_bond = {port: bond for group_assign in combo for port, bond in group_assign}
             cut_bonds = [(bond.GetIdx(), port) for port, bond in port_to_bond.items() if bond is not None]
 
@@ -437,6 +499,8 @@ def match_fragment_to_template(fragment_smiles, template_scaffold, sub_count, *,
             except (ValueError, RuntimeError):
                 continue
             if rebuilt == frag_canon:
+                if require_unique and best is not None and branches != best[1]:
+                    return None
                 rank = (tuple(b is None for b in branches), tuple(b or "" for b in branches))
                 if best is None or rank < best[0]:
                     best = (rank, branches)
@@ -445,9 +509,9 @@ def match_fragment_to_template(fragment_smiles, template_scaffold, sub_count, *,
 
 
 def named_sub_definition(group_name, site, scaffold, options, *, offset=0, definition_id=None,
-                         display_mode="independent", custom_variables=None):
+                         display_mode="independent", custom_variables=None, parent_id=None, parent_index=None):
     drawn = molecule(scaffold)
-    sub_count = len(options[0]["values"]) if "values" in options[0] else 1
+    sub_count = len(option_values(options[0]))
     custom_list = list(custom_variables) if custom_variables and len(custom_variables) == sub_count else [None] * sub_count
     variables = [custom_list[index] or sub_variable_name(site, offset + index) for index in range(sub_count)]
     for atom in drawn.GetAtoms():
@@ -470,6 +534,8 @@ def named_sub_definition(group_name, site, scaffold, options, *, offset=0, defin
     }
     if any(custom_list):
         result["custom_variables"] = custom_list
+    if parent_id is not None:
+        result.update(parent_id=parent_id, parent_index=parent_index)
     return result
 
 
@@ -506,25 +572,130 @@ def _site_fragments_in_group(group, site):
     return dict(by_smiles)
 
 
+def sub_definition_sources(parent, index):
+    """Collect each concrete child value and the original input IDs that use it."""
+    sources = defaultdict(set)
+    for option in parent["options"]:
+        values = option_values(option)
+        if index < len(values) and values[index]:
+            sources[values[index]].update(identifier for fragment in option["fragments"]
+                                          for identifier in fragment.get("input_ids", ()))
+    return {value: sorted(ids) for value, ids in sources.items()}
+
+
+def sub_definition_option_matches(definition, option, smiles):
+    original = normalized_fragment(smiles)
+    if original is None:
+        return False
+    try:
+        return rejoin_template(definition["scaffold"], option_values(option)) == canonical(original)
+    except (ValueError, RuntimeError, KeyError, IndexError, AttributeError):
+        return False
+
+
+@lru_cache(maxsize=4096)
+def _child_status(smiles, scaffold, values):
+    if not sub_definition_option_matches({"scaffold": scaffold}, {"values": values}, smiles):
+        return "unresolved"
+    try:
+        unique = match_fragment_to_template(smiles, scaffold, len(values), require_unique=True)
+    except (ValueError, RuntimeError, KeyError, IndexError, AttributeError):
+        return "unresolved"
+    return "ambiguous" if unique is None else "verified"
+
+
+def sub_definition_status(definition, option, smiles):
+    values = tuple(option_values(option))
+    if len(values) != len(definition["variables"]):
+        return "unresolved"
+    expected = (UPPER_PORT + definition["parent_index"] if definition.get("parent_id")
+                else definition["site"])
+    parent = molecule(smiles)
+    if parent is None or [a.GetAtomMapNum() for a in parent.GetAtoms() if not a.GetAtomicNum()] != [expected]:
+        return "unresolved"
+    return _child_status(smiles, definition["scaffold"], values)
+
+
+def trace_sub_definitions(group, parts):
+    chosen = {}
+    names = core_site_labels(group["core"])
+    for item in group.get("sub_definitions", ()):
+        parent_id = item.get("parent_id")
+        if parent_id:
+            parent = chosen.get(parent_id)
+            index = item["parent_index"]
+            if not parent or index >= len(parent["values"]):
+                continue
+            value = parent["values"][index]
+            alternatives = {value["value"]} if value["value"] else set()
+            position = value["name"]
+        else:
+            alternatives = set(parts)
+            position = names.get(item["site"], f"R{item['site']}")
+        matches = {(fragment["smiles"], tuple(option_values(option))):
+                   sub_definition_status(item, option, fragment["smiles"])
+                   for option in item["options"] for fragment in option["fragments"]
+                   if fragment["smiles"] in alternatives}
+        if not matches:
+            continue
+        (smiles, values), status = next(iter(matches.items()))
+        if len(matches) != 1:
+            status = "ambiguous"
+        if status != "verified":
+            values = (None,) * len(item["variables"])
+        chosen[item["id"]] = {"id": item["id"], "parent_id": parent_id, "variable": position,
+                              "parent_index": item.get("parent_index"),
+                              "status": status, "scaffold": item["scaffold"],
+                              "fragment": smiles, "values": [
+                                  {"name": name, "value": value,
+                                   "kind": "unresolved" if status != "verified" else
+                                           "hydrogen" if value is None else "fragment"}
+                                  for name, value in zip(item["variables"], values, strict=True)
+                              ]}
+    return list(chosen.values())
+
+
 def preview_fragment_split(rules, original_smiles, template_input, *, replacement_format="molfile",
-                           group_name=None, display_mode="independent"):
+                           group_name=None, display_mode="independent", parent_id=None):
     """Match a user-drawn fragment template against all observed fragments at the same R site."""
     site, scaffold, sub_count, custom_names = parse_fragment_template(
         original_smiles, template_input, replacement_format=replacement_format, return_labels=True,
     )
-    target_group = None
+    target_group, parent, parent_index = None, None, None
     for group in rules["groups"]:
         if group_name and group["name"] != group_name:
             continue
-        site_frags = _site_fragments_in_group(group, site)
+        if parent_id:
+            group = dict(group)
+            prune_group_sub_definitions(group)
+            parent = next((item for item in group.get("sub_definitions", ())
+                           if item["id"] == parent_id and item.get("source") == "manual"), None)
+            if not parent:
+                continue
+            matches = [(index, sources) for index in range(len(parent["variables"]))
+                       if original_smiles in (sources := sub_definition_sources(parent, index))]
+            if len(matches) != 1:
+                raise ValueError("请从父定义中的一个明确子变量取值继续拆分。")
+            (parent_index, site_frags), = matches
+            site = parent["site"]
+        else:
+            site_frags = _site_fragments_in_group(group, site)
         if original_smiles in site_frags:
+            if not group_name and not parent_id and any(
+                other is not group and original_smiles in _site_fragments_in_group(other, site)
+                for other in rules["groups"]
+            ):
+                raise ValueError("多个通式使用此片段，请指定要拆分的通式。")
             target_group = group
             break
     if target_group is None:
         raise ValueError("当前基础草稿中未找到该片段所属的通式系列。")
 
-    site_frags = _site_fragments_in_group(target_group, site)
-    existing = [item for item in target_group.get("sub_definitions", []) if item["site"] == site]
+    all_at_site = [item for item in target_group.get("sub_definitions", ()) if item["site"] == site]
+    if len(target_group.get("sub_definitions", ())) >= 40:
+        raise ValueError("当前通式已有 40 条子 R 位定义，请先核对已有拆分。")
+    existing = [item for item in all_at_site if item.get("parent_id") == parent_id
+                and item.get("parent_index") == parent_index]
     already_covered = {
         frag["smiles"]
         for item in existing
@@ -534,16 +705,24 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
     if original_smiles in already_covered:
         raise ValueError("该片段已被现有的子 R 位拆分覆盖，请先撤销对应拆分后再重新拆。")
 
-    offset = sum(len(item.get("variables", [])) for item in existing)
+    offset = sum(len(item["variables"]) for item in all_at_site)
     template_mol = molecule(scaffold)
     compiled = _build_template_query(template_mol, sub_count)
 
     grouped = defaultdict(list)
     matched_fragments = []
+    limited = []
     for smiles, input_ids in site_frags.items():
         if smiles in already_covered:
             continue
-        branches = match_fragment_to_template(smiles, scaffold, sub_count, _compiled=compiled)
+        try:
+            branches = match_fragment_to_template(smiles, scaffold, sub_count, _compiled=compiled,
+                                                  require_unique=parent_id is not None)
+        except TemplateSearchLimit as error:
+            if smiles == original_smiles:
+                raise
+            limited.append({"smiles": smiles, "input_ids": input_ids, "reason": str(error)})
+            continue
         if branches is None:
             continue
         grouped[branches].append({"smiles": smiles, "input_ids": input_ids})
@@ -552,7 +731,11 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
     if not matched_fragments:
         raise ValueError("当前模板未能回拼匹配该位点的任何片段，请检查保留的骨架、立体构型或连接键型。")
     if not any(row["smiles"] == original_smiles for row in matched_fragments):
+        if parent_id:
+            raise ValueError("所选取值未得到唯一的可回拼拆分，请核对骨架和子位点位置。")
         raise ValueError("当前模板未能回拼匹配你正在编辑的原片段，请检查是否在原片段上改动了骨架原子或键型。")
+    if parent_id and not any(any(row["values"]) for row in matched_fragments if row["smiles"] == original_smiles):
+        raise ValueError("请从所选子变量取值中拆出实际片段。")
 
     options = []
     for branches in sorted(grouped, key=lambda item: (any(item), tuple(b or "" for b in item))):
@@ -563,10 +746,15 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
 
     definition = named_sub_definition(
         target_group["name"], site, scaffold, options,
-        offset=offset, display_mode=display_mode, custom_variables=custom_names,
+        offset=offset, display_mode="paired" if parent_id else display_mode, custom_variables=custom_names,
+        parent_id=parent_id, parent_index=parent_index,
     )
     variables = definition["variables"]
-    site_name = core_site_labels(target_group["core"]).get(site, f"R{site}")
+    existing_names = {name for item in target_group.get("sub_definitions", ()) for name in item["variables"]}
+    existing_names.update(core_site_labels(target_group["core"]).values())
+    if len(set(variables)) != len(variables) or existing_names.intersection(variables):
+        raise ValueError("子变量名称与当前通式中的已有变量重复，请改用其他名称。")
+    site_name = parent["variables"][parent_index] if parent else core_site_labels(target_group["core"]).get(site, f"R{site}")
     per_variable_values = []
     for index, var_name in enumerate(variables):
         seen = []
@@ -588,6 +776,7 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
         "figure": definition["figure"],
         "per_variable_values": per_variable_values,
         "matched_fragments": matched_fragments,
+        "limited_fragments": limited,
         "matched_count": len(matched_fragments),
         "matched_molecule_count": len(matched_molecules),
         "total_site_fragments": len(site_frags),
@@ -604,18 +793,28 @@ def prune_group_sub_definitions(group):
     core = molecule(group["core"])
     valid_sites = set(draft_attachment_atoms(core)) if core is not None else set()
     kept = []
+    by_id = {}
     offsets = defaultdict(int)
     for item in definitions:
         site = item["site"]
         if site not in valid_sites:
             continue
-        present = _site_fragments_in_group(group, site)
+        parent_id = item.get("parent_id")
+        parent_index = item.get("parent_index")
+        if parent_id:
+            parent = by_id.get(parent_id)
+            if not parent or parent_index is None or parent_index >= len(parent["variables"]):
+                continue
+            present = sub_definition_sources(parent, parent_index)
+        else:
+            present = _site_fragments_in_group(group, site)
         updated_options = []
         for option in item["options"]:
             remaining_frags = [
                 {"smiles": frag["smiles"], "input_ids": present[frag["smiles"]]}
                 for frag in option["fragments"]
                 if frag["smiles"] in present
+                and (not parent_id or sub_definition_option_matches(item, option, frag["smiles"]))
             ]
             if remaining_frags:
                 updated_options.append({**option, "fragments": remaining_frags})
@@ -626,7 +825,9 @@ def prune_group_sub_definitions(group):
             offset=offsets[site], definition_id=item.get("id"),
             display_mode=item.get("display_mode", "independent"),
             custom_variables=item.get("custom_variables"),
+            parent_id=parent_id, parent_index=parent_index,
         )
         offsets[site] += len(rebuilt["variables"])
         kept.append(rebuilt)
+        by_id[rebuilt["id"]] = rebuilt
     group["sub_definitions"] = kept

@@ -15,15 +15,15 @@ function linkedNames(block) {
 
 function LinkedReviewRow({ block, splitPath, onEdit }) {
   const [counts, setCounts] = useState(null)
-  const chained = block.linked_chain && block.linked_sites.length > 2
+  const grouped = block.linked_graph || (block.linked_chain && block.linked_sites.length > 2)
   useEffect(()=>{
-    if (!chained || !splitPath) return
+    if (!grouped || !splitPath) return
     let active = true
     api(splitPath, {method:'POST', body:{group:block.group, summary_only:true}})
       .then(summary=>{if (active) setCounts(summary)})
       .catch(()=>{})
     return ()=>{active = false}
-  },[chained, splitPath, block.group])
+  },[grouped, splitPath, block.group])
 
   const target = counts?.missing_sites.length
     ? counts.missing_sites.map(site=>siteName(Number(site.slice(1)), block.site_labels)).join('、')
@@ -38,7 +38,7 @@ function LinkedReviewRow({ block, splitPath, onEdit }) {
       {details.length>0&&<p>{details.join('，')}。</p>}
     </div>
     {onEdit&&<button type="button" className="button primary small" onClick={()=>onEdit(block.group)}>
-      {counts?.retainable ? '处理剩余分子' : block.linked_chain ? '查看分组' : '查看取值'}
+      {counts?.retainable ? '处理剩余分子' : (block.linked_chain || block.linked_graph) ? '查看分组' : '查看取值'}
     </button>}
   </div>
 }
@@ -60,6 +60,65 @@ function AuditDetails({ issues, linked }) {
         {locations.map((location,index)=>location&&<li key={index}>{location}</li>)}
       </ul>}
     </li>)}</ul>
+  </details>
+}
+
+const checkNames = {inputs:'输入记录', variables:'变量定义', reconstruction:'逐分子还原',
+  assignments:'变量归属', fragments:'正文片段', scope:'成文范围'}
+const checkStatus = {verified:'完整核验通过', needs_correction:'存在待修正项',
+  partial:'范围核算未完成', expanded:'成文范围有扩展'}
+
+function IntegrityReport({report, onLocate}) {
+  const [open,setOpen] = useState(false)
+  const [filter,setFilter] = useState('')
+  const items = report.fragments.filter(item=>!filter || [item.group,...item.sites,item.term,...item.input_ids]
+    .some(text=>text.toLowerCase().includes(filter.toLowerCase())))
+  return <details className="inline-details integrity-report" onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary className={report.status==='verified'?'':'integrity-warning'}>
+      {checkStatus[report.status]} · 查看具体取值与来源（{report.fragments.length}）
+    </summary>
+    {open&&<>
+      <div className="chips">{Object.entries(report.checks).map(([key,ok])=>
+        <span key={key} className={'chip'+(ok?'':' integrity-warning')}>{checkNames[key]} · {ok?'通过':'待核对'}</span>)}</div>
+      {report.equivalent_ids.length>0&&<p>{report.equivalent_ids.length} 条存在等价片段映射，已保留候选位置。</p>}
+      <input type="search" value={filter} aria-label="筛选变量取值" placeholder="输入变量名、通式、编号或片段"
+        onChange={event=>setFilter(event.target.value.trim())}/>
+      <div className="integrity-list">{items.map(item=>
+        <div key={JSON.stringify([item.group,item.slots,item.term])}>
+          <strong>{item.group} · {item.parent&&`${item.parent} → `}{item.sites.join('、')||'未定位'}</strong> <code>{item.term}</code>
+          {!item.emitted&&<strong className="integrity-warning"> {item.kind==='unresolved'?'尚未确定取值':'正文未列出'}</strong>}
+          <div>{item.input_ids.map(id=><button type="button" key={id} className="text-button" onClick={()=>onLocate(id)}>
+            {id}{item.pending_ids.includes(id)?'（待核对）':''}
+          </button>)}</div>
+        </div>)}
+        {!items.length&&<p>没有符合条件的变量取值。</p>}
+      </div>
+    </>}
+  </details>
+}
+
+function DraftScope({scope, inputCount}) {
+  const pending = scope.missing_ids.length || scope.unverified_ids.length
+  return <details className="inline-details" aria-label="成文范围核对">
+    <summary>成文覆盖 {scope.covered_ids.length} / {inputCount}
+      {scope.extra_examples.length>0&&' · 可生成已列组合之外的结构'}
+      {!scope.complete&&' · 部分核算'}
+    </summary>
+    {!!pending&&<p>
+      {scope.complete?'未命中编号':'待核对编号'} {([...scope.missing_ids,...scope.unverified_ids]).join('、')}
+    </p>}
+    {!!scope.limited_groups?.length&&<p>已按正文列出的关联条件核对允许组合。</p>}
+    {scope.child_combinations>0&&<p>另核对了 {scope.child_combinations} 组子变量独立搭配。</p>}
+    {scope.input_issue_count>0&&<p>{scope.input_issue_count} 条输入待确认。</p>}
+    {scope.review.map(reason=><p key={reason}>{reason}</p>)}
+    {scope.work_limited&&<p>已达到组合核算上限。</p>}
+    {!!scope.extra_examples.length&&<>
+      <p>以下结构可由正文列出的变量取值组合生成。若需要保留特定搭配，请复核关联条件。</p>
+      <div className="chips">{scope.extra_examples.map(example=>
+        <Mol key={example.smiles} compact monochrome smiles={example.smiles} alt="已列组合之外的结构示例"/>)}
+      </div>
+    </>}
+    {scope.examples_limited&&<p>已列出部分新增结构示例。</p>}
   </details>
 }
 
@@ -95,6 +154,7 @@ function LinkedChainReport({report, structure, onApply}) {
           <h4>{ready?'AI 归类建议':applied?'已应用的归类结果':'AI 归类结果'}</h4>
           <p>{ready?'核对代表结构后，可一次采用选中的类别。'
             : applied?'可展开查看批量处理采用的切口。':'本次没有生成可采用的类别。'}</p>
+          {!!report.skipped_families&&<p>{report.skipped_families} 个候选类别超出模型输入上限，未参与本次归类。</p>}
         </div>
       </div>
       {!!report.assigned&&<span className="chain-review-count">
@@ -118,7 +178,7 @@ function FragmentDialog({ fragment, onClose, onRemoveSplit }) {
   const [removing, setRemoving] = useState(false)
   const [error, setError] = useState('')
   const endpoints = fragment.sites.map(site=>siteName(site, fragment.site_labels)).join('、')
-  const subSiteLabel = siteName(fragment.sub_site, fragment.site_labels)
+  const subSiteLabel = fragment.sub_parent_variable || siteName(fragment.sub_site, fragment.site_labels)
   const isSubTemplate = fragment.sub_role === 'template'
   const isSubValue = fragment.sub_role === 'value'
   const title = isSubTemplate
@@ -167,7 +227,7 @@ function FragmentInputs({ fragment }) {
   </details>
 }
 
-export default function Stage1ClaimPreview({ draft, version, outcome, source, selectedGroup, onSelectGroup,
+export default function Stage1ClaimPreview({ draft, version, outcome, source, selectedGroup, onSelectGroup, onLocate,
                                              onEditFigure, onEditLinked, linkedSplitPath, onRemoveSplit, wordPath, schemeLabel,
                                              comparing, totalCheck, alignment, chainAiJob, chainReport, onApplyChain }) {
   const [fragment, setFragment] = useState(null)
@@ -178,6 +238,8 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   const wordReady = version.job.status === 'done'&&!assigning
   const positionReview = (totalCheck || alignment) && alignment?.status !== 'consistent'
   const verified = totalCheck?.verified ?? outcome?.verified_ids.length
+  const validation = (totalCheck || outcome)?.validation
+  const scope = (totalCheck || outcome)?.draft_scope
   const figures = new Map(draft.fragments.map(item=>[item.label,item]))
   const fixed = [...new Map(draft.body.flatMap(block=>block.figures || []).map(item=>[item.group,item])).values()]
   const subDefinitions = draft.sub_definitions || []
@@ -214,7 +276,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   }
 
   function editFigure(item, isFragment = false, location = undefined) {
-    if (onEditFigure) onEditFigure(item, isFragment, location)
+    if (onEditFigure && !location?.read_only) onEditFigure(item, isFragment, location)
     else if (isFragment) setFragment(item)
   }
 
@@ -259,7 +321,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       ? <React.Fragment key={index}>{renderTextSegment(part.text, block.text_fragments, location, `part-${index}`)}</React.Fragment>
       : <span className={'draft-structure-options'+(part.multiline?' multiline':'')} key={index}>
         {part.structures.map(({label,separator}, option)=>{
-          const fragment = figures.get(label)
+          const fragment = {...figures.get(label), ...block.fragment_sources?.[label]}
           const description = location?.split_id
             ? location.template_label === label
               ? `${location.site_label} 子位点骨架结构式`
@@ -293,6 +355,8 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     {assigning&&<GenerationProgress job={chainAiJob}/>}
     {!assigning&&chainReport&&<LinkedChainReport key={chainReport.job_id+chainReport.status} report={chainReport}
       structure={draft.structures[chainReport.group]} onApply={onApplyChain}/>}
+    {validation&&<IntegrityReport report={validation} onLocate={onLocate}/>}
+    {scope&&<DraftScope scope={scope} inputCount={source?.records.length??'—'}/>}
     {!assigning&&reviewCard&&<section className="draft-review-card" aria-label="草稿待核对">
       <div className="draft-review-meta">
         {!pendingLinked.length&&auditIssues.length>0&&<strong>成文待核对</strong>}
