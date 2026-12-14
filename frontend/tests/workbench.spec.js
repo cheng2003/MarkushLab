@@ -127,10 +127,11 @@ test('浏览器中编辑结构、核算并导出草稿', async ({ page }, testIn
   await expect(coverageCount(page)).toHaveText('3 / 3', {timeout:18000})
   await expect(page.getByRole('heading',{name:'候选骨架',exact:true})).toHaveCount(0)
   await expect(page.getByText('另有 0 个固定结构',{exact:true})).toBeVisible()
-  await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeEnabled()
+  await expect(page.getByRole('button',{name:'带差异确认',exact:true})).toBeEnabled()
   await openFullRules(page)
   const draft = page.getByRole('dialog', {name:'编辑基础 Markush规则',exact:true})
   await draft.getByText('比较候选通式',{exact:true}).click()
+  await expect(draft.getByText(/回拼 3\/3 · /)).toHaveCount(2)
   await draft.getByRole('button', {name:'使用候选 C1-B',exact:true}).click()
   await expect(draft.getByRole('button', {name:'使用候选 C1-B',exact:true})).toBeDisabled()
   await draft.getByText('逐编号分配 · 3 条',{exact:true}).click()
@@ -159,19 +160,21 @@ test('浏览器中编辑结构、核算并导出草稿', async ({ page }, testIn
   await choices.selectOption('1')
   await expect(choices).toHaveValue('1')
   await expect(substitutes.locator('.substituent strong')).toHaveText(['R1','R2'])
-  await page.getByRole('button', {name:'确认本版本',exact:true}).click()
+  await page.getByRole('button', {name:'带差异确认',exact:true}).click()
+  await page.getByRole('checkbox',{name:/已知悉以上差异/}).check()
   await page.getByRole('dialog').getByRole('button', {name:'确认并进入分层撰写',exact:true}).click()
   await expect(page.getByRole('heading', {name:'分层撰写',exact:true})).toBeVisible({timeout:12000})
   await page.reload()
   await expect(page.getByRole('heading', {name:'合成案例 · 吡啶系列',exact:true})).toBeVisible()
   await expect(page.getByRole('heading', {name:'分层撰写',exact:true})).toBeVisible()
   await nav.getByRole('button',{name:'基础通式',exact:true}).click()
-  await expect(page.getByText('IP 已确认', {exact:true})).toBeVisible({timeout:12000})
+  await expect(page.getByText('已审核 · 差异待核对', {exact:true})).toBeVisible({timeout:12000})
   const download = page.waitForEvent('download')
   await page.getByRole('link', {name:'导出方案 Word',exact:true}).click()
   expect((await download).suggestedFilename()).toMatch(/markush-.*\.docx$/)
   await page.screenshot({path:testInfo.outputPath('workbench.png'),fullPage:true})
   await nav.getByRole('button',{name:'版本记录',exact:true}).click()
+  await expect(page.locator('.list-link').filter({hasText:'已审核 · 差异待核对'})).toHaveCount(1)
   await page.getByRole('button',{name:'审核意见',exact:true}).click()
   await expect(page.getByRole('heading',{name:'审核意见库',exact:true})).toBeVisible()
   await page.getByRole('button', {name:'生成证据包',exact:true}).click()
@@ -251,22 +254,25 @@ test('自动展示通过回拼的完整分组，未归组输入只在基础草�
   const comparison = page.getByRole('region',{name:'基础通式方案'})
   const grouped = comparison.getByRole('article',{name:'分组通式',exact:true})
   const primary = comparison.getByRole('article',{name:'唯一通式',exact:true})
-  await expect(comparison.getByRole('article',{name:'基础草稿',exact:true})).toContainText('1 条输入未能归入通式')
-  await expect(grouped).toHaveCount(0)
+  await expect(grouped).toContainText('1 条输入以固定结构保留')
+  await expect(grouped).toContainText('1 个固定结构')
   await expect(comparison.getByRole('button',{name:/归并|另存/})).toHaveCount(0)
   await primary.getByRole('button',{name:'试算唯一通式',exact:true}).click()
-  await expect(primary).toContainText('精确覆盖 5 / 5')
-  await page.getByRole('button',{name:'确认为基础稿并进入分层撰写',exact:true}).click()
+  await expect(primary).toContainText('已列组合精确覆盖 5 / 5')
+  await primary.getByRole('button',{name:'查看唯一通式方案',exact:true}).click()
+  await expect(primary.getByRole('button',{name:'查看唯一通式方案',exact:true})).toHaveAttribute('aria-pressed','true')
+  await page.getByRole('button',{name:'带差异确认',exact:true}).click()
+  await page.getByRole('checkbox',{name:/已知悉以上差异/}).check()
+  await page.getByRole('dialog').getByRole('button',{name:'确认并进入分层撰写'}).click()
   await expect(page.getByRole('heading',{name:'分层撰写',exact:true})).toBeVisible()
   await page.getByRole('navigation',{name:'项目工作台'}).getByRole('button',{name:'基础通式',exact:true}).click()
   await expect(grouped).toContainText('2 套带变量通式')
   await expect(grouped).toContainText('精确覆盖 5 / 5')
-  await expect(grouped).not.toContainText(/固定结构|未能归入通式/)
   await grouped.getByRole('button',{name:'查看分组通式方案',exact:true}).click()
   const draft = page.getByRole('region',{name:'分组通式 · 基础权利要求草稿'})
   await expect(draft.locator('.draft-formula')).toHaveCount(2)
   await expect(draft.getByRole('link',{name:'导出方案 Word',exact:true})).toHaveAttribute('href',
-    root+'/revisions/'+before+'/word?grouped_preview=true&chemdraw=true&image_fallback=true')
+    root+'/revisions/'+before+'/word?chemdraw=true&image_fallback=true')
   const source = await (await page.request.get(root+'/revisions/'+before)).json()
   expect(source.revision.data.groups).toHaveLength(3)
 })
@@ -433,7 +439,7 @@ test('通式和固定结构可直接编辑并分别生成新版本', async ({ pa
     'id,SMILES\nA,Fc1ccc(Cc2ccccn2)cc1\nB,Fc1ccc(CCc2ccccn2)cc1\nC,Fc1ccc(COCc2ccccn2)cc1\nD,CC(=O)NCCO\n')})
   const draft = page.getByRole('region',{name:/基础.*权利要求草稿/})
   await expect(coverageCount(page)).toHaveText('4 / 4', {timeout:15000})
-  await page.getByRole('button',{name:'查看基础草稿',exact:true}).click()
+  await page.getByRole('button',{name:'查看分组通式方案',exact:true}).click()
   const wordExport = draft.getByRole('link',{name:'导出方案 Word',exact:true})
 
   async function replaceFromDrawing(label, transform, count) {
@@ -618,6 +624,16 @@ test('载入相连的 R 位、逐编号设置取值并导出 Word', async ({page
   await expect(draft.getByRole('region',{name:'草稿待核对'})).toHaveCount(0)
   await expect(draft.locator('.draft-line.limit').filter({hasText:'在一些实施方案中，R3选自亚甲基或-O-。'})).toHaveCount(1)
   await expect(draft.locator('.draft-line.limit').filter({hasText:'在一些实施方案中，R6选自甲基或乙基。'})).toHaveCount(1)
+  await page.getByLabel('选择分子',{exact:true}).selectOption('B')
+  const trace = page.locator('.structure-card details.inline-details')
+  await trace.getByText('查看逐分子取值与追溯',{exact:true}).click()
+  await expect(trace).toContainText('输入第 3 行 · 回拼一致')
+  await expect(trace).toContainText('命中成文取值')
+  await expect(trace.getByText(/R3.*O/)).toBeVisible()
+  await expect(trace.getByText(/R6.*CC/)).toBeVisible()
+  await trace.getByRole('button',{name:'高亮原分子位置',exact:true}).first().click()
+  await expect(trace.getByRole('img',{name:'原分子中的片段位置'})).toHaveAttribute('src',/highlight=/)
+  await page.getByLabel('选择分子',{exact:true}).selectOption('A')
   await draft.locator('button[data-text-fragment="甲基"]').click()
   const textEditor = page.getByRole('dialog', {name:'编辑结构 · 甲基', exact:true})
   await expect(textEditor.getByTestId('canvas')).toBeVisible()
@@ -654,7 +670,7 @@ test('选择一次拆法即可批量填写并重新核算', async ({page}, testI
   await dialog.screenshot({path:testInfo.outputPath('batch-split.png')})
   await dialog.getByRole('button',{name:'保存并重新核算',exact:true}).click()
   await expect(coverageCount(page)).toHaveText('2 / 2')
-  await expect(draft.locator('.draft-line.limit').filter({hasText:/R6.*H.*连接R3/})).toHaveCount(1)
+  await expect(draft.locator('.draft-line.limit').filter({hasText:'R6选自H或甲基。'})).toHaveCount(1)
 })
 
 test('总通式显示元素变化与不存在的连接位并保存', async ({page}) => {
@@ -673,8 +689,9 @@ test('总通式显示元素变化与不存在的连接位并保存', async ({pag
   await expect(coverageCount(page)).toHaveText('2 / 2')
   const primary = page.getByRole('article',{name:'唯一通式',exact:true})
   await primary.getByRole('button',{name:'试算唯一通式',exact:true}).click()
-  await expect(primary.getByText('精确覆盖 2 / 2',{exact:true})).toBeVisible()
+  await expect(primary.getByText('已列组合精确覆盖 2 / 2',{exact:true})).toBeVisible()
   await expect(primary.locator('details')).toHaveCount(0)
+  await primary.getByRole('button',{name:'查看唯一通式方案',exact:true}).click()
   const draft = page.getByRole('region',{name:'唯一通式 · 基础权利要求草稿',exact:true})
   const formula = draft.locator('.draft-formula img')
   await expect.poll(()=>formula.evaluate(img=>img.naturalWidth)).toBeGreaterThan(0)
@@ -696,10 +713,10 @@ test('总通式显示元素变化与不存在的连接位并保存', async ({pag
   await page.getByLabel('选择分子',{exact:true}).selectOption('B')
   await expect(page.getByRole('heading',{name:'通式与变量',exact:true})).toBeVisible()
   await expect(page.getByRole('region',{name:'通式取代基'})).toHaveCount(0)
-  const wordResponse = page.waitForResponse(/\/total-formula\/word\?chemdraw=true&image_fallback=true$/)
+  const wordResponse = page.waitForResponse(/\/revisions\/[^/]+\/word\?chemdraw=true&image_fallback=true$/)
   const download = page.waitForEvent('download')
   await draft.getByRole('link',{name:'导出方案 Word',exact:true}).click()
-  expect((await download).suggestedFilename()).toMatch(/total-formula\.docx$/)
+  expect((await download).suggestedFilename()).toMatch(/\.docx$/)
   expect((await wordResponse).headers()['x-markush-word-format']).toBe('chemdraw')
   await formula.click()
   await editor.getByRole('button', {name:'通过 SMILES 载入结构',exact:true}).click()
@@ -718,7 +735,6 @@ test('总通式显示元素变化与不存在的连接位并保存', async ({pag
   await expect(canvas.getByText('X1',{exact:true})).toBeVisible()
   await editor.getByRole('button',{name:'保存并重新核算',exact:true}).click()
   await expect(editor).toHaveCount(0)
-  await expect(page.getByText('唯一通式草稿',{exact:true})).toBeVisible()
   await expect(coverageCount(page)).toHaveText('0 / 2')
 })
 
@@ -746,8 +762,8 @@ test('唯一通式与分组通式切换预览，导出和采用跟随当前方�
   const primary = comparison.getByRole('article',{name:'唯一通式'})
   const grouped = comparison.getByRole('article',{name:'分组通式'})
   await expect(comparison.locator('.scheme-title')).toHaveText(['唯一通式','分组通式'])
-  await expect(primary.getByText('优先试算',{exact:true})).toBeVisible()
-  await expect(grouped.getByText('当前基础稿',{exact:true})).toBeVisible()
+  await expect(primary.getByText('可试算',{exact:true})).toBeVisible()
+  await expect(grouped.getByText('当前编辑',{exact:true})).toBeVisible()
   await expect(grouped).toContainText('2 套带变量通式')
   await expect(grouped).toContainText('精确覆盖 3 / 3')
   await expect(page.locator('.stats-grid .stat strong').first()).toHaveText('3')
@@ -760,27 +776,36 @@ test('唯一通式与分组通式切换预览，导出和采用跟随当前方�
   })
   await primary.getByRole('button',{name:'试算唯一通式',exact:true}).click()
   await primary.getByRole('button',{name:'重新试算唯一通式',exact:true}).click()
-  await expect(primary.getByText('精确覆盖 3 / 3',{exact:true})).toBeVisible({timeout:25000})
+  await expect(primary.getByText('已列组合精确覆盖 3 / 3',{exact:true})).toBeVisible({timeout:25000})
   await expect(comparison.locator('.scheme-option > details')).toHaveCount(0)
   const draft = page.getByRole('region',{name:'唯一通式 · 基础权利要求草稿'})
   const totalSwitch = primary.getByRole('button',{name:'查看唯一通式方案'})
   const groupedSwitch = grouped.getByRole('button',{name:'查看分组通式方案'})
   const uniquePicture = primary.getByRole('button',{name:'查看唯一通式 式（I-1）',exact:true})
   await expect.poll(()=>uniquePicture.locator('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0)
+  // Click unique scheme card -> materializes independent unique formal draft with full editing controls.
+  await totalSwitch.click()
   await expect(totalSwitch).toHaveAttribute('aria-pressed','true')
   await expect(draft.locator('.draft-document-head .version-meta')).toHaveCount(0)
   await expect(draft.locator('.draft-formula')).toHaveCount(1)
   await expect(draft.getByText('1. 一种式（I-1）所示的化合物。',{exact:true})).toBeVisible()
-  await expect(draft.getByRole('link',{name:'导出方案 Word',exact:true})).toHaveAttribute('href',/\/total-formula\/word\?chemdraw=true&image_fallback=true$/)
-  await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toHaveCount(0)
-  await expect(page.getByRole('button',{name:'确认为基础稿并进入分层撰写',exact:true})).toBeEnabled()
+  await expect(page.getByRole('button',{name:'编辑完整规则',exact:true})).toBeVisible()
+  await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeEnabled()
+  const uniqueState = await (await page.request.get(root)).json()
+  const uniqueHead = uniqueState.project.head_id
+  expect(uniqueHead).not.toBe(original)
+
+  // Switch back to grouped draft -> full independent draft preserved and editable.
   await groupedSwitch.click()
   await expect(groupedSwitch).toHaveAttribute('aria-pressed','true')
   const groupedDraft = page.getByRole('region',{name:'分组通式 · 基础权利要求草稿'})
   await expect(groupedDraft.locator('.draft-formula')).toHaveCount(2)
   await expect(groupedDraft.getByRole('link',{name:'导出方案 Word',exact:true})).toHaveAttribute('href',
     root+'/revisions/'+original+'/word?chemdraw=true&image_fallback=true')
+  await expect(page.getByRole('button',{name:'编辑完整规则',exact:true})).toBeVisible()
   await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeEnabled()
+
+  // Click unique thumbnail -> switches to unique draft & opens original formula modal.
   await uniquePicture.click()
   const uniqueOriginal = page.getByRole('dialog',{name:'唯一通式 式（I-1）原图',exact:true})
   await expect(uniqueOriginal.getByRole('img')).toBeVisible()
@@ -799,29 +824,27 @@ test('唯一通式与分组通式切换预览，导出和采用跟随当前方�
 
   const download = page.waitForEvent('download')
   await draft.getByRole('link',{name:'导出方案 Word',exact:true}).click()
-  expect((await download).suggestedFilename()).toMatch(/total-formula\.docx$/)
-  const state = await (await page.request.get(root)).json()
-  expect(state.project.head_id).toBe(original)
+  expect((await download).suggestedFilename()).toMatch(/\.docx$/)
 
-  await page.getByRole('button',{name:'确认为基础稿并进入分层撰写',exact:true}).click()
+  // Confirm unique draft via normal review dialog and enter layering.
+  await page.getByRole('button',{name:'确认本版本',exact:true}).click()
+  await page.getByRole('dialog').getByRole('button',{name:/确认/}).click()
   await expect(page.getByRole('heading',{name:'分层撰写',exact:true})).toBeVisible()
   await page.getByRole('navigation',{name:'项目工作台'}).getByRole('button',{name:'基础通式',exact:true}).click()
-  await expect(primary.getByText('当前基础稿',{exact:true})).toBeVisible()
+  await expect(primary.getByText('已确认',{exact:true})).toBeVisible()
   await expect(draft.getByRole('heading',{name:'唯一通式 · 基础权利要求草稿'})).toBeVisible()
   await expect(coverageCount(page)).toHaveText('3 / 3')
-  await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toHaveCount(0)
   const after = await (await page.request.get(root)).json()
-  expect(after.project.head_id).not.toBe(original)
+  expect(after.project.head_id).toBe(uniqueHead)
   const savedRevision = after.versions.find(row=>row.id===after.project.head_id)
   expect(savedRevision.parent_id).toBe(original)
   expect(savedRevision.reviewed_at).toBeTruthy()
   expect(after.versions.some(row=>row.id===original)).toBe(true)
-  expect(after.jobs.some(job=>job.kind==='total_formula'&&job.target===after.project.head_id)).toBe(false)
   await page.reload()
   await expect(totalSwitch).toHaveAttribute('aria-pressed','true')
   await expect.poll(()=>uniquePicture.locator('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0)
-  await expect(primary).toContainText('当前基础稿')
-  await expect(grouped).toContainText('原分组方案')
+  await expect(primary).toContainText('已确认')
+  await expect(grouped).toContainText('独立草稿')
   await expect(primary).toContainText('精确覆盖 3 / 3')
   await expect(grouped).toContainText('精确覆盖 3 / 3')
   await expect(draft.getByRole('link',{name:'导出方案 Word',exact:true})).toHaveAttribute('href',
@@ -857,7 +880,7 @@ test('两个入口得到相同的单一通式时只显示一份草稿', async ({
   await expect(draft.locator('.draft-formula')).toHaveCount(1)
   const comparison = page.getByRole('region',{name:'基础通式方案'})
   await expect(comparison).toBeVisible()
-  await expect(comparison).toContainText('当前基础稿已经是整批单一通式')
+  await expect(comparison).toContainText('当前已是「唯一通式」')
   await expect(comparison.getByRole('list',{name:'唯一通式结构'}).getByRole('button',{name:'查看唯一通式 式（I-1）'})).toBeVisible()
   await expect(draft.getByRole('link',{name:'导出方案 Word',exact:true})).toHaveAttribute('href',
     new RegExp('/projects/'+project+'/revisions/[^/]+/word\\?chemdraw=true&image_fallback=true$'))
@@ -890,9 +913,12 @@ test('两个不同的单一通式可以切换查看', async ({page}) => {
   const comparison = page.getByRole('region',{name:'基础通式方案'})
   const first = comparison.getByRole('button',{name:'查看唯一通式方案'})
   const second = comparison.getByRole('button',{name:'查看分组通式方案'})
-  await expect(first).toHaveAttribute('aria-pressed','true')
+  await expect(second).toHaveAttribute('aria-pressed','true')
   await expect(first).toContainText('1 套带变量通式')
   await expect(second).toContainText('1 套带变量通式')
+  await first.click()
+  await expect(first).toHaveAttribute('aria-pressed','true')
+  await expect(page.getByRole('region',{name:'唯一通式 · 基础权利要求草稿'}).locator('.draft-formula')).toHaveCount(1)
   await second.click()
   await expect(second).toHaveAttribute('aria-pressed','true')
   await expect(page.getByRole('region',{name:'分组通式 · 基础权利要求草稿'}).locator('.draft-formula')).toHaveCount(1)
@@ -960,7 +986,7 @@ test('基础稿从部分核算重算后可以确认', async ({ page }) => {
   await openProject(page, '合成案例 · 核算口径')
   await uploadCsv(page, fixturePath('01_correlated_sites.csv'))
   const confirm = page.getByRole('button',{name:'确认本版本',exact:true})
-  await expect(confirm).toBeEnabled()
+  await expect(page.getByRole('button',{name:'带差异确认',exact:true})).toBeEnabled()
 
   const editor = page.getByRole('dialog',{name:'编辑基础 Markush规则',exact:true})
   await openFullRules(page)
@@ -972,6 +998,7 @@ test('基础稿从部分核算重算后可以确认', async ({ page }) => {
   await expect(confirm).toHaveCount(0)
   await recheck.click()
   await expect(editor.getByLabel('核算口径')).toHaveValue('finite')
+  await editor.getByLabel('将允许组合作为关联限定写入正文').check()
   await editor.getByRole('button',{name:'保存新版本并重算'}).click()
   await expect(confirm).toBeEnabled()
 
@@ -1169,7 +1196,7 @@ test('结构编辑弹窗支持拖动、缩放、最大化，且支持从历史�
 
   await expect(page.getByText(`已将历史版本 ${initialId} 恢复为当前版本。`)).toBeVisible()
   await expect(coverageStat(page)).toContainText('逐编号回拼一致')
-  await expect(page.getByRole('button', {name:'确认本版本', exact:true})).toBeEnabled()
+  await expect(page.getByRole('button', {name:'带差异确认', exact:true})).toBeEnabled()
 })
 
 test('正文片段可拆分为多个子 R 位，预览匹配并生成专利层级草稿与 Word', async ({ page }, testInfo) => {
@@ -1253,8 +1280,8 @@ test('正文片段可拆分为多个子 R 位，预览匹配并生成专利层�
 
   // Derived drawings open the canvas directly. Editing the template changes
   // the referenced fragments, which are checked against the original CSV.
-  const derivedEditor = page.getByRole('dialog', {name:/^编辑结构 · 片段 /})
-  await draft.getByRole('button', {name:'编辑R2a、R2b 的取值结构式',exact:true}).first().click()
+  const derivedEditor = page.getByRole('dialog', {name:/^编辑结构 · /})
+  await draft.getByRole('button', {name:'乙氧基',exact:true}).click()
   await expect(derivedEditor.getByTestId('canvas')).toBeVisible()
   await expect(derivedEditor.getByText('波浪线端接回 R2 的子位点骨架。',{exact:true})).toBeVisible()
   await derivedEditor.getByRole('button', {name:'取消',exact:true}).click()
@@ -1274,6 +1301,51 @@ test('正文片段可拆分为多个子 R 位，预览匹配并生成专利层�
   await expect(page.getByText('已撤销该子 R 位拆分并生成新版本。')).toBeVisible({timeout:15000})
   await expect(draft.getByLabel('已拆分的子 R 位')).toHaveCount(0)
   await expect(coverageCount(page)).toHaveText('1 / 6')
+})
+
+test('子 R 位取值可继续嵌套拆分并在成文中追溯', async ({page}) => {
+  const name = '合成案例 · 子位点嵌套'
+  await openProject(page,name)
+  const project = await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root = '/api/projects/'+project
+  const headers = {'X-Markush-Request':'1'}
+  const upload = await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'nested.csv',mimeType:'text/csv',buffer:Buffer.from('id,SMILES\nA,FCCOc1ccc(-c2ccccc2)cc1\nB,ClCCOc1ccc(-c2ccccc2)cc1\n'),
+  }}})
+  expect(upload.ok()).toBe(true)
+  const {batch_id} = await upload.json()
+  const fragment = '[*:2]c1ccc(OCCF)cc1'
+  const initial = await page.request.post(root+'/revisions',{headers,data:{
+    batch_id,stage:1,title:name,write_combination_limits:true,groups:[{name:'series',core:'c1ccccc1[*:2]',
+      assignments:{A:[fragment],B:['[*:2]c1ccc(OCCCl)cc1']}}],
+  }})
+  expect(initial.ok()).toBe(true)
+  const {revision_id} = await initial.json()
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('2 / 2')
+  const first = await page.request.post(root+'/revisions/'+revision_id+'/fragment-split',{headers,data:{
+    group:'series',original:fragment,template:'[*:2]c1ccc([*:3])cc1',format:'smiles',
+  }})
+  expect(first.ok()).toBe(true)
+  await page.reload()
+  const draft = page.getByRole('region',{name:/基础.*权利要求草稿/})
+  await expect(draft.getByLabel('已拆分的子 R 位')).toContainText('R2 → R2a')
+  await draft.getByRole('button',{name:'编辑R2a 的取值结构式',exact:true}).first().click()
+  const editor = page.getByRole('dialog',{name:/编辑结构/})
+  await editor.getByRole('tab',{name:'继续拆分子 R 位',exact:true}).click()
+  await editor.getByRole('button',{name:'通过 SMILES 载入结构',exact:true}).click()
+  await editor.getByLabel('结构 SMILES').fill('[*:2]OC[*:3]')
+  await editor.getByRole('button',{name:'载入画布',exact:true}).click()
+  await editor.getByRole('button',{name:'预览拆分效果',exact:true}).click()
+  await expect(editor.getByRole('region',{name:'子 R 位拆分预览'})).toContainText('2 / 2 种 R2a 片段（覆盖 2 个分子）')
+  await editor.getByRole('button',{name:'保存拆分方案',exact:true}).click()
+  await expect(editor).toHaveCount(0)
+  await expect(draft.getByLabel('已拆分的子 R 位')).toContainText('R2a → R2b')
+  await expect(draft.getByText('成文覆盖 2 / 2',{exact:true})).toBeVisible()
+  const trace = page.locator('.input-assignment-trace')
+  await trace.getByText('查看逐分子取值与追溯',{exact:true}).click()
+  await trace.getByText('查看子变量取值',{exact:true}).click()
+  await expect(trace).toContainText('R2b')
 })
 
 test('侧边栏清晰展示多个项目并支持搜索切换，且重提通式兼容多种 Markush SMILES', async ({ page }) => {
@@ -1310,7 +1382,7 @@ test('侧边栏清晰展示多个项目并支持搜索切换，且重提通式�
   await expect(list.getByRole('option',{name:target,exact:true})).toHaveAttribute('aria-selected','true')
   await expect(page.getByRole('heading',{name:target,exact:true})).toBeVisible()
   await expect(coverageCount(page)).toHaveText('2 / 2', {timeout:15000})
-  await expect(page.getByRole('button', {name:'编辑完整规则', exact:true})).toBeHidden()
+  await expect(page.getByRole('button', {name:'编辑完整规则', exact:true})).toBeVisible()
   await openFullRules(page)
   const editor = page.getByRole('dialog', {name: '编辑基础 Markush规则', exact:true})
   await editor.getByText('按编号重提通式', {exact:true}).click()
@@ -1519,6 +1591,378 @@ test('画布选中两条斜线中间的碳原子可设为 C1-C6 可变碳链并�
   await expect(draft.locator('.draft-line').filter({hasText:/C1-C6/})).toHaveCount(1)
 })
 
+test('启用关联限定后正文保留允许搭配并排除交叉组合', async ({page}) => {
+  const name = '合成案例 · 变量关联限定'
+  await openProject(page, name)
+  const project = await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root = '/api/projects/'+project
+  const headers = {'X-Markush-Request':'1'}
+  const upload = await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'conditions.csv',mimeType:'text/csv',buffer:Buffer.from('id,SMILES\nA,Fc1nccc(C)c1\nB,Clc1nccc(O)c1\n'),
+  }}})
+  expect(upload.ok()).toBe(true)
+  const {batch_id} = await upload.json()
+  const saved = await page.request.post(root+'/revisions',{headers,data:{
+    batch_id,stage:1,title:name,groups:[{name:'series',core:'[*:1]c1nccc([*:2])c1',
+      assignments:{A:['F[*:1]','C[*:2]'], B:['Cl[*:1]','O[*:2]']}}],
+  }})
+  expect(saved.ok()).toBe(true)
+  await page.reload()
+  const draft = page.getByRole('region',{name:/基础.*权利要求草稿/})
+  await expect(coverageCount(page)).toHaveText('2 / 2')
+  await expect(draft.getByText(/成文覆盖 2 \/ 2 · 可生成已列组合之外的结构/)).toBeVisible()
+  const report=draft.locator('.integrity-report')
+  await report.locator('summary').click()
+  await expect(report).toContainText('成文范围 · 待核对')
+  await report.getByRole('searchbox',{name:'筛选变量取值'}).fill('Cl[*:1]')
+  await expect(report.getByRole('button',{name:'B',exact:true})).toBeVisible()
+  await expect(report.getByRole('button',{name:'A',exact:true})).toHaveCount(0)
+  await report.locator('summary').click()
+  await expect(page.getByRole('button',{name:'带差异确认',exact:true})).toBeEnabled()
+  await openFullRules(page)
+  const dialog = page.getByRole('dialog').filter({has:page.getByLabel('将允许组合作为关联限定写入正文')})
+  const option = dialog.getByRole('checkbox',{name:'将允许组合作为关联限定写入正文'})
+  await expect(option).not.toBeChecked()
+  await option.check()
+  await dialog.getByRole('button',{name:'保存新版本并重算',exact:true}).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(draft.getByText('本式各变量的取值须符合下列任一组限定。每组内各项同时满足。',{exact:true})).toBeVisible()
+  await expect(draft.getByText('成文覆盖 2 / 2',{exact:true})).toBeVisible()
+  await expect(draft.getByText(/可生成已列组合之外的结构/)).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeEnabled()
+  await page.reload()
+  await expect(draft.getByText('本式各变量的取值须符合下列任一组限定。每组内各项同时满足。',{exact:true})).toBeVisible()
+})
+
+const connectedVariableCases = [
+  {kind:'支链', core:'Oc1ccc([*:14]([*:22])[*:31])cc1', unique:'C(F)F', ambiguous:'C(F)Cl'},
+  {kind:'闭环', core:'Oc1ccc([*:14]2[*:22][*:31]2)cc1', unique:'C2CC2', ambiguous:'C2CO2'},
+]
+
+for (const {kind,core,unique,ambiguous} of connectedVariableCases) {
+  test(`${kind}变量自动填写唯一切法并可确认有歧义的分组`, async ({page}) => {
+    const name = `合成案例 · ${kind}按端点拆分`
+    await openProject(page,name)
+    const project = await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+    const root = '/api/projects/'+project
+    const headers = {'X-Markush-Request':'1'}
+    const values = {A:unique,B:ambiguous,C:ambiguous}
+    const csv = 'id,SMILES\n'+Object.entries(values).map(([id,value])=>`${id},Oc1ccc(${value})cc1`).join('\n')
+    const upload = await page.request.post(root+'/imports',{headers,multipart:{file:{
+      name:'graph.csv',mimeType:'text/csv',buffer:Buffer.from(csv),
+    }}})
+    expect(upload.ok()).toBe(true)
+    const {batch_id} = await upload.json()
+    const initial = await page.request.post(root+'/revisions',{headers,data:{
+      batch_id,stage:1,title:name,write_combination_limits:true,groups:[{name:'series',core:'Oc1ccc([*:14])cc1',
+        combinations:[[`[*:14]${unique}`],[`[*:14]${ambiguous}`]],
+        assignments:Object.fromEntries(Object.entries(values).map(([id,value])=>[id,[`[*:14]${value}`]]))}],
+    }})
+    expect(initial.ok()).toBe(true)
+    const {revision_id} = await initial.json()
+    await page.reload()
+    await expect(coverageCount(page)).toHaveText('3 / 3')
+    const edit = await page.request.post(root+'/revisions/'+revision_id+'/core',{headers,data:{
+      group:'series',replacement:core,
+    }})
+    expect(edit.ok()).toBe(true)
+    await page.reload()
+    await expect(coverageCount(page)).toHaveText('1 / 3')
+    const draft = page.getByRole('region',{name:/基础.*权利要求草稿/})
+    await expect(draft.getByText('2 条有多个可选切法。',{exact:true})).toBeVisible()
+    await draft.getByRole('button',{name:'查看分组',exact:true}).click()
+    const dialog = page.getByRole('dialog',{name:'设置相连变量拆分'})
+    await expect(dialog.getByRole('tab',{name:'按端点拆分',exact:true})).toHaveAttribute('aria-selected','true')
+    await dialog.getByText('待确认 2 条（1 组）',{exact:true}).click()
+    const save = dialog.getByRole('button',{name:'保存并重新核算',exact:true})
+    await expect(save).toBeDisabled()
+    await dialog.getByRole('button',{name:'对此组采用切法 1',exact:true}).click()
+    await expect(dialog.getByText('本组 2 / 2 条通过回拼校验。',{exact:true})).toBeVisible()
+    await save.click()
+    await expect(dialog).toHaveCount(0)
+    await expect(coverageCount(page)).toHaveText('3 / 3')
+    await expect(draft.getByText('成文覆盖 3 / 3',{exact:true})).toBeVisible()
+  })
+}
+
+test('串联中间变量可确认单键并追溯原分子的实际连接', async ({page}) => {
+  const name = '合成案例 · 可省略的串联连接基'
+  await openProject(page, name)
+  const project = await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root = '/api/projects/'+project
+  const headers = {'X-Markush-Request':'1'}
+  const upload = await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'optional.csv', mimeType:'text/csv', buffer:Buffer.from('id,SMILES\nA,Oc1ccc(CF)cc1\nB,Oc1ccc(CF)cc1\n'),
+  }}})
+  expect(upload.ok()).toBe(true)
+  const {batch_id} = await upload.json()
+  const parts = ['R3=C([*:3])[*:1]', 'R8=F[*:1]']
+  const saved = await page.request.post(root+'/revisions',{headers,data:{
+    batch_id, stage:1, title:name, groups:[{name:'series',core:'Oc1ccc([*:3][*:8])cc1',
+      assignments:{A:parts, B:parts}}],
+  }})
+  expect(saved.ok()).toBe(true)
+  const {revision_id} = await saved.json()
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('2 / 2')
+  const changed = await page.request.post(root+'/revisions/'+revision_id+'/core',{headers,data:{
+    group:'series', replacement:'Oc1ccc([*:3][*:8][*:9])cc1',
+  }})
+  expect(changed.ok()).toBe(true)
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('0 / 2')
+  await page.route('**/linked-r-splits',async route=>{
+    const body = route.request().postDataJSON()
+    if (body.summary_only) return route.continue()
+    if (!body.review_exceptions) {
+      const response = await route.fetch()
+      return route.fulfill({response,json:{...await response.json(),ai_available:true}})
+    }
+    const url = route.request().url()
+    const data = {group:body.group,assignments:body.assignments}
+    const candidates = await (await page.request.post(url,{headers,data})).json()
+    const [pending] = candidates.pending_groups
+    const [cut] = pending.optional_bond_cuts
+    const verified = await (await page.request.post(url,{headers,data:{...data,review_cut:cut}})).json()
+    return route.fulfill({json:{
+      assignments:verified.assignments,remaining_groups:0,summary:'核对单键连接',
+      recommendations:[{...pending,cut,kind:'single_bond',option:1}],
+    }})
+  })
+  const draft = page.getByRole('region',{name:/基础.*权利要求草稿/})
+  await draft.getByRole('button',{name:'查看分组',exact:true}).click()
+  const dialog = page.getByRole('dialog',{name:'设置相连变量拆分'})
+  await dialog.getByText('待确认 2 条（1 组）',{exact:true}).click()
+  await expect(dialog.getByText('单键直连',{exact:true})).toBeVisible()
+  await dialog.getByRole('button',{name:'生成 AI 异常建议',exact:true}).click()
+  const suggestion = dialog.getByText('单键直连建议',{exact:true})
+  await expect(suggestion).toBeVisible()
+  const save = dialog.getByRole('button',{name:'保存并重新核算',exact:true})
+  await expect(save).toBeDisabled()
+  await suggestion.click()
+  await dialog.getByRole('button',{name:'应用此类 2 条',exact:true}).click()
+  await expect(dialog.getByText('已填写 2 条通过回拼的取值，保存后更新草稿。',{exact:true})).toBeVisible()
+  await save.click()
+  await expect(dialog).toHaveCount(0)
+  await expect(coverageCount(page)).toHaveText('2 / 2')
+  await expect(draft.getByText('成文覆盖 2 / 2',{exact:true})).toBeVisible()
+  const trace = page.locator('.input-assignment-trace')
+  await trace.getByText('查看逐分子取值与追溯',{exact:true}).click()
+  await expect(trace).toContainText(/R8\s+单键/)
+})
+
+test('串联变量可预览并保存末端环取 H 的新切法', async ({page}) => {
+  const name = '合成案例 · 末端环新切法'
+  await openProject(page,name)
+  const project = await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root = '/api/projects/'+project
+  const headers = {'X-Markush-Request':'1'}
+  const upload = await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'terminal.csv',mimeType:'text/csv',buffer:Buffer.from('id,SMILES\nA,Oc1ccc(OC2CCCCC2)cc1\nB,Oc1ccc(OC2CCCCC2)cc1\n'),
+  }}})
+  expect(upload.ok()).toBe(true)
+  const {batch_id} = await upload.json()
+  const initial = await page.request.post(root+'/revisions',{headers,data:{
+    batch_id,stage:1,title:name,groups:[{name:'series',core:'Oc1ccc([*:3])cc1',
+      assignments:{A:['[*:3]OC2CCCCC2'],B:['[*:3]OC2CCCCC2']}}],
+  }})
+  expect(initial.ok()).toBe(true)
+  const {revision_id} = await initial.json()
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('2 / 2')
+  const edit = await page.request.post(root+'/revisions/'+revision_id+'/core',{headers,data:{
+    group:'series',replacement:'Oc1ccc([*:3][*:8][*:9])cc1',
+  }})
+  expect(edit.ok()).toBe(true)
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('0 / 2')
+  await page.route('**/linked-r-splits',async route=>{
+    if (!route.request().postDataJSON().review_exceptions) {
+      const response = await route.fetch()
+      return route.fulfill({response,json:{...await response.json(),ai_available:true,terminal_rule_available:true}})
+    }
+    const cut = ['O([*:1])[*:3]','C1CC([*:2])CCC1[*:1]','[H][*:2]']
+    const parts = cut.map((fragment,index)=>`${['R3','R8','R9'][index]}=${fragment}`)
+    return route.fulfill({json:{assignments:{A:parts,B:parts},remaining_groups:0,
+      recommendations:[{ids:['A','B'],sites:['R3','R8','R9'],original:'C1CCC(O[*:3])CC1',cut,
+        kind:'terminal_ring_hydrogen',reason:'保留前序切分，末位在图示的环上连接位置取 H。'}]}})
+  })
+  const draft = page.getByRole('region',{name:/基础.*权利要求草稿/})
+  await draft.getByRole('button',{name:'查看分组',exact:true}).click()
+  const dialog = page.getByRole('dialog',{name:'设置相连变量拆分'})
+  await dialog.getByRole('button',{name:'生成 AI 异常建议',exact:true}).click()
+  await dialog.getByText('末端环取 H 的新切法',{exact:true}).click()
+  await expect(dialog.getByText('氢（H）',{exact:true})).toBeVisible()
+  const save = dialog.getByRole('button',{name:'保存并重新核算',exact:true})
+  await expect(save).toBeDisabled()
+  await dialog.getByRole('button',{name:'应用此类 2 条',exact:true}).click()
+  await expect(dialog.getByText('已填写 2 条通过回拼的取值，保存后更新草稿。',{exact:true})).toBeVisible()
+  await save.click()
+  await expect(coverageCount(page)).toHaveText('2 / 2')
+  await expect(draft.getByText('成文覆盖 2 / 2',{exact:true})).toBeVisible()
+})
+
+test('串联变量可预览并复用人工切法到不同的同类片段', async ({page}) => {
+  const name = '合成案例 · 复用人工切法'
+  await openProject(page, name)
+  const project = await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root = '/api/projects/'+project
+  const headers = {'X-Markush-Request':'1'}
+  const upload = await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'reuse.csv', mimeType:'text/csv', buffer:Buffer.from('id,SMILES\nA,Oc1ccc(ONCC)cc1\nB,Oc1ccc(ONCCC)cc1\n'),
+  }}})
+  expect(upload.ok()).toBe(true)
+  const {batch_id} = await upload.json()
+  const saved = await page.request.post(root+'/revisions',{headers,data:{
+    batch_id, stage:1, title:name, groups:[{name:'series',core:'Oc1ccc([*:3][*:5])cc1',
+      assignments:{A:['R3=O([*:3])[*:1]','R5=CCN[*:1]'], B:['R3=O([*:3])[*:1]','R5=CCCN[*:1]']}}],
+  }})
+  expect(saved.ok()).toBe(true)
+  const {revision_id} = await saved.json()
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('2 / 2')
+  const changed = await page.request.post(root+'/revisions/'+revision_id+'/core',{headers,data:{
+    group:'series', replacement:'Oc1ccc([*:3][*:5][*:6])cc1',
+  }})
+  expect(changed.ok()).toBe(true)
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('0 / 2')
+  const draft = page.getByRole('region',{name:/基础.*权利要求草稿/})
+  await draft.getByRole('button',{name:'查看分组',exact:true}).click()
+  const dialog = page.getByRole('dialog',{name:'设置相连变量拆分'})
+  await dialog.getByText('待确认 2 条（2 组）',{exact:true}).click()
+  const previews = dialog.getByRole('button',{name:'预览同类分子',exact:true})
+  await expect(previews).toHaveCount(2)
+  const apply = dialog.getByRole('button',{name:'对本组及同类应用',exact:true})
+  await previews.first().click()
+  const results = dialog.locator('[aria-label="同类分子复用预览"]')
+  await expect(results).toBeVisible()
+  if (!await apply.isVisible()) await previews.last().click()
+  await expect(results).toContainText('本组外另有 1 条符合相同切口条件并通过回拼。编号 B')
+  await expect(dialog.getByRole('button',{name:'保存并重新核算',exact:true})).toBeDisabled()
+  await apply.click()
+  await expect(dialog.getByText('已填写 2 条通过回拼的取值，保存后更新草稿。',{exact:true})).toBeVisible()
+  await dialog.getByRole('button',{name:'保存并重新核算',exact:true}).click()
+  await expect(coverageCount(page)).toHaveText('2 / 2')
+})
+
+for (const scenario of [
+  {name:'合成案例 · 环上 H 复用 · 后端拒绝', structures:{A:'C2CCCC2',B:'C2CC(=O)CC2',C:'C2C(=O)CCC2'}, rejected:true},
+  {name:'合成案例 · 环上 H 复用 · 修正成功', structures:{A:'C2CCNC2',B:'C2C(=O)CNC2',C:'C2CCOC2'}, rejected:false},
+]) test(`串联环上 H 可从 AI 建议预览并批量修正：${scenario.rejected?'后端拒绝':'修正成功'}`, async ({page}) => {
+  const name = scenario.name
+  await openProject(page,name)
+  const project = await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root = '/api/projects/'+project
+  const headers = {'X-Markush-Request':'1'}
+  const structures = scenario.structures
+  const csv = 'id,SMILES\n'+Object.entries(structures).map(([id,smiles])=>`${id},Oc1ccc(O${smiles})cc1`).join('\n')
+  const upload = await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'ring.csv',mimeType:'text/csv',buffer:Buffer.from(csv),
+  }}})
+  expect(upload.ok()).toBe(true)
+  const {batch_id} = await upload.json()
+  const assignments = Object.fromEntries(Object.entries(structures)
+    .map(([id,smiles])=>[id,['R3=O([*:3])[*:1]',`R8=[*:1]${smiles}`]]))
+  const saved = await page.request.post(root+'/revisions',{headers,data:{
+    batch_id,stage:1,title:name,groups:[{name:'series',core:'Oc1ccc([*:3][*:8])cc1',assignments}],
+  }})
+  expect(saved.ok()).toBe(true)
+  const {revision_id} = await saved.json()
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('3 / 3')
+  const edited = await page.request.post(root+'/revisions/'+revision_id+'/core',{headers,data:{
+    group:'series',replacement:'Oc1ccc([*:3][*:8][*:9])cc1',
+  }})
+  expect(edited.ok()).toBe(true)
+  const {revision_id:editedRevisionId} = await edited.json()
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('0 / 3')
+  const includeStructuresRequests = []
+  await page.route('**/linked-r-splits',async route=>{
+    const body = route.request().postDataJSON()
+    if (body.summary_only) return route.continue()
+    if (!body.review_exceptions) {
+      const response = await route.fetch()
+      return route.fulfill({response,json:{...await response.json(),ai_available:true}})
+    }
+    const url = route.request().url()
+    const data = {group:body.group,assignments:body.assignments}
+    const candidates = await (await page.request.post(url,{headers,data})).json()
+    const source = candidates.pending_groups.find(item=>item.ids[0]==='A')
+    const cut = source.ring_hydrogen_cuts[1]
+    const verified = await (await page.request.post(url,{headers,data:{
+      ...data,assignments:{A:data.assignments.A},review_cut:cut,
+    }})).json()
+    includeStructuresRequests.push(Boolean(body.include_repair_structures))
+    return route.fulfill({json:{
+      assignments:verified.assignments,remaining_groups:2,summary:'核对对应的环上位置',
+      recommendations:[{...source,cut,kind:'ring_hydrogen',option:2}],
+      repair_preview:body.include_repair_structures
+        ? {before:0,after:1,total:3,remaining:2,protected:0,selected:1,can_apply:true,reason:'',
+          status:'needs_correction',extra_count:0,scope_complete:false}
+        : {before:0,after:1,total:3,remaining:2,protected:0,selected:1,can_apply:false,
+          reason:'测试建议未通过整批修正校验。',status:'needs_correction',extra_count:0,scope_complete:false},
+    }})
+  })
+  const draft = page.getByRole('region',{name:/基础.*权利要求草稿/})
+  await draft.getByRole('button',{name:'查看分组',exact:true}).click()
+  const dialog = page.getByRole('dialog',{name:'设置相连变量拆分'})
+  const includeStructures = dialog.getByLabel('向 WorkBuddy 提供通式和示例分子结构',{exact:true})
+  await expect(includeStructures).not.toBeChecked()
+  const generate = dialog.getByRole('button',{name:'生成 AI 异常建议',exact:true})
+  await generate.click()
+  const advice = dialog.getByRole('region',{name:'相似片段归类'})
+  const repairPreview = advice.getByRole('region',{name:'建议整批预检'})
+  await expect(repairPreview).toContainText('回拼成功数：0 → 1 / 3')
+  await expect(repairPreview).toContainText('待处理 2')
+  await expect(repairPreview).toContainText('受保护 0')
+  await expect(repairPreview).toContainText('已选 1')
+  await advice.getByText('环上 H 位点建议',{exact:true}).click()
+  await expect(repairPreview).toContainText('测试建议未通过整批修正校验。')
+  await expect(advice.getByRole('button',{name:'应用此类 1 条',exact:true})).toBeDisabled()
+  await expect(advice.getByRole('button',{name:'预览同类分子',exact:true})).toBeDisabled()
+  await expect(includeStructures).not.toBeChecked()
+
+  await includeStructures.check()
+  await generate.click()
+  await expect(includeStructures).not.toBeChecked()
+  await expect(repairPreview).toContainText('回拼成功数：0 → 1 / 3')
+  await expect(repairPreview).not.toContainText('测试建议未通过整批修正校验。')
+  await advice.getByText('环上 H 位点建议',{exact:true}).click()
+  await expect(advice.getByRole('button',{name:'应用此类 1 条',exact:true})).toBeEnabled()
+  await expect(repairPreview).toContainText('范围尚未算完')
+  await expect(repairPreview).toContainText('需要修正')
+  expect(includeStructuresRequests).toEqual([false,true])
+  await advice.getByRole('button',{name:'预览同类分子',exact:true}).click()
+  const preview = advice.getByRole('region',{name:'同类分子复用预览'})
+  await expect(preview).toContainText('本组外另有 1 条符合相同切口条件并通过回拼。编号 B')
+  await expect(preview).toContainText('本次预览仍有 1 条待确认。')
+  const save = dialog.getByRole('button',{name:'保存并重新核算',exact:true})
+  await expect(save).toBeDisabled()
+  await preview.getByRole('button',{name:'对本组及同类应用',exact:true}).click()
+  await expect(dialog.getByText('已填写 2 条通过回拼的取值，保存后更新草稿。',{exact:true})).toBeVisible()
+  await expect(save).toBeEnabled()
+  const repairSaved = page.waitForResponse(response=>response.url().endsWith('/linked-r-splits/save-repair')&&
+    response.request().method()==='POST')
+  await save.click()
+  const repairResponse = await repairSaved
+  const repairRequest = repairResponse.request()
+  expect(repairRequest.postDataJSON()).toMatchObject({group:{name:'series'},repair_ids:['A','B']})
+  if (scenario.rejected) {
+    expect(repairResponse.status()).toBe(400)
+    await expect(coverageCount(page)).toHaveText('0 / 3')
+    await expect(dialog).toContainText('建议仍有变量归属或片段完整性问题')
+    const current = await page.request.get(root,{headers})
+    expect(current.ok()).toBe(true)
+    const currentProject = await current.json()
+    expect(currentProject.project.head_id).toBe(editedRevisionId)
+  } else {
+    await expect(coverageCount(page)).toHaveText('2 / 3')
+    await expect(draft.getByText(/成文覆盖 2 \/ 3/)).toBeVisible()
+  }
+})
+
 test('在画布保存三个串联变量并按组确认歧义', async ({page}, testInfo) => {
   const name = '三个串联变量'
   await openProject(page, name)
@@ -1619,13 +2063,13 @@ test('在画布保存三个串联变量并按组确认歧义', async ({page}, te
   await expect(canvas.getByText('R3b', {exact:true})).toBeVisible({timeout:15000})
   await editor.getByRole('button', {name:'取消',exact:true}).click()
 
-  const linked = draft.getByRole('button', {name:'编辑R3 相连变量的取值结构式',exact:true})
-  const label = await linked.getAttribute('data-fragment')
+  const linked = draft.getByRole('button', {name:'-O-',exact:true})
   const project = await (await page.request.get(root)).json()
   const current = await (await page.request.get(root+'/revisions/'+project.project.head_id)).json()
-  const original = current.stage1_draft.fragments.find(fragment=>fragment.label===label).smiles
+  const definition = current.stage1_draft.body.find(block=>block.fragment_edit?.linked_site===3)
+  const original = definition.text_fragments['-O-'].smiles
   await linked.click()
-  await expect(editor.getByText(/波浪线端从左至右依次连接/)).toBeVisible()
+  await expect(editor.getByTestId('canvas')).toBeVisible()
   await editor.getByRole('button', {name:'通过 SMILES 载入结构',exact:true}).click()
   await editor.getByLabel('结构 SMILES').fill(original.replace('O','S'))
   await editor.getByRole('button', {name:'载入画布',exact:true}).click()
@@ -1714,6 +2158,12 @@ test('先核对 AI 归类再整批采用，环内剩余分子可一起保留原�
   const report=page.getByRole('region',{name:'AI 归类结果',exact:true})
   await report.getByText('连接端附近的碳链',{exact:true}).click()
   await expect(report.getByText('原片段',{exact:true})).toBeVisible()
+  await expect(report.getByRole('textbox',{name:'串联变量归属要求'})).toHaveCount(0)
+  await report.getByRole('button',{name:'分法不合适？调整分法',exact:true}).click()
+  await expect(report.getByRole('textbox',{name:'串联变量归属要求'})).toBeVisible()
+  await expect(report.getByRole('button',{name:'不用 AI，手动选切法',exact:true})).toBeVisible()
+  await report.getByRole('button',{name:'收起调整',exact:true}).click()
+  await expect(report.getByRole('textbox',{name:'串联变量归属要求'})).toHaveCount(0)
   await report.screenshot({path:testInfo.outputPath('ai-review-desktop.png')})
   await page.setViewportSize({width:560,height:930})
   await report.screenshot({path:testInfo.outputPath('ai-review-narrow.png')})
@@ -1793,6 +2243,24 @@ test('相连变量按位置一键拆分，同位置不同基团自动汇总并�
   await expect(draft.locator('.draft-line.limit').filter({hasText: /R3选自/})).toHaveCount(1)
   await expect(draft.locator('.draft-line.limit').filter({hasText: /R5选自/})).toHaveCount(1)
 
+  await page.route('**/linked-r-splits',async route=>{
+    const body = route.request().postDataJSON()
+    if (!body.review_exceptions) {
+      const response = await route.fetch()
+      return route.fulfill({response,json:{...await response.json(),exception_ai_available:true}})
+    }
+    expect(Object.keys(body.assignments)).toEqual(['A5'])
+    const url = route.request().url()
+    const data = {group:body.group,assignments:body.assignments,remerge:true}
+    const candidates = await (await page.request.post(url,{headers,data:{...data,strategy:'after_first_ring'}})).json()
+    const [pending] = candidates.pending_groups
+    const ring = pending.cuts.find(item=>item.kind==='ring_hydrogen')
+    const cut = [ring.near,ring.far]
+    const verified = await (await page.request.post(url,{headers,data:{...data,review_cut:cut}})).json()
+    return route.fulfill({json:{assignments:verified.assignments,remaining_groups:0,summary:'核对环上位置',
+      recommendations:[{...pending,sites:['R3','R5'],cut,kind:'ring_hydrogen'}]}})
+  })
+
   // Open 调整切分位置 -> position tab is active by default, showing multi-group summaries
   await draft.getByRole('button', {name: '调整切分位置', exact:true}).click()
   const dialog = page.getByRole('dialog', {name: '设置相连变量拆分', exact:true})
@@ -1804,6 +2272,7 @@ test('相连变量按位置一键拆分，同位置不同基团自动汇总并�
   await expect(dialog.getByText('R3 位置汇总（共 2 种）')).toBeVisible()
   await dialog.getByRole('button', {name: '按此位置一键拆分 5 条', exact:true}).click()
   await expect(dialog.getByRole('status')).toContainText('汇总 2 种 R3')
+  await expect(dialog.getByRole('status')).not.toContainText('模型建议')
 
   await dialog.getByRole('radio', {name: /切在第 1 个环系后/}).click()
   await dialog.getByRole('button', {name: '按此位置一键拆分 4 条', exact:true}).click()
@@ -1813,13 +2282,19 @@ test('相连变量按位置一键拆分，同位置不同基团自动汇总并�
   await dialog.getByRole('tab', {name: '按位置拆分（推荐）', exact:true}).click()
   await dialog.getByText('待确认 1 条（1 组）', {exact:true}).click()
   await expect(dialog.getByText('A5', {exact:true})).toBeVisible()
-  await dialog.getByRole('button', {name: '对此组采用该切法', exact:true}).click()
-  await expect(dialog.getByText('本组 1 / 1 条通过回拼校验。', {exact:true})).toBeVisible()
+  const exceptions = dialog.getByRole('region',{name:'环上 H 位点建议'})
+  await exceptions.getByRole('button',{name:'生成 AI 异常建议',exact:true}).click()
+  await exceptions.getByText('环上 H 位点建议',{exact:true}).click()
+  await expect(dialog.locator('.linked-r-original-box').getByText('A5',{exact:true})).toBeVisible()
+  await exceptions.getByRole('button',{name:'应用此组 1 条',exact:true}).click()
+  await expect(dialog.getByText('已填写 1 条通过回拼的取值，保存后更新草稿。',{exact:true})).toBeVisible()
+  await expect(exceptions).toHaveCount(0)
 
   // Also test 一键智能归属 with preference note
   await dialog.getByLabel('多段归属偏好', {exact:true}).fill('连接基和第一个环归 R3，外侧基团归 R5')
   await dialog.getByRole('button', {name: '一键智能归属', exact:true}).click()
   await expect(dialog.getByRole('status')).toContainText('2 段直接对应 1 条，3+ 段归属 4 条')
+  await expect(dialog.getByRole('status')).toContainText(/模型建议 \d+ 条，本地规则 \d+ 条/)
 
   await dialog.getByRole('button', {name: '保存并重新核算', exact:true}).click()
   await expect(dialog).toHaveCount(0)
@@ -1827,6 +2302,206 @@ test('相连变量按位置一键拆分，同位置不同基团自动汇总并�
   await expect(draft.getByRole('region',{name:'草稿待核对'})).toHaveCount(0)
 })
 
+test('两个独立支链分段分别确认后才保存整条回拼结果', async ({page}) => {
+  const name = '合成案例 · 两个独立歧义支链'
+  await openProject(page,name)
+  const project = await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root = '/api/projects/'+project
+  const headers = {'X-Markush-Request':'1'}
+  const upload = await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'two-branches.csv',mimeType:'text/csv',buffer:Buffer.from('id,SMILES\nA,Fc1nc(OCC)ccc1NCC\n'),
+  }}})
+  expect(upload.ok()).toBe(true)
+  const {batch_id} = await upload.json()
+  const initial = await page.request.post(root+'/revisions',{headers,data:{
+    batch_id,stage:1,title:name,groups:[{name:'series',core:'Fc1nc([*:3])ccc1[*:8]',
+      assignments:{A:['CCO[*:3]','CCN[*:8]']}}],
+  }})
+  expect(initial.ok()).toBe(true)
+  const {revision_id} = await initial.json()
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('1 / 1')
 
+  const changed = await page.request.post(root+'/revisions/'+revision_id+'/core',{headers,data:{
+    group:'series',replacement:'Fc1nc([*:3][*:9])ccc1[*:8][*:12]',
+  }})
+  expect(changed.ok()).toBe(true)
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('0 / 1')
+  const draft = page.getByRole('region',{name:/基础.*权利要求草稿/})
+  await draft.getByRole('button',{name:'查看分组',exact:true}).click()
+  const dialog = page.getByRole('dialog',{name:'设置相连变量拆分'})
+  await expect(dialog.getByRole('tab',{name:'按端点拆分',exact:true})).toHaveAttribute('aria-selected','true')
+  const save = dialog.getByRole('button',{name:'保存并重新核算',exact:true})
+  await expect(save).toBeDisabled()
+  await dialog.getByText('待确认 1 条（1 组）',{exact:true}).click()
+  const firstSegment = dialog.locator('.linked-r-original-box').last()
+  await expect(firstSegment).toContainText('R3')
+  await expect(firstSegment).toContainText('R9')
+  await expect(dialog.getByRole('button',{name:/对此组采用切法 \d+/})).toHaveCount(2)
+  await dialog.getByRole('button',{name:'对此组采用切法 1',exact:true}).click()
+  await expect(dialog.getByText('已暂存当前段的切法。1 条还需确认其他相连段，整条回拼通过后才会写入草稿。',{exact:true})).toBeVisible()
+  await expect(save).toBeDisabled()
+  await expect(dialog.getByText('待确认 1 条（1 组）',{exact:true})).toBeVisible()
 
+  const pending = dialog.getByText('待确认 1 条（1 组）',{exact:true})
+  if (!await pending.locator('..').evaluate(node=>node.open)) await pending.click()
+  const secondSegment = dialog.locator('.linked-r-original-box').last()
+  await expect(secondSegment).toContainText('R8')
+  await expect(secondSegment).toContainText('R12')
+  await expect(dialog.getByRole('button',{name:/对此组采用切法 \d+/})).toHaveCount(2)
+  await dialog.getByRole('button',{name:'对此组采用切法 1',exact:true}).click()
+  await expect(dialog.getByRole('status').filter({hasText:'本组 1 / 1 条通过回拼校验。'})).toBeVisible()
+  await expect(save).toBeEnabled()
 
+  await dialog.getByRole('tab',{name:'单条微调',exact:true}).click()
+  await expect(dialog.getByRole('status').filter({hasText:'已填写 1 / 1'})).toBeVisible()
+  for (const site of ['R3','R9','R8','R12'])
+    await expect(dialog.getByLabel(`${site} 取值`,{exact:true})).toBeVisible()
+  await save.click()
+  await expect(dialog).toHaveCount(0)
+  await expect(coverageCount(page)).toHaveText('1 / 1')
+  await expect(draft.getByText('成文覆盖 1 / 1',{exact:true})).toBeVisible()
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('1 / 1')
+})
+
+test('覆盖差异可直达第二组非首条分子的逐编号修正并重新核算', async ({page}) => {
+  const name='合成案例 · 失败分子直达修正'
+  await openProject(page,name)
+  const project=await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root='/api/projects/'+project
+  const headers={'X-Markush-Request':'1'}
+  const upload=await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'repair-direct.csv',mimeType:'text/csv',buffer:Buffer.from('id,SMILES\nA,Fc1ccccc1\nB,Clc1ncccc1\nC,CCc1ncccc1\n'),
+  }}})
+  expect(upload.ok()).toBe(true)
+  const {batch_id}=await upload.json()
+  const saved=await page.request.post(root+'/revisions',{headers,data:{batch_id,stage:1,title:name,groups:[
+    {name:'第一组',core:'[*:1]c1ccccc1',assignments:{A:['F[*:1]']}},
+    {name:'第二组',core:'[*:2]c1ncccc1',assignments:{B:['F[*:2]'],C:['CC[*:2]']}},
+  ]}})
+  expect(saved.ok()).toBe(true)
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('2 / 3')
+  const differences=page.getByRole('heading',{name:'待确认与覆盖差异',exact:true}).locator('xpath=../../..')
+  const failedRow=differences.getByText('分子 B',{exact:true}).locator('xpath=../..')
+  await expect(failedRow.getByRole('button',{name:'定位',exact:true})).toBeVisible()
+  await failedRow.getByRole('button',{name:'修正取值',exact:true}).click()
+
+  const editor=page.getByRole('dialog',{name:'编辑基础 Markush规则',exact:true})
+  const secondGroup=editor.getByRole('button',{name:'第二组 · 2 条分配',exact:true})
+  await expect(secondGroup).toHaveAttribute('aria-pressed','true')
+  const focused=editor.getByRole('region',{name:'修正分子 B',exact:true})
+  await expect(focused.getByRole('img',{name:'分子 B 原始结构',exact:true})).toBeVisible()
+  await expect(focused).toContainText('Clc1ncccc1')
+  await expect(focused).toContainText('F[*:2]')
+  const value=editor.getByRole('textbox',{name:'分子 B 的取代基',exact:true})
+  await expect(value).toHaveValue('F[*:2]')
+  await value.fill('Cl[*:2]')
+  await editor.getByRole('button',{name:'保存新版本并重算',exact:true}).click()
+  await expect(editor).toHaveCount(0)
+  await expect(coverageCount(page)).toHaveText('3 / 3')
+  await expect(differences).toContainText('暂无差异或待确认项')
+  await expect(differences.getByText('分子 B',{exact:true})).toHaveCount(0)
+})
+
+test('相连变量回拼失败由 abnormal_rows 驱动切法建议并复用请求缓存', async ({page}) => {
+  const name='合成案例 · 相连变量异常直达切法'
+  await openProject(page,name)
+  const project=await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root='/api/projects/'+project
+  const headers={'X-Markush-Request':'1'}
+  const upload=await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'linked-fail.csv',mimeType:'text/csv',buffer:Buffer.from('id,SMILES\nA,Fc1ccc(OCC)cc1\nB,Fc1ccc(OCCC)cc1\nC,Fc1ccc(OCCCC)cc1\n'),
+  }}})
+  expect(upload.ok()).toBe(true)
+  const {batch_id}=await upload.json()
+  const saved=await page.request.post(root+'/revisions',{headers,data:{batch_id,stage:1,title:name,groups:[
+    {name:'相连组',core:'Fc1ccc([*:1][*:2])cc1',assignments:{
+      A:['R1=O([*:1])[*:3]','R2=CC[*:3]'],
+      B:['R1=O([*:1])[*:3]','R2=CC[*:3]'],
+      C:['R1=O([*:1])[*:3]','R2=CC[*:3]'],
+    }},
+  ]}})
+  expect(saved.ok()).toBe(true)
+
+  let linkedRRequests=0
+  page.on('request',req=>{
+    if (req.url().includes('/api/structure/linked-r')) linkedRRequests+=1
+  })
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('1 / 3')
+  const differences=page.getByRole('heading',{name:'待确认与覆盖差异',exact:true}).locator('xpath=../../..')
+  const rowB=differences.getByText('分子 B',{exact:true}).locator('xpath=../..')
+  const rowC=differences.getByText('分子 C',{exact:true}).locator('xpath=../..')
+  await expect(rowB.getByRole('button',{name:'查看切法建议',exact:true})).toBeVisible()
+  await expect(rowC.getByRole('button',{name:'查看切法建议',exact:true})).toBeVisible()
+  expect(linkedRRequests).toBeLessThanOrEqual(1)
+  await rowB.getByRole('button',{name:'查看切法建议',exact:true}).click()
+  const dialog=page.getByRole('dialog',{name:'设置相连变量拆分'})
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button',{name:'取消',exact:true}).click()
+})
+
+test('多端点变量自动拆分双键三键与组合限定确认并导出Word', async ({page}) => {
+  const name='合成案例 · 多端点可变键全流程'
+  await openProject(page,name)
+  const project=await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root='/api/projects/'+project
+  const headers={'X-Markush-Request':'1'}
+  const upload=await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'standalone-bonds.csv',mimeType:'text/csv',buffer:Buffer.from(
+      'id,SMILES\nA,Fc1ccc(C=Cc2ccncc2)cc1\nB,Clc1ccc(C#Cc2ccncc2)cc1\nC,Fc1ccc(COCc2ccncc2)cc1\n',
+    ),
+  }}})
+  expect(upload.ok()).toBe(true)
+  const {batch_id}=await upload.json()
+  const initial=await page.request.post(root+'/revisions',{headers,data:{batch_id,stage:1,title:name,groups:[
+    {name:'主系列',core:'[*:2]c1ccc([*:1])cc1',assignments:{
+      A:['F[*:2]','C(=Cc1ccncc1)[*:1]'],
+      B:['Cl[*:2]','C(#Cc1ccncc1)[*:1]'],
+      C:['F[*:2]','C(OCc1ccncc1)[*:1]'],
+    }},
+  ]}})
+  expect(initial.ok()).toBe(true)
+  const {revision_id}=await initial.json()
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('3 / 3')
+  const edited=await page.request.post(root+'/revisions/'+revision_id+'/core',{headers,data:{
+    group:'主系列',replacement:'[*:2]c1ccc(C[*:1]Cc2ccncc2)cc1',
+  }})
+  expect(edited.ok(), await edited.text()).toBe(true)
+
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('3 / 3')
+  const draft=page.getByRole('region',{name:/基础.*权利要求草稿/})
+  await expect(draft).toContainText('双键')
+  await expect(draft).toContainText('三键')
+
+  // Enable write_combination_limits via RuleEditor UI so scope becomes exact and clean.
+  await page.getByRole('button',{name:'编辑完整规则',exact:true}).click()
+  const editor=page.getByRole('dialog',{name:'编辑基础 Markush规则',exact:true})
+  await editor.getByLabel('将允许组合作为关联限定写入正文').check()
+  await editor.getByRole('button',{name:'保存新版本并重算',exact:true}).click()
+  await expect(editor).toHaveCount(0)
+  await expect(coverageCount(page)).toHaveText('3 / 3')
+  await expect(draft.getByText('成文覆盖 3 / 3',{exact:true})).toBeVisible()
+  await expect(draft.getByText(/完整核验通过/)).toBeVisible()
+
+  // Confirm clean version, return to stage 1 tab, and verify exported Word file.
+  await page.getByRole('button',{name:'确认本版本',exact:true}).click()
+  const reviewDialog=page.getByRole('dialog',{name:'记录人工复核',exact:true})
+  await reviewDialog.getByRole('button',{name:/确认/}).click()
+  await expect(reviewDialog).toHaveCount(0)
+  await expect(page.getByText(/IP 已确认|本机已确认/)).toBeVisible()
+  await page.getByRole('navigation',{name:'项目工作台'}).getByRole('button',{name:'基础通式',exact:true}).click()
+
+  const wordHref=await draft.getByRole('link',{name:'导出方案 Word',exact:true}).getAttribute('href')
+  expect(wordHref).toBeTruthy()
+  const wordResp=await page.request.get(wordHref.replace('chemdraw=true','chemdraw=false'))
+  expect(wordResp.ok()).toBe(true)
+  const wordBuf=await wordResp.body()
+  expect(wordBuf.slice(0,2).toString()).toBe('PK')
+  expect(wordBuf.length).toBeGreaterThan(5000)
+})

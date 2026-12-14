@@ -9,7 +9,7 @@ from pypdf.errors import PyPdfError
 from rdkit import Chem, rdBase
 
 from . import pdf_vision, stage1_assist, workbuddy_sdk
-from .candidate_comparison import compare_demo
+from .candidate_comparison import assess_candidates, compare_demo
 from .chemistry import coverage, decompose, identity, molecule, propose
 from .contracts import Revision
 from .linked_r_batch import CHAIN_AI_JOB, CHAIN_AI_SETTING, classify_chain_cuts, linked_r_chain
@@ -66,9 +66,9 @@ def verified_formula_for_input(db, job, records):
           AND old_job.kind='total_formula' AND old_job.status='done'
           AND json_extract(old_job.result,'$.status')='verified'
           AND json_extract(old_job.result,'$.alignment.status')='consistent'
-          AND json_extract(old_job.result,'$.algorithm_version')>=6
+          AND json_extract(old_job.result,'$.algorithm_version')=?
         ORDER BY old_job.created DESC, old_job.rowid DESC
-    """, (job["target"], job["project_id"]))
+    """, (job["target"], job["project_id"], ALIGNMENT_VERSION))
     for row in previous:
         if decode(row["payload"]).get("records") != records:
             continue
@@ -278,7 +278,9 @@ def coverage_snapshot(db, project, revision, records):
         (project, revision["id"]),
     ).fetchone()
     result = decode(row["result"]) if row else None
-    if result and any("structures" not in claim for claim in result["claim_ranges"]):
+    from .stage1_validation import current_validation
+    if result and ((revision["stage"] == 1 and not current_validation(result))
+                   or any("structures" not in claim for claim in result["claim_ranges"])):
         return calculate(records, decode(revision["data"]), [], lambda _: None)
     return result
 
@@ -408,6 +410,11 @@ def calculate(records, rules, prior, progress):
     result["claim_blockers"] = claim_blockers
     if claim_problems:
         result["exact"] = False
+    if stage_one:
+        from .stage1_validation import validate_stage1
+
+        progress("逐分子核对变量、片段来源与成文范围")
+        validate_stage1(records, rules, result, independent_products)
     result["prior_comparison"] = compare_prior(result, prior)
     return result
 
@@ -570,6 +577,9 @@ class Worker:
             if row["kind"] == "scaffolds":
                 progress("正在提取通式与取代基")
                 candidates = propose(payload["records"], progress=progress)
+                if any(candidate.get("alternatives") for candidate in candidates):
+                    progress("逐个核算候选的分子归属与成文范围")
+                    assess_candidates(payload["records"], candidates, calculate)
                 result = {"candidates": candidates}
                 if payload.get("synthetic_demo"):
                     result["comparison"] = compare_demo(payload["records"], candidates, progress)

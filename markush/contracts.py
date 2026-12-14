@@ -43,7 +43,7 @@ class SubDefinitionFragment(Strict):
 
 class SubDefinitionOption(Strict):
     value: str | None = Field(None, max_length=4000)
-    values: list[str | None] | None = Field(None, max_length=6)
+    values: list[str | None] | None = None
     fragments: list[SubDefinitionFragment] = Field(min_length=1, max_length=1000)
 
 
@@ -53,12 +53,23 @@ class SubDefinition(Strict):
     site: int = Field(ge=1, le=99)
     scaffold: str = Field(min_length=1, max_length=4000)
     figure: str = Field(min_length=1, max_length=4000)
-    variables: list[str] = Field(min_length=1, max_length=6)
+    variables: list[str] = Field(min_length=1)
     category: dict | None = None
     category_max: int = Field(default=0, ge=0, le=6)
     options: list[SubDefinitionOption] = Field(min_length=1, max_length=1000)
     source: Literal["manual", "upper"] = "manual"
     display_mode: Literal["independent", "paired"] = "independent"
+    custom_variables: list[str | None] | None = None
+    parent_id: str | None = Field(None, min_length=1, max_length=64)
+    parent_index: int | None = Field(None, ge=0)
+
+    @model_validator(mode="after")
+    def option_arity(self):
+        if self.custom_variables is not None and len(self.custom_variables) != len(self.variables):
+            raise ValueError("自定义名称数与子变量数不一致。")
+        if any((len(option.values) if option.values is not None else 1) != len(self.variables) for option in self.options):
+            raise ValueError("子位点取值数与变量数不一致。")
+        return self
 
 
 class Group(Strict):
@@ -76,6 +87,16 @@ class Group(Strict):
         for combo in list(self.assignments.values()) + (self.combinations or []):
             if len(combo) > 100 or any(not part or len(part) > 4000 for part in combo):
                 raise ValueError("组合或片段超出支持范围。")
+        seen = {}
+        for definition in self.sub_definitions:
+            if definition.id in seen:
+                raise ValueError("子 R 位拆分编号重复。")
+            if definition.parent_id is not None or definition.parent_index is not None:
+                parent = seen.get(definition.parent_id)
+                if (not parent or definition.parent_index is None or definition.site != parent.site
+                        or definition.parent_index >= len(parent.variables)):
+                    raise ValueError("嵌套拆分未引用同一 R 位下已存在的父定义和变量。")
+            seen[definition.id] = definition
         return self
 
 
@@ -110,6 +131,7 @@ class FragmentSplitEdit(Strict):
     template: str = Field(min_length=1, max_length=100000)
     format: Literal["smiles", "molfile"] = "molfile"
     group: str | None = Field(None, max_length=100)
+    parent_id: str | None = Field(None, min_length=1, max_length=64)
     display_mode: Literal["independent", "paired"] = "independent"
 
 
@@ -135,12 +157,20 @@ class LinkedRSplit(Strict):
     strategy: Literal["after_unit_1", "after_first_ring", "before_last_unit", "two_unit_exact"] | None = None
     review_cut: list[Annotated[str, Field(min_length=1, max_length=4000)]] | None = Field(
         None, min_length=2, max_length=100)
+    reference_id: str | None = Field(None, min_length=1, max_length=100)
     ai_assign: bool = False
     ai_classify: bool = False
+    review_exceptions: bool = False
+    include_repair_structures: bool = False
     instruction: str = Field("", max_length=300)
     assignments: dict[str, list[str]] | None = Field(None, max_length=1000)
     remerge: bool = False
     summary_only: bool = False
+
+
+class LinkedRRepairSave(Strict):
+    group: Group
+    repair_ids: list[str] = Field(min_length=1, max_length=1000)
 
 
 class LinkedRClassSelection(Strict):
@@ -148,12 +178,20 @@ class LinkedRClassSelection(Strict):
     class_ids: list[str] | None = Field(None, min_length=1, max_length=1000)
 
 
+class SchemeSwitch(Strict):
+    scheme: Literal["unique", "grouped"]
+    assisted: bool = False
+    recreate: bool = False
+
+
 class Revision(Strict):
     parent_id: str | None = None
     batch_id: str
     stage: Literal[1, 2, 3]
+    scheme: Literal["unique", "grouped"] | None = None
     title: str = Field(min_length=1, max_length=160)
     scope: Literal["finite", "open"] = "finite"
+    write_combination_limits: bool = False
     groups: list[Group] = Field(min_length=1, max_length=1000)
     claims: list[Claim] = Field(default_factory=lambda: [Claim(id="C1")], min_length=1, max_length=40)
     case_evidence_ids: list[str] = Field(default_factory=list, max_length=100)

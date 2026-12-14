@@ -5,6 +5,7 @@ from .chemistry import ELEMENT_VALUES, fragment_endpoint_order, labels, molecule
 
 
 CHOICE_INTRO = "其中，各变量满足以下任一组限定。组内各项同时满足。"
+COMBINATION_LIMIT_INTRO = "本式各变量的取值须符合下列任一组限定。每组内各项同时满足。"
 SHARED_SUFFIX = "，并满足下列任一项。"
 PAIR_CONNECTIONS = "二价基团结构式的左、右波浪线端分别连接正文依次列明的两个 R 位。"
 
@@ -127,4 +128,41 @@ def audit_formula_text(sites, fragments, combinations, paragraphs, figures):
             matched[combo] = index
     if remaining:
         raise ValueError(f"正文漏写 {len(remaining)} 组已列取值组合。")
+    return matched
+
+
+def read_combination_limits(paragraphs, values_by_site, combinations):
+    """Read the emitted OR of AND conditions and check its whole combinations."""
+    if not paragraphs or paragraphs[0]["text"] != COMBINATION_LIMIT_INTRO:
+        raise ValueError("正文缺少组合限定的适用条件。")
+    lookups = {label + verb: (label, options) for label, options in values_by_site.items()
+               for verb in ("为", "选自")}
+    prefixes = sorted(lookups, key=len, reverse=True)
+    remaining = set(combinations)
+    matched = []
+    for number, paragraph in enumerate(paragraphs[1:], 1):
+        text = paragraph["text"]
+        match = CHOICE.fullmatch(text.removesuffix("。"))
+        if not text.endswith("。") or not match or int(match[1]) != number:
+            raise ValueError("组合限定编号或写法有误。")
+        choices = []
+        used = set()
+        for condition in match[2].split("，"):
+            prefix = next((item for item in prefixes if condition.startswith(item)), None)
+            if prefix is None:
+                raise ValueError("组合限定引用了通式中无法辨认的变量。")
+            label, options = lookups[prefix]
+            names = condition[len(prefix):].split("或")
+            if label in used or any(name not in options for name in names):
+                raise ValueError("组合限定重复定义变量或引用了未列出的取值。")
+            used.add(label)
+            choices.append([options[name] for name in names])
+        for parts in product(*choices):
+            combo = tuple(sorted(parts))
+            if combo not in remaining:
+                raise ValueError(f"第 {number} 组限定包含额外或重复的取值组合。")
+            remaining.remove(combo)
+            matched.append(combo)
+    if remaining:
+        raise ValueError(f"组合限定遗漏 {len(remaining)} 组允许的取值。")
     return matched

@@ -9,17 +9,26 @@ const ADDITION = 'CCc1ccnc(Cl)c1'
 const PROPOSAL = '独立项新增 R1 为氯、R2 为乙基的一组，从属项保留三组基础组合。'
 
 async function upload(page, {title,kind,buffer,excerpt,wrongFile=false}) {
-  await page.getByRole('button',{name:'上传参考专利',exact:true}).click()
-  const dialog=page.getByRole('dialog',{name:'上传申请材料'})
+  const reference=kind==='case'
+  if (!reference) {
+    await page.getByRole('button',{name:'版本记录',exact:true}).click()
+    await page.getByRole('button',{name:'审核意见',exact:true}).click()
+    await page.getByLabel('审核任务').selectOption('layering')
+    await page.getByRole('button',{name:'前往选证据',exact:true}).click()
+  }
+  await page.getByRole('button',{name:reference?'上传参考专利':'上传 PDF',exact:true}).click()
+  const dialog=page.getByRole('dialog',{name:reference?'上传参考专利 PDF':'上传申请材料'})
   for (const label of ['材料标题','公开号','公开日','结构标签']) await expect(dialog.getByLabel(label,{exact:true})).toHaveCount(0)
-  await dialog.getByRole('combobox',{name:'材料类别',exact:true}).selectOption(kind)
+  const category=dialog.getByRole('combobox',{name:'材料类别',exact:true})
+  if (reference) await expect(category).toHaveCount(0)
+  else await category.selectOption(kind)
   const file=dialog.getByLabel('PDF 文件')
   const submit=dialog.getByRole('button',{name:'上传并解析',exact:true})
   if (wrongFile) {
     await file.setInputFiles({name:'synthetic.pdf',mimeType:'application/pdf',buffer:Buffer.from('not a PDF')})
     await submit.click()
     await expect(dialog.getByRole('alert')).toHaveText('请上传 PDF。')
-    await expect(dialog.getByRole('combobox',{name:'材料类别',exact:true})).toHaveValue(kind)
+    await expect(dialog.locator('[name="kind"]')).toHaveValue(kind)
   }
   await file.setInputFiles({name:`${title}.PDF`,mimeType:'application/pdf',buffer})
   await submit.click()
@@ -49,6 +58,7 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   const base=page.getByRole('dialog')
   await base.getByText('比较候选通式',{exact:true}).click()
   await base.getByRole('button',{name:'使用候选 C1-B',exact:true}).click()
+  await base.getByRole('checkbox',{name:'将允许组合作为关联限定写入正文'}).check()
   await base.getByRole('button',{name:'保存新版本并重算',exact:true}).click()
   await expect(base).toBeHidden()
   await page.getByText('骨架 SMILES',{exact:true}).click()
@@ -166,10 +176,8 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   const wholeDraft=page.locator('.layer-advice .layer-draft-paper')
   const showDraft=page.getByText('权利要求正文与结构图',{exact:true})
   await expect(wholeDraft.locator('.draft-formula').first()).toBeVisible()
-  for (const site of ['R1','R2']) {
-    const paragraph=wholeDraft.locator('p').filter({hasText:new RegExp('^在一些实施方案中，'+site+'选自')}).first()
-    await expect(paragraph.locator('img').first()).toBeVisible()
-  }
+  await expect(wholeDraft.locator('p').filter({hasText:/R1选自氟或氯。/}).first()).toBeVisible()
+  await expect(wholeDraft.locator('p').filter({hasText:/R2选自甲基或乙基。/}).first()).toBeVisible()
   await expect(wholeDraft).not.toContainText('组内各项同时满足')
   await showDraft.click()
   await expect(wholeDraft).toBeHidden()

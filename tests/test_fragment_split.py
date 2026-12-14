@@ -43,6 +43,109 @@ def test_parse_and_match_fragment_template_with_multiple_sub_sites_and_hydrogen(
     assert pyridine is None
 
 
+def test_nested_split_preserves_sources_scope_and_cascades_undo(tmp_path):
+    core = "c1ccccc1[*:2]"
+    fragments = {identifier: f"[*:2]c1ccc({value})cc1" for identifier, value in
+                 (("A", "OCCF"), ("B", "OCCCl"), ("C", "CCC"))}
+    csv = "id,SMILES\n" + "\n".join(f"{identifier},{rebuild(core, [fragment])}"
+                                    for identifier, fragment in fragments.items())
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("editor", PASSWORD)
+        login(client, "editor")
+        project = "/api/projects/" + good(client.post("/api/projects", json={"name": "多层子位点"}))["id"]
+        batch = good(client.post(project + "/imports", files={"file": ("nested.csv", csv.encode())}))["batch_id"]
+        saved = good(client.post(project + "/revisions", json={
+            "batch_id": batch, "stage": 1, "title": "多层草稿", "write_combination_limits": True,
+            "groups": [{"name": "series", "core": core, "assignments": {k: [v] for k, v in fragments.items()},
+                        "combinations": [[value] for value in fragments.values()]}],
+            "claims": [{"id": "base"}, {"id": "child", "parent": "base",
+                                      "combinations": {"series": [[fragments["A"]]]}}],
+        }))
+        assert wait_job(client, project, saved["job_id"])["exact"]
+        rev = saved["revision_id"]
+        requests = [
+            {"original": fragments["A"], "template": "[*:2]c1ccc([*:3])cc1"},
+            {"template": "[*:2]OC[*:3]"},
+            {"template": "[*:2]C[*:3]"},
+        ]
+        parent = None
+        for level, data in enumerate(requests):
+            path = f"{project}/revisions/{rev}/fragment-split"
+            if parent:
+                options = parent["options"]
+                data["original"] = next(option["value"] for option in options
+                                        if option["value"] and "F" in option["value"])
+            payload = {**data, "group": "series", "format": "smiles", "parent_id": parent["id"] if parent else None}
+            preview = good(client.post(path + "/preview", json=payload))
+            assert preview["matched_molecule_count"] == (3 if level == 0 else 2)
+            if parent:
+                assert preview["site_label"] == parent["variables"][0]
+                assert preview["definition"]["display_mode"] == "paired"
+            saved = good(client.post(path, json=payload))
+            result = wait_job(client, project, saved["job_id"])
+            assert result["exact"] and result["draft_scope"]["covered_ids"] == ["A", "B", "C"]
+            rev = saved["revision_id"]
+            detail = good(client.get(f"{project}/revisions/{rev}"))
+            definitions = detail["revision"]["data"]["groups"][0]["sub_definitions"]
+            parent = definitions[-1]
+        assert len(definitions) == 3 and result["draft_scope"]["complete"]
+        assert definitions[2]["parent_id"] == definitions[1]["id"]
+        assert definitions[1]["parent_id"] == definitions[0]["id"]
+        assert detail["revision"]["data"]["groups"][0]["assignments"] == {k: [v] for k, v in fragments.items()}
+        path = f"{project}/revisions/{rev}"
+        a = good(client.get(path + "/input-traces/2"))["assignments"][0]["sub_definitions"]
+        c = good(client.get(path + "/input-traces/4"))["assignments"][0]["sub_definitions"]
+        assert [row["variable"] for row in a] == ["R2", "R2a", "R2b"] and len(c) == 1
+        word = Document(io.BytesIO(client.get(path + "/word").content))
+        assert any("在上述R2b的取值中" in paragraph.text for paragraph in word.paragraphs)
+        leaf = a[-1]["values"][0]["value"]
+        request = {"group": "series", "split_id": parent["id"], "original": leaf, "format": "smiles"}
+        invalid = client.post(path + "/fragment", json={**request, "replacement": "O=[*:2]"})
+        assert invalid.status_code == 400
+        edited = good(client.post(path + "/fragment", json={**request, "replacement": "Br[*:2]"}))
+        updated = wait_job(client, project, edited["job_id"])
+        assert updated["verified_ids"] == updated["draft_scope"]["covered_ids"] == ["B", "C"]
+        assert updated["missing_ids"] == updated["draft_scope"]["missing_ids"] == ["A"]
+        assert len(updated["extras"]) == 1 and "Br" in updated["extras"][0]["smiles"]
+        edited_path = f"{project}/revisions/{edited['revision_id']}"
+        changed_rules = good(client.get(edited_path))["revision"]["data"]
+        changed_group, = changed_rules["groups"]
+        assert len(changed_group["sub_definitions"]) == 3
+        assert changed_group["assignments"]["B"] == [fragments["B"]]
+        assert changed_group["assignments"]["C"] == [fragments["C"]]
+        new_a = changed_group["assignments"]["A"]
+        assert rebuild(core, new_a) == rebuild(core, ["[*:2]c1ccc(OCCBr)cc1"])
+        assert changed_group["combinations"][0] == new_a
+        assert changed_rules["claims"][1]["combinations"]["series"] == [new_a]
+        changed_trace = good(client.get(edited_path + "/input-traces/2"))
+        assert changed_trace["status"] == "rebuild_mismatch" and "F" in changed_trace["source"]["raw"]
+        assert changed_trace["assignments"][0]["sub_definitions"][-1]["values"][0]["value"] == "Br[*:2]"
+        assert changed_trace["previous_assignment"]["sub_definitions"][-1]["values"][0]["value"] == leaf
+
+        middle = changed_group["sub_definitions"][1]
+        scaffold_edit = good(client.post(edited_path + "/fragment", json={
+            "group": "series", "split_id": middle["id"], "original": middle["figure"],
+            "format": "smiles", "replacement": "[*:1]SC[*:2]",
+        }))
+        outcome = wait_job(client, project, scaffold_edit["job_id"])
+        assert outcome["verified_ids"] == ["C"] and outcome["missing_ids"] == ["A", "B"]
+        changed_path = f"{project}/revisions/{scaffold_edit['revision_id']}"
+        updated_group, = good(client.get(changed_path))["revision"]["data"]["groups"]
+        assert len(updated_group["sub_definitions"]) == 3
+        assert rebuild(core, updated_group["assignments"]["B"]) == rebuild(core, ["[*:2]c1ccc(SCCCl)cc1"])
+
+        restored = good(client.post(path + "/restore"))
+        assert wait_job(client, project, restored["job_id"])["exact"]
+        restored_path = f"{project}/revisions/{restored['revision_id']}"
+        removed = good(client.post(restored_path + "/fragment-split/remove", json={
+            "group": "series", "split_id": definitions[1]["id"],
+        }))
+        assert wait_job(client, project, removed["job_id"])["exact"]
+        final = good(client.get(f"{project}/revisions/{removed['revision_id']}"))
+        assert len(final["stage1_draft"]["sub_definitions"]) == 1
+
+
 def test_parse_fragment_template_rejects_duplicate_site_and_bridges():
     # Reusing the mother attachment site number for a new sub-variable
     try:

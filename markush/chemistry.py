@@ -1,12 +1,13 @@
 import csv
 import io
+import json
 import logging
 import re
 import time
 from collections import Counter, defaultdict
 from functools import lru_cache
 from itertools import combinations, count, product
-from math import atan2, cos, hypot, pi, sin
+from math import atan2, cos, hypot, pi, prod, sin
 
 from rdkit import Chem, rdBase
 from rdkit.Chem import rdCoordGen, rdDepictor
@@ -505,6 +506,18 @@ def linked_r_outer_bonds(core, layout):
             if not atom.GetAtomicNum() and atom.GetDegree() == 1 and f"R{atom.GetAtomMapNum()}" not in layout}
 
 
+DIRECT_BONDS = {Chem.BondType.SINGLE: "单键", Chem.BondType.DOUBLE: "双键", Chem.BondType.TRIPLE: "三键"}
+
+
+def direct_bond_type(fragment):
+    if (fragment.GetNumAtoms() == 2 and fragment.GetNumBonds() == 1
+            and all(not atom.GetAtomicNum() for atom in fragment.GetAtoms())):
+        order = fragment.GetBondWithIdx(0).GetBondType()
+        if order in DIRECT_BONDS:
+            return order
+    return None
+
+
 def validate_linked_r_values(layout, values, outer_bonds):
     if missing := layout.keys() - values.keys():
         raise ValueError(f"请定义 {'、'.join(sorted(missing))} 的取值和连接端点。")
@@ -520,6 +533,13 @@ def validate_linked_r_values(layout, values, outer_bonds):
         if expected.keys() - atoms.keys() or any(atom.GetDegree() != 1 for atom in atoms.values()):
             names = "、".join(f"[*:{port}]" for port in expected)
             raise ValueError(f"{site} 的片段须各有一个 {names} 连接端点。")
+        if direct_bond_type(fragment) in (Chem.BondType.DOUBLE, Chem.BondType.TRIPLE):
+            # A direct bond is the entire value between two fixed scaffold
+            # atoms. Never overwrite a prescribed multiple bond or a chain join.
+            if (len(ports) != 2 or any(p["atom_index"] is None or p["bond_type"] != "SINGLE" for p in ports)):
+                raise ValueError(f"{site} 的可变键需连接两个固定骨架原子，且不得改写预设键型。")
+            fragments[site] = fragment
+            continue
         for port, atom in atoms.items():
             bond = expected.get(port, outer_bonds.get(port))
             if bond is None:
@@ -661,10 +681,119 @@ def validate_core_components(core):
 
 
 def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
+    result = rebuild_molecule(core_text, fragments, x1=x1, x_sites=x_sites, atom_choices=atom_choices)
+    try:
+        return identity(result)
+    except RuntimeError as exc:
+        raise ValueError("回拼失败，请复核连接原子、键型或化合价。") from exc
+
+
+ASSIGNMENT_TERM = "_markush_assignment_term"
+DIRECT_ASSIGNMENT_TERMS = "_markush_direct_assignment_terms"
+
+
+def _zip_direct_fragments(combined, direct_links, *, trace):
+    """Resolve connected runs of zero-atom linkers to one bond per run."""
+    neighbors = defaultdict(list)
+    orders = {}
+    for p1, p2, term, order in direct_links:
+        if p1 == p2:
+            raise ValueError("单键直接连接需要两个不同的端点。")
+        neighbors[p1].append((p2, term))
+        neighbors[p2].append((p1, term))
+        orders[term] = order
+    anchors_by_port = defaultdict(list)
+    for atom in combined.GetAtoms():
+        if not atom.GetAtomicNum() and atom.GetAtomMapNum() in neighbors:
+            anchors_by_port[atom.GetAtomMapNum()].append(atom)
+    remaining = set(neighbors)
+    linked_atoms = {}
+    while remaining:
+        start = min(remaining)
+        stack = [start]
+        anchors = []
+        terms = set()
+        while stack:
+            port = stack.pop()
+            if port not in remaining:
+                continue
+            remaining.remove(port)
+            if len(neighbors[port]) + len(anchors_by_port[port]) != 2:
+                raise ValueError("单键直接连接缺少对应的骨架端点。")
+            anchors.extend(anchors_by_port[port])
+            for target, term in neighbors[port]:
+                stack.append(target)
+                terms.add(term)
+        if len(anchors) != 2 or any(atom.GetDegree() != 1 for atom in anchors):
+            raise ValueError("省略的连接段须有两个外部端点。")
+        if any(atom.GetBonds()[0].GetBondType() != Chem.BondType.SINGLE for atom in anchors):
+            raise ValueError("省略的连接段两侧须以单键衔接。")
+        if len(terms) > 1 and any(orders[term] != Chem.BondType.SINGLE for term in terms):
+            raise ValueError("可变键不能和其他省略的连接段共用同一个位置。")
+        order = orders[next(iter(terms))]
+        ends = [atom.GetNeighbors()[0] for atom in anchors]
+        pair = tuple(sorted(atom.GetIdx() for atom in ends))
+        if pair[0] == pair[1]:
+            raise ValueError("单键直接连接不能回到同一个原子。")
+        if (pair in linked_atoms or combined.GetBondBetweenAtoms(*pair) is not None
+                or any(not atom.GetAtomicNum() for atom in ends)):
+            raise ValueError("单键直接连接须对应唯一的实际原子连接。")
+        linked_atoms[pair] = sorted(terms)
+        for anchor, end in zip(anchors, ends, strict=True):
+            anchor.SetAtomMapNum(start)
+            if order != Chem.BondType.SINGLE:
+                anchor.GetBonds()[0].SetBondType(order)
+            if trace:
+                end.SetIntProp("_direct_link_index", end.GetIdx())
+
+    result = Chem.molzip(combined)
+    if trace:
+        mapped = {atom.GetIntProp("_direct_link_index"): atom.GetIdx()
+                  for atom in result.GetAtoms() if atom.HasProp("_direct_link_index")}
+        for (first, second), terms in linked_atoms.items():
+            bond = result.GetBondBetweenAtoms(mapped[first], mapped[second])
+            bond.SetProp(DIRECT_ASSIGNMENT_TERMS, json.dumps(terms))
+    return result
+
+
+class ChainDomainError(ValueError):
+    """A structurally connectable value violates a declared carbon chain."""
+
+
+def validate_chain_terms(core, fragments):
+    chains = chain_length_sites(core)
+    if not chains:
+        return
+    for part in fragments:
+        if is_atom_variable(part):
+            continue
+        linked = LINKED_R_VALUE.fullmatch(part)
+        value = molecule(linked[2] if linked else part)
+        if value is None:
+            continue  # The port/structure validator reports malformed terms.
+        ports = [a.GetAtomMapNum() for a in value.GetAtoms() if not a.GetAtomicNum()]
+        sites = {int(linked[1][1:])} if linked else set(ports)
+        for site in sites.intersection(chains):
+            low, high, degree = chains[site]
+            n = value.GetNumHeavyAtoms()
+            single = all(b.GetBondType() == Chem.BondType.SINGLE for b in value.GetBonds())
+            linear = all(a.GetDegree() <= 2 and not a.GetFormalCharge() and not a.GetNumRadicalElectrons()
+                         for a in value.GetAtoms())
+            if n:
+                valid = all(a.GetAtomicNum() in (0, 6) for a in value.GetAtoms()) and not value.GetRingInfo().NumRings()
+            else:
+                valid = (value.GetNumAtoms() == 2 and value.GetNumBonds() == 1 and
+                         (degree == 2 or any(a.GetAtomicNum() == 1 and not a.GetIsotope() for a in value.GetAtoms())))
+            if not (valid and single and linear and len(ports) == degree and low <= n <= high):
+                raise ChainDomainError(f"R{site} 的取值不符合 C{low}-C{high} 直链碳链及连接端要求。")
+
+
+def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None, trace=False):
     core = molecule(core_text)
     if not core:
         raise ValueError("无法解析骨架。")
     validate_core_components(core)
+    validate_chain_terms(core, fragments)
     values, fragments = split_linked_r_values(fragments)
     layout = linked_r_layout(core) if values else {}
     count = x_sites or int(x1)
@@ -687,6 +816,8 @@ def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
                 raise ValueError(f"整组组合缺少 X{number} 的取值。")
             atom.SetAtomMapNum(0)
             set_x1_element(atom, ELEMENT_VALUES[chosen[number]])
+            if trace:
+                atom.SetProp(ASSIGNMENT_TERM, f"X{number}={chosen[number]}")
         fragments = substituents
     elif atom_choices:
         raise ValueError("原子选项缺少对应的 X 位。")
@@ -726,27 +857,35 @@ def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
     observed = Counter()
     bond_types = attachment_bond_types(core)
     combined = core
-    pieces = [molecule(text) for text in fragments]
-    pieces.extend(linked_fragments.values())
+    pieces = [(text, molecule(text)) for text in fragments]
+    pieces.extend((f"{site}={values[site]}", fragment) for site, fragment in linked_fragments.items())
     direct_links = []
-    for mol in pieces:
+    for term, mol in pieces:
         if not mol or len(Chem.GetMolFrags(mol)) != 1:
             raise ValueError("每个取代基需为一个有效的连接结构。")
         frag_labels = labels(mol)
         if not frag_labels:
             raise ValueError("取代基缺少连接编号。")
+        direct = direct_bond_type(mol)
+        if direct in (Chem.BondType.DOUBLE, Chem.BondType.TRIPLE) and LINKED_R_VALUE.fullmatch(term):
+            # validate_linked_r_values has checked both anchor atoms and port IDs.
+            observed.update(frag_labels)
+            direct_links.append((*(a.GetAtomMapNum() for a in mol.GetAtoms()), term, direct))
+            continue
         for atom in mol.GetAtoms():
             if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() in bond_types:
                 number = atom.GetAtomMapNum()
                 if atom.GetBonds()[0].GetBondType() != bond_types[number]:
                     raise ValueError(f"R{number} 的连接键型不一致。")
         observed.update(frag_labels)
-        if (mol.GetNumAtoms() == 2 and mol.GetNumBonds() == 1
-                and all(a.GetAtomicNum() == 0 for a in mol.GetAtoms())
-                and mol.GetBondWithIdx(0).GetBondType() == Chem.BondType.SINGLE):
+        if direct == Chem.BondType.SINGLE:
             ports = tuple(a.GetAtomMapNum() for a in mol.GetAtoms())
-            direct_links.append(ports)
+            direct_links.append((*ports, term, direct))
         else:
+            if trace:
+                for atom in mol.GetAtoms():
+                    if atom.GetAtomicNum():
+                        atom.SetProp(ASSIGNMENT_TERM, term)
             combined = Chem.CombineMols(combined, mol)
     if observed != required:
         mismatches = {site for site in required.keys() | observed.keys() if required[site] != observed[site]}
@@ -759,26 +898,14 @@ def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
     try:
         with rdBase.BlockLogs():
             if direct_links:
-                edited = Chem.RWMol(combined)
-                for p1, p2 in direct_links:
-                    a1 = next((a for a in edited.GetAtoms() if a.GetAtomicNum() == 0 and a.GetAtomMapNum() == p1), None)
-                    a2 = next((a for a in edited.GetAtoms() if a.GetAtomicNum() == 0 and a.GetAtomMapNum() == p2), None)
-                    if a1 is None or a2 is None or a1.GetDegree() != 1 or a2.GetDegree() != 1:
-                        raise ValueError("单键直接连接缺少对应的骨架端点。")
-                    n1, n2 = a1.GetNeighbors()[0].GetIdx(), a2.GetNeighbors()[0].GetIdx()
-                    if n1 == n2:
-                        raise ValueError("单键直接连接不能回到同一个原子。")
-                    if edited.GetBondBetweenAtoms(n1, n2) is None:
-                        edited.AddBond(n1, n2, Chem.BondType.SINGLE)
-                    for idx in sorted((a1.GetIdx(), a2.GetIdx()), reverse=True):
-                        edited.RemoveAtom(idx)
-                combined = edited.GetMol()
-            has_dummies = any(a.GetAtomicNum() == 0 for a in combined.GetAtoms())
-            result = Chem.molzip(combined) if has_dummies else combined
+                result = _zip_direct_fragments(combined, direct_links, trace=trace)
+            else:
+                has_dummies = any(a.GetAtomicNum() == 0 for a in combined.GetAtoms())
+                result = Chem.molzip(combined) if has_dummies else combined
             Chem.SanitizeMol(result)
         if len(Chem.GetMolFrags(result)) != 1 or any(a.GetAtomicNum() == 0 for a in result.GetAtoms()):
             raise ValueError("回拼残留未连接的片段。")
-        return identity(result)
+        return result
     except RuntimeError as exc:
         raise ValueError("回拼失败，请复核连接原子、键型或化合价。") from exc
 
@@ -1019,7 +1146,10 @@ def decompose_chain_length_core(records, core_text, *, name="系列", selected_i
                             del remaining[identifier]
                     except ValueError:
                         continue
-    pending = [{"id": identifier, "reason": "结构不符合指定骨架或碳链长度范围。"} for identifier in remaining]
+    limited = trials < prod(len(lengths) for lengths in ranges)
+    pending = [{"id": identifier, "code": "search_limited" if limited else "template_mismatch",
+                "reason": "碳链组合搜索达到上限，尚不能判断是否匹配。" if limited else "结构不符合指定骨架或碳链长度范围。"}
+               for identifier in remaining]
     groups = [{"name": name, "core": canonical_core, "assignments": assignments, "combinations": None}] if assignments else []
     return {"groups": groups, "pending": pending}
 
@@ -1030,6 +1160,23 @@ def decompose(records, core_text, name="系列", selected_ids=None):
         raise ValueError("无法解析候选骨架 SMILES。请检查括号配对与键型，R 位可写作 [*:1]、[R1]、R1 或 *。")
     if chain_length_sites(core):
         return decompose_chain_length_core(records, serialize_draft_mol(core), name=name, selected_ids=selected_ids)
+    if linked_r_layout(core):
+        from .linked_r_batch import UnsupportedLinkedTopology, linked_r_graph
+        from .linked_r_graph import decompose_linked_graph
+        # Serialization can reorder bonds, which defines the internal port numbers.
+        normalized = serialize_draft_mol(core)
+        core = molecule(normalized)
+        if all(p["atom_index"] is not None for ports in linked_r_layout(core).values() for p in ports):
+            from .standalone_sites import decompose_standalone
+            return decompose_standalone(records, normalized, name, selected_ids)
+        try:
+            graph = linked_r_graph(core, strict=True)
+        except UnsupportedLinkedTopology as error:
+            return {"groups": [], "pending": [
+                {"id": row["id"], "reason": str(error), "core": serialize_draft_mol(core)}
+                for row in records if not row["problems"] and (selected_ids is None or row["id"] in selected_ids)
+            ]}
+        return decompose_linked_graph(records, core, graph, name, selected_ids)
     explicit = labels(core, core=True)
     if any(count != 1 for count in explicit.values()):
         raise ValueError("同一 R 位不可重复。")
@@ -1531,6 +1678,49 @@ def bridge_signatures(mol):
 
 
 def bridge_candidates(rows, candidates):
+    """Compare the initial partition with one that permits bridges across ring families.
+
+    A time-limited MCS pass can lock a subset into a ring series that cuts across
+    several stronger two-port families. Only reopen automatic, unrestricted
+    candidates. Retain the existing partition unless every reopened molecule
+    fits a verified bridge and the number of groups strictly decreases.
+    """
+    signatures = {}
+    best = _merge_bridges(rows, candidates, signatures)
+    if len(best) < 2:
+        return best
+    reopened = {item["id"] for item in best if item["method"] == "shared_ring_system"
+                and len(item["groups"]) == 1 and not item["pending"] and not item.get("alternatives")
+                and item["groups"][0].get("combinations") is None
+                and not atom_variable_count(item["groups"][0])}
+    if not reopened:
+        return best
+    by_id = {row["id"]: row for row in rows}
+    trial, split_ids = [], set()
+    for item in candidates:
+        if item["id"] not in reopened:
+            trial.append(item)
+            continue
+        members = [by_id[key] for key in item["input_ids"]]
+        split_ids.update(item["input_ids"])
+        for index, singleton in enumerate(fixed_candidates(members), 1):
+            singleton["id"] = f"{item['id']}.B{index}"
+            singleton["groups"][0]["name"] = f"{item['groups'][0]['name']}.{index}"
+            trial.append(singleton)
+    alternative = _merge_bridges(rows, trial, signatures)
+    if len(alternative) >= len(best):
+        return best
+    bridges = {key for item in alternative if item["method"] == "shared_bridge_core" for key in item["input_ids"]}
+    if not split_ids <= bridges or any(item.get("alternatives") and item not in alternative for item in best):
+        return best
+    try:
+        validate_candidates(rows, alternative)
+    except ValueError:
+        return best
+    return alternative
+
+
+def _merge_bridges(rows, candidates, signatures):
     existing = {index: candidate["groups"][0]
                 for index, candidate in enumerate(candidates)
                 if len(candidate["groups"]) == 1 and not candidate["pending"]
@@ -1539,7 +1729,6 @@ def bridge_candidates(rows, candidates):
     if sum(len(group["assignments"]) for group in existing.values()) < 3:
         return candidates
     by_id = {row["id"]: row for row in rows}
-    signatures = {}
     cohorts = defaultdict(set)
     sizes = {}
     for group in existing.values():

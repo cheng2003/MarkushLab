@@ -155,7 +155,9 @@ def test_end_to_end(tmp_path):
         other = "/api/projects/" + good(client.post("/api/projects", json={"name": "其他申请"}))["id"]
         login(client, "reviewer")
         assert client.get(other).status_code == 404
-        good(client.post(project + f"/revisions/{first_id}/review", json={}))
+        assert baseline["validation"]["status"] == "expanded"
+        assert client.post(project + f"/revisions/{first_id}/review", json={}).status_code == 409
+        good(client.post(project + f"/revisions/{first_id}/review", json={"acknowledge_differences": True}))
         case = upload(client, project, "case", "Claim 1. A pyridine compound.")
         support = upload(client, project, "support", "Example 1 - pyridine supported.")
         prior = upload(client, project, "prior", "Example 2 - pyridine exact example.")

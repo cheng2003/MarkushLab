@@ -120,9 +120,10 @@ def test_model_layers_use_input_ids_and_require_valid_citations_and_parent_subse
 
 def create_reviewed_base(client, project):
     batch = good(client.post(project + "/demo"))
-    item = {"stage": 1, "batch_id": batch["batch_id"], "title": "已核对基础稿", "groups": [GROUP]}
+    item = {"stage": 1, "batch_id": batch["batch_id"], "title": "已核对基础稿",
+            "groups": [GROUP], "write_combination_limits": True}
     version = good(client.post(project + "/revisions", json=item))
-    assert wait_job(client, project, version["job_id"])["exact"]
+    assert wait_job(client, project, version["job_id"])["validation"]["status"] == "verified"
     good(client.post(project + f"/revisions/{version['revision_id']}/review", json={}))
     return item, version["revision_id"]
 
@@ -425,8 +426,10 @@ def test_layered_word_lists_each_site_for_the_dependent_claim(tmp_path):
         child_heading = "2. 根据权利要求1所述的化合物，其结构如式（I-1）所示。"
         child = file.paragraphs[paragraphs.index(child_heading):paragraphs.index("分层修改与结构核对记录")]
         child_definitions = [p for p in child if p.text.startswith("在一些实施方案中，")]
-        assert [p.text for p in child_definitions] == ["在一些实施方案中，R1选自。", "在一些实施方案中，R2选自或。"]
-        assert [len(p._p.xpath(".//w:drawing")) for p in child_definitions] == [1, 2]
+        assert [p.text for p in child_definitions] == [
+            "在一些实施方案中，R1选自氟。", "在一些实施方案中，R2选自甲基或乙基。",
+        ]
+        assert not any(p._p.xpath(".//w:drawing") for p in child_definitions)
         assert any("或其药学上可接受的盐、立体异构体" in paragraph for paragraph in paragraphs)
 
 

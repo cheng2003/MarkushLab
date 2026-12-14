@@ -129,7 +129,7 @@ function Login({ onLogin }) {
   </form></div>
 }
 
-function HistoryPanel({ versions, opinions = [], headId, onVersion, layeringEnabled }) {
+function HistoryPanel({ versions, opinions = [], headId, onVersion, layeringEnabled, onReview }) {
   const upperRevIds = new Set(
     layeringEnabled
       ? opinions.filter(row => row.task === 'upper_layering').map(row => row.revision_id)
@@ -138,7 +138,9 @@ function HistoryPanel({ versions, opinions = [], headId, onVersion, layeringEnab
   return <section className="panel">
     <div className="panel-head">
       <div><h2>草稿版本</h2><p>点击任意历史版本，可直接切换查看该版的基础稿及对应的分层稿。</p></div>
-      <History size={18}/>
+      {layeringEnabled && versions.length>0
+        ? <button type="button" className="button secondary small" onClick={onReview}>审核意见</button>
+        : <History size={18}/>}
     </div>
     {!versions.length && <Empty title="尚无草稿版本"/>}
     {versions.map(v => <button key={v.id} type="button" className="list-link" disabled={v.stage>1&&!layeringEnabled}
@@ -146,7 +148,9 @@ function HistoryPanel({ versions, opinions = [], headId, onVersion, layeringEnab
       <div><strong>{v.title}</strong><small>{stageName[v.stage]} · {shortId(v.id)} · {dateTime(v.created)}</small></div>
       <div className="chips">
         {v.id === headId && <Badge tone="good">当前</Badge>}
-        <Badge tone={v.reviewed_at ? 'good' : ''}>{v.reviewed_at ? '已确认' : '待审核'}</Badge>
+        {v.reviewed_at && v.stage===1 && v.validation_status!=='verified'
+          ? <Badge tone="warn">{v.validation_status?'已审核 · 差异待核对':'已审核 · 需重新核对'}</Badge>
+          : <Badge tone={v.reviewed_at ? 'good' : ''}>{v.reviewed_at ? '已确认' : '待审核'}</Badge>}
         {upperRevIds.has(v.id) && <Badge tone="good">含分层稿</Badge>}
       </div>
     </button>)}
@@ -277,7 +281,14 @@ function Workspace({ user, onLogout }) {
     ? data.versions.find(item => item.id === versionId && (layeringEnabled || item.stage === 1))
     : null
   const currentVersion = activeData ? (selectedVersion?.id ?? latestAvailable?.id) : null
-  const version = loadedVersion?.revision.id === currentVersion ? loadedVersion : null
+  const currentMeta = activeData ? data?.versions.find(item => item.id === currentVersion) : null
+  const keepPreviousVersion = Boolean(
+    currentVersion && loadedVersion && activeData
+    && data?.versions.some(item => item.id === loadedVersion.revision.id)
+    && loadedVersion.revision.stage === currentMeta?.stage
+  )
+  const version = loadedVersion?.revision.id === currentVersion ? loadedVersion : (keepPreviousVersion ? loadedVersion : null)
+  const versionSwitching = Boolean(currentVersion && loadedVersion?.revision.id !== currentVersion)
   const currentJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'coverage')?.status
   const currentChainJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'linked_chain_ai')?.status
   const currentReviewed = data?.versions.find(v => v.id === currentVersion)?.reviewed_at
@@ -323,7 +334,7 @@ function Workspace({ user, onLogout }) {
     data?.opinions.some(row => row.task === 'upper_layering' && row.revision_id === latestAvailable.id))
   const activeStage = view === 'prior' ? 3 : view === 'layering' ? 2 : view === 'structure' ? 1 : progressPhase
   const completedStages = new Set()
-  if (progressPhase > 1 || latestAvailable?.reviewed_at) completedStages.add(1)
+  if (progressPhase > 1 || (latestAvailable?.reviewed_at && latestAvailable.validation_status==='verified')) completedStages.add(1)
   if (progressPhase > 2 || (progressPhase === 2 && latestAvailable?.reviewed_at) || hasUpperDraft) completedStages.add(2)
   if (progressPhase === 3 && latestAvailable?.reviewed_at) completedStages.add(3)
   const stageStatus = i => i === activeStage ? 'active' : completedStages.has(i) ? 'complete' : ''
@@ -479,7 +490,7 @@ function Workspace({ user, onLogout }) {
             <div><strong>{NAV.find(n=>n.stage===i)?.label || stageName[i]}</strong>
               <small>{['','通式 · R 位 · 覆盖核算',layeringEnabled?'案例 · 本案依据 · 分层建议':'功能开发中','指定材料 · 对照 · 修订'][i]}</small></div>
             {i < 3 && <ChevronRight className="stage-arrow" size={18}/>}</div>)}</div>
-          {view === 'structure' && <StructureWorkspace key={project} {...{project,data,version,versionId,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
+          {view === 'structure' && <StructureWorkspace key={project} {...{project,data,version,versionId,versionSwitching,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
             onLatest={openLatest} onRestore={requestRestore} onLayering={layeringEnabled?()=>openStage(2):undefined} onPrior={openPrior}/>}
           {layeringEnabled&&view === 'layering' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
             <Layering key={project} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}
@@ -492,7 +503,7 @@ function Workspace({ user, onLogout }) {
           {view === 'materials' && <Materials key={project} {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}/>}
           {view === 'review' && <Reviews key={project} {...{project,data,version,selectedRefs,reviewable,run,refresh}} onMaterials={() => setTab('materials')}/>}
           {view === 'history' && <HistoryPanel versions={data.versions} opinions={data.opinions}
-            headId={data.project.head_id} layeringEnabled={layeringEnabled} onVersion={selectVersion}/>}
+            headId={data.project.head_id} layeringEnabled={layeringEnabled} onVersion={selectVersion} onReview={()=>setTab('review')}/>}
         </>}
       </div>
     </main>

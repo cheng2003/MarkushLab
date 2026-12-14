@@ -315,7 +315,9 @@ def test_editable_rules_json_regeneralize_and_split_by_mode_api(tmp_path, monkey
         }))
         assert wait_job(client, project, saved["job_id"])["exact"]
         base = saved["revision_id"]
-        good(client.post(project + f"/revisions/{base}/review", json={}))
+        # The biphenyl input allows exchanging the scaffold with the substituent.
+        assert client.post(project + f"/revisions/{base}/review", json={}).status_code == 409
+        good(client.post(project + f"/revisions/{base}/review", json={"acknowledge_differences": True}))
         upload(client, project, "case", "Claim 1. R1 is alkyl, aryl, alkoxy or amido.")
 
         upper = project + "/layering/upper"

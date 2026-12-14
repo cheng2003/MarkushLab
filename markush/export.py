@@ -12,11 +12,14 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
 
-from .chemistry import (LINKED_R_VALUE, atom_variable_count, core_site_labels, draw_substituent, draw_variable_labels,
+from .chemistry import (DIRECT_BONDS, LINKED_R_VALUE, atom_variable_count, core_site_labels, direct_bond_type,
+                        draw_substituent, draw_variable_labels,
                         fragment_endpoint_order, is_atom_variable, labels, linked_r_layout, linked_r_outer_bonds, molecule,
                         split_linked_r_values, validate_linked_r_values)
-from .linked_r_batch import chain_sites, linked_r_chain
-from .stage1_text import CHOICE_INTRO, PAIR_CONNECTIONS, SHARED_SUFFIX, audit_formula_text
+from .fragment_split import prune_group_sub_definitions, sub_definition_option_matches
+from .linked_r_batch import chain_sites, linked_r_chain, linked_r_graph
+from .stage1_text import (CHOICE_INTRO, COMBINATION_LIMIT_INTRO, PAIR_CONNECTIONS, SHARED_SUFFIX,
+                          audit_formula_text, read_combination_limits)
 from .upper_layering import option_values
 from .work import groups_for_claim
 
@@ -724,6 +727,69 @@ def stage1_formula_content(group, fragment_labels):
     return fragments, combinations, paragraphs
 
 
+def combination_limit_content(combinations, core, layout, fragment_labels, linked_figures):
+    """Write and read back the concrete groups allowed by an opt-in base draft."""
+    if core is None or not combinations:
+        raise ValueError("缺少可写入组合限定的通式或取值。")
+    sites = core_site_labels(core)
+    outer = linked_r_outer_bonds(core, layout)
+    fragments, terms, directions = {}, {}, {}
+    options = defaultdict(dict)
+    order = {part: index for index, part in enumerate(dict.fromkeys(part for row in combinations for part in row))}
+    for part in order:
+        if is_atom_variable(part):
+            position, value = part.split("=", 1)
+            label = position
+        else:
+            linked = LINKED_R_VALUE.fullmatch(part)
+            smiles = linked[2] if linked else part
+            fragment = molecule(smiles)
+            if fragment is None:
+                raise ValueError("组合限定的取代基无法解析。")
+            marks = fragment_sites(smiles)
+            external = tuple(number for number in marks if number in outer)
+            numbers = (int(linked[1][1:]), *external) if linked else marks
+            if not numbers:
+                raise ValueError("组合限定缺少取代基的连接位置。")
+            variable_names = "、".join(sites.get(number, f"R{number}") for number in numbers)
+            label = variable_names if len(numbers) == 1 else f"连接{variable_names}的基团"
+
+            value = fragment_labels.get(smiles)
+            if value is None and linked and not external:
+                if (fragment.GetNumAtoms() == 2 and any(atom.GetAtomicNum() == 1 and not atom.GetIsotope()
+                                                       for atom in fragment.GetAtoms())):
+                    value = "H"
+                elif (direct := direct_bond_type(fragment)) is not None:
+                    value = DIRECT_BONDS[direct]
+                elif len(layout.get(linked[1], ())) == 2:
+                    value = short_divalent_name(smiles)
+            if value is None and len(numbers) == 1:
+                simple = SUBSTITUENT_NAMES.get(re.sub(r"\[\*:\d+\]", "[*]", smiles))
+                value = {"氢": "H", "不存在": "无取代基"}.get(simple, simple) or short_substituent_name(smiles)
+            if value is None or (value in options[label] and options[label][value] != part):
+                value = fragment_labels.setdefault(smiles, f"片段 A{len(fragment_labels)+1}")
+            if linked and value.startswith("片段 A"):
+                linked_figures.add(smiles)
+            fragments[part] = (numbers, value)
+            if len(numbers) > 1:
+                directions[part] = fragment_endpoint_order(smiles)
+        if value in options[label] and options[label][value] != part:
+            raise ValueError(f"{label} 的组合限定存在同名取值。")
+        options[label][value] = part
+        terms[part] = (label, value)
+
+    paragraphs = [{"text": COMBINATION_LIMIT_INTRO, "role": "intro"}]
+    for index, (_, choices) in enumerate(factor_stage1_combinations(combinations, fragments, directions), 1):
+        conditions = []
+        for row in choices:
+            parts = sorted(row, key=order.__getitem__)
+            label = terms[parts[0]][0]
+            values = [terms[part][1] for part in parts]
+            conditions.append(f"{label}{'选自' if len(values) > 1 else '为'}{'或'.join(values)}")
+        paragraphs.append({"text": f"{index}）{'，'.join(conditions)}。", "role": "choice"})
+    return paragraphs, read_combination_limits(paragraphs, options, combinations)
+
+
 def upper_definition_paragraphs(definition, labels, *, site_names=None):
     position = (site_names or {}).get(definition["site"], f"R{definition['site']}")
     variables = definition.get("variables", [position + "a"])
@@ -733,8 +799,10 @@ def upper_definition_paragraphs(definition, labels, *, site_names=None):
     text_frags = {}
 
     def resolve_value(value):
-        if not value:
+        if value is None:
             return "H"
+        if not value.strip():
+            return "待核对"
         if short := short_substituent_name(value):
             text_frags[short] = {"label": short, "smiles": value, "sites": list(fragment_sites(value))}
             return short
@@ -766,6 +834,13 @@ def upper_definition_paragraphs(definition, labels, *, site_names=None):
         carbons = f"C{low}–C{maximum}" if maximum > low else f"C{maximum}"
         out.append({"text": f"{start}{carbons} {definition['category']['name']}，"
                             f"所述基团任选被一个下文所列的 {variables[0]} 取代。", "role": "limit"})
+
+    if definition.get("source") == "manual" and definition.get("display_mode") == "paired":
+        out.append({"text": f"{start}{term}，其中子变量符合下列任一组取值。", "role": "limit"})
+        for index, row in enumerate(dict.fromkeys(tuple(row) for row in terms), 1):
+            choices = "，".join(f"{name}为{value}" for name, value in zip(variables, row, strict=True))
+            out.append(attach_text_frags({"text": f"{index}）{choices}。", "role": "limit"}, row))
+        return out
 
     if definition.get("source") == "manual" and definition.get("display_mode") == "independent":
         out.append({"text": f"{start}{term}。", "role": "limit"})
@@ -800,6 +875,32 @@ def upper_definition_paragraphs(definition, labels, *, site_names=None):
         [item for row in terms for item in row],
     ))
     return out
+
+
+def nested_definition_paragraphs(parent, children, labels):
+    paragraphs = []
+    for definition in children.get(parent["id"], ()):
+        position = parent["variables"][definition["parent_index"]]
+        figure = definition["figure"]
+        term = labels.setdefault(figure, f"片段 A{len(labels)+1}")
+        context = {"group": definition["group"], "split_id": definition["id"], "template_label": term,
+                   "site_label": position, "variables": definition["variables"], "nested": True}
+        paragraphs.append({"text": f"在上述{position}的取值中，符合下列任一组取值的片段如{term}所示。",
+                           "role": "limit", "fragment_edit": context})
+        rows = dict.fromkeys(tuple(option_values(item)) for item in definition["options"])
+        for index, values in enumerate(rows, 1):
+            terms = []
+            for variable, value in zip(definition["variables"], values, strict=True):
+                if value is None:
+                    name = "H"
+                elif not value.strip():
+                    name = "待核对"
+                else:
+                    name = labels.setdefault(value, f"片段 A{len(labels)+1}")
+                terms.append(f"{variable}为{name}")
+            paragraphs.append({"text": f"{index}）{'，'.join(terms)}。", "role": "limit", "fragment_edit": context})
+        paragraphs.extend(nested_definition_paragraphs(definition, children, labels))
+    return paragraphs
 
 
 def _peeled_sub_paragraphs(var_gen, labels, *, lead="在一些实施方案中，", include_self_mid=True):
@@ -949,11 +1050,16 @@ def _site_definition_entries(combinations, labels, upper=(), *, site_names=None,
         return names.get(site, f"R{site}")
 
     lead = "在一些实施方案中，"
-    entries = [("x", position, {"text": f"{lead}X{position}为{alternatives(atoms[position])}。", "role": "limit"})
+    entries = [("x", position, {"text": f"{lead}X{position}为{alternatives(atoms[position])}。", "role": "limit",
+                                "scope_terms": [f"X{position}={value}" for value in atoms[position]]})
                for position in sorted(atoms)]
     definitions = defaultdict(list)
+    nested_children = defaultdict(list)
     for definition in upper:
-        definitions[definition["site"]].append(definition)
+        if parent_id := definition.get("parent_id"):
+            nested_children[parent_id].append(definition)
+        else:
+            definitions[definition["site"]].append(definition)
     for positions in sorted(sites, key=lambda value: (len(value), value)):
         options = sites[positions]
         label = "、".join(display(site) for site in positions)
@@ -991,8 +1097,11 @@ def _site_definition_entries(combinations, labels, upper=(), *, site_names=None,
                 if partitioned:
                     group[0]["text"] = group[0]["text"].replace(lead, "在另一些实施方案中，", 1)
                 entries.extend(("r", site_num, para) for para in group)
+                if definition.get("id"):
+                    entries.extend(("r", site_num, para) for para in
+                                   nested_definition_paragraphs(definition, nested_children, labels))
                 matched_para = {"text": f"{lead}上述含{variables}的{label}基团具体选自{alternatives(matched)}。",
-                                "role": "limit"}
+                                "role": "limit", "scope_terms": sorted({part for term in matched for part in options[term]})}
                 if tf := text_fragment_map(positions, options, matched):
                     matched_para["text_fragments"] = tf
                 entries.append(("r", site_num, matched_para))
@@ -1001,7 +1110,8 @@ def _site_definition_entries(combinations, labels, upper=(), *, site_names=None,
             if partitioned:
                 if remaining:
                     phrase = f"{label}不存在" if remaining == ["不存在"] else f"{label}选自{alternatives(remaining)}"
-                    rem_para = {"text": f"在另一些实施方案中，{phrase}。", "role": "limit"}
+                    rem_para = {"text": f"在另一些实施方案中，{phrase}。", "role": "limit",
+                                "scope_terms": sorted({part for term in remaining for part in options[term]})}
                     if tf := text_fragment_map(positions, options, remaining):
                         rem_para["text_fragments"] = tf
                     entries.append(("r", site_num, rem_para))
@@ -1022,14 +1132,17 @@ def _site_definition_entries(combinations, labels, upper=(), *, site_names=None,
         elif len(positions) > 1:
             phrase = f"连接{label}的基团选自{alternatives(options)}"
             phrase += f"（图中波浪线端自左至右依次连接{label}）"
-            entries.append(("bridge", None, {"text": f"{lead}{phrase}。", "role": "limit"}))
+            entries.append(("bridge", None, {"text": f"{lead}{phrase}。", "role": "limit",
+                                              "scope_terms": sorted({part for parts in options.values() for part in parts})}))
         elif len(options) == 1 and "不存在" in options:
             phrase = f"{label}不存在"
-            entries.append(("r", positions[0], {"text": f"{lead}{phrase}。", "role": "limit"}))
+            entries.append(("r", positions[0], {"text": f"{lead}{phrase}。", "role": "limit",
+                                                 "scope_terms": sorted(options["不存在"])}))
         else:
             values = sort_terms(options)
             phrase = f"{label}选自{alternatives(values)}"
-            para = {"text": f"{lead}{phrase}。", "role": "limit"}
+            para = {"text": f"{lead}{phrase}。", "role": "limit",
+                    "scope_terms": sorted({part for term in values for part in options[term]})}
             if tf := text_fragment_map(positions, options, values):
                 para["text_fragments"] = tf
             entries.append(("r", positions[0], para))
@@ -1062,9 +1175,10 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
     matches, mappings, issues = {}, [], []
     valid_ordinary = []
     linked_hydrogen = defaultdict(bool)
-    linked_bond = defaultdict(bool)
+    linked_bonds = defaultdict(set)
     linked_text_values = defaultdict(dict)  # site_num -> {chinese_name: smiles}
     linked_groups = defaultdict(lambda: defaultdict(dict))  # site_num -> (extra_sites, order) -> {label: None}
+    scope_values = defaultdict(lambda: defaultdict(set))
 
     for index, combo in enumerate(combinations, 1):
         try:
@@ -1084,13 +1198,18 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
             site_disp = display(site_num)
             value = values[site]
             fragment = molecules[site]
-            if fragment.GetNumAtoms() == 2 and any(atom.GetAtomicNum() == 1 for atom in fragment.GetAtoms()):
+            if fragment.GetNumAtoms() == 2 and any(
+                atom.GetAtomicNum() == 1 and not atom.GetIsotope() for atom in fragment.GetAtoms()
+            ):
                 linked_hydrogen[site_num] = True
                 mappings.append((site_disp, "氢", value))
+                scope_values[site_num]["H"].add(f"{site}={value}")
                 continue
-            if fragment.GetNumAtoms() == 2 and all(atom.GetAtomicNum() == 0 for atom in fragment.GetAtoms()):
-                linked_bond[site_num] = True
-                mappings.append((site_disp, "单键", value))
+            if (direct := direct_bond_type(fragment)) is not None:
+                bond_name = DIRECT_BONDS[direct]
+                linked_bonds[site_num].add(bond_name)
+                mappings.append((site_disp, bond_name, value))
+                scope_values[site_num][bond_name].add(f"{site}={value}")
                 continue
             extra_sites = tuple(sorted(number for number in fragment_sites(value) if number in other_bonds))
             if not extra_sites:
@@ -1099,6 +1218,7 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
                 if short:
                     linked_text_values[site_num][short] = value
                     mappings.append((site_disp, short, value))
+                    scope_values[site_num][short].add(f"{site}={value}")
                     continue
             label = fragment_labels.setdefault(value, f"片段 A{len(fragment_labels)+1}")
             linked_figures.add(value)
@@ -1109,6 +1229,7 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
             order = tuple(destinations[port] for port in fragment_endpoint_order(value))
             linked_groups[site_num][(extra_sites, order)][label] = None
             mappings.append((site_disp, label, value))
+            scope_values[site_num][label].add(f"{site}={value}")
 
         valid_ordinary.append(ordinary)
         ordinary_fragments, _ = fragment_definitions([ordinary], fragment_labels)
@@ -1165,10 +1286,10 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
             paragraphs.extend(_peeled_sub_paragraphs(var_gen, fragment_labels, include_self_mid=True))
         site = display(site_num)
         has_h = linked_hydrogen[site_num]
-        has_bond = linked_bond[site_num]
+        bonds = [name for name in DIRECT_BONDS.values() if name in linked_bonds[site_num]]
         text_vals = linked_text_values[site_num]
         groups_here = linked_groups[site_num]
-        if not groups_here and not has_h and not has_bond and not text_vals:
+        if not groups_here and not has_h and not bonds and not text_vals:
             continue
         # Separate regular entries (no extra outer R sites) from bridged entries.
         regular = [(order, list(lbls)) for (extra, order), lbls in groups_here.items() if not extra]
@@ -1188,9 +1309,8 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
                     if has_h:
                         prefix.append("H")
                         has_h = False
-                    if has_bond:
-                        prefix.append("单键")
-                        has_bond = False
+                    prefix.extend(bonds)
+                    bonds = []
                     if text_vals:
                         prefix.extend(text_vals.keys())
                         attached_tf = text_frag_entries
@@ -1200,6 +1320,7 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
                 para = {
                     "text": f"{lead}{site}{verb}{alternatives(items)}{direction_note(order)}。",
                     "role": "limit",
+                    "scope_terms": sorted({part for item in items for part in scope_values[site_num][item]}),
                     "fragment_edit": {"group": group_name, "linked_site": site_num, "site_label": site,
                                       "connections": order},
                 }
@@ -1210,14 +1331,14 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
         plain_items = []
         if has_h:
             plain_items.append("H")
-        if has_bond:
-            plain_items.append("单键")
+        plain_items.extend(bonds)
         if text_vals:
             plain_items.extend(text_vals.keys())
         if plain_items:
             lead = "在另一些实施方案中，" if emitted else "在一些实施方案中，"
             verb = "选自" if len(plain_items) > 1 else "为"
-            para = {"text": f"{lead}{site}{verb}{alternatives(plain_items)}。", "role": "limit"}
+            para = {"text": f"{lead}{site}{verb}{alternatives(plain_items)}。", "role": "limit",
+                    "scope_terms": sorted({part for item in plain_items for part in scope_values[site_num][item]})}
             if text_vals:
                 para["text_fragments"] = text_frag_entries
                 para["fragment_edit"] = {"group": group_name, "linked_site": site_num, "site_label": site}
@@ -1230,6 +1351,7 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
             paragraphs.append({
                 "text": f"{lead}连接{joint}的基团{verb}{alternatives(lbls)}{direction_note(order)}。",
                 "role": "limit",
+                "scope_terms": sorted({part for item in lbls for part in scope_values[site_num][item]}),
                 "fragment_edit": {"group": group_name, "linked_site": site_num, "site_label": site,
                                   "connections": order},
             })
@@ -1239,7 +1361,8 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
     return paragraphs, matches, list(dict.fromkeys(mappings)), issues
 
 
-def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=None, patent_guidance=None):
+def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=None, patent_guidance=None,
+                      include_scope=False):
     references = draft["structures"]
     gen_by_group = {grp["group"]: grp for grp in (generalization or {}).get("groups", ())}
     plans_by_group = defaultdict(dict)
@@ -1254,20 +1377,79 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
     formulas_to_check = []
     matched_formulas = []
     fragment_inputs = defaultdict(dict)
+    occurrence_inputs = defaultdict(dict)
+    group_labels = {g["name"]: core_site_labels(g["core"]) for g in rules["groups"]}
     linked_figures = set()
     sub_figure_meta = {}
     active_sub_definitions = []
     issues = []
+    scope_definitions = []
+    write_limits = rules.get("stage") == 1 and rules.get("write_combination_limits")
+
+    def collect_scope(claim, group, paragraphs, combinations, definitions=(), errors=(), limits=None):
+        if include_scope and not claim.get("parent"):
+            # Only count child templates actually written into the independent claim.
+            written = {p["fragment_edit"]["split_id"] for p in paragraphs
+                       if p.get("fragment_edit", {}).get("split_id")}
+            children = [item for item in definitions
+                        if item.get("source") == "manual" and item.get("id") in written]
+            exact_children = len(children) == len(definitions) and all(
+                not item.get("category_max") and sub_definition_option_matches(item, option, fragment["smiles"])
+                for item in children for option in item["options"] for fragment in option["fragments"]
+            )
+            scope_definitions.append({
+                "claim_id": claim["id"],
+                "name": group["name"],
+                "core": group["core"],
+                "x_sites": atom_variable_count(group),
+                "atom_choices": group.get("atom_choices"),
+                "terms": sorted({term for paragraph in paragraphs for term in paragraph.get("scope_terms", ())}),
+                "witness_candidates": combinations,
+                "combination_limits": limits,
+                "open_text": bool(claim.get("text")) or inherit,
+                "children": children,
+                "partial": bool(not exact_children or errors or generalization),
+            })
+
+    def append_definitions(paragraphs, claim_id, name):
+        for paragraph in paragraphs:
+            paragraph.pop("scope_terms", None)
+            paragraph.setdefault("fragment_edit", {"group": name})
+            paragraph["claim_id"] = claim_id
+            body.append({"kind": "text", **paragraph})
+
+    def append_scope_and_definitions(claim, group, core, layout, paragraphs, combinations, definitions, errors):
+        limits = None
+        extra = []
+        if write_limits and not errors:
+            try:
+                emitted = {term for paragraph in paragraphs for term in paragraph.get("scope_terms", ())}
+                if any(part not in emitted for combo in combinations for part in combo):
+                    raise ValueError("组合限定引用了正文未完整列出的取值。")
+                extra, limits = combination_limit_content(combinations, core, layout, fragment_labels, linked_figures)
+            except ValueError as error:
+                errors = (*errors, str(error))
+                formula_label = references[group["name"]]["label"]
+                issues.append(f"{formula_label} · {error}")
+        collect_scope(claim, group, paragraphs, combinations, definitions, errors, limits)
+        for paragraph in extra:
+            paragraph["fragment_edit"] = {"group": group["name"], "read_only": True}
+        append_definitions([*paragraphs, *extra], claim["id"], group["name"])
 
     def definitions_for(group, name, reference, claim):
         if claim.get("parent"):
             return []
         upper_for_group = [item for item in upper if item["group"] == name]
         upper_sites = {item["site"] for item in upper_for_group}
+        if any(item.get("parent_id") for item in group.get("sub_definitions", ())):
+            group = dict(group)
+            prune_group_sub_definitions(group)
         manual_for_group = [item for item in group.get("sub_definitions", []) if item["site"] not in upper_sites]
         combined = [*upper_for_group, *manual_for_group]
+        by_id = {item.get("id"): item for item in combined}
         for defn in combined:
             variables = defn.get("variables", [f"R{defn['site']}a"])
+            parent = by_id.get(defn.get("parent_id")) if defn.get("parent_id") else None
             meta_base = {
                 "sub_definition_id": defn.get("id"),
                 "sub_group": name,
@@ -1275,16 +1457,20 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                 "sub_variables": variables,
                 "sub_manual": defn.get("source") == "manual",
             }
+            if parent:
+                meta_base["sub_parent_variable"] = parent["variables"][defn["parent_index"]]
             sub_figure_meta[defn["figure"]] = {**meta_base, "sub_role": "template"}
             for option in defn["options"]:
                 ids = [identifier for frag in option["fragments"] for identifier in frag.get("input_ids", [])]
                 for identifier in ids:
                     fragment_inputs[defn["figure"]][identifier] = None
+                    occurrence_inputs[claim["id"], name, defn.get("id"), None, defn["figure"]][identifier] = None
                 for value in option_values(option):
                     if value:
                         sub_figure_meta.setdefault(value, {**meta_base, "sub_role": "value"})
                         for identifier in ids:
                             fragment_inputs[value][identifier] = None
+                            occurrence_inputs[claim["id"], name, defn.get("id"), None, value][identifier] = None
             if defn.get("source") == "manual" and defn.get("id"):
                 site_names = core_site_labels(group["core"])
                 active_sub_definitions.append({
@@ -1292,7 +1478,9 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                     "group": name,
                     "formula_label": reference["label"],
                     "site": defn["site"],
-                    "site_label": site_names.get(defn["site"], f"R{defn['site']}"),
+                    "site_label": (parent["variables"][defn["parent_index"]] if parent
+                                   else site_names.get(defn["site"], f"R{defn['site']}")),
+                    "parent_id": defn.get("parent_id"),
                     "variables": variables,
                     "figure": defn["figure"],
                     "matched_count": sum(len(option["fragments"]) for option in defn["options"]),
@@ -1355,6 +1543,8 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                 formula["linked_r"] = True
                 edges = linked_r_chain(core)
                 formula["linked_chain"] = bool(edges)
+                if not edges and linked_r_graph(core):
+                    formula["linked_graph"] = True
                 formula["linked_sites"] = [site_names.get(int(site[1:]), site) for site in (chain_sites(edges) if edges else layout)]
                 combos = list(dict.fromkeys(tuple(sorted(combo)) for combo in allowed_combinations(group)))
                 if any(LINKED_R_VALUE.fullmatch(part) for combo in combos for part in combo):
@@ -1366,7 +1556,7 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                     )
                     if errors:
                         formula["linked_r_pending"] = True
-                    body.extend({"kind": "text", **paragraph} for paragraph in paragraphs)
+                    append_scope_and_definitions(claim, group, core, layout, paragraphs, list(matches), definitions, errors)
                     mappings.extend((str(number), reference["label"], *entry) for entry in entries)
                     matched_formulas.append((number, reference, group, matches))
                     issues.extend(f"权利要求 {number} · {reference['label']} · {error}" for error in errors)
@@ -1374,12 +1564,12 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                 formula["linked_r_pending"] = True
             fragments, combinations, paragraphs = stage1_formula_content(group, audit_labels)
             definitions = definitions_for(group, name, reference, claim)
-            body.extend({"kind": "text", **paragraph} for paragraph in
-                        site_definition_paragraphs(
-                            combinations, fragment_labels, definitions,
-                            site_names=site_names, site_generalization=site_gen,
-                            site_plans=plans_by_group.get(name),
-                        ))
+            emitted = site_definition_paragraphs(
+                combinations, fragment_labels, definitions, site_names=site_names, site_generalization=site_gen,
+                site_plans=plans_by_group.get(name),
+            )
+            append_scope_and_definitions(claim, group, core, layout, emitted, combinations, definitions,
+                                         ("linked",) if layout else ())
             formulas_to_check.append((number, reference, group, fragments, combinations, paragraphs))
             mappings.extend((str(number), reference["label"],
                              "、".join(site_names.get(site, f"R{site}") for site in sites),
@@ -1389,6 +1579,8 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                 body.append({"kind": "text", "text": f"（{len(formulas)+1}）下列结构式所示的具体化合物。", "role": "intro"})
             body.append({"kind": "fixed", "figures": [{"group": name, "label": references[name]["label"],
                                                         "smiles": groups[name]["core"]} for name in fixed]})
+            for name in fixed:
+                collect_scope(claim, groups[name], (), [()])
         if content["text"]:
             body.append({"kind": "text", "text": content["text"], "role": "plain"})
     def figure_index(labels):
@@ -1417,6 +1609,9 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                 for part in combo:
                     value = match[2] if (match := LINKED_R_VALUE.fullmatch(part)) else part
                     fragment_inputs[value][identifier] = None
+                    linked_site = int(match[1][1:]) if match else None
+                    claim_id = rules["claims"][number - 1]["id"]
+                    occurrence_inputs[claim_id, group["name"], None, linked_site, value][identifier] = None
                     if group_site_names and value not in fragment_site_names:
                         fragment_site_names[value] = group_site_names
         by_clause = defaultdict(list)
@@ -1433,13 +1628,16 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
             figure["site_labels"] = names
         figure["input_ids"] = list(fragment_inputs[figure["smiles"]])
         figure["size"] = claim_fragment_size_class(molecule(figure["smiles"]), figure["sites"])
+    def occurrence(block, smiles):
+        location = block["fragment_edit"]
+        name = location["group"]
+        key = (block["claim_id"], name, location.get("split_id"), location.get("linked_site"), smiles)
+        return {"site_labels": group_labels[name], "input_ids": list(occurrence_inputs.get(key, ()))}
+
     for block in body:
         if tf_map := block.get("text_fragments"):
             for entry in tf_map.values():
-                smiles = entry["smiles"]
-                if names := fragment_site_names.get(smiles):
-                    entry["site_labels"] = names
-                entry["input_ids"] = list(fragment_inputs[smiles])
+                entry.update(occurrence(block, entry["smiles"]))
         if block.get("role") in {"limit", "choice", "choice-heading", "subchoice"}:
             text = block["text"]
             references_in_text = [label for sequence in FRAGMENT_REFERENCE.findall(text)
@@ -1455,9 +1653,15 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                 issues.append(f"正文中 {references_in_text[0]} 所在限定的片段插图或顺序与文字不一致。")
             else:
                 block["display_parts"] = parts
-    return {"body": body, "fragments": list(figures.values()), "mappings": mappings, "inputs": inputs,
-            "sub_definitions": active_sub_definitions,
-            "text_audit": {"ok": not issues, "issues": issues}}
+                if "fragment_edit" in block:
+                    block["fragment_sources"] = {
+                        label: occurrence(block, figures[label]["smiles"]) for label in references_in_text
+                    }
+    result = {"body": body, "fragments": list(figures.values()), "mappings": mappings, "inputs": inputs,
+              "sub_definitions": active_sub_definitions, "text_audit": {"ok": not issues, "issues": issues}}
+    if include_scope:
+        result["scope_definitions"] = scope_definitions
+    return result
 
 
 def claim_fragment_size_class(fragment, sites):
@@ -1654,7 +1858,7 @@ def upper_draft_docx(project, revision, draft, upper, refs, *, draw=add_structur
             doc.add_paragraph("上位类别可覆盖超出已列结构的范围，待核对本案支持。")
         if warning := item.get("range_source_warning"):
             doc.add_paragraph(warning)
-        rows = [("；".join(f"{name}={value or 'H'}" for name, value in zip(variables, option_values(option))),
+        rows = [("；".join(f"{name}={'H' if value is None else value.strip() or '待核对'}" for name, value in zip(variables, option_values(option))),
                  row["smiles"], "、".join(row["input_ids"]))
                 for option in item["options"] for row in option["fragments"]]
         text_table(doc, ("子变量取值", "可还原的本案片段", "输入编号"), rows,
@@ -1710,10 +1914,20 @@ def add_stage1_document(doc, rules, result, draw):
         (not content["text_audit"]["ok"], "变量限定或片段引用"),
         (alignment and alignment.get("status") != "consistent", "通式的参考连接位置"),
     ) if needs_review]
+    scope = result.get("draft_scope")
+    validation = result.get("validation") or {}
+    if validation.get("issues"):
+        review_items.append("变量归属与具体片段")
+    if scope and (not scope["complete"] or scope["extra_examples"] or scope["missing_ids"]):
+        review_items.append("成文范围")
     if review_items:
         paragraph = doc.add_paragraph()
         paragraph.add_run("待核对稿").bold = True
         doc.add_paragraph("、".join(review_items) + "待核对。请在 MarkushLab 查看本方案的核对详情。")
+        if scope and scope["extra_examples"]:
+            doc.add_paragraph("逐位列出的取值可组合出已列组合之外的结构，具体示例见工作台。")
+        if validation.get("issues"):
+            doc.add_paragraph(f"有 {len(validation['issues'])} 项变量或具体片段待核对，来源及取值见工作台。")
     if rules.get("scope") == "open":
         doc.add_paragraph("仅核算已列组合，完整范围待 IP 复核。")
     if stereo_ids := result.get("unspecified_stereo_ids"):
