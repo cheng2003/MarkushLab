@@ -378,3 +378,74 @@ test('复杂连接与非观测额外组合不被简化组合矩阵误导', async
   await page.reload()
   await expect(page.getByRole('region', { name: '成文组合矩阵' })).toHaveCount(0)
 })
+
+test('骨架 X 位在编辑画布直接替换原子顶点显示（无 X2O 错位），支持清除/重标与无损保存', async ({ page }) => {
+  const project = await openProject(page, '验证8 · 骨架X位画布顶点显示')
+  const root = `/api/projects/${project}`
+  const csv = 'id,SMILES\nM1,C(#CC)c1c(F)c2cnc(Cl)cc2n(C)c1=O\nM2,C(#CC)c1c(F)c2cnc(Cl)nc2n(C)c1=S\n'
+  const up = await page.request.post(`${root}/imports`, {
+    headers: HEADERS,
+    multipart: { file: { name: 'x2o_display.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) } },
+  })
+  expect(up.ok()).toBe(true)
+  const { batch_id } = await up.json()
+  const revResp = await page.request.post(`${root}/revisions`, {
+    headers: HEADERS,
+    data: {
+      batch_id,
+      stage: 1,
+      title: 'X1X2显示验证稿',
+      groups: [{
+        name: '总通式',
+        core: 'C(#C[*:1])c1c([*:2])c2cnc([*:3][*:8][*:9])[cH:1]c2n([*:4])c1=[O:2]',
+        x_sites: 2,
+        atom_choices: { X1: ['C', 'N'], X2: ['O', 'S'] },
+        assignments: { M1: [], M2: [] },
+      }],
+    },
+  })
+  expect(revResp.ok()).toBe(true)
+  await page.reload()
+
+  const formulaBtn = page.getByRole('button', { name: '编辑结构 式（I-1）' })
+  await expect(formulaBtn).toBeVisible()
+  await formulaBtn.click()
+  const editor = page.getByRole('dialog', { name: '编辑结构 · 式（I-1）', exact: true })
+  const canvas = editor.getByTestId('canvas')
+  await expect(canvas).toBeVisible()
+  await expect(editor.getByRole('button', { name: '保存并重新核算', exact: true })).toBeEnabled()
+
+  // X1 and X2 must render directly on their atom vertices without separate O / X2O text.
+  const x1Atom = canvas.locator('[data-testid="atom"][data-atomLabel="C"]').filter({ hasText: /^X1$/ })
+  const x2Atom = canvas.locator('[data-testid="atom"][data-atomLabel="O"]').filter({ hasText: /^X2$/ })
+  await expect(x1Atom).toHaveCount(1)
+  await expect(x2Atom).toHaveCount(1)
+  await expect(canvas.getByText('X1', { exact: true })).toHaveCount(1)
+  await expect(canvas.getByText('X2', { exact: true })).toHaveCount(1)
+  await expect(canvas.getByText('O', { exact: true })).toHaveCount(0)
+
+  const x2BoxBefore = await x2Atom.boundingBox()
+  expect(x2BoxBefore).not.toBeNull()
+
+  // Saving without changes must round-trip identical underlying elements & AAMs.
+  await editor.getByRole('button', { name: '保存并重新核算', exact: true }).click()
+  await expect(editor.getByRole('alert')).toHaveText('修改前后是同一个结构。')
+
+  // Clearing X2 mark restores O at the exact same vertex position; re-marking restores X2 cleanly.
+  await x2Atom.click({ force: true })
+  await editor.getByRole('button', { name: '清除 X 标记', exact: true }).click()
+  const clearedO = canvas.locator('[data-testid="atom"][data-atomLabel="O"]').filter({ hasText: /^O$/ })
+  await expect(clearedO).toHaveCount(1)
+  await expect(canvas.getByText('X2', { exact: true })).toHaveCount(0)
+  const oBox = await clearedO.boundingBox()
+  expect(oBox).not.toBeNull()
+  expect(Math.abs((oBox.x + oBox.width / 2) - (x2BoxBefore.x + x2BoxBefore.width / 2))).toBeLessThan(4)
+  expect(Math.abs((oBox.y + oBox.height / 2) - (x2BoxBefore.y + x2BoxBefore.height / 2))).toBeLessThan(4)
+
+  await clearedO.click({ force: true })
+  await editor.getByRole('button', { name: '标为 X2', exact: true }).click()
+  await expect(x2Atom).toHaveCount(1)
+  await expect(canvas.getByText('O', { exact: true })).toHaveCount(0)
+  await editor.getByRole('button', { name: '保存并重新核算', exact: true }).click()
+  await expect(editor.getByRole('alert')).toHaveText('修改前后是同一个结构。')
+})

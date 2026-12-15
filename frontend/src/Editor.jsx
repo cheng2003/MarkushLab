@@ -15,6 +15,55 @@ const CORE_PRESETS = ['X', 'Y', 'Z', 'X1', 'X2', 'X3', 'Y1', 'Ra', 'Rb', 'R1a', 
 const SPLIT_PRESETS = ['Ra', 'Rb', 'R1a', 'R1b', 'Y1', 'Y2', 'Z']
 const CHAIN_PRESETS = [[1, 6], [1, 4], [1, 3], [0, 4], [2, 6]]
 
+function isScaffoldXAtom(atom, count) {
+  if (!atom || !(count > 0)) return false
+  const aam = Number(atom.aam) || 0
+  if (aam < 1 || aam > count) return false
+  if (atom.label === 'R#' || atom.label === '*' || atom.alias || atom.isPseudo?.()) return false
+  return true
+}
+
+function showScaffoldXLabels(render, count) {
+  if (!render || !(count > 0)) return () => {}
+  const origUpdate = render.update
+
+  function wrapCtab(ctab) {
+    if (!ctab || ctab.__markushXWrapped) return
+    const origShowAtoms = ctab.showAtoms
+    ctab.showAtoms = function (...args) {
+      const saved = []
+      this.atomsChanged.forEach((_value, aid) => {
+        const reAtom = this.atoms.get(aid)
+        const atom = reAtom?.a
+        if (!isScaffoldXAtom(atom, count)) return
+        saved.push({ atom, alias: atom.alias, aam: atom.aam })
+        // Render X1/X2 directly at the atom vertex (replacing element symbol & trimming bonds)
+        // while keeping the underlying element and numeric AAM intact in the Ketcher model.
+        atom.alias = `X${atom.aam}`
+        atom.aam = 0
+      })
+      try {
+        return origShowAtoms.apply(this, args)
+      } finally {
+        for (const entry of saved) {
+          entry.atom.alias = entry.alias
+          entry.atom.aam = entry.aam
+        }
+      }
+    }
+    ctab.__markushXWrapped = true
+  }
+
+  render.update = function (...args) {
+    wrapCtab(this.ctab)
+    return origUpdate.apply(this, args)
+  }
+  wrapCtab(render.ctab)
+  return () => {
+    render.update = origUpdate
+  }
+}
+
 function formatAtomLabels(paper, count) {
   const drawText = paper.text.bind(paper)
   // Change the drawing label before Ketcher measures it. The atom map stays numeric.
@@ -184,6 +233,7 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
   const instance = useRef(null)
   const shellRef = useRef(null)
   const customPortsRef = useRef(new Map())
+  const scaffoldXCleanupRef = useRef(null)
   const [ready, setReady] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -270,6 +320,11 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     return () => ketcher.changeEvent.remove(clearPreview)
   }, [ready, canSplit])
 
+  useEffect(() => () => {
+    scaffoldXCleanupRef.current?.()
+    scaffoldXCleanupRef.current = null
+  }, [])
+
   useEffect(() => {
     const ketcher = instance.current
     if (!ready || !formulaXSites || !ketcher) return
@@ -277,7 +332,9 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     function keepXLabels(action) {
       const operations = action?.operations || []
       const relabelled = new Set(operations.filter(op => op.data?.attribute === 'label').map(op => op.data.aid))
+      const ctab = ketcher.editor.render.ctab
       const atoms = ketcher.editor.struct().atoms
+      let restored = false
       for (const {data, data2} of operations) {
         if (data?.attribute !== 'aam' || data2?.value !== 0 || !relabelled.has(data.aid)) continue
         const number = data.value
@@ -286,7 +343,14 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
         // Change events supply the undo action. Preserve the X number in the atom and its redo operation.
         atom.aam = number
         data2.value = number
+        ctab.markAtom(data.aid, 1)
+        atom.neighbors.forEach(hbid => {
+          const hb = ctab.molecule.halfBonds.get(hbid)
+          if (hb) ctab.markBond(hb.bid, 1)
+        })
+        restored = true
       }
+      if (restored) ketcher.editor.render.update()
     }
 
     ketcher.changeEvent.add(keepXLabels)
@@ -361,18 +425,18 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       return
     }
     if (number === 0) {
-      const action = fromAtomsAttrs(ketcher.editor.render.ctab, aid, { aam: 0 }, true)
+      const action = fromAtomsAttrs(ketcher.editor.render.ctab, aid, { aam: 0 }, false)
       ketcher.editor.update(action)
       setCustomVarNotice('已清除选中原子的骨架 X 标记')
       return
     }
     struct.atoms.forEach((other, otherId) => {
       if (otherId !== aid && other.aam === number) {
-        const clearAction = fromAtomsAttrs(ketcher.editor.render.ctab, otherId, { aam: 0 }, true)
+        const clearAction = fromAtomsAttrs(ketcher.editor.render.ctab, otherId, { aam: 0 }, false)
         ketcher.editor.update(clearAction, true)
       }
     })
-    const action = fromAtomsAttrs(ketcher.editor.render.ctab, aid, { aam: number }, true)
+    const action = fromAtomsAttrs(ketcher.editor.render.ctab, aid, { aam: number }, false)
     ketcher.editor.update(action)
     setCustomVarNotice(`已将选中骨架原子标为 X${number}`)
   }
@@ -603,6 +667,8 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
             ketcher.editor.render.updateOptions(JSON.stringify(CHEMDRAW_CANVAS_SETTINGS))
           } catch { /* ignore unsupported render options */ }
           formatAtomLabels(ketcher.editor.render.paper, formulaXSites || 0)
+          scaffoldXCleanupRef.current?.()
+          scaffoldXCleanupRef.current = showScaffoldXLabels(ketcher.editor.render, formulaXSites || 0)
           if (value) {
             await setMolecule(value)
             // The opened structure is the starting point for Undo, not an edit.
