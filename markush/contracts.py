@@ -72,6 +72,21 @@ class SubDefinition(Strict):
         return self
 
 
+EvidenceTerm = Annotated[str, Field(min_length=1, max_length=4000)]
+EvidenceTerms = Annotated[list[EvidenceTerm], Field(max_length=100)]
+
+
+class PartialEvidence(Strict):
+    core_snapshot: str = Field(min_length=1, max_length=4000)
+    assignment_snapshot: str = Field(pattern=r"^[0-9a-f]{64}$")
+    original_terms: EvidenceTerms = Field(default_factory=list)
+    raw_structure: str | None = Field(None, max_length=4000)
+    fragments: EvidenceTerms = Field(default_factory=list)
+    candidate_groups: list[EvidenceTerms] = Field(default_factory=list, max_length=8)
+    reason: str = Field(min_length=1, max_length=600)
+    candidates_truncated: bool = False
+
+
 class Group(Strict):
     name: str = Field(min_length=1, max_length=100)
     core: str = Field(min_length=1, max_length=4000)
@@ -81,6 +96,7 @@ class Group(Strict):
     x_sites: int | None = Field(None, ge=1, le=12)
     atom_choices: dict[str, list[Literal["CH", "C", "N", "O", "S"]]] | None = None
     sub_definitions: list[SubDefinition] = Field(default_factory=list, max_length=40)
+    partial_evidence: dict[str, PartialEvidence] = Field(default_factory=dict, max_length=1000)
 
     @model_validator(mode="after")
     def fragments(self):
@@ -176,12 +192,16 @@ class LinkedRRepairSave(Strict):
 class LinkedRClassSelection(Strict):
     job_id: str
     class_ids: list[str] | None = Field(None, min_length=1, max_length=1000)
+    selected_ids: list[str] | None = Field(None, min_length=1, max_length=1000)
 
 
 class SchemeSwitch(Strict):
     scheme: Literal["unique", "grouped"]
     assisted: bool = False
     recreate: bool = False
+    expected_head: str | None = None
+    expected_target: str | None = None
+    expected_job: str | None = None
 
 
 class Revision(Strict):

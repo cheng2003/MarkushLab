@@ -21,6 +21,13 @@ MAX_SUBSTRUCT_MATCHES = 1024
 MAX_SCAFFOLD_PLACEMENTS = 256
 MAX_PORT_STATES = 256
 MAX_MOLECULE_SECONDS = 2.0
+MAX_PENDING_CANDIDATES = 8
+
+
+def _pending_candidates(solutions):
+    """Keep a bounded sample of complete candidates, separate from identified fragments."""
+    candidates = [solutions[key] for key in sorted(solutions)[:MAX_PENDING_CANDIDATES]]
+    return {"candidate_groups": candidates, "candidates_truncated": len(solutions) > MAX_PENDING_CANDIDATES}
 
 _BOND_ENUM = {
     "SINGLE": Chem.BondType.SINGLE,
@@ -668,7 +675,8 @@ def decompose_standalone(records, core_text, name="系列", selected_ids=None):
             pending.append({
                 "id": row["id"],
                 "core": canonical,
-                "fragments": candidate,
+                "fragments": [],
+                **_pending_candidates(solutions),
                 "atoms": solution_orders[sol_key][:2],
                 "reason": "同一骨架可产生不同的原子归属，已保留候选片段，请手动确认。",
             })
@@ -679,16 +687,12 @@ def decompose_standalone(records, core_text, name="系列", selected_ids=None):
                 "id": row["id"],
                 "code": "search_limited",
                 "core": canonical,
-                "reason": "多端点变量匹配达到搜索上限，已保留原始结构及已识别片段，请手动确认。",
+                "reason": "多端点变量匹配达到搜索上限，已保留原始结构。候选片段仍需核对。",
             }
-            if solutions:
-                common = sorted(set.intersection(*(set(sol) for sol in solutions.values())))
-                if common:
-                    entry["fragments"] = common
-            elif len(placements) == 1:
-                partial = _partial_ordinary_fragments(mol, placements[0], spec)
-                if partial:
-                    entry["fragments"] = partial
+            # Unsearched placements can invalidate even the intersection of observed candidates.
+            entry.update(_pending_candidates(solutions))
+            entry["candidates_truncated"] = True
+            entry["fragments"] = []
             pending.append(entry)
             continue
 
@@ -703,11 +707,9 @@ def decompose_standalone(records, core_text, name="系列", selected_ids=None):
                 "id": row["id"],
                 "core": canonical,
                 "reason": "多端点变量存在多种可回拼的划分或连接方向，已保留已识别片段，请手动确认。",
+                **_pending_candidates(solutions),
+                "fragments": common,
             }
-            if common:
-                entry["fragments"] = common
-            else:
-                entry["fragments"] = solutions[min(solutions)]
             if len(all_orders) > 1:
                 entry["atoms"] = all_orders[:2]
             pending.append(entry)

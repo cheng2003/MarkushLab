@@ -281,7 +281,7 @@ def coverage_snapshot(db, project, revision, records):
     from .stage1_validation import current_validation
     if result and ((revision["stage"] == 1 and not current_validation(result))
                    or any("structures" not in claim for claim in result["claim_ranges"])):
-        return calculate(records, decode(revision["data"]), [], lambda _: None)
+        return calculate(records, decode(revision["data"]), [], lambda _: None, alignment=result.get("alignment"))
     return result
 
 
@@ -342,7 +342,7 @@ def compare_prior(result, documents):
     return comparisons
 
 
-def calculate(records, rules, prior, progress):
+def calculate(records, rules, prior, progress, *, alignment=None):
     progress("逐编号回拼并核算范围")
     result = coverage(records, rules["groups"], rules["scope"])
     result["engine"] = f"RDKit {rdBase.rdkitVersion}"
@@ -414,6 +414,8 @@ def calculate(records, rules, prior, progress):
         from .stage1_validation import validate_stage1
 
         progress("逐分子核对变量、片段来源与成文范围")
+        if alignment is not None:
+            result["alignment"] = alignment
         validate_stage1(records, rules, result, independent_products)
     result["prior_comparison"] = compare_prior(result, prior)
     return result

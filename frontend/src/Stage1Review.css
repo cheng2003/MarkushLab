@@ -1,0 +1,41 @@
+.scheme-decision, .repair-coverage {
+  background: #f2f8f6;
+  border-left: 3px solid #328370;
+  border-radius: 4px 10px 10px 4px;
+  color: #21463e;
+  line-height: 1.6;
+  padding: 12px 16px;
+  margin: 12px 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.scheme-decision {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.scheme-decision p, .repair-coverage p { margin: 3px 0 0; }
+.repair-coverage details { margin-top: 6px; }
+.repair-coverage summary, .draft-preview .matrix-section > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.repair-coverage details > div {
+  border-top: 1px solid #d7e4e0;
+  margin-top: 6px;
+  padding-top: 6px;
+}
+.repair-coverage .text-button { margin-right: 10px; font-variant-numeric: tabular-nums; }
+.repair-coverage small { display: block; color: #4b635e; }
+.draft-preview .matrix-section { margin-block: 10px; }
+.limit-paragraphs {
+  max-height: 40vh;
+  overflow: auto;
+  padding: 8px 14px;
+  border: 1px solid #d7e4e0;
+  border-radius: 8px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}

@@ -37,7 +37,8 @@ function Assignment({item, onHighlight}) {
         {term.alignment==='unique'&&position.length>0&&
           <button className="text-button" type="button" onClick={()=>onHighlight(position)}>高亮原分子位置</button>}
         {term.alignment==='ambiguous'&&<small> · 存在多个原子映射</small>}
-        {term.alignment==='equivalent'&&<small> · 相同取值可对称互换</small>}
+        {term.alignment==='equivalent'&&<small> · {term.equivalence_reason==='local_branch'
+          ? '对称等价，交换相同支链不改变取值' : '相同取值可对称互换'}</small>}
         {term.mapping_examples?.map((view,i)=>
           <button type="button" className="text-button" key={i}
             onClick={()=>onHighlight(view.atom_indices.length?view.atom_indices:view.attachment_atoms)}>位置 {i+1}</button>)}
@@ -71,6 +72,40 @@ function Assignment({item, onHighlight}) {
   </div>
 }
 
+function EvidenceTerms({terms = []}) {
+  const [expanded,setExpanded] = useState(false)
+  if (!terms.length) return <small className="muted">无</small>
+  return <div>
+    <ul>{(expanded ? terms : terms.slice(0, 4)).map((term,index)=><li key={index}><code>{term}</code></li>)}</ul>
+    {terms.length > 4 && <button type="button" className="text-button" onClick={()=>setExpanded(!expanded)}>
+      {expanded ? '收起' : `展开全部 ${terms.length} 个片段`}
+    </button>}
+  </div>
+}
+
+function PartialEvidence({entries = []}) {
+  const [expanded,setExpanded] = useState(false)
+  if (!entries.length) return null
+  return <div>
+    <strong>拆分待核对</strong>
+    {(expanded ? entries : entries.slice(0, 3)).map((entry,index)=><section key={`${entry.group}-${index}`}>
+      <p><strong>{entry.group}</strong> · {entry.reason}</p>
+      {!!entry.original_terms?.length&&<><small>原始完整片段</small><EvidenceTerms terms={entry.original_terms}/></>}
+      <small>已识别片段</small><EvidenceTerms terms={entry.fragments}/>
+      {!!entry.candidate_groups?.length&&<details>
+        <summary>候选拆分（尚未采用） · {entry.candidate_groups.length} 组</summary>
+        {entry.candidate_groups.map((terms,i)=><div key={i}>
+          <small>候选 {i+1}</small><EvidenceTerms terms={terms}/>
+        </div>)}
+      </details>}
+      {entry.candidates_truncated&&<small className="muted">候选搜索或展示已截断，仍需人工核对。</small>}
+    </section>)}
+    {entries.length > 3&&<button type="button" className="text-button" onClick={()=>setExpanded(!expanded)}>
+      {expanded ? '收起' : `展开全部 ${entries.length} 条证据`}
+    </button>}
+  </div>
+}
+
 function sameAtoms(left, right) {
   return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, i) => value === right[i])
 }
@@ -81,7 +116,7 @@ function shortValueLabel(term) {
   return text.length > 18 ? text.slice(0, 16) + '…' : text
 }
 
-export default function InputAssignmentTrace({path, line, onHighlight, activeAtoms}) {
+export default function InputAssignmentTrace({path, line, refreshKey, onHighlight, activeAtoms}) {
   const [opened,setOpened] = useState(false)
   const [result,setResult] = useState(null)
   const [error,setError] = useState('')
@@ -92,7 +127,7 @@ export default function InputAssignmentTrace({path, line, onHighlight, activeAto
     api(path).then(value=>{if (active) setResult(value)})
       .catch(err=>{if (active) setError(err.message)})
     return ()=>{active = false}
-  },[path])
+  },[path, refreshKey])
 
   function toggleHighlight(atoms) {
     if (!atoms?.length) return
@@ -179,6 +214,7 @@ export default function InputAssignmentTrace({path, line, onHighlight, activeAto
         {draftCoverageLabels[result.draft_coverage]&&<p>{draftCoverageLabels[result.draft_coverage]}</p>}
         {result.issues?.map((issue,index)=><p className="field-error" key={index}>{issue.sites.join('、')} {issue.reason}</p>)}
         {result.problems.map(reason=><p key={reason}>{issueName[reason]||reason}</p>)}
+        <PartialEvidence entries={result.partial_evidence}/>
         {result.assignments.map(item=><Assignment key={item.group} item={item} onHighlight={atoms=>{setHighlight(atoms); onHighlight?.(atoms)}}/>)}
         {result.previous_assignment&&<details>
           <summary>{result.previous_assignment.version_distance===1?'上一版本':'更早版本'}可回拼的完整取值</summary>

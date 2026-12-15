@@ -18,6 +18,8 @@ from .chemistry import (
     rebuild_molecule,
 )
 from .fragment_split import child_ownership_query, trace_sub_definitions
+from .local_symmetry import equivalent_local_terms
+from .partial_evidence import read_partial_evidence
 from .stage1_mutations import combo_key
 
 MAX_ALIGNMENTS = 128
@@ -27,7 +29,7 @@ def _term_on(item):
     return item.GetProp(ASSIGNMENT_TERM) if item.HasProp(ASSIGNMENT_TERM) else None
 
 
-def _take_ownership(query, raw, *, parent=None):
+def _take_ownership(query, raw, *, parent=None, equivalent_terms=None):
     """Project each reconstructed fragment onto atom and bond indices in the source SMILES."""
     # Remember the heavy atom adjacent to a labeled hydrogen before removing H.
     hydrogen_anchors = {}
@@ -68,6 +70,8 @@ def _take_ownership(query, raw, *, parent=None):
     atom_terms = [_term_on(atom) for atom in query.GetAtoms()]
     query_indices = {atom.GetIntProp("_trace_index"): atom.GetIdx() for atom in query.GetAtoms()}
     projections = {}
+    joint_views = []
+    core_locations = []
     for match in matches:
         atoms, bonds, attachments = {}, {}, {}
         for index, term in enumerate(atom_terms):
@@ -91,9 +95,22 @@ def _take_ownership(query, raw, *, parent=None):
         for term, anchor in hydrogen_anchors.items():
             if anchor in query_indices:
                 attachments.setdefault(term, set()).add(match[query_indices[anchor]])
-        for term in atoms.keys() | bonds.keys() | attachments.keys():
-            projections.setdefault(term, set()).add(tuple(tuple(sorted(group.get(term, ())))
-                                                          for group in (atoms, bonds, attachments)))
+        view = {term: tuple(tuple(sorted(group.get(term, ()))) for group in (atoms, bonds, attachments))
+                for term in atoms.keys() | bonds.keys() | attachments.keys()}
+        for term, position in view.items():
+            projections.setdefault(term, set()).add(position)
+        if equivalent_terms is not None:
+            joint_views.append(view)
+            core_locations.append({match[i] for i, term in enumerate(atom_terms)
+                                   if term is None or ATOM_VARIABLE.fullmatch(term)})
+    if (equivalent_terms is not None and parent is None and any(len(v) > 1 for v in projections.values())
+            and source.GetNumAtoms() == query.GetNumAtoms()
+            and source.GetNumBonds() == query.GetNumBonds()):
+        try:
+            equivalent_terms.update(equivalent_local_terms(source, joint_views, core_locations, MAX_ALIGNMENTS))
+        except (ValueError, RuntimeError, IndexError):
+            # An unproved equivalence remains ambiguous.
+            pass
     return projections, "mapped"
 
 
@@ -181,14 +198,14 @@ def _term_details(group, parts):
         entries.append({"term": term, "slots": slots, "sites": [required.get(slot, slot) for slot in slots],
                         "value": value, "kind": kind})
     missing = [name for slot, name in required.items() if slot not in defined]
-    return entries, missing
+    return entries, missing, bool(chain_sites)
 
 
 def _trace_assignment(record, group):
     parts = group["assignments"][record["id"]]
     nested = trace_sub_definitions(group, parts) if group.get("sub_definitions") else []
     try:
-        terms, missing_sites = _term_details(group, parts)
+        terms, missing_sites, has_chain_length = _term_details(group, parts)
     except ValueError as error:
         return {"group": group["name"], "core": group["core"], "terms": [
             {"term": term, "value": term, "kind": "unresolved", "sites": [], "slots": []} for term in parts
@@ -204,12 +221,17 @@ def _trace_assignment(record, group):
         return {**result, "status": "rebuild_failed", "reason": str(error)}
     if identity(product) != record["key"]:
         return {**result, "status": "rebuild_mismatch", "reason": "按编号回拼不一致。"}
-    projections, alignment = _take_ownership(product, record.get("raw") or record["key"])
+    equivalent_terms = set()
+    allow_swaps = not group.get("sub_definitions") and not has_chain_length
+    projections, alignment = _take_ownership(
+        product, record.get("raw") or record["key"], equivalent_terms=equivalent_terms if allow_swaps else None)
     for entry in terms:
         if entry["kind"] == "absent":
             entry["alignment"] = "not_applicable"
             continue
         _record_position(entry, projections.get(entry["term"], ()), alignment)
+        if entry["term"] in equivalent_terms and entry["alignment"] == "ambiguous":
+            entry.update(alignment="equivalent", equivalence_reason="local_branch")
     if nested:
         _project_children(nested, terms, record.get("raw") or record["key"])
     return {**result, "status": "rebuilt"}
@@ -233,6 +255,10 @@ def input_assignment_trace(record, rules, previous_rules=None, coverage_result=N
               "listed_coverage": _listed_coverage(record, coverage_result)}
     if record["problems"]:
         return {**result, "status": "input_issue", "assignments": []}
+    evidence = [{"group": group["name"], **entry} for group in rules["groups"]
+                if (entry := read_partial_evidence(group, record["id"]))]
+    if evidence:
+        result["partial_evidence"] = evidence
     assignments = snapshot["assignments"] if snapshot else [
         _trace_assignment(record, group) for group in rules["groups"] if record["id"] in group["assignments"]
     ]

@@ -223,6 +223,9 @@ def enqueue(db, project, kind, target, payload, key):
 
 def save_revision(db, project, actor, rules, records, prior, action="revision.save", outcome=None, *,
                   auto_total=False):
+    if any(group.get("partial_evidence") for group in rules["groups"]):
+        from .partial_evidence import clear_stale_partial_evidence
+        rules = {**rules, "groups": [clear_stale_partial_evidence(group) for group in rules["groups"]]}
     identifier = uid()
     db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?,NULL,NULL)", (
         identifier, project, rules["batch_id"], rules["parent_id"], rules["stage"], encode(rules), actor, now(),

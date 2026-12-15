@@ -140,7 +140,10 @@ def test_standalone_ambiguity_search_limit_and_partial_fragment_preservation(mon
     sym_res = decompose(sym_recs, sym_core)
     assert set(sym_res["groups"][0]["assignments"]) == {"ether"}
     asym_pending, = sym_res["pending"]
-    assert asym_pending["id"] == "asym" and asym_pending.get("fragments") and len(asym_pending.get("atoms", [])) == 2
+    assert asym_pending["id"] == "asym"
+    assert asym_pending.get("fragments") == []
+    assert len(asym_pending.get("candidate_groups", [])) == 2
+    assert len(asym_pending.get("atoms", [])) == 2
 
     # Symmetric fused core on naphthalene -> two equivalent ring mappings -> must stay pending.
     nap_recs = import_csv(b"id,SMILES\nnap,c1ccc2ccccc2c1\n")

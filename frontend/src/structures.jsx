@@ -343,6 +343,7 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
   const [dialog,setDialog]=useState(null)
   const [batchAction,setBatchAction]=useState(false)
   const [switchingScheme,setSwitchingScheme]=useState(false)
+  const [schemePreview,setSchemePreview]=useState(null)
   const [schemeOriginal,setSchemeOriginal]=useState(null)
   const [historicalBatch,setHistoricalBatch]=useState(null)
   const [atoms,setAtoms]=useState(null)
@@ -442,10 +443,6 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
   const showAssistedPanel=!hasUniqueTrack&&!groupedReference&&(canRequestModel||Boolean(assistedJob))
   const compareFormulas=Boolean((hasUniqueTrack&&hasGroupedTrack)||groupedReference||savedDraft&&
     (savedGroups.length>1||(alreadyUnique&&total?.draft&&!total.equivalent)))
-  const comparisonStructures=Object.values((groupedReference?.stage1_draft||savedDraft)?.structures||{})
-  const completeGrouping=comparisonStructures.length>0&&comparisonStructures.every(item=>item.kind==='formula')
-  const preferred=total?.preferred ??
-    (total?.alignment?.status==='consistent'&&!total.needs_update&&total.draft?.text_audit?.ok)
   const previewingTotal=Boolean(old&&!groupedReference&&compareFormulas&&outcome?.exact&&total?.draft&&
     (showingAssisted||chosenScheme==='total'))
   const viewingUnique=old
@@ -477,7 +474,6 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
   const partialScope=outcome?.scope==='open'
   const retainedStereo=(source?.records||[]).filter(r=>r.warnings?.includes('unspecified_stereo'))
   const report=outcome?.validation
-  const totalClean=total?.check?.validation?.status==='verified'
   const findings=outcome?[...outcome.pending,...outcome.issues,...outcome.claim_issues,...(report?.issues||[]),...outcome.unassigned_ids.map(id=>({id,reason:'未分配通式'}))]:
     [...(source?.records||[]).flatMap(item=>item.problems.map(reason=>({id:item.id,line:item.line,reason}))),...proposal.flatMap(item=>chosen(item).pending)]
   const choiceByLine=new Map()
@@ -546,7 +542,9 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
     ...findings.filter(item=>!item.id&&item.line==null).map(item=>item.reason),...unlocatedReasons,
   ].filter(Boolean))]:[]
   const issueCount=displayedFindings.length+missing.length
-  const stage1ReviewBlock=version?.revision.stage===1 && report?.status!=='verified'
+  const stage1ReviewBlock=version?.revision.stage===1 && (report?.status!=='verified' ||
+    (outcome?.alignment && (outcome.alignment.status!=='consistent' ||
+      Boolean(outcome.alignment.review_ids?.length || outcome.alignment.unassessed_ids?.length))))
   const canRecheckListed=stage1ReviewBlock&&partialScope&&version.job.status==='done'
   const stage1CoverageBusy=stage1Structure&&['queued','running'].includes(version?.job.status)
   const processingJob=!old&&(buildingCandidates?job:stage1CoverageBusy?
@@ -565,7 +563,7 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
     setSchemeChoice({revision:revisionId,mode})
     selectDraftGroup(groupName)
   }
-  async function switchStage1Scheme(mode, groupName = null) {
+  async function previewStage1Scheme(mode, groupName = null) {
     const targetScheme = mode === 'grouped' ? 'grouped' : 'unique'
     const isAssisted = mode === 'assisted'
     if (old || !version || version.revision.stage !== 1) {
@@ -576,14 +574,40 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
       if (groupName !== undefined) selectDraftGroup(groupName)
       return
     }
-    if (switchingScheme) return
+    if (switchingScheme || versionSwitching) return
+    const target = !isAssisted && schemes?.[targetScheme]
+    const response = isAssisted ? assistedResponse : programResponse
     setSwitchingScheme(true)
     try {
       await run(async()=>{
-        await api(root+'/stage1-scheme/switch', {
-          method:'POST',
-          body:{scheme:targetScheme, assisted:isAssisted, recreate:isAssisted},
-        })
+        const saved = target ? await api(root+'/revisions/'+target.revision_id+'?preview_only=true') : null
+        const candidate = saved ? null : response?.result
+        const draft = saved?.stage1_draft || candidate?.draft
+        if (!draft) throw new Error('该方案尚未生成草稿，请刷新后再查看。')
+        const reason = saved
+          ? (saved.job.status!=='done' ? '目标草稿尚未完成核算。' : '')
+          : !version.can_save_total_formula ? '当前稿含自定义限定，请先核对适用范围。'
+          : candidate.needs_update ? '请按当前规则重新试算连接位置。'
+          : candidate.model_reason==='position_review'||candidate.alignment?.status!=='consistent'||
+              Boolean(candidate.alignment?.review_ids?.length||candidate.alignment?.unassessed_ids?.length)
+            ? '连接位置尚未核对通过。'
+          : !draft.text_audit?.ok ? '正文仍有待核对项。' : ''
+        setSchemePreview({saved,candidate,draft,reason,groupName,
+          title:targetScheme==='grouped'?'分组通式':isAssisted?'模型唯一通式':'唯一通式',
+          body:{scheme:targetScheme, assisted:isAssisted, recreate:isAssisted, expected_head:revisionId,
+            ...(saved ? {expected_target:saved.revision.id} : {expected_job:response.id})}})
+      })
+    } finally { setSwitchingScheme(false) }
+  }
+  async function adoptScheme() {
+    if (!schemePreview || schemePreview.reason || switchingScheme || versionSwitching ||
+        old || schemePreview.body.expected_head!==revisionId) return
+    const {body,groupName}=schemePreview
+    setSwitchingScheme(true)
+    try {
+      await run(async()=>{
+        await api(root+'/stage1-scheme/switch',{method:'POST',body})
+        setSchemePreview(null)
         pendingDraftGroupRef.current=groupName
         setSchemeChoice(null)
         selectDraftGroup(groupName)
@@ -655,15 +679,8 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
     if (!version || old || batchAction || stage1CoverageBusy) return
     setBatchAction(true)
     try {
-      const next = copy(version.revision.data)
-      delete next.layering_application
-      delete next.prior_review
-      next.write_combination_limits = Boolean(enable)
       await run(async () => {
-        await api(root + '/revisions', {
-          method: 'POST',
-          body: { ...next, stage: 1, batch_id: version.revision.batch_id, parent_id: version.revision.id },
-        })
+        await api(root+'/revisions/'+revisionId+'/combination-limits?enable='+enable,{method:'POST'})
         onLatest(); await refresh()
       }, enable ? '已写入关联限定并重新核算。' : '已取消关联限定并重新核算。')
     } finally { setBatchAction(false) }
@@ -692,24 +709,6 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
         await api(root+'/batches/'+batch.id+'/'+action,{method:'POST'})
         setDialog(null);onLatest();await refresh()
       },message)
-    } finally { setBatchAction(false) }
-  }
-  async function saveTotalFormula() {
-    setBatchAction(true)
-    const confirmAndLock = Boolean(reviewable && totalClean)
-    const params = new URLSearchParams()
-    params.set('total_job',totalFormulaJob.id)
-    if (showingAssisted) params.set('assisted', 'true')
-    if (confirmAndLock) params.set('confirm', 'true')
-    const query = params.toString() ? '?' + params.toString() : ''
-    try {
-      await run(async()=>{
-        await api(totalFormulaPath+'/save'+query,{method:'POST'})
-        onLatest(); await refresh()
-        if (confirmAndLock && onLayering) onLayering()
-      }, confirmAndLock
-        ? (onLayering ? '已确认唯一通式为基础稿，正在进入分层撰写。' : '已确认唯一通式为基础稿。')
-        : totalClean?'已将唯一通式设为基础稿。':'已保存唯一通式，差异仍待核对。')
     } finally { setBatchAction(false) }
   }
   function edit(stage, scope, initialGroup, focusMoleculeId) {
@@ -769,9 +768,9 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
       : claim)
     return {...dialog.initial,groups,claims,reason:'串联变量采用新通式，无法按指定键型拆分的分子沿用原通式'}
   }
-  async function applyChainReport(jobId,classIds) {
+  async function applyChainReport(jobId,selectedIds) {
     await api(root+'/revisions/'+revisionId+'/linked-r-splits/apply-ai',{
-      method:'POST',body:{job_id:jobId,class_ids:classIds},
+      method:'POST',body:{job_id:jobId,selected_ids:selectedIds},
     })
     onLatest();await refresh()
   }
@@ -823,14 +822,32 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
       </>}
     </div>
     {stage1Structure&&version&&outcome&&<TotalFormulaComparison key={batch?.id||project}
-      {...{root,version,refresh,preferred,viewingUnique,outcome,alreadyUnique,groupedReference,schemes}}
+      {...{root,version,refresh,viewingUnique,outcome,alreadyUnique,groupedReference,schemes}}
       switchingScheme={switchingScheme||versionSwitching}
       result={total} loadError={response?.error} inputCount={source?.records.length}
-      job={totalFormulaJob} current={!old} compact={!compareFormulas} selectedGroup={group?.name}
-      completeGrouping={completeGrouping}
-      onSwitchScheme={switchStage1Scheme}
+      job={totalFormulaJob} current={!old} compact={!compareFormulas}
+      onSwitchScheme={previewStage1Scheme}
       onViewOriginal={setSchemeOriginal}
       onPreview={(mode,groupName)=>choosePreview(mode==='total'&&showingAssisted?'assisted':mode,groupName)}/>}
+    {schemePreview&&!old&&schemePreview.body.expected_head===revisionId&&<Modal
+      title={schemePreview.title+'预览'} wide onClose={()=>{if (!switchingScheme) setSchemePreview(null)}}>
+      <div className="scheme-decision">
+        <div>
+          <strong>当前稿保持不变</strong>
+          <p>{schemePreview.reason || (schemePreview.saved
+            ? '采用后将回到该方案上次保存的版本。'
+            : '采用后生成新草稿，仍需单独确认基础稿。')}</p>
+        </div>
+        <button type="button" className="button primary small"
+          disabled={Boolean(schemePreview.reason)||switchingScheme||versionSwitching||batchAction||chainAiPending}
+          onClick={adoptScheme}>{switchingScheme?'正在采用…':'采用此方案'}</button>
+      </div>
+      <Stage1ClaimPreview draft={schemePreview.draft} source={source} version={schemePreview.saved||version}
+        totalCheck={schemePreview.candidate?.check} outcome={schemePreview.saved?.job.result}
+        alignment={schemePreview.candidate?.alignment||schemePreview.saved?.job.result?.alignment}
+        wordPath={schemePreview.saved ? root+'/revisions/'+schemePreview.saved.revision.id+'/word'
+          : totalFormulaPath+'/word'+(schemePreview.body.assisted?'?assisted=true':'')}/>
+    </Modal>}
     {schemeOriginal&&<Modal title={schemeOriginal.title+'原图'} wide onClose={()=>setSchemeOriginal(null)}>
       <div className="scheme-original">
         <Mol smiles={schemeOriginal.group.core} monochrome xSites={schemeOriginal.group.x_sites ?? (schemeOriginal.group.x1 ? 1 : 0)} alt={schemeOriginal.title+'结构图'}/>
@@ -840,7 +857,7 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
       <AssistedFormulaControls key={revisionId+':assisted'} root={root} path={totalFormulaPath}
         available={canRequestModel} job={assistedJob} response={assistedResponse} selected={showingAssisted}
         reason={programTotal?.model_reason}
-        canViewLocal={Boolean(programResponse?.result?.draft)} onPreview={mode=>switchStage1Scheme(mode)} refresh={refresh}/>}
+        canViewLocal={Boolean(programResponse?.result?.draft)} onPreview={previewStage1Scheme} refresh={refresh}/>}
     <section className="panel workspace-panel">
       <div className="panel-head"><div><h2>结构与权利要求</h2>
         <p>{schemeLabel||version?.revision.title||'候选通式与实际取代组合'}</p></div>
@@ -876,6 +893,7 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
           {row&&stage1Structure&&previewVersion?.revision?.id&&!previewingTotal&&
             <InputAssignmentTrace key={previewVersion.revision.id+':'+row.line} line={row.line}
               path={root+'/revisions/'+previewVersion.revision.id+'/input-traces/'+row.line}
+              refreshKey={previewVersion.job?.status}
               onHighlight={setAtoms} activeAtoms={atoms}/>}
         </div>
         <div className="structure-card"><div className="card-heading"><h3>{fixedStructure?'固定结构':atomSiteCount(group)?'通式与变量':'通式与 R 位'}</h3>{group&&<Badge>{groupRef?.label||group.name}</Badge>}</div>
@@ -920,7 +938,8 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
         selectedGroup={group?.name} onSelectGroup={selectDraftGroup} onLocate={id=>{selectMolecule(id);setAtoms(null)}}
         onEditFigure={editVisibleFigures ? (item,fragment,location,initialMode)=>openDraftFigure(item,fragment,previewingTotal,location,initialMode) : undefined}
         onEditLinked={editLinkedRules ? name=>edit(1,undefined,name) : undefined}
-        onToggleLimits={editSavedFigures&&!previewingTotal&&!viewingGroupedReference&&!version?.revision.reviewed_at&&variableCount>0 ? toggleCombinationLimits : undefined}
+        limitsPath={root+'/revisions/'+revisionId+'/combination-limits'}
+        onToggleLimits={editLinkedRules&&!version?.revision.reviewed_at&&variableCount>0 ? toggleCombinationLimits : undefined}
         limitsBusy={batchAction||stage1CoverageBusy}
         limitsEnabled={Boolean(previewVersion?.revision?.data?.write_combination_limits)}
         issueCount={stage1Structure&&!previewingTotal&&!viewingGroupedReference ? issueCount : 0}
@@ -928,8 +947,8 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
         linkedSplitPath={editLinkedRules ? root+'/revisions/'+previewVersion.revision.id+'/linked-r-splits' : null}
         chainAiJob={chainAiJob}
         chainReport={previewingTotal||viewingGroupedReference?null:previewVersion?.linked_chain_report}
-        onApplyChain={editVisibleFigures&&!previewingTotal?applyChainReport:undefined}
-        onSaveChainRepair={editVisibleFigures&&!previewingTotal?saveChainRepair:undefined}
+        onApplyChain={editLinkedRules&&!version.revision.reviewed_at?applyChainReport:undefined}
+        onSaveChainRepair={editLinkedRules&&!version.revision.reviewed_at?saveChainRepair:undefined}
         onRemoveSplit={!previewingTotal&&editSavedFigures ? removeFragmentSplit : undefined}
         schemeLabel={schemeLabel}
         comparing={compareFormulas}
@@ -946,9 +965,6 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
         </div>)}
         {version.revision.data.reason&&<p>修改理由 · {version.revision.data.reason}</p>}
       </details>}
-      {version && !old && previewingTotal && <div className="panel-bottom scheme-preview-bottom">
-        <span className="muted">{!totalClean?'点击上方「保存为待核对稿」后，可继续核对变量归属及成文范围。':preferred?'唯一通式已通过核对，可在上方直接确认为基础稿。':'请核对唯一通式的连接位置和正文，确认无误后在上方设为当前基础稿。'}</span>
-      </div>}
       {version && !old && !previewingTotal && !viewingGroupedReference && !chainAiPending && <div className="panel-bottom">
         {version.revision.reviewed_at ? <Badge tone={stage1ReviewBlock?'warn':'good'}>{stage1ReviewBlock?'已审核 · 差异待核对':version.revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge> : !reviewable ? <span className="muted">由项目审核人确认本版本。</span> : <>
           {stage1ReviewBlock&&<span className="muted">{version.job.status==='done'?'请核对变量、片段及成文范围。带差异确认会保留待核对状态。':'核算完成后可确认本版本。'}</span>}
