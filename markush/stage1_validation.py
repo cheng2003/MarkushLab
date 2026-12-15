@@ -9,7 +9,7 @@ from .stage1_mutations import combo_key, term_key
 from .stage1_scope import audit_stage1_scope
 from .upper_layering import option_values
 
-VERSION = 2
+VERSION = 3
 CHECKS = {"inputs", "variables", "reconstruction", "assignments", "fragments", "scope"}
 
 
@@ -20,12 +20,18 @@ def current_validation(result):
             and all(key in report for key in ("status", "issues", "fragments", "rows", "equivalent_ids")))
 
 
+def consistent_reference(alignment):
+    return bool(alignment and alignment.get("status") == "consistent"
+                and not alignment.get("review_ids") and not alignment.get("unassessed_ids"))
+
+
 def clean_stage1(result):
     if not current_validation(result):
         return False
     report = result["validation"]
     scope = result["draft_scope"]
     return (report["status"] == "verified" and result.get("exact") is True
+            and ("alignment" not in result or consistent_reference(result["alignment"]))
             and all(report["checks"].values()) and not report["issues"]
             and scope.get("complete") is True
             and not any(scope.get(key) for key in ("missing_ids", "unverified_ids", "input_issue_count",
@@ -118,6 +124,10 @@ def validate_stage1(records, rules, result, independent_products):
         line = record.get("line")
         row = {"line": line, "id": identifier, "status": trace["status"], "assignments": trace["assignments"]}
         rows.append(row)
+        for evidence in trace.get("partial_evidence", ()):
+            issues.append({"code": "mapping_pending", "group": evidence["group"], "id": identifier,
+                           "line": line, "reason": evidence["reason"], "sites": []})
+            invalid_sources.add((evidence["group"], identifier))
         for assignment in trace["assignments"]:
             name = assignment["group"]
             group = groups[name]
@@ -154,7 +164,7 @@ def validate_stage1(records, rules, result, independent_products):
                 except ChainDomainError as exc:
                     flag("chain_domain", str(exc))
             equivalent = _equivalent_sites(terms, group) if any(t.get("alignment") == "ambiguous" for t in terms) else set()
-            if equivalent:
+            if equivalent or any(term.get("alignment") == "equivalent" for term in terms):
                 equivalent_ids.append(identifier)
             for term in terms:
                 key = term_key(term["term"])
@@ -201,7 +211,10 @@ def validate_stage1(records, rules, result, independent_products):
         "fragments": text_ok and all(item["emitted"] for item in fragments.values()),
         "scope": scope["complete"] and not (scope["missing_ids"] or scope["extra_examples"] or scope["input_issue_count"]),
     }
-    if (issues or not text_ok or result["issues"] or result["pending"] or result["unassigned_ids"]
+    if "alignment" in result:
+        checks["reference"] = consistent_reference(result["alignment"])
+    if (issues or not text_ok or not checks.get("reference", True)
+            or result["issues"] or result["pending"] or result["unassigned_ids"]
             or scope["missing_ids"] or (result["missing_ids"] and not result["truncated"])):
         status = "needs_correction"
     elif not scope["complete"] or result["truncated"]:
@@ -216,6 +229,22 @@ def validate_stage1(records, rules, result, independent_products):
                             "fragments": list(fragments.values()), "equivalent_ids": equivalent_ids, "rows": rows}
 
 
+def repair_issue_details(issues, limit=3):
+    """Combine positions from the same input without hiding the other failed IDs."""
+    rows = defaultdict(list)
+    for issue in issues:
+        key = (issue.get("id"), issue.get("line"), issue.get("reason") or issue["code"])
+        rows[key].extend(issue.get("sites", ()))
+    lines = []
+    for (identifier, line, reason), sites in list(rows.items())[:limit]:
+        where = f"编号 {identifier}" if identifier is not None else f"第 {line} 行" if line else "整批"
+        positions = "、".join(dict.fromkeys(sites))
+        lines.append(f"{where}{f'（{positions}）' if positions else ''}：{reason}")
+    if len(rows) > limit:
+        lines.append(f"另有 {len(rows) - limit} 项待核对。")
+    return " ".join(lines)
+
+
 def check_repair(before, after, identifiers):
     """Accept a partial repair only if it preserves all prior successful assignments."""
     verified = set(before["verified_ids"])
@@ -223,15 +252,17 @@ def check_repair(before, after, identifiers):
     if not changed or verified & changed:
         raise ValueError("建议包含已回拼的编号或未选中待修正编号，请刷新后核对。")
     if not (verified | changed).issubset(after["verified_ids"]):
-        raise ValueError("建议无法保持原有正确结果或未能修复所选编号，请核对切法。")
+        failed = sorted((verified | changed).difference(after["verified_ids"]))
+        raise ValueError("建议无法保持原有正确结果或未能修复所选编号。请核对编号 " + "、".join(failed[:8]) + "。")
 
-    def issues(result):
-        return {(item.get("id"), item.get("line"), item["group"], item["code"], tuple(item["sites"]))
-                for item in result["validation"]["issues"]}
+    def key(item):
+        return (item.get("id"), item.get("line"), item["group"], item["code"], tuple(item["sites"]))
 
-    if issues(after) - issues(before) or any(
-            item.get("id") in changed for item in after["validation"]["issues"]):
-        raise ValueError("建议仍有变量归属或片段完整性问题，请核对切法及组合限定。")
+    prior = {key(item) for item in before["validation"]["issues"]}
+    blocking = [item for item in after["validation"]["issues"]
+                if item.get("id") in changed or key(item) not in prior]
+    if blocking:
+        raise ValueError("建议仍有变量归属或片段完整性问题。" + repair_issue_details(blocking))
     if any(issue not in before["claim_issues"] for issue in after["claim_issues"]):
         raise ValueError("建议引入新的条款范围问题，请核对组合限定。")
     old_scope, new_scope = before["draft_scope"], after["draft_scope"]

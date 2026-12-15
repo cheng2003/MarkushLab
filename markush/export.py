@@ -1912,7 +1912,8 @@ def add_stage1_document(doc, rules, result, draw):
     review_items = [label for needs_review, label in (
         (not result.get("exact"), "结构或覆盖情况"),
         (not content["text_audit"]["ok"], "变量限定或片段引用"),
-        (alignment and alignment.get("status") != "consistent", "通式的参考连接位置"),
+        (not result.get("validation", {}).get("checks", {}).get("reference", True)
+         or (alignment and alignment.get("status") != "consistent"), "通式的参考连接位置"),
     ) if needs_review]
     scope = result.get("draft_scope")
     validation = result.get("validation") or {}

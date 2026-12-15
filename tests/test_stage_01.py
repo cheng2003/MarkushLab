@@ -1106,13 +1106,20 @@ def test_total_formula_is_exact_and_separate_until_saved(project_client):
     view = good(client.get(f"{project}/revisions/{saved['revision_id']}"))
     saved_version = view["revision"]
     assert saved_version["parent_id"] == version and saved_version["reviewed_at"] is None
-    grouped = view["grouped_stage1_reference"]
+    assert view["stage1_schemes"]["active"] == "unique"
+    assert view["stage1_schemes"]["grouped"]["revision_id"] == version
+    # Once another revision becomes head, viewing the historical unique revision exposes grouped_stage1_reference.
+    switched = good(client.post(f"{project}/stage1-scheme/switch", json={"scheme": "grouped"}))
+    assert switched["revision_id"] == version
+    historical_view = good(client.get(f"{project}/revisions/{saved['revision_id']}"))
+    grouped = historical_view["grouped_stage1_reference"]
     assert grouped["revision"]["id"] == version
     assert grouped["revision"]["data"]["groups"] == good(client.get(f"{project}/revisions/{version}"))["revision"]["data"]["groups"]
     assert grouped["job"]["result"] == {
         "exact": True, "verified_ids": base["verified_ids"], "draft_scope": base["draft_scope"],
         "validation": {key: value for key, value in base["validation"].items() if key != "rows"},
     }
+    good(client.post(f"{project}/stage1-scheme/switch", json={"scheme": "unique"}))
     assert len(good(client.get(f"{project}/revisions/{version}"))["revision"]["data"]["groups"]) == 3
     assert client.post(route+"/save").status_code == 409
 
@@ -1136,6 +1143,10 @@ def test_historical_grouped_preview_automatically_covers_all_inputs_and_exports_
     saved = good(client.post(total+"/save"))
     assert wait_job(client, project, saved["job_id"])["exact"]
     base = saved["revision_id"]
+    head_view = good(client.get(f"{project}/revisions/{base}"))
+    assert head_view["stage1_schemes"]["grouped"]["revision_id"] == original
+    # Switch back so `base` is viewed as a historical revision with grouped_stage1_reference.
+    good(client.post(f"{project}/stage1-scheme/switch", json={"scheme": "grouped"}))
     view = good(client.get(f"{project}/revisions/{base}"))["grouped_stage1_reference"]
     assert view["automatic_grouping"] and view["revision"]["id"] == original
     assert sorted(len(group["assignments"]) for group in view["revision"]["data"]["groups"]) == [2,3]
@@ -1147,6 +1158,7 @@ def test_historical_grouped_preview_automatically_covers_all_inputs_and_exports_
     paragraphs = {read_claim_paragraph(p) for p in Document(io.BytesIO(exported.content)).paragraphs}
     assert {block["text"] for block in draft["body"] if block["kind"] == "text"} <= paragraphs
     assert len(good(client.get(f"{project}/revisions/{original}"))["revision"]["data"]["groups"]) == len(groups)
+    good(client.post(f"{project}/stage1-scheme/switch", json={"scheme": "unique"}))
     assert good(client.get(project))["project"]["head_id"] == base
 
 

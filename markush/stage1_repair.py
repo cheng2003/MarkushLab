@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 
 from .stage1_mutations import combo_key, migrate_limits
-from .stage1_validation import check_repair
+from .stage1_validation import check_repair, repair_issue_details
 from .work import calculate
 
 
@@ -68,9 +68,12 @@ def repair_group(rules, name):
 
 
 class _RejectedRows(ValueError):
-    def __init__(self, reason, identifiers):
-        super().__init__(reason)
+    def __init__(self, reason, identifiers, issues=()):
         self.identifiers = set(identifiers)
+        self.issues = list(issues) or [
+            {"id": key, "code": "repair_rejected", "sites": [], "reason": reason}
+            for key in sorted(self.identifiers)]
+        super().__init__(reason if issues or not self.identifiers else repair_issue_details(self.issues))
 
 
 def evaluate_repair(rules, records, previous, name, assignments, selected):
@@ -99,23 +102,45 @@ def evaluate_repair(rules, records, previous, name, assignments, selected):
         failed = changed.difference(outcome["verified_ids"])
         failed.update(changed.intersection(outcome["draft_scope"]["missing_ids"]))
         failed.update(changed.intersection(i.get("id") for i in outcome["validation"]["issues"]))
-        raise _RejectedRows(str(error), failed) from error
+        details = [i for i in outcome["validation"]["issues"] if i.get("id") in failed]
+        explained = {i["id"] for i in details}
+        for identifier in sorted(failed - explained):
+            details.append({"id": identifier, "sites": [], "code": "repair_rejected",
+                            "reason": "回拼不一致。" if identifier not in outcome["verified_ids"]
+                                      else "成文范围未覆盖该分子。"})
+        raise _RejectedRows(str(error), failed, details) from error
     return draft, outcome
 
 
-def _exclude_failed_groups(proposal, failed):
-    """Drop whole review groups, preserving the common cut and examples of every remaining class."""
-    groups = proposal.get("classes", proposal["recommendations"])
-    excluded = {key for item in groups if failed.intersection(item["ids"]) for key in item["ids"]}
-    kept = {key: parts for key, parts in proposal["assignments"].items() if key not in excluded}
-    if not excluded or not kept:
+def selected_classes(classes, selected, recommendations=()):
+    """Keep representatives and counts consistent with the actual selection."""
+    result = []
+    for item in classes:
+        ids = [key for key in item["ids"] if key in selected]
+        if not ids:
+            continue
+        row = {**item, "ids": ids}
+        if "examples" in item:
+            row["examples"] = selected_classes(item["examples"], set(ids))
+            if not row["examples"] and recommendations:
+                row["examples"] = selected_classes(recommendations, set(ids))[:1]
+        result.append(row)
+    return result
+
+
+def _exclude_failed_rows(proposal, failed):
+    # One class can contain different surrounding structures. Rebuild the entire
+    # reduced draft before offering even one of the surviving assignments.
+    kept = {key: parts for key, parts in proposal["assignments"].items() if key not in failed}
+    if not kept or not failed or not failed <= proposal["assignments"].keys():
         return None
-    remaining = [r for r in proposal["recommendations"] if excluded.isdisjoint(r["ids"])]
-    count = len(proposal["recommendations"]) - len(remaining)
+    recommendations = proposal.get("recommendations", [])
+    remaining = selected_classes(recommendations, kept)
     reduced = {**proposal, "assignments": kept, "recommendations": remaining,
-               "remaining_groups": proposal["remaining_groups"] + count}
+               "remaining_groups": proposal.get("remaining_groups", 0) +
+                                   sum(bool(failed.intersection(item["ids"])) for item in recommendations)}
     if "classes" in proposal:
-        reduced["classes"] = [item for item in groups if excluded.isdisjoint(item["ids"])]
+        reduced["classes"] = selected_classes(proposal["classes"], kept, remaining)
     return reduced
 
 
@@ -126,19 +151,26 @@ def preview_repair(rules, records, previous, working, proposal):
     outcome = previous
     reason = ""
     withheld = []
+    diagnostics = []
+    held_assignments = {}
     if selected:
         # At most one local retry, with no second model call. A batch-wide failure
         # cannot be attributed to a specific group and must block the proposal.
         for attempt in range(2):
             updated = {**original["assignments"], **working["assignments"], **selected}
+            for key in withheld:
+                updated[key] = original["assignments"][key]
             try:
                 _, outcome = evaluate_repair(rules, records, previous, working["name"], updated, list(selected))
                 break
             except ValueError as error:
+                if isinstance(error, _RejectedRows):
+                    diagnostics.extend(error.issues)
                 if not attempt and isinstance(error, _RejectedRows) and error.identifiers:
-                    reduced = _exclude_failed_groups(proposal, error.identifiers)
+                    reduced = _exclude_failed_rows(proposal, error.identifiers)
                     if reduced:
                         withheld = [key for key in selected if key not in reduced["assignments"]]
+                        held_assignments = {key: selected[key] for key in withheld}
                         proposal, selected = reduced, reduced["assignments"]
                         continue
                 reason = str(error)
@@ -146,12 +178,20 @@ def preview_repair(rules, records, previous, working, proposal):
     else:
         reason = "本次没有得到可校验的修正建议，原取值已保留。"
     scope = outcome["draft_scope"]
+    verified = set(outcome["verified_ids"])
     count = len(outcome["verified_ids"])
-    return {**proposal, "repair_preview": {
+    equivalents = [row["id"] for row in outcome["validation"].get("rows", ())
+                   if row["id"] in selected and any(
+                       term.get("equivalence_reason") == "local_branch"
+                       for assignment in row["assignments"] for term in assignment["terms"])]
+    return {**proposal, "withheld_assignments": held_assignments, "repair_preview": {
         "before": len(previous["verified_ids"]), "after": count, "total": len(records),
         "protected": len(previous["verified_ids"]), "remaining": len(records) - count,
         "selected": len(selected), "can_apply": not reason, "withheld_ids": withheld,
-        "reason": reason or (f"已保留 {len(withheld)} 条待人工核对的原取值。" if withheld else ""),
+        "issues": diagnostics, "equivalent_ids": equivalents,
+        "remaining_ids": [r["id"] for r in records if not r["problems"]
+                          and r["id"] not in verified],
+        "reason": reason or (f"已保留 {len(withheld)} 条原取值。" + repair_issue_details(diagnostics) if withheld else ""),
         "status": outcome["validation"]["status"], "scope_complete": scope["complete"],
         "extra_count": len(scope["extra_examples"]),
     }}

@@ -4,6 +4,8 @@ import { api, structureUrl } from './api'
 import { Modal, Mol, formatPatentText } from './common'
 import { ChainClassPreview } from './LinkedRChoices'
 import GenerationProgress from './GenerationProgress'
+import CombinationMatrix, {matrixData} from './CombinationMatrix'
+import './Stage1Review.css'
 
 function siteName(site, siteLabels) {
   return siteLabels?.[String(site)] || `R${site}`
@@ -64,7 +66,7 @@ function AuditDetails({ issues, linked }) {
 }
 
 const checkNames = {inputs:'输入记录', variables:'变量定义', reconstruction:'逐分子还原',
-  assignments:'变量归属', fragments:'正文片段', scope:'成文范围'}
+  assignments:'变量归属', fragments:'正文片段', scope:'成文范围', reference:'参考连接位置'}
 const checkStatus = {verified:'完整核验通过', needs_correction:'存在待修正项',
   partial:'范围核算未完成', expanded:'成文范围有扩展'}
 
@@ -76,9 +78,7 @@ function IntegrityReport({report, onLocate}) {
   const hasFragmentProblem = report.fragments.some(item=>!item.emitted || item.pending_ids?.length)
   return <details className="inline-details integrity-report compact-meta" onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary className={hasFragmentProblem?'integrity-warning':''}>
-      {report.status==='verified'
-        ? `完整核验通过 · 反查片段来源（${report.fragments.length}）`
-        : `反查片段来源（${report.fragments.length}）${hasFragmentProblem?' · 有待核对片段':''}`}
+      反查片段来源（{report.fragments.length}）{hasFragmentProblem?' · 有待核对片段':''}
     </summary>
     {open&&<>
       <div className="chips">{Object.entries(report.checks).map(([key,ok])=>
@@ -90,7 +90,7 @@ function IntegrityReport({report, onLocate}) {
         <div key={JSON.stringify([item.group,item.slots,item.term])}>
           <strong>{item.group} · {item.parent&&`${item.parent} → `}{item.sites.join('、')||'未定位'}</strong> <code>{item.term}</code>
           {!item.emitted&&<strong className="integrity-warning"> {item.kind==='unresolved'?'尚未确定取值':'正文未列出'}</strong>}
-          <div>{item.input_ids.map(id=><button type="button" key={id} className="text-button" onClick={()=>onLocate(id)}>
+          <div>{item.input_ids.map(id=><button type="button" key={id} className="text-button" disabled={!onLocate} onClick={()=>onLocate(id)}>
             {id}{item.pending_ids.includes(id)?'（待核对）':''}
           </button>)}</div>
         </div>)}
@@ -124,7 +124,71 @@ function DraftScope({scope, inputCount}) {
   </details>
 }
 
-function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair, onEditLinked}) {
+function LimitPreview({path, enable, before, total, busy, onSave, onClose}) {
+  const [result,setResult]=useState(null)
+  const [error,setError]=useState('')
+  useEffect(()=>{
+    let active=true
+    api(path+'?enable='+enable)
+      .then(value=>{if (active) setResult(value)})
+      .catch(err=>{if (active) setError(err.message)})
+    return ()=>{active=false}
+  },[path,enable])
+  const scope=result?.draft_scope
+  const possible=scope && (!enable || scope.limited_groups.length>0)
+  return <Modal title={enable?'关联限定预览':'取消关联限定'} onClose={onClose}>
+    <div className="dialog-form">
+      {error?<p role="alert" className="field-error">{error}</p>:!scope?<p role="status">正在试算成文范围…</p>:<>
+        <strong>成文覆盖 {before.covered_ids.length} → {scope.covered_ids.length} / {total}</strong>
+        <p>{enable?'按已列组合约束变量搭配，可能收窄成文范围。':'取消正文中的关联限定后，可能产生额外结构。'}</p>
+        <DraftScope scope={scope} inputCount={total}/>
+        {result.status!=='verified'&&<p role="status">{checkStatus[result.status]||'仍需核对'}，保存后仍为待核对稿。</p>}
+        {result.issues.length>0&&<AuditDetails issues={result.issues}/>}
+        {!!result.paragraphs.length&&<div className="limit-paragraphs">{result.paragraphs.map((line,index)=>
+          <p key={index}>{index===0||line.group!==result.paragraphs[index-1].group?<strong>{line.group} · </strong>:null}
+            {formatPatentText(line.text,'limit-'+index)}</p>)}</div>}
+        {!possible?<p role="alert">未能生成可核对的限定，请核对变量和片段。</p>:
+          <button className="button primary" type="button" disabled={busy} onClick={async()=>{
+            await onSave(enable);onClose()
+          }}>{busy?'正在保存…':enable?'写入限定并生成新版本':'取消限定并生成新版本'}</button>}
+      </>}
+    </div>
+  </Modal>
+}
+
+function RepairCoverage({preview, onLocate, labels}) {
+  const locate = ids=>ids.map(id=><button key={id} type="button" className="text-button"
+    onClick={()=>onLocate(id)}>编号 {id}</button>)
+  if (!preview.can_apply) return <p role="alert" className="field-error">{preview.reason || '建议未通过整批预检，请调整切法。'}</p>
+  const groups=preview.pending_groups || []
+  const grouped=new Set(groups.flatMap(row=>row.ids))
+  const others=(preview.remaining_ids||[]).filter(id=>!grouped.has(id))
+  return <div className="repair-coverage">
+    <strong>预计回拼一致 {preview.before} → {preview.after} / {preview.total}</strong>
+    {!!preview.protected&&<span> · 保留原有 {preview.protected} 条</span>}
+    {!preview.scope_complete&&<p>成文范围仍需核对。</p>}
+    {!!preview.extra_count&&<p>成文范围含额外结构，已列出 {preview.extra_count} 个示例。</p>}
+    {preview.reason&&<p>{preview.reason} {locate(preview.withheld_ids||[])}</p>}
+    {!!preview.equivalent_ids?.length&&<details>
+      <summary>局部对称分支等价 · {preview.equivalent_ids.length} 条</summary>
+      <p>同一连接原子上的相同分支可互换，母核位置不变。采用后可查看归属记录。</p>
+      {locate(preview.equivalent_ids)}
+    </details>}
+    {!!preview.remaining&&<details open={preview.remaining<=8}>
+      <summary>仍待回拼 {preview.remaining} 条</summary>
+      {groups.map(row=><div key={row.ids[0]}>{locate(row.ids)}
+        <span>{row.sites.map(site=>labels[site]||site).join('—')} · {row.reason}</span>
+        {!!(row.ring_hydrogen||row.optional_bond)&&<small>
+          {[row.ring_hydrogen?'末位取氢 '+row.ring_hydrogen+' 种':'',row.optional_bond?'单键 '+row.optional_bond+' 种':''].filter(Boolean).join('，')}
+        </small>}
+      </div>)}
+      {!!others.length&&<p>{locate(others)}</p>}
+      {preview.remaining>(preview.remaining_ids?.length||0)&&<p>另有输入异常，请核对导入记录。</p>}
+    </details>}
+  </div>
+}
+
+function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair, onEditLinked, onLocate}) {
   const [skipped,setSkipped]=useState([])
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
@@ -134,13 +198,23 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
   const [customProposal,setCustomProposal]=useState(null)
   const ready=report.status==='ready'
   const applied=report.status==='applied'
-  const activeClasses=customProposal ? (customProposal.classes || []) : report.classes
-  const activeAssigned=customProposal
-    ? activeClasses.reduce((sum,item)=>sum+item.ids.length,0)
-    : report.assigned
-  const canApply=customProposal
-    ? Boolean(onSaveRepair && customProposal.repair_preview?.can_apply!==false)
-    : Boolean(ready && onApply)
+  const [checked,setChecked]=useState(null)
+  const [retry,setRetry]=useState(0)
+  const checkPath=ready&&onApply ? splitPath : null
+  useEffect(()=>{
+    if (!checkPath) return
+    let cancelled=false
+    setChecked(null)
+    api(checkPath+'/preview-ai',{method:'POST',body:{job_id:report.job_id}})
+      .then(result=>{if (!cancelled) setChecked(result)})
+      .catch(err=>{if (!cancelled) setChecked({error:err.message})})
+    return ()=>{cancelled=true}
+  },[checkPath,report.job_id,retry])
+  const proposal=customProposal || (checkPath ? checked : null)
+  const preview=proposal?.repair_preview
+  const activeClasses=proposal?.classes || (checkPath ? [] : report.classes||[])
+  const activeAssigned=activeClasses.reduce((sum,item)=>sum+item.ids.length,0)
+  const canApply=preview?.can_apply===true && (customProposal ? onSaveRepair : ready && onApply)
   const selected=activeClasses.filter(item=>!skipped.includes(item.ids[0]))
   const count=selected.reduce((sum,item)=>sum+item.ids.length,0)
   const labels=Object.fromEntries(Object.entries(structure?.site_labels||{}).map(([site,label])=>['R'+site,label]))
@@ -154,7 +228,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
           .map(id=>[id,customProposal.assignments[id]]))
         await onSaveRepair(report.group,proposed,Object.keys(proposed))
       } else {
-        await onApply(report.job_id,selected.map(item=>item.ids[0]))
+        await onApply(report.job_id,selected.flatMap(item=>item.ids))
       }
     }
     catch (err) { setError(err.message) }
@@ -167,7 +241,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
       const result=await api(splitPath,{method:'POST',body:{
         group:report.group, ai_classify:true, instruction:instruction.trim(),
       }})
-      if (result.classes?.length) {
+      if (result.classes?.length || result.repair_preview) {
         setCustomProposal(result)
         setSkipped([])
       } else {
@@ -187,16 +261,15 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
         {omitted?'纳入本次确认':'暂不采用此类'}
       </button>}/>
   })}</div>
-  const showAdjustTrigger=Boolean((ready||report.status==='empty'||customProposal)&&(splitPath||onEditLinked))
+  const showAdjustTrigger=Boolean((!applied||customProposal)&&(splitPath||onEditLinked))
   return <section className="chain-review-card" aria-label="AI 归类结果">
     <div className="chain-review-card-head">
       <div className="chain-review-title">
         <span className="chain-review-icon"><Layers3 size={18} aria-hidden="true"/></span>
         <div>
-          <h4>{customProposal?'按指定要求生成的归类建议':ready?'AI 归类建议':applied?'已应用的归类结果':'AI 归类结果'}</h4>
-          <p>{customProposal?'已按你的要求重新归类并完成回拼校验，确认后可直接采用。'
-            : ready?'核对代表结构后，可一次采用选中的类别。'
-            : applied?'可展开查看批量处理采用的切口。':'本次没有生成可采用的类别。'}</p>
+          <h4>{customProposal?'按要求调整的建议':ready?'AI 归类建议':applied?'已采用的归类结果':'AI 归类结果'}</h4>
+          {checkPath&&!proposal&&<p role="status">正在本地核对原子归属和成文范围…</p>}
+          {!ready&&!applied&&!customProposal&&<p>本次没有生成可采用的类别。</p>}
           {!!(customProposal?customProposal.skipped_families:report.skipped_families)&&<p>
             {customProposal?customProposal.skipped_families:report.skipped_families} 个候选类别超出模型输入上限，未参与本次归类。
           </p>}
@@ -206,15 +279,20 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
         <strong>{activeAssigned}</strong> 条{activeClasses.length>0&&<> · {activeClasses.length} 类</>}
       </span>}
     </div>
-    {customProposal?.repair_preview?.can_apply===false&&<p role="alert" className="field-error">
-      {customProposal.repair_preview.reason || '整批预检未通过，不能直接采用此归类，可调整要求或改用手动选切法。'}
-    </p>}
-    {activeClasses.length>0&&(applied&&!customProposal
-      ? <details className="chain-applied-details"><summary>查看类别和代表结构</summary>{classList}</details>
+    {proposal?.error&&<p role="alert" className="field-error">{proposal.error}
+      <button type="button" className="text-button" onClick={()=>setRetry(n=>n+1)}>重新预检</button></p>}
+    {preview&&(!skipped.length||!preview.can_apply
+      ? <RepairCoverage preview={preview} onLocate={onLocate} labels={labels}/>
+      : <p>选择已变更，保存前将重新核对所选编号及整批范围。</p>)}
+    {applied&&!!report.deferred_classes?.length&&<details className="chain-applied-details">
+      <summary>保留原取值 · {Object.keys(report.deferred_assignments||{}).length} 条</summary>
+      {report.deferred_classes.map(item=><ChainClassPreview key={item.ids[0]} item={item} labels={labels} skipped/>)}
+    </details>}
+    {activeClasses.length>0&&((applied&&!customProposal)||activeClasses.length>3
+      ? <details className="chain-applied-details"><summary>查看类别和代表结构{skipped.length?' · 已排除 '+skipped.length+' 类':''}</summary>{classList}</details>
       : classList)}
     {((ready&&onApply)||customProposal||showAdjustTrigger||(applied&&onEditLinked))&&<div className="chain-review-actions">
       <div className="chain-review-actions-left">
-        {(ready||customProposal)&&<small>已选 {selected.length} 类，共 {count} 条</small>}
         {showAdjustTrigger&&<button type="button" className="text-button" disabled={busy||reclassifying}
           onClick={()=>setAdjustOpen(open=>!open)}>
           {adjustOpen?'收起调整':'分法不合适？调整分法'}
@@ -230,7 +308,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
       </div>
       {(ready||customProposal)&&(onApply||onSaveRepair)&&<button type="button" className="button primary small"
         disabled={busy||reclassifying||!count||!canApply} onClick={apply}>
-        {busy?'正在保存…':'采用建议并重算'}
+        {busy?'正在保存…':canApply?'采用 '+count+' 条并重算':'采用建议并重算'}
       </button>}
     </div>}
     {adjustOpen&&<div className="chain-adjust-panel" role="region" aria-label="调整 AI 归类分法">
@@ -313,21 +391,28 @@ function FragmentInputs({ fragment }) {
 export default function Stage1ClaimPreview({ draft, version, outcome, source, selectedGroup, onSelectGroup, onLocate,
                                              onEditFigure, onEditLinked, linkedSplitPath, onRemoveSplit, wordPath, schemeLabel,
                                              comparing, totalCheck, alignment, chainAiJob, chainReport, onApplyChain,
-                                             onSaveChainRepair, onToggleLimits, limitsBusy, limitsEnabled, issueCount = 0, onJumpToIssues }) {
+                                             onSaveChainRepair, onToggleLimits, limitsPath, limitsBusy, limitsEnabled, issueCount = 0, onJumpToIssues }) {
   const [fragment, setFragment] = useState(null)
   const [removingSplitId, setRemovingSplitId] = useState(null)
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState('')
+  const [limitChange,setLimitChange]=useState(null)
   const assigning = ['queued','running'].includes(chainAiJob?.status)
-  const wordReady = version.job.status === 'done'&&!assigning
-  const positionReview = (totalCheck || alignment) && alignment?.status !== 'consistent'
-  const verified = totalCheck?.verified ?? outcome?.verified_ids.length
+  const wordReady = Boolean(wordPath && version.job.status === 'done'&&!assigning)
+  const positionReview = (totalCheck || alignment) && (alignment?.status !== 'consistent' ||
+    Boolean(alignment?.review_ids?.length || alignment?.unassessed_ids?.length))
+  const verified = totalCheck?.verified ?? outcome?.verified_ids?.length
   const validation = (totalCheck || outcome)?.validation
   const scope = (totalCheck || outcome)?.draft_scope
+  const groups=version.revision.data.groups || []
+  const matrix=!totalCheck && groups.length===1 && matrixData(
+    [{...groups[0],site_labels:draft.structures[groups[0].name]?.site_labels}],source?.records,scope)
   const figures = new Map(draft.fragments.map(item=>[item.label,item]))
   const fixed = [...new Map(draft.body.flatMap(block=>block.figures || []).map(item=>[item.group,item])).values()]
   const subDefinitions = draft.sub_definitions || []
-  const pendingLinked = [...new Map(draft.body.filter(block=>block.kind==='formula' && block.linked_r_pending)
+  const reviewingChain=chainReport?.status==='ready'&&!!onApplyChain
+  const pendingLinked = [...new Map(draft.body.filter(block=>block.kind==='formula' && block.linked_r_pending &&
+    !(reviewingChain&&block.group===chainReport.group))
     .map(block=>[block.group,block])).values()]
   const auditIssues = draft.text_audit?.issues || []
   const reviewCard = pendingLinked.length>0 || auditIssues.length>0 || positionReview
@@ -435,12 +520,12 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       </span>)
   }
 
-  return <section className="draft-preview draft-document" aria-labelledby="stage1-word-heading">
+  return <section className="draft-preview draft-document" aria-label="基础权利要求草稿">
     <div className="draft-document-head">
-      <h3 id="stage1-word-heading"><FileText size={18}/>{comparing&&schemeLabel?schemeLabel+' · 基础权利要求草稿':'基础马库什权利要求草稿'}</h3>
+      <h3><FileText size={18}/>{comparing&&schemeLabel?schemeLabel+' · 基础权利要求草稿':'基础马库什权利要求草稿'}</h3>
       {wordReady&&<div className="title-actions"><a className="button secondary small" href={wordUrl.pathname+wordUrl.search}
         aria-disabled={exporting||undefined} onClick={exportSchemeWord}>
-        <Download size={16}/>{exporting?'正在导出…':'导出方案 Word'}
+        <Download size={16}/>{exporting?'正在导出…':!totalCheck&&version.revision.reviewed_at&&validation?.status==='verified'&&!positionReview&&draft.text_audit?.ok?'导出已确认稿 Word':'导出待核对稿 Word'}
       </a></div>}
     </div>
     {exportError&&<p className="field-error" role="alert">{exportError}</p>}
@@ -449,9 +534,9 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       : '点击片段图可查看结构及对应编号。'}</p>
     {validation&&(()=>{
       const failedChecks=Object.entries(validation.checks||{}).filter(([,ok])=>!ok)
-      const needsLimits=Boolean(onToggleLimits&&!limitsEnabled&&(scope?.extra_examples?.length>0||validation.status==='expanded'||(validation.status==='partial'&&!issueCount)))
+      const needsLimits=Boolean(onToggleLimits&&!limitsEnabled&&!matrix?.canLimit&&scope?.extra_examples?.length)
       const canUnsetLimits=Boolean(onToggleLimits&&limitsEnabled)
-      const allClean=failedChecks.length===0&&validation.status==='verified'&&!issueCount
+      const allClean=failedChecks.length===0&&validation.status==='verified'&&!issueCount&&!positionReview&&!auditIssues.length
       return <div className={'stage1-action-banner status-'+(validation.status||'pending')+(allClean?' compact':'')} role="region" aria-label="第一步核验与快捷操作">
         <div className="stage1-checks-row">
           {allClean
@@ -461,18 +546,20 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
                   <span key={key} className="check-pill warn">
                     <i>!</i>{checkNames[key]||key}待核对
                   </span>)}
-                {!failedChecks.length&&<span className="check-pill ok"><i>✓</i>{checkStatus[validation.status]||'核验完成'}</span>}
+                {!failedChecks.length&&<span className="check-pill warn"><i>!</i>
+                  {positionReview?'参考连接位置待核对':auditIssues.length?'正文待核对':issueCount?'输入待核对':checkStatus[validation.status]||'待核对'}
+                </span>}
               </>}
         </div>
         {(needsLimits||canUnsetLimits||(issueCount>0&&onJumpToIssues))&&<div className="stage1-quick-actions">
           {needsLimits&&
             <button type="button" className="button primary small" disabled={limitsBusy}
-              onClick={()=>onToggleLimits(true)}>
-              {limitsBusy?'正在写入…':'一键写入关联限定（消除额外结构）'}
+              onClick={()=>setLimitChange(true)}>
+              {limitsBusy?'正在写入…':'预览关联限定'}
             </button>}
           {canUnsetLimits&&
             <button type="button" className="text-button" disabled={limitsBusy}
-              onClick={()=>onToggleLimits(false)}>
+              onClick={()=>setLimitChange(false)}>
               {limitsBusy?'处理中…':'取消关联限定'}
             </button>}
           {issueCount>0&&onJumpToIssues&&
@@ -485,7 +572,15 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     {assigning&&<GenerationProgress job={chainAiJob}/>}
     {!assigning&&chainReport&&<LinkedChainReport key={chainReport.job_id+chainReport.status} report={chainReport}
       structure={draft.structures[chainReport.group]} onApply={onApplyChain}
-      splitPath={linkedSplitPath} onSaveRepair={onSaveChainRepair} onEditLinked={onEditLinked}/>}
+      splitPath={linkedSplitPath} onSaveRepair={onSaveChainRepair} onEditLinked={onEditLinked} onLocate={onLocate}/>}
+    {matrix&&<details className="inline-details matrix-section" open={Boolean(scope.extra_examples.length)}>
+      <summary>查看两位点组合 · {matrix.rows.length} × {matrix.cols.length}</summary>
+      <CombinationMatrix data={matrix} {...{scope,onLocate,limitsEnabled,limitsBusy}}
+        onToggleLimits={onToggleLimits ? setLimitChange : undefined}/>
+    </details>}
+    {limitChange!==null&&onToggleLimits&&<LimitPreview path={limitsPath} enable={limitChange}
+      before={scope} total={source?.records.length??'—'} busy={limitsBusy}
+      onSave={onToggleLimits} onClose={()=>setLimitChange(null)}/>}
     {(validation||scope)&&<div className="stage1-meta-bar">
       {validation&&<IntegrityReport report={validation} onLocate={onLocate}/>}
       {scope&&<DraftScope scope={scope} inputCount={source?.records.length??'—'}/>}
@@ -521,8 +616,8 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
           <Mol smiles={block.smiles} xSites={block.x_sites} monochrome alt={block.label+'结构式'}
             onEdit={onEditFigure ? ()=>editFigure(block) : undefined} editLabel={'编辑结构 '+block.label}/>
           <figcaption>
-            <button type="button" className={'chip '+(selectedGroup===block.group?'selected':'')}
-              aria-pressed={selectedGroup===block.group} onClick={()=>onSelectGroup(block.group)}>{block.label}</button>
+            {onSelectGroup?<button type="button" className={'chip '+(selectedGroup===block.group?'selected':'')}
+              aria-pressed={selectedGroup===block.group} onClick={()=>onSelectGroup(block.group)}>{block.label}</button>:block.label}
             {block.linked_r&&!block.linked_r_pending&&onEditLinked&&<button type="button" className="button secondary small"
               onClick={()=>onEditLinked(block.group)}>{block.linked_chain&&block.linked_sites.length===2 ? '调整切分位置' : '核对相连变量'}</button>}
           </figcaption>
@@ -535,7 +630,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
           </figure>)}
         </div>
       })}
-      {!!fixed.length&&<select className="draft-fixed-select" aria-label="查看固定结构" value={fixed.some(item=>item.group===selectedGroup)?selectedGroup:''}
+      {!!fixed.length&&onSelectGroup&&<select className="draft-fixed-select" aria-label="查看固定结构" value={fixed.some(item=>item.group===selectedGroup)?selectedGroup:''}
         onChange={event=>onSelectGroup(event.target.value||null)}>
         <option value="">查看固定结构（{fixed.length} 个）</option>
         {fixed.map(item=><option key={item.group} value={item.group}>{item.label}</option>)}
