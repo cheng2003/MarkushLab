@@ -5,7 +5,7 @@ import re
 from threading import Lock
 from time import monotonic
 
-from . import workbuddy_sdk
+from . import ai_preview, workbuddy_sdk
 from .chain_session import comparison_channel
 from .chain_tools import CutTools
 from .cut_preferences import (INTERPRETABLE, available_conditions, check_preference, fact_conditions, fact_grounded,
@@ -150,8 +150,12 @@ def _model_action(payload, deadline, timing, channel):
     finally:
         timing["elapsed_ms"] = round(1000*(monotonic()-began))
     for name in ("bootstrap_ms", "queue_ms", "first_event_ms", "assistant_ms", "send_ms",
-                 "connect_ms", "initialize_ms", "wait_input_ms"):
+                 "connect_ms", "initialize_ms", "wait_input_ms", "init_wait_ms", "first_delta_ms",
+                 "model_ms", "api_ms"):
         if type(meta.get(name)) in (float,int):
+            timing[name] = meta[name]
+    for name in ("prepared", "warm"):
+        if type(meta.get(name)) is bool:
             timing[name] = meta[name]
     if type(meta.get("seconds")) in (float,int):
         timing["sdk_ms"] = round(meta["seconds"]*1000)
@@ -206,6 +210,7 @@ class _Search:
         self.attempted, self.seen, self.signatures = set(), set(), set()
 
     def evaluate(self, order, source):
+        ai_preview.checkpoint()
         self.attempted.add(tuple(order))
         cacheable = self.cache is not None and self.snapshot is not None and source=="local"
         key = (self.snapshot,tuple(order))
@@ -466,6 +471,7 @@ class _Search:
                 action = _model_action(payload, self.deadline, timing, channel)
                 if monotonic() >= self.deadline:
                     raise TimeoutError
+                ai_preview.set_stage("verifying")
                 tool, result = self.dispatch(action, payload)
             except OverflowError:
                 return "too_large", None, "匿名候选超出本轮输入上限，未继续发送。"

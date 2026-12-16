@@ -1,5 +1,6 @@
-"""WorkBuddy one-shot JSON completion through the CodeBuddy SDK (key only, no tenant ids)."""
-from contextlib import contextmanager
+"""Bounded WorkBuddy SDK calls and single-use Stage 1 pre-initialization."""
+import atexit
+from contextlib import closing, contextmanager
 import heapq
 import json
 import os
@@ -11,6 +12,9 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+
+from . import ai_preview
+from .workbuddy_process import Runner
 
 MODEL = "deepseek-v4.1-flash"
 RUNNER = Path(__file__).resolve().parents[1] / "integrations" / "codebuddy-stage1" / "query.mjs"
@@ -75,6 +79,7 @@ class PriorityGate:
 
     @contextmanager
     def slot(self, priority=PRIORITY_INTERACTIVE, on_wait=None, deadline=None):
+        ai_preview.checkpoint()
         notified_wait = False
         token = None
         with self._cond:
@@ -84,6 +89,7 @@ class PriorityGate:
             if self._active < limit and not self._waiters:
                 self._active += 1
             else:
+                ai_preview.set_stage("queued")
                 self._seq += 1
                 token = (int(priority), self._seq)
                 heapq.heappush(self._waiters, token)
@@ -98,6 +104,7 @@ class PriorityGate:
                         finally:
                             self._cond.acquire()
                     while True:
+                        ai_preview.checkpoint()
                         if deadline is not None and time.monotonic() >= deadline:
                             raise WorkBuddySDKError("等待模型通道超时。")
                         limit = max_concurrency()
@@ -105,7 +112,7 @@ class PriorityGate:
                             heapq.heappop(self._waiters)
                             self._active += 1
                             break
-                        self._cond.wait(timeout=0.5 if deadline is None else min(0.5, deadline-time.monotonic()))
+                        self._cond.wait(timeout=0.1 if deadline is None else min(0.1, deadline-time.monotonic()))
                 except BaseException:
                     if token in self._waiters:
                         self._waiters.remove(token)
@@ -141,6 +148,147 @@ def runner_environment(key):
         env.update(MARKUSH_STAGE1_SDK_KEY=key, CBC_CLI_EXIT_GRACE_MS="450",
                    TMP=directory, TEMP=directory, TMPDIR=directory)
         yield env
+
+
+# A warm slot is an unused CLI, never an idle conversation. The only permitted
+# configuration is one of four fixed Stage 1 profiles. No request content,
+# tenant identifiers, accounting records or user context enter this pool.
+SESSION_RUNNER = RUNNER.with_name("chain-session.mjs")
+PROFILES = {"chain", "standard", "layout", "image"}
+_IDLE_SECONDS = 90
+_IDLE_LOCK = threading.Lock()
+_IDLE = {}
+_LAST_START = {}
+
+
+def _enabled():
+    return os.environ.get("MARKUSH_WORKBUDDY_PREWARM", "1").strip().lower() not in ("0", "false", "off")
+
+
+def _spawn(key, profile):
+    return Runner(shutil.which("node") or "node", SESSION_RUNNER, runner_environment(key), MODEL, profile)
+
+
+def _expire(profile, runner):
+    with _IDLE_LOCK:
+        item = _IDLE.get(profile)
+        if not item or item[1] is not runner:
+            return
+        del _IDLE[profile]
+    runner.close()
+
+
+def close_idle():
+    with _IDLE_LOCK:
+        items = list(_IDLE.values())
+        _IDLE.clear()
+        _LAST_START.clear()
+    for _, runner, timer in items:
+        timer.cancel()
+        runner.close()
+
+
+atexit.register(close_idle)
+
+
+def prepare(profile):
+    """Start a blank handshake only on UI intent, never in a recurring loop."""
+    if profile not in PROFILES or not _enabled() or not available() or not SESSION_RUNNER.is_file():
+        return False
+    status = queue_status()
+    if status["waiting"] or status["active"] >= status["max_concurrency"]:
+        return False
+    keys = api_keys()
+    if not keys:
+        return False
+    with _KEY_LOCK:
+        key = keys[_KEY_INDEX % len(keys)]
+    with _IDLE_LOCK:
+        if profile in _IDLE:
+            return True
+        if (len(_IDLE) >= min(2, status["max_concurrency"]-status["active"])
+                or time.monotonic()-_LAST_START.get(profile, -10) < 3):
+            return False
+        _LAST_START[profile] = time.monotonic()
+        try:
+            runner = _spawn(key, profile)
+        except (OSError, RuntimeError):
+            return False
+        timer = threading.Timer(_IDLE_SECONDS, _expire, (profile, runner))
+        timer.daemon = True
+        _IDLE[profile] = (key, runner, timer)
+        timer.start()
+        return True
+
+
+class TaskSession:
+    """Own one private runner from checkout until the last turn or cancellation."""
+    def __init__(self, key, profile):
+        self.profile, self.key = profile, key
+        self.turn = 0
+        with _IDLE_LOCK:
+            item = _IDLE.pop(profile, None)
+        self.runner = None
+        if item:
+            saved_key, runner, timer = item
+            timer.cancel()
+            if (_enabled() and saved_key == key and runner.process.poll() is None
+                    and time.monotonic()-runner.created < _IDLE_SECONDS):
+                self.runner = runner
+            else:
+                runner.close()
+        self.prepared = self.runner is not None
+        if not self.runner:
+            self.runner = _spawn(key, profile)
+
+    def close(self):
+        self.runner.close()
+
+    def request(self, prompt, images, end):
+        self.turn += 1
+        if self.turn > (3 if self.profile == "chain" else 1):
+            raise WorkBuddySDKError("已达到对话上限。")
+        began = time.monotonic()
+        warm = self.prepared and self.runner.ready.is_set()
+        if self.turn == 1:
+            try:
+                self.runner.initialize(end)
+            except OSError as exc:
+                if not self.prepared or isinstance(exc, TimeoutError):
+                    raise
+                # Retry only an unused, broken handshake. The prompt has not
+                # entered the pipe. Never replay a possibly delivered message.
+                self.runner.close()
+                ai_preview.checkpoint()
+                self.runner = _spawn(self.key, self.profile)
+                self.prepared = warm = False
+                self.runner.initialize(end)
+        wait = round(1000*(time.monotonic()-began))
+        reply = self.runner.exchange(prompt, images, end)
+        if (reply.get("model") != MODEL or type(reply.get("turn")) is not int or reply["turn"] != self.turn
+                or not isinstance(reply.get("output"), str) or not reply["output"].strip()):
+            raise WorkBuddySDKError("未收到当前轮次的有效回复。")
+        fields = ("model", "turn", "seconds", "bootstrap_ms", "connect_ms", "initialize_ms",
+                  "wait_input_ms", "send_ms", "first_event_ms", "first_delta_ms", "assistant_ms",
+                  "api_ms", "model_ms")
+        meta = {k:reply[k] for k in fields if k in reply}
+        if isinstance(reply.get("usage"), dict):
+            meta["usage"] = {k:v for k,v in reply["usage"].items() if type(v) in (float, int)}
+        meta.update(prepared=self.prepared and self.turn == 1, warm=warm and self.turn == 1, init_wait_ms=wait)
+        return reply["output"], meta
+
+
+def _stage1_request(key, profile, prompt, images, end):
+    try:
+        with closing(TaskSession(key, profile)) as task:
+            output, meta = task.request(prompt, images, end)
+            done = time.monotonic()
+        meta["close_ms"] = round(1000*(time.monotonic()-done))
+        return output, meta
+    except TimeoutError:
+        raise WorkBuddySDKError("WorkBuddy 模型调用超时，请稍后重试。") from None
+    except OSError:
+        raise WorkBuddySDKError("WorkBuddy 本地运行组件未能完成请求。") from None
 
 
 def _run_once(node, key, requested, prompt, system_prompt, timeout, images, thinking):
@@ -188,6 +336,7 @@ def complete(
     retries=1,
     on_wait=None,
     deadline=None,
+    profile=None,
 ):
     node = shutil.which("node")
     keys = api_keys()
@@ -207,6 +356,14 @@ def complete(
             remaining = timeout if deadline is None else min(timeout, deadline-time.monotonic())
             if remaining <= 0:
                 raise WorkBuddySDKError("模型调用超时。")
+            if profile is not None:
+                expected = "Return a short JSON object from the supplied SMILES." if profile == "layout" else SYSTEM
+                if (profile not in ("standard", "layout", "image") or requested != MODEL
+                        or expected != system_prompt or bool(images) != (profile == "image")
+                        or thinking != ("disabled" if images else None)):
+                    raise WorkBuddySDKError("模型请求配置与当前通道不符。")
+                output, meta = _stage1_request(key, profile, prompt, images, time.monotonic()+remaining)
+                return output, {**meta, "queue_ms": round(1000*queue_seconds)}
             result, error = _run_once(node, key, requested, prompt, system_prompt, remaining, images, thinking)
         if result is not None:
             return result[0], {**result[1], "queue_ms":round(1000*queue_seconds)}

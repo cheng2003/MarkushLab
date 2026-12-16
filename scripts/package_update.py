@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = ("README.md", "SPEC.md", "requirements.txt", "requirements-dev.txt", "requirements-xlsx.txt")
 RUNTIME_SCRIPTS = ("embed_chemdraw.ps1", "pdf_ocr.ps1", "setup-offline.ps1", "start.ps1")
 RUNTIME_DOCS = ("offline-deployment.md",)
-SDK_FILES = ("query.mjs", "package.json", "package-lock.json")
+SDK_FILES = ("query.mjs", "chain-session.mjs", "package.json", "package-lock.json")
 DEFAULT_XLSX_WHEELS = ROOT / "dist" / "xlsx-wheels"
 OCR_RUNTIME = ROOT / "dist" / "ocr-runtime"
 OCR_REQUIRED = ("tesseract.exe", "libtesseract-5.dll", "TESSERACT-LICENSE", "tessdata/eng.traineddata",
@@ -41,6 +41,8 @@ def xlsx_wheels(directory: Path):
 
 def runtime_files():
     files = [path for path in (ROOT / "markush").glob("*.py") if path.is_file()]
+    files += list((ROOT / "markush" / "stage1_api").glob("*.py"))
+    files.append(ROOT / "markush" / "assets" / "generalization_rules.json")
     files += [path for path in (ROOT / "frontend" / "dist").rglob("*") if path.is_file()]
     files += [ROOT / "integrations" / "codebuddy-stage1" / name for name in SDK_FILES]
     files.append(ROOT / "integrations" / "workbuddy" / "markush-review" / "SKILL.md")

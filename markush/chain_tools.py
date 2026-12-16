@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from functools import lru_cache
 
+from .ai_preview import checkpoint
 from .chemistry import direct_bond_type, molecule, split_linked_r_values
 from .cut_preferences import check_preference, site_names
 from .linked_r_batch import (chain_split_plan, linked_r_chain, linked_r_graph, position_choices,
@@ -113,6 +114,7 @@ def _positions(group, records, pending):
         return []
     by_cut, lookup = {}, {}
     for n, row in enumerate(pending, 1):
+        checkpoint()
         if len(row["cuts"])<2 or not row["original"]:
             return []
         for key in row["ids"]:
@@ -140,6 +142,7 @@ def _families(pending):
     """Never resolve repeated placements of the same environment by enumeration order."""
     families = defaultdict(list)
     for index, row in enumerate(pending, 1):
+        checkpoint()
         if row.get("more_segments") or not row.get("sites") or not row.get("original"):
             continue
         options = list(dict.fromkeys(tuple(c) for name in CUTS for c in row.get(name, ())))
@@ -179,6 +182,7 @@ class CutEvidence:
         """Compute extra RDKit evidence, reporting only aggregate ranges and positive examples."""
         result = []
         for code in codes:
+            checkpoint()
             members = self.members[code]
             examples = []
             for parts in self._examples:
@@ -320,6 +324,7 @@ class CutTools(CutEvidence):
             return None
         match = None
         for code in codes:
+            checkpoint()
             assignments = {}
             for member in self.members[code]:
                 for key in member["ids"]:
