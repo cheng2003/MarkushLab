@@ -249,7 +249,7 @@ class TaskSession:
     def close(self):
         self.runner.close()
 
-    def request(self, prompt, images, end):
+    def request(self, prompt, images, end, *, before_send=None):
         if local_only():
             raise WorkBuddySDKError("纯本地模式已关闭外部模型。")
         self.turn += 1
@@ -271,6 +271,8 @@ class TaskSession:
                 self.prepared = warm = False
                 self.runner.initialize(end)
         wait = round(1000*(time.monotonic()-began))
+        if before_send is not None and before_send() is False:
+            raise WorkBuddySDKError("任务或访问权限已更新，已停止发送结构。")
         reply = self.runner.exchange(prompt, images, end)
         if (reply.get("model") != MODEL or type(reply.get("turn")) is not int or reply["turn"] != self.turn
                 or not isinstance(reply.get("output"), str) or not reply["output"].strip()):
@@ -285,10 +287,10 @@ class TaskSession:
         return reply["output"], meta
 
 
-def _stage1_request(key, profile, prompt, images, end):
+def _stage1_request(key, profile, prompt, images, end, *, before_send=None):
     try:
         with closing(TaskSession(key, profile)) as task:
-            output, meta = task.request(prompt, images, end)
+            output, meta = task.request(prompt, images, end, before_send=before_send)
             done = time.monotonic()
         meta["close_ms"] = round(1000*(time.monotonic()-done))
         return output, meta
@@ -344,6 +346,7 @@ def complete(
     on_wait=None,
     deadline=None,
     profile=None,
+    before_send=None,
 ):
     if local_only():
         raise WorkBuddySDKError("纯本地模式已关闭外部模型。")
@@ -362,6 +365,8 @@ def complete(
         queued = time.monotonic()
         with GATE.slot(priority=priority, on_wait=on_wait if attempt == 0 else None, deadline=deadline):
             queue_seconds += time.monotonic()-queued
+            if before_send is not None and before_send() is False:
+                raise WorkBuddySDKError("任务或访问权限已更新，已停止发送结构。")
             remaining = timeout if deadline is None else min(timeout, deadline-time.monotonic())
             if remaining <= 0:
                 raise WorkBuddySDKError("模型调用超时。")
@@ -371,7 +376,8 @@ def complete(
                         or expected != system_prompt or bool(images) != (profile == "image")
                         or thinking != ("disabled" if images else None)):
                     raise WorkBuddySDKError("模型请求配置与当前通道不符。")
-                output, meta = _stage1_request(key, profile, prompt, images, time.monotonic()+remaining)
+                output, meta = _stage1_request(key, profile, prompt, images, time.monotonic()+remaining,
+                                               before_send=before_send)
                 return output, {**meta, "queue_ms": round(1000*queue_seconds)}
             result, error = _run_once(node, key, requested, prompt, system_prompt, remaining, images, thinking)
         if result is not None:

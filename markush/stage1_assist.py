@@ -73,14 +73,15 @@ def available():
     return workbuddy_sdk.available()
 
 
-def request_layout(records, *, on_wait=None):
+def request_layout(records, *, on_wait=None, before_send=None):
     if not available():
         raise ValueError("WorkBuddy 模型依赖或访问密钥尚未配置。")
     buffer = io.StringIO()
     rows = csv.writer(buffer, lineterminator="\n")
     rows.writerow(("id", "SMILES"))
     rows.writerows((i, row["key"]) for i, row in enumerate(records, 1))
-    return _request(PROMPT + "\n" + buffer.getvalue(), time.monotonic() + REFINE_SECONDS, on_wait)
+    return _request(PROMPT + "\n" + buffer.getvalue(), time.monotonic() + REFINE_SECONDS, on_wait,
+                    before_send=before_send)
 
 
 def _unique_object(pairs):
@@ -90,7 +91,7 @@ def _unique_object(pairs):
     return data
 
 
-def _request(prompt, deadline, on_wait):
+def _request(prompt, deadline, on_wait, *, before_send=None):
     try:
         output, details = workbuddy_sdk.complete(
             prompt,
@@ -99,6 +100,7 @@ def _request(prompt, deadline, on_wait):
             model=MODEL,
             priority=workbuddy_sdk.PRIORITY_USER_JOB,
             on_wait=on_wait,
+            before_send=before_send,
         )
     except workbuddy_sdk.WorkBuddySDKError as exc:
         raise ValueError(str(exc)) from None
@@ -250,11 +252,12 @@ def verify_layout(records, proposed, *, deadline=None):
     )
 
 
-def suggest(records, progress):
+def suggest(records, progress, *, before_send=None):
     progress("正在等待 WorkBuddy 返回骨架", completed=0, total=2)
     candidate, details = request_layout(
         records,
         on_wait=lambda ahead: progress(f"排队等待 AI 通道（前方 {ahead} 个任务）", completed=0, total=2),
+        before_send=before_send,
     )
     progress("按模型连接位提取组合并回拼", completed=1, total=2)
     if not candidate:
@@ -346,6 +349,7 @@ def refine(records, progress, *, instruction="", compact=True, before_send=None)
         candidate, details = _request(
             prompt, deadline,
             lambda ahead: progress(f"排队等待 AI 通道（前方 {ahead} 个任务）", completed=turn, total=2),
+            before_send=before_send,
         )
         stats["attempts"] += 1
         stats["correction_code"] = feedback and feedback["code"]
