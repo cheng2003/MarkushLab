@@ -51,6 +51,7 @@ test('手绘未暂存选择保护关闭、Esc 和遮罩，暂存失败后可重�
   await expect(choices).toContainText('本图已选 2 / 2 条')
   await page.keyboard.press('Escape')
   await expect(warning).toContainText('逐条选择 2 条')
+  await expect(button(warning,'继续核对')).toBeFocused()
   await page.screenshot({path:info.outputPath('guard.png')})
   await page.keyboard.press('Escape')
   await expect(warning).toHaveCount(0)

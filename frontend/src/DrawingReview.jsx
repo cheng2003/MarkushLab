@@ -115,9 +115,11 @@ function VerifiedPicks({plan,onPick,children,context}) {
           {plan.scope_complete?'额外结构 '+plan.extra_count+' 个'
             :'范围尚未核完，'+(plan.extra_count?'至少 '+plan.extra_count+' 个额外结构':'暂未发现额外结构')}
         </span></p>
-        <details><summary>查看全部 {plan.ids.length} 条编号和切法</summary>
-          {entries.map(entry=><p key={entry}>{entry}</p>)}
-        </details>
+        {entries.join('　').length<=90
+          ? <div className="drawing-picks">{entries.map(entry=><span key={entry}>{entry}</span>)}</div>
+          : <details><summary>查看全部 {plan.ids.length} 条编号和切法</summary>
+              {entries.map(entry=><p key={entry}>{entry}</p>)}
+            </details>}
       </div>
       <div>
         <button className="button primary small" type="button" onClick={()=>onPick(plan)}>{children}</button>

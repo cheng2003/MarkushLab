@@ -844,7 +844,7 @@ test('显示逐行复验反馈，确认才填入各类的实际切法',async ({p
   await button(modal,'查看建议 · 3 条').click()
   await expect(results.getByRole('region',{name:'WorkBuddy 建议'})).toBeFocused()
   await expect(results).toContainText('第 3 类切法')
-  await results.getByText('查看全部 3 条编号和切法').click()
+  await expect(results.locator('.drawing-picks span')).toHaveCount(3)
   await expect(results.getByText(/^第 3 类切法 .* · C$/)).toBeVisible()
   await sample.getByLabel('核对建议编号').selectOption('C')
   await expect(sample).toContainText('第 3 类')

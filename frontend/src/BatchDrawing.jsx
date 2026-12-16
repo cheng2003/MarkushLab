@@ -568,7 +568,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
         {saveError&&<span className="field-error" role="alert">{saveError}</span>}
       </section></div>
       <div className="modal-footer">
-        <button type="button" className="button secondary" autoFocus disabled={!!busy} onClick={()=>setPreview(null)}>返回选择</button>
+        <button type="button" className="button secondary" data-initial-focus disabled={!!busy} onClick={()=>setPreview(null)}>返回选择</button>
         <button type="button" className="button primary" disabled={!!busy||planBlocked(chosenPlan)} onClick={()=>save()}>
           {busy?'正在保存…':useLimited?'确认按已列组合保存':'确认保存新版本'}
         </button>
@@ -913,7 +913,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
       {!!stashError&&<p role="alert" className="field-error">{stashError} 本次选择仍在窗口中。</p>}
       <div className="modal-footer">
         <button type="button" className="text-button" disabled={!!busy} onClick={onClose}>放弃选择</button>
-        <button type="button" className="button secondary" autoFocus disabled={!!busy} onClick={()=>setClosing(null)}>继续核对</button>
+        <button type="button" className="button secondary" data-initial-focus disabled={!!busy} onClick={()=>setClosing(null)}>继续核对</button>
         <button type="button" className="button primary" disabled={!!busy||!scratch||scratch.unavailable}
           onClick={()=>saveProgress(closing)}>{busy?'正在暂存…':trial?'暂存并关闭':'暂存修改前的选择并关闭'}</button>
       </div>
@@ -925,7 +925,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
       {scratch.draft.instruction!==overwrite.draft.instruction&&<p>拆分偏好已改变。</p>}
       <p>每份基础稿只保留你的一份暂存。覆盖后无法恢复原暂存，草稿版本不变。</p>
       <div className="modal-footer">
-        <button type="button" className="button secondary" autoFocus onClick={()=>setOverwrite(null)}>返回选择</button>
+        <button type="button" className="button secondary" data-initial-focus onClick={()=>setOverwrite(null)}>返回选择</button>
         <button type="button" className="button primary" onClick={()=>saveProgress(overwrite,true)}>确认覆盖并关闭</button>
       </div>
     </DecisionDialog>}

@@ -8,6 +8,8 @@ export function DecisionDialog({ title, busy, onBack, children, className = '' }
   useEffect(() => {
     const dialog = ref.current
     dialog.showModal()
+    // React's autoFocus runs before a native dialog is open. Choose the safe action after showModal.
+    dialog.querySelector('[data-initial-focus]')?.focus({preventScroll:true})
     return () => dialog.close()
   }, [])
   return <dialog className={'core-decision '+className} ref={ref} aria-label={title}
@@ -53,7 +55,9 @@ function AnchorExamples({ examples }) {
 }
 
 export function SaveImpact({ item }) {
-  const pending = Object.keys(checks).filter(key=>item.checks?.[key]===false)
+  const extras=item.extra_count ?? item.extras
+  const pending=Object.keys(checks).filter(key=>item.checks?.[key]===false &&
+    !(key==='scope' && (extras || !item.scope_complete)))
   return <>
     <b className={item.lost.length || !item.after ? 'core-loss' : ''}>回拼一致 {item.before} → {item.after} / {item.total}</b>
     <span>成文已覆盖 {item.scope_covered} / {item.total}{!item.scope_complete && ' · 范围尚未核完'}</span>
@@ -65,8 +69,7 @@ export function SaveImpact({ item }) {
     {item.risks?.map(risk=><strong key={risk} className="core-loss">{risk}</strong>)}
     {!!item.anchor_examples?.length && <AnchorExamples examples={item.anchor_examples}/>}
     {item.reasons?.map(({reason,count})=><span className="core-loss" key={reason}>{count} 条 · {reason}</span>)}
-    {!!item.extras && <span className="core-loss">发现额外结构示例 {item.extras} 个，
-      去重后共发现{!item.scope_complete&&'至少'} {item.extra_count ?? item.extras} 个额外结构，请核对组合范围。</span>}
+    {!!extras && <span className="core-loss">成文范围需核对 · 发现{(!item.scope_complete||item.extra_count==null)&&'至少'} {extras} 个额外结构</span>}
     {!!pending.length && <span className="core-loss">{pending.map(key=>checks[key]).join('、')}需核对</span>}
     {[[item.lost,'不再回拼一致'],[item.scope_lost,'成文不再确认覆盖'],[item.gained,'新增回拼一致'],[item.changed,'取值变化'],
       [item.anchor_moved_ids,'位置或切口变化'],[item.ambiguous_ids,'存在多种归属'],[item.anchor_unverified_ids,'位置待核对']]

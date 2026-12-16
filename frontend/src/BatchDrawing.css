@@ -103,6 +103,8 @@
 .drawing-apply { margin-top: 6px; }
 .drawing-apply > div { min-width: 0; }
 .drawing-apply details { margin-top: 4px; }
+.drawing-apply .drawing-picks { display: flex; flex-wrap: wrap; gap: 3px 14px; margin-top: 4px; font-size: 12px; }
+.drawing-apply > div:first-child { flex: 1 1 340px; }
 .drawing-apply p { margin-top: 0; color: var(--ink); }
 .drawing-review .drawing-risk { font-weight: 650; color: #925018; }
 .drawing-proof { margin-top: 8px; align-items: center; }
