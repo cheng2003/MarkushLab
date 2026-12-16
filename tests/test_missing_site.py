@@ -58,7 +58,7 @@ def verify_hint(core, targets, expected):
      "CC(=O)NC[C@@H](F)c1ncc([*:7])cc1[*:1]"),
     ("CC/C=C/c1ncc([*:7])cc1", ("CC/C=C/c1ncc(C#N)cc1","CC/C=C/c1ncc(N)cc1Cl"), "CC/C=C/c1ncc([*:7])cc1[*:1]"),
     ("Oc1ncc([*:5])cc1", ("Oc1ncc(F)cc1","COc1ncc(Br)cc1"), "[*:1]Oc1ncc([*:5])cc1"),
-    ("Cc1ccc([*:1])cc1", ("Cc1ccc(F)cc1","Cc1ccc(F)c(Cl)c1"), "Cc1ccc([*:1])c([*:2])c1"),
+    ("Cc1cc([*:1])ccc1", ("Cc1cc(F)ccc1","Cc1cc(F)c(Cl)cc1"), "Cc1cc([*:1])c([*:2])cc1"),
 ])
 def test_unique_extension_preserves_every_old_position(core, targets, expected):
     verify_hint(core, targets, expected)
@@ -74,13 +74,27 @@ def test_a_distinct_structure_is_needed_to_disambiguate_two_fixed_fluorines():
         trial, _ = drawing("Fc1ccc([*:1])"+extra, targets)
         assert len(trial["auto"]) == 2
     extended = (*targets, "Fc1ccc(Br)c(Cl)c1")
-    expected = "Fc1ccc([*:1])c([*:2])c1"
+    # The second substitution fixes the drawing but the old para ring
+    # still has two distinct projections for the proposed hydrogen.
     for inputs in (extended, extended[::-1]):
-        verify_hint(core, inputs, expected)
+        assert candidates.suggest_missing_site(*drawing(core, inputs)) is None
+
+
+def test_meta_ring_breaks_projection_symmetry_but_still_needs_both_examples():
+    core = "Fc1cc([*:1])ccc1"
+    targets = ("Fc1cc(C)ccc1", "Fc1cc(F)c(Cl)cc1")
+    assert candidates.suggest_missing_site(*drawing(core, targets)) is None
+    for extra in ("c([*:2])cc1", "ccc1[*:2]"):
+        trial, _ = drawing("Fc1cc([*:1])"+extra, targets)
+        assert len(trial["auto"]) == 2
+    extended = (*targets, "Fc1cc(Br)c(Cl)cc1")
+    for inputs in (extended, extended[::-1]):
+        verify_hint(core, inputs, "Fc1cc([*:1])c([*:2])cc1")
 
 
 @pytest.mark.parametrize("core,targets", [
     (CORE, BATCH[:1]),
+    ("Cc1ccc([*:1])cc1", ("Cc1ccc(F)cc1","Cc1ccc(F)c(Cl)c1")),  # two positions for the old H
     (CORE, (*BATCH, "COc1ncc(Cl)c(Br)c1")),  # incompatible locations
     (CORE, (BATCH[0], "COc1ncc(C)c(Br)c1Cl")),  # two missing sites
     (CORE, (*BATCH, "F/C=C/F")),  # unrelated scaffold

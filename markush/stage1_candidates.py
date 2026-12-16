@@ -6,14 +6,15 @@ from time import monotonic
 
 from rdkit import Chem, rdBase
 
+from .assignment_trace import input_assignment_trace
 from .chemistry import (ATOM_VARIABLE, DUMMY_ATOM, ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count,
                         atom_variable_positions, chain_length_sites, core_site_labels, decompose,
-                        draft_attachment_atoms, linked_r_layout, molecule, rebuild, serialize_draft_mol,
-                        set_x1_element, validated_formula_smiles)
+                        draft_attachment_atoms, linked_r_layout, molecule, normalize_markush_smiles, rebuild,
+                        serialize_draft_mol, set_x1_element, validated_formula_smiles, x1_atom)
 from .term_semantics import (CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain,
                              remove_vacant, vacant_endpoint)
 from .stage1_mutations import combo_key, remap_ports, term_key
-from .total_formula import MAX_SITES, find_placements
+from .total_formula import MAX_SITES, find_placements, variable_template
 
 MAX_ROW_CHOICES = 64
 MAX_X_COMBINATIONS = 16
@@ -455,52 +456,102 @@ def _solve_options(group, rows, x_options):
     return auto, pending
 
 
-def _single_additions(core, sites, number, missing, targets):
-    """Intersect feasible extensions, preserving all numbered ports even on symmetric scaffolds."""
+def _gap_element(atom):
+    if x1_atom(atom):
+        return "CH" if atom.GetAtomicNum() == 6 else "N"
+    if (atom.GetAtomicNum() in (8, 16) and atom.GetDegree() == 2 and not atom.GetTotalNumHs()
+            and not (atom.GetIsotope() or atom.GetFormalCharge() or atom.GetNumRadicalElectrons())
+            and all(b.GetIsAromatic() if atom.GetIsAromatic() else b.GetBondType() == Chem.BondType.SINGLE
+                    for b in atom.GetBonds())):
+        return atom.GetSymbol()
+
+
+def _single_change(core, sites, number, missing, deadline):
+    """Intersect whole labelled graphs, including competing R and X explanations."""
     fixed = [a for a in core.GetAtoms() if a.GetAtomicNum()]
     index = {a.GetIdx(): i for i, a in enumerate(fixed)}
     existing = {(index[a.GetNeighbors()[0].GetIdx()], str(a.GetBonds()[0].GetBondType()), 0)
                 for a in sites.values()}
     if len(existing) != len(sites):
         return None
-    bare = Chem.DeleteSubstructs(core, DUMMY_ATOM)
+    # The broad query only discovers alternatives. It never validates a cut or its stereochemistry.
+    query = variable_template(Chem.DeleteSubstructs(core, DUMMY_ATOM))
     candidates, by_position = None, {}
-    deadline = monotonic() + 1
-    for smiles in dict.fromkeys(targets[key] for key in missing):
+    for smiles in dict.fromkeys(missing):
         target = molecule(smiles)
         if target is None:
             return None
         kekule = Chem.Mol(target)
         Chem.Kekulize(kekule, clearAromaticFlags=True)
         choices = set()
-        for pattern in find_placements(target, kekule, bare, deadline):
+        for pattern, matches in find_placements(target, kekule, query, deadline, allow_empty=True).items():
             extra = pattern - existing
-            if len(extra) != 1:
+            if len(extra) > 1:
                 continue
-            (pos, bond, ordinal), = extra
-            atom = fixed[pos]
-            if ordinal or bond != "SINGLE" or atom.GetChiralTag() or not atom.GetNumImplicitHs():
-                # Never make another placement look unique by dropping a harder extension.
-                return None
-            if pos not in by_position:
-                extended = Chem.RWMol(core)
-                port = Chem.Atom(0)
-                port.SetAtomMapNum(number)
-                extended.AddBond(atom.GetIdx(), extended.AddAtom(port), Chem.BondType.SINGLE)
-                Chem.SanitizeMol(extended)
-                by_position[pos] = validated_formula_smiles(extended)
-            choices.add(by_position[pos])
-        if not choices or monotonic() >= deadline:
-            return None
+            for order, _ in matches:
+                changed = [i for i,j in enumerate(order)
+                           if fixed[i].GetAtomicNum() != target.GetAtomWithIdx(j).GetAtomicNum()]
+                if len(changed) + len(extra) != 1:
+                    continue
+                if changed:
+                    pos, = changed
+                    atom, other = fixed[pos], target.GetAtomWithIdx(order[pos])
+                    before, after = _gap_element(atom), _gap_element(other)
+                    if ({before, after} not in ({"CH", "N"}, {"O", "S"})
+                            or atom.GetIsAromatic() != other.GetIsAromatic()
+                            or atom.GetChiralTag() or other.GetChiralTag()
+                            or any(not a.GetAtomicNum() for a in atom.GetNeighbors())):
+                        return None
+                else:
+                    (pos, bond, ordinal), = extra
+                    atom = fixed[pos]
+                    before = after = None
+                    if ordinal or bond != "SINGLE" or atom.GetChiralTag() or not atom.GetNumImplicitHs():
+                        return None
+                key = (pos, before, after)
+                if key not in by_position:
+                    marked = Chem.RWMol(core)
+                    if changed:
+                        marked.GetAtomWithIdx(atom.GetIdx()).SetAtomMapNum(1)
+                    else:
+                        port = Chem.Atom(0)
+                        port.SetAtomMapNum(number)
+                        marked.AddBond(atom.GetIdx(), marked.AddAtom(port), Chem.BondType.SINGLE)
+                        Chem.SanitizeMol(marked)
+                    by_position[key] = validated_formula_smiles(marked, x_sites=1 if changed else 0)
+                choices.add((by_position[key], before, after))
         candidates = choices if candidates is None else candidates & choices
-        if not candidates:
+        if not candidates or monotonic() >= deadline:
             return None
     return next(iter(candidates)) if candidates and len(candidates) == 1 else None
 
 
+def _verified_change(group, records, old, expected, deadline):
+    """A single set of terms can still put X or the new H on either side of a symmetric ring."""
+    solved, pending = solve_rows(group, records)
+    if pending or solved.keys() != {r["id"] for r in records}:
+        return False
+    rules = {"groups": [dict(group, name="I", assignments=solved)]}
+    for row in records:
+        key = row["id"]
+        if key in old:
+            if combo_key(solved[key]) != combo_key([*old[key], expected]):
+                return False
+        elif term_key(expected) in combo_key(solved[key]):
+            return False
+        trace = input_assignment_trace(row, rules)
+        if trace["status"] != "rebuilt" or monotonic() >= deadline:
+            return False
+        assignment, = trace["assignments"]
+        if assignment["missing_sites"] or any(t.get("alignment") != "unique" for t in assignment["terms"]):
+            return False
+    return True
+
+
 def suggest_missing_site(trial, records):
     """Read-only first drawing hint. The caller must require an unsaved batch with no parent."""
-    if (not trial["pending"] or len(records) > MAX_GAP_ROWS or atom_variable_count(trial) or trial.get("expected_head")
+    if (not trial["pending"] or len(records) > MAX_GAP_ROWS or atom_variable_count(trial)
+            or trial.get("atom_choices") or trial.get("expected_head")
             or any(trial.get(k) for k in ("families", "protected_ids", "excluded_ids", "undoable_ids"))
             or any(item["code"] != "template_mismatch" for item in trial["pending"])
             or any(row["problems"] or row.get("warnings") or not row["key"] for row in records)):
@@ -513,7 +564,7 @@ def suggest_missing_site(trial, records):
         return None
     try:
         core = molecule(trial["core"])
-        if core is None:
+        if core is None or any(a.GetAtomMapNum() for a in core.GetAtoms() if a.GetAtomicNum()):
             return None
         sites = draft_attachment_atoms(core)
         if (not sites or len(sites) >= MAX_SITES or len(Chem.GetMolFrags(core)) != 1
@@ -523,22 +574,36 @@ def suggest_missing_site(trial, records):
         labels = core_site_labels(core)
         number = next(i for i in range(1, 2 * len(sites) + 2)
                       if i not in sites and f"R{i}" not in labels.values())
-        proposed = _single_additions(core, sites, number, missing, targets)
-        if not proposed or core_site_labels(proposed) != {**labels, number: f"R{number}"}:
+        start = monotonic()
+        change = _single_change(core, sites, number, (targets[k] for k in missing), start + 1)
+        if not change:
             return None
-        solved, pending = solve_rows({"core": proposed}, records)
-        if pending or solved.keys() != targets.keys():
+        proposed, before, after = change
+        if normalize_markush_smiles(proposed) != proposed:
             return None
-        # Exact reconstruction alone cannot exclude a swap of old and new sites.
-        hydrogen = f"[H][*:{number}]"
-        if (any(combo_key(solved[key]) != combo_key([*parts, hydrogen]) for key, parts in old.items())
-                or any(term_key(hydrogen) in combo_key(solved[key]) for key in missing)):
+        group = dict(core=proposed)
+        if before:
+            if not old or core_site_labels(proposed) != labels:
+                return None
+            group.update(x_sites=1, atom_choices={"X1": sorted([before, after])})
+            original = next(concrete_variants(group, [(before,)]), None)
+            if not original or original[0] != serialize_draft_mol(core):
+                return None
+            expected, label = f"X1={before}", "X1"
+            reason = f"同一母核位置有 {before} 和 {after} 两种取值。改为 X1 后可多回拼 {len(missing)} 条，请复核位置与成文范围。"
+        else:
+            label = f"R{number}"
+            if core_site_labels(proposed) != {**labels, number: label}:
+                return None
+            expected = f"[H][*:{number}]"
+            reason = f"未匹配结构在同一位置多出一条连接。补入 {label} 后可多回拼 {len(missing)} 条，请核对新增位置和保护范围。"
+        if not _verified_change(group, records, old, expected, start + 3):
             return None
     except (ValueError, RuntimeError):
         return None
-    return dict(core=proposed, label=f"R{number}", recovered_ids=missing, after=len(solved),
-                reason=f"未匹配结构在同一位置多出一条连接。补入 R{number} 后可多回拼 {len(missing)} 条，"
-                       "请核对新增位置和保护范围。")
+    if before:
+        group["kind"] = "atom"
+    return dict(group, label=label, recovered_ids=missing, after=len(records), reason=reason)
 
 
 def drawing_positions(group, records, pending, families):
