@@ -607,7 +607,8 @@ class Worker:
                     prior = db.execute("""SELECT result FROM jobs WHERE project_id=? AND target=?
                         AND kind='total_formula' AND status='done' ORDER BY created DESC,rowid DESC LIMIT 1""",
                                        (row["project_id"], row["target"])).fetchone() if deep else None
-                    result = None if deep or payload.get("refresh") else verified_formula_for_input(
+                    # A single cached drawing cannot stand in for a multi-level merge.
+                    result = None if deep or payload.get("refresh") or len(rules.get("groups", [])) >= 3 else verified_formula_for_input(
                         db, row, payload["records"])
                 limits = rules.get("write_combination_limits", False)
                 if result:
@@ -641,10 +642,14 @@ class Worker:
                 if authorized():
                     if payload.get("refine"):
                         result = stage1_assist.refine(payload["records"], progress, instruction=payload["instruction"],
+                                                      context={**payload.get("context", {}),
+                                                               "existing": payload["existing_formulas"]},
                                                       before_send=authorized)
                     else:
                         result = stage1_assist.suggest(payload["records"], progress, before_send=authorized)
-                    if result["status"] == "verified" and any(
+                    if not authorized():
+                        result = {"status": "stale", "message": "当前基础稿已更新，请从当前版本发起。"}
+                    elif result["status"] == "verified" and not result.get("designs") and any(
                         same_formula(group, result["group"]) for group in payload["existing_formulas"]
                     ):
                         result = {"status": "equivalent", "message": "模型给出的通式与已有方案等价。",
