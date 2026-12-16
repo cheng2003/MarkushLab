@@ -77,7 +77,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         if resolved is None:
             item["reason"] = "指令中的位点名无法与图上标注一一对应，请核对。"
         elif scoped:
-            item["reason"] = "偏好包含条件、例外或否定，请分情况核对归属。"
+            item["reason"] = "偏好涉及条件、例外或无法完整核对的片段，请分情况核对归属。"
         elif report["local_preview"] and instruction:
             item["reason"] = "有符合偏好的方案，但范围外扩或尚未核完，请确认。"
         elif report["note"]:
@@ -87,8 +87,8 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         # reasoning. Never upload complete structures or resolve a proven conflict.
         undecided = any("preference_match" not in t for t in passed)
         taught = any(o["suggested_ids"] for o in options)
-        if (not scoped and resolved is not None and not follow_up and not report["skipped"] and len(passed)>1
-                and ((instruction and undecided) or (not instruction and taught))):
+        if (not scoped and resolved is not None and not follow_up and len(passed)>1
+                and ((instruction and undecided) or (not instruction and taught and not report["skipped"]))):
             follow_up = focus
 
     shared = shared_questions(batch,previous,records,prior,history,decisions,trial,body,
@@ -110,7 +110,11 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     ready = (plan and not questions and not shared and not summary.get("blocked_reasons") and not summary["risks"]
              and len(records) == summary["drawing_summary"]["applied"]
              and clean_stage1(plan["outcome"]))
-    return dict(ready_plan=plan if ready else None,
+    missing_site = None
+    if previous is None and body.expected_head is None and trial.get("pending"):
+        from .stage1_candidates import suggest_missing_site
+        missing_site = suggest_missing_site(trial, records)
+    return dict(ready_plan=plan if ready else None, missing_site=missing_site,
                 selections=selections, questions=questions, shared=shared, question_count=len(questions)+len(shared),
                 attempts=attempts, comparisons=comparisons, follow_up=follow_up,
                 drawing_summary=summary.get("drawing_summary"), alternatives=alternatives,
