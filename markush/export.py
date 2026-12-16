@@ -13,7 +13,7 @@ from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
 
 from .chemistry import (DIRECT_BONDS, LINKED_R_VALUE, atom_variable_count, core_site_labels, direct_bond_type,
-                        draw_substituent, draw_variable_labels,
+                        draw_substituent, draw_variable_labels, ring_label_boxes, ring_labels,
                         fragment_endpoint_order, is_atom_variable, labels, linked_r_layout, linked_r_outer_bonds, molecule,
                         split_linked_r_values, validate_linked_r_values)
 from .fragment_split import prune_group_sub_definitions, sub_definition_option_matches
@@ -355,11 +355,7 @@ def allowed_combinations(group):
     return group["combinations"] if group["combinations"] is not None else group["assignments"].values()
 
 
-def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, substituent=False,
-                         inline_fragment=False, legend=""):
-    legend_lines = legend.splitlines()
-    drawing_height = height - (10 + 24 * len(legend_lines)) if legend_lines else height
-    drawer = rdMolDraw2D.MolDraw2DCairo(width, drawing_height)
+def _draw_structure(drawer, mol, monochrome, x_sites, substituent):
     options = drawer.drawOptions()
     if monochrome:
         options.useBWAtomPalette()
@@ -369,12 +365,49 @@ def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, sub
         draw_variable_labels(mol, options, x_sites=x_sites)
         drawer.DrawMolecule(mol)
     drawer.FinishDrawing()
-    raw = drawer.GetDrawingText()
-    if not (monochrome or legend or inline_fragment):
+    return drawer.GetDrawingText()
+
+
+def _ring_font(size):
+    for filename in ("msyh.ttc", "simhei.ttf", "simsun.ttc", "NotoSansCJK-Regular.ttc", "PingFang.ttc"):
+        try:
+            font = ImageFont.truetype(filename, size=size)
+        except OSError:
+            continue
+        if bytes(font.getmask("环")) != bytes(font.getmask("\uffff")):
+            return font
+    raise ValueError("缺少可显示中文变量名的字体，无法可靠导出结构图。")
+
+
+def _draw_ring_labels(image, layout, names):
+    canvas = ImageDraw.Draw(image)
+    for _,name,_,(x0,y0,x1,y1) in ring_label_boxes(layout,names):
+        font = _ring_font(max(1,round(min((x1-x0)/1.85, (y1-y0)*1.15))))
+        box = canvas.textbbox((0,0), name, font=font)
+        center = (x0+x1-box[0]-box[2])/2, (y0+y1-box[1]-box[3])/2
+        canvas.rectangle((int(x0),int(y0),int(x1),int(y1)), fill="white")
+        canvas.text(center, name, font=font, fill="black")
+
+
+def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, substituent=False,
+                         inline_fragment=False, legend=""):
+    legend_lines = legend.splitlines()
+    drawing_height = height - (10 + 24 * len(legend_lines)) if legend_lines else height
+    drawer = rdMolDraw2D.MolDraw2DCairo(width, drawing_height)
+    raw = _draw_structure(drawer, mol, monochrome, x_sites, substituent)
+    names = ring_labels(mol)
+    if not (monochrome or legend or inline_fragment or names):
         return raw, width, height
     prepared = io.BytesIO()
     with Image.open(io.BytesIO(raw)) as source:
         image = source.convert("L") if monochrome or legend else source.copy()
+        if names:
+            reference = rdMolDraw2D.MolDraw2DSVG(width, drawing_height)
+            layout = _draw_structure(reference, Chem.Mol(mol), monochrome, x_sites, substituent)
+            for index in names:
+                if (reference.GetDrawCoords(index) - drawer.GetDrawCoords(index)).Length() > 0.1:
+                    raise ValueError("中文位点与图中连接位置不一致，已停止导出。")
+            _draw_ring_labels(image, layout, names)
         if legend:
             combined = Image.new("L", (width, height), "white")
             combined.paste(image, (0, 0))
