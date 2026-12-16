@@ -1062,14 +1062,15 @@ export default function BatchDrawing({root,batchId,revisionId,records,formulas,o
   const close = ()=>setOpened(current=>current===opened ? null : current)
   useEffect(()=>setOpened(current=>current?.source===source ? current : null),[source])
   useImperativeHandle(drawingRef,()=>({
+    openBlank() {
+      if (!blocked) setOpened({source})
+    },
     openFormula(group) {
       if (blocked || !group?.core) return
       setOpened(current=>current?.source===source ? current : {source,group})
     },
   }),[blocked,source])
   return <>
-    <button type="button" className="button secondary small" disabled={blocked}
-      onClick={()=>setOpened({source})}><Pencil size={15}/>画通式拆整批</button>
     {opened?.source===source&&<DrawingDialog key={source} selectedFormula={opened.group}
       {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice,initialFormula,structureLocks}} onClose={close}
       onSaved={async result=>{close();await onSaved(result)}}/>}

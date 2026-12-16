@@ -1064,6 +1064,8 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const linkedGroup=dialog?.focusedLinked ? dialog.initial.groups.find(item=>item.name===dialog.initialGroup) : null
   const rowIndex=sourceChoices.findIndex(choice=>choice.record===row)
   const draftCheck=previewingTotal ? total.check : previewVersion?.job.result
+  const drawingDisabled=Boolean(batchAction||stage1CoverageBusy||switchingScheme||versionSwitching||
+    (!version&&buildingCandidates)||!batch?.records?.length)
   const toolbar=(
         <div className="toolbar">
           {!stage1Structure&&version?.job.status==='done'&&<a className="button secondary small" href={'/api'+root+'/revisions/'+version.revision.id+'/word'}><Download size={16}/>导出 Word</a>}
@@ -1079,10 +1081,8 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
             </button>
           )}
           {canDraw&&<section aria-label="整批手绘" id={drawingEntryId} tabIndex={-1}>
-            <BatchDrawing drawingRef={drawingRef} autoAdvice={data.chain_ai_auto} root={root} batchId={batch.id} initialFormula={followUp?.formula}
-              structureLocks={version?.structure_locks}
-              records={batch.records} formulas={version?.revision.data.groups} revisionId={revisionId} {...{openEditor,onSaved}}
-              disabled={Boolean(batchAction||stage1CoverageBusy||switchingScheme||versionSwitching||(!version&&buildingCandidates))}/>
+            <button type="button" className="button secondary small" disabled={drawingDisabled}
+              onClick={()=>drawingRef.current?.openBlank()}><Pencil size={15}/>画通式拆整批</button>
           </section>}
         </div>
   )
@@ -1170,6 +1170,10 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       <ModelDesignChoices result={assistedResponse.result} onPreview={previewDesign}
         disabled={switchingScheme||versionSwitching} onEdit={canDraw&&!batchAction&&!stage1CoverageBusy?editDesign:null}/>}
     <section className="panel workspace-panel" aria-label="结构与权利要求">
+      {/* Incoming comparisons can replace the toolbar while the user is drawing. */}
+      {canDraw&&<BatchDrawing drawingRef={drawingRef} autoAdvice={data.chain_ai_auto} root={root} batchId={batch.id}
+        initialFormula={followUp?.formula} structureLocks={version?.structure_locks} records={batch.records}
+        formulas={version?.revision.data.groups} revisionId={revisionId} {...{openEditor,onSaved}} disabled={drawingDisabled}/>}
       {batchTask?.kind==='scaffolds'&&<ActionStatus floating>正在提交骨架生成任务…</ActionStatus>}
       {batchTask?.kind==='assignments'&&<ActionStatus floating>正在更新 {batchTask.count} 条分子归属…</ActionStatus>}
       {switchingScheme&&!schemePreview&&<ActionStatus floating>{schemeMessage}</ActionStatus>}
