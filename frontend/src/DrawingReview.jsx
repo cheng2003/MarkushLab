@@ -1,5 +1,5 @@
-import React from 'react'
-import { issueName } from './api'
+import React, { useEffect, useState } from 'react'
+import { api, issueName } from './api'
 import { preselected } from './CutComparison'
 
 const status = {automatic:'自动匹配',selected:'按选择采用',undecided:'切法待选',protected:'受保护',
@@ -22,25 +22,55 @@ export function DrawingSummary({summary,saved}) {
   </details>
 }
 
+function VerifiedPicks({plan,onPick,children}) {
+  return <div>
+    <p>按同一条件在本机复验 {plan.ids.length} 条，整稿回拼 {plan.after} 条，额外结构{plan.scope_complete?' ':'至少 '}{plan.extra_count} 个。</p>
+    <details><summary>查看符合条件的编号</summary>{plan.picks.map(p=>
+      <p key={p.family+'-'+p.option}>第 {p.family.slice(1)} 类切法 {p.option.slice(1)} · {p.ids.join('、')}</p>)}</details>
+    <button className="button secondary small" type="button" onClick={()=>onPick(plan)}>{children}</button>
+  </div>
+}
+
+export function TeachingAdvice({path,request,onPick}) {
+  const [result,setResult] = useState(null)
+  useEffect(()=>{
+    const controller = new AbortController()
+    const timer = setTimeout(async()=>{
+      try {
+        const {transfer} = await api(path+'/compare',{method:'POST',body:JSON.parse(request),signal:controller.signal})
+        if (!controller.signal.aborted) setResult({request,transfer})
+      } catch {
+        // Optional local check. Keep all manual controls usable if it fails.
+        if (!controller.signal.aborted) setResult(null)
+      }
+    },350)
+    return ()=>{ clearTimeout(timer); controller.abort() }
+  },[path,request])
+  const plan = result?.request===request&&result.transfer
+  if (!plan) return null
+  return <section className="drawing-review" aria-label="示教复验">
+    <strong>参照 {plan.examples.join('、')} 的切法</strong>
+    <p>推测规则为 {Object.entries(plan.conditions).map(([site,words])=>site+' '+words.join('且')).join('，')}。请核对是否适用于其他编号。</p>
+    <VerifiedPicks plan={plan} onPick={onPick}>确认示教并填入另 {plan.ids.length} 条</VerifiedPicks>
+  </section>
+}
+
 function ModelAdvice({advice,onPick}) {
   if (!advice) return null
   if (advice.pending) return <p role="status">WorkBuddy 正在后台核对。可以直接调整或保存，迟到的建议会失效。
     <button className="text-button" type="button" onClick={advice.stop}>停止等待</button></p>
   const interpreted = advice.interpretation
-  const choice = (interpreted ? advice.trials.find(t=>t.trial===interpreted.trial)
-                              : advice.trials && preselected(advice))?.proposal
+  const candidate = interpreted ? advice.trials.find(t=>t.trial===interpreted.trial) : advice.trials && preselected(advice)
+  const choice = candidate?.passed&&!candidate.preference_conflict&&candidate.proposal
+  const feedback = advice.history?.filter(item=>item.tool==='match'&&item.status==='ok').at(-1)
   const combined = advice.combined
   return <div>
     <p>WorkBuddy {advice.rounds>0&&'已请求 '+advice.rounds+' 轮'} · {advice.note||'建议仅供核对，请确认切口。'}</p>
     {interpreted&&<p>模型理解为 {Object.entries(interpreted.conditions).map(([k,v])=>k+' 取'+v).join('，')}</p>}
-    {combined&&<div>
-      <p>按同一条件在本机复验 {combined.ids.length} 条，整稿回拼 {combined.after} 条，额外结构{combined.scope_complete?' ':'至少 '}{combined.extra_count} 个。</p>
-      <details><summary>查看符合条件的编号</summary>{combined.picks.map(p=>
-        <p key={p.family}>第 {p.family.slice(1)} 类切法 {p.option.slice(1)} · {p.ids.join('、')}</p>)}</details>
-      <button className="button secondary small" type="button" onClick={()=>onPick(combined)}>
-        确认理解并填入 {combined.picks.length} 类共 {combined.ids.length} 条
-      </button>
-    </div>}
+    {feedback&&<p>按条件筛查的编号中，{feedback.unique} 条切法唯一，{feedback.ambiguous} 条有多种切法，{feedback.unmatched} 条没有符合条件的切法。</p>}
+    {combined&&<VerifiedPicks plan={combined} onPick={onPick}>
+      确认理解并填入 {new Set(combined.picks.map(p=>p.family)).size} 类共 {combined.ids.length} 条
+    </VerifiedPicks>}
     {choice&&<button className="button secondary small" type="button" onClick={()=>onPick(choice)}>
       确认理解并填入第 {advice.family.slice(1)} 类切法 {choice.choice.slice(1)}
     </button>}

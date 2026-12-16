@@ -670,3 +670,154 @@ test('大域续算支持暂停、刷新和恢复且不改正文',async ({page})=
   expect(final.job.result.draft_scope).toMatchObject({complete:true,extra_count:2394})
   expect(final.revision.data).toEqual(initial.revision.data)
 })
+
+test('首绘补位仅本机试算，返回原图后仍可选择补位并核对成文范围',async ({page},testInfo)=>{
+  const {head,modal,input,results,open,run,preview,apply}=await batch(page,'首绘补位试算',[
+    'A,COc1ncc(F)cc1','B,COc1ncc(Br)cc1Cl','C,COc1ncc(O)cc1C#N'])
+  const core='COc1ncc([*:5])cc1'
+  const hint=results.getByRole('region',{name:'补位试算建议'})
+  const probe=button(hint,'补入 R1 重新试算')
+  const requests=[]
+  page.on('request',r=>{
+    if (r.method()==='POST'&&r.url().includes('/drawing')) requests.push(r.url().split('/drawing')[1])
+  })
+  await open(core)
+  await run()
+  await expect(input).toHaveValue(core)
+  await expect(results).toContainText('自动匹配 1 条')
+  await expect(hint).toContainText('新增回拼编号：B、C')
+  await expect(hint).toContainText('原已回拼的 1 条在 R1 填氢（H）')
+  await expect(hint).toContainText('请复核组合限制')
+  const picture=hint.getByRole('img',{name:'补入 R1 的建议通式'})
+  await picture.scrollIntoViewIfNeeded()
+  await expect.poll(()=>picture.evaluate(img=>img.naturalWidth)).toBeGreaterThan(0)
+  await hint.screenshot({path:testInfo.outputPath('missing-site.png')})
+  await results.getByText(/^自动匹配的编号/).click()
+  await results.getByText(/^逐行排除例外/).click()
+  const excluded=results.getByRole('checkbox',{name:'排除 A'})
+  await excluded.check()
+  await expect(hint).toHaveCount(0)
+  await excluded.uncheck()
+  await probe.click()
+  await expect(input).toHaveValue(core+'[*:1]')
+  await expect(results).toContainText('自动匹配 3 条')
+  await expect(hint).toHaveCount(0)
+  expect(await head()).toBeNull()
+  await button(modal,'返回原通式').click()
+  await expect(input).toHaveValue(core)
+  await expect(results).toContainText('自动匹配 1 条')
+  expect(requests).toEqual(['','/assist','','/assist'])
+  await probe.click()
+  await expect(results).toContainText('自动匹配 3 条')
+  expect(await head()).toBeNull()
+  const plan=await preview()
+  expect(plan.response.strict.extra_count).toBe(6)
+  const saved=await apply(plan)
+  expect(saved.job.result.verified_ids.sort()).toEqual(['A','B','C'])
+  await open(core)
+  await run()
+  await expect(hint).toHaveCount(0)
+})
+
+test('首绘补位失败可退回，补位成功也不外发或替换原图的恢复入口',async ({page})=>{
+  const {head,input,modal,open,results,run}=await batch(page,'首绘补位临时试算',[
+    'I,N#Cc1nnc(OC)c2ccccc12','II,N#Cc1nnc(F)c2cc(Br)ccc12'])
+  const core='N#Cc1nnc([*:4])c2ccccc12'
+  let external=0
+  for (const [pattern,flag] of [['**/api/projects/*','chain_ai_auto'],['**/drawing','ai_available']]) {
+    await page.route(pattern,async route=>{
+      const response=await route.fetch()
+      await route.fulfill({response,json:{...await response.json(),[flag]:true}})
+    })
+  }
+  await page.route('**/drawing/compare',async route=>{
+    external++
+    await route.abort()
+  })
+  await open(core)
+  await run()
+  const probe=button(results,'补入 R1 重新试算')
+  const consent=modal.getByRole('checkbox',{name:/本机无法判定时允许/})
+  await expect(consent).toBeChecked()
+  await page.route('**/drawing',route=>route.fulfill({status:503,json:{detail:'未完成补位'}}),{times:1})
+  await probe.click()
+  await expect(modal.getByRole('alert')).toContainText('未完成补位')
+  await button(modal,'返回原通式').click()
+  await expect(input).toHaveValue(core)
+  await expect(results).toContainText('自动匹配 1 条')
+  await page.route('**/drawing/assist',async route=>{
+    const response=await route.fetch()
+    await route.fulfill({response,json:{...await response.json(),follow_up:'F1'}})
+  },{times:1})
+  await probe.click()
+  await expect(results).toContainText('自动匹配 2 条')
+  await expect(consent).not.toBeChecked()
+  await open('')
+  await button(modal,'恢复上次手绘试算').click()
+  await expect(results).toContainText('自动匹配 1 条')
+  await expect(input).toHaveValue(core)
+  expect(external).toBe(0)
+  expect(await head()).toBeNull()
+})
+
+const lessonCore = 'O=C1CCCCN1c1cc([*:7][*:4])ccc1Cl'
+const lessonRows = ['CCO','CCN','CCF'].map((tail,i)=>'ABC'[i]+','+lessonCore.replace('[*:7][*:4]',tail))
+const firstCarbon = (family,id)=>family.options.find(o=>o.assignments[id].includes('R7=C([*:1])[*:7]')).key
+
+test('示教按完整切口在本机复验，不覆盖例外，确认前不改选项',async ({page})=>{
+  const {open,run,results,preview,head} = await batch(page,'结构示教复验',lessonRows)
+  await open(lessonCore)
+  const {result} = await run()
+  const requests=[]
+  page.on('request',r=>{if (r.url().endsWith('/drawing/compare')) requests.push(r.postDataJSON())})
+  const family = result.families[0]
+  await results.getByLabel('单独调整 A').selectOption(firstCarbon(family,'A'))
+  const advice = results.getByRole('region',{name:'示教复验'})
+  await expect(advice).toContainText('仅亚甲基')
+  await expect(advice).toContainText('另 2 条')
+  await results.getByLabel('查看本类分子').selectOption('B')
+  await expect(results.getByLabel('单独调整 B')).toHaveValue('')
+  await results.getByText(/^逐行排除例外/).first().click()
+  await results.getByRole('checkbox',{name:'排除 C'}).first().check()
+  await expect(advice).toContainText('另 1 条')
+  expect(requests.length).toBe(2)
+  expect(requests.every(r=>r.propagate&&!r.use_model&&!r.interpret)).toBe(true)
+  await button(advice,'确认示教并填入另 1 条').click()
+  await expect(advice).toHaveCount(0)
+  await expect(results.getByLabel('单独调整 B')).toHaveValue(firstCarbon(family,'B'))
+  const plan = await preview()
+  expect(plan.request.excluded_ids).toEqual(['C'])
+  expect(plan.request.selections.flatMap(s=>s.ids).sort()).toEqual(['A','B'])
+  expect(await head()).toBeNull()
+})
+
+test('显示逐行复验反馈，确认才填入各类的实际切法',async ({page})=>{
+  const {open,run,results,modal,preview,head} = await batch(page,'切口条件二次试算',lessonRows)
+  for (const [url,flag] of [['**/api/projects/*','chain_ai_auto'],['**/drawing','ai_available']]) {
+    await page.route(url, async route=>{
+      const response = await route.fetch()
+      await route.fulfill({response,json:{...await response.json(),[flag]:true}})
+    })
+  }
+  let release
+  const pending = new Promise(resolve=>{release=resolve})
+  await page.route('**/drawing/compare',async route=>{
+    expect(route.request().postDataJSON()).toMatchObject({interpret:true,use_model:true,include_structures:false})
+    const picks = await pending
+    await route.fulfill({json:{trials:[],rounds:2,interpretation:{conditions:{R7:'仅亚甲基'},trial:null},
+      history:[{status:'ok',tool:'match',unique:0,ambiguous:3,unmatched:0},
+        {status:'ok',tool:'match',unique:3,ambiguous:0,unmatched:0}],
+      combined:{ids:['A','B','C'],picks,after:3,extra_count:0,scope_complete:true}}})
+  })
+  await open(lessonCore)
+  await modal.getByLabel('本次整批拆分偏好').fill('R7 请只拿靠母核的一个亚甲基')
+  const {result} = await run()
+  const picks = result.families.map(f=>({family:f.key,option:firstCarbon(f,f.ids[0]),ids:f.ids}))
+  release(picks)
+  await expect(results).toContainText('3 条切法唯一')
+  await expect(button(modal,'预检整批改动')).toBeDisabled()
+  await button(results,'确认理解并填入 3 类共 3 条').click()
+  const plan = await preview()
+  expect(plan.request.selections).toEqual(picks)
+  expect(await head()).toBeNull()
+})
