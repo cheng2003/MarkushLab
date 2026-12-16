@@ -153,6 +153,10 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def fingerprint(data):
+    return digest(data.encode("utf-8"))
+
+
 def make_secret(password, salt=None):
     salt = salt or secrets.token_hex(16)
     key = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 600_000)

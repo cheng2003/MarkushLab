@@ -15,6 +15,7 @@ from ..stage1_decisions import decisions_for
 from ..storage import decode, digest, encode, enqueue
 from ..chain_advisor import compare_tools
 from ..drawing_advisor import DrawingTools
+from ..drawing_scratch import job_key, job_payload
 from ..routes import access, scoped
 
 
@@ -48,14 +49,13 @@ def drawing_router(edits, worker, current, local_trials):
         formula = dict(core=core,x_sites=count or None,atom_choices=body.atom_choices)
         source, previous, records, _, history, decisions = drawing_source(project,batch,body.expected_head,user)
         context = stage1_drawing.drawing_context(previous,decisions,history)
-        payload = dict(version=stage1_drawing.catalog_version(formula), formula=formula, expected_head=body.expected_head,
-                       check_cut_preference=body.check_cut_preference,
-                       rules_digest=source.parent_digest, records=records, **context)
+        payload = job_payload(formula, body.expected_head, body.check_cut_preference,
+                              source.parent_digest, records, context)
         with store.connection(write=True) as db:
             current = access(db,project,user)
             if current["batch_id"] != batch or current["head_id"] != body.expected_head:
                 raise HTTPException(409, "当前批次或基础稿已更新，请重新试算。")
-            job = enqueue(db,project,"stage1_draw",batch,payload,"stage1_draw:"+batch+":"+fingerprint(encode(payload)))
+            job = enqueue(db,project,"stage1_draw",batch,payload,job_key(batch,payload))
         worker.wake.set()
         return {"job_id":job, "ai_available":workbuddy_sdk.available()}
 
