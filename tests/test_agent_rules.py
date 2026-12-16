@@ -73,7 +73,7 @@ def test_ambiguous_evidence_can_be_refined_without_sending_structures(project_cl
     assert good(client.get(root))["project"]["head_id"] is None
 
 
-def test_large_branched_menu_uses_full_sets_before_joint_check(project_client, model):
+def test_large_branched_menu_uses_full_sets_before_joint_check(project_client, model, monkeypatch):
     data = drawing(project_client,("N(C)Cc2ccc(Cl)cc2","N(CC)Cc2ccc(F)cc2","N(CCC)Cc2ccccc2"),
                    "[*:7]([*:4])[*:9]")
     client, _, path, body, trial = data
@@ -84,6 +84,7 @@ def test_large_branched_menu_uses_full_sets_before_joint_check(project_client, m
     report = ask(data,text)
     assert report["skipped"] and report["combined"]["ids"] == list("ABC")
     assert report["combined"]["after"] == 3
+    monkeypatch.setattr("markush.cut_rules.segment_facts", lambda *_: pytest.fail("budget exceeded"))
     assert measure_options(trial,list("ABC"),monotonic()+5,limit=8) == {}
     assert measure_options(trial,list("ABC"),monotonic()-1) == {}
 

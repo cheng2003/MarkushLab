@@ -143,19 +143,16 @@ def measure_options(trial, eligible, deadline, *, limit=600):
     """Measure whole option sets or abstain. Never prove uniqueness from a shortlist."""
     from .cut_rules import segment_facts
 
-    rows = {}
-    measured = {}
-    remaining = limit
-    for family in trial["families"]:
+    # Count complete menus before any RDKit rebuild. A partial pass can never
+    # establish uniqueness and used to burn the whole budget on large drawings.
+    menus = [(f, [k for k in f["ids"] if k in eligible]) for f in trial["families"]
+             if not f.get("alignments") and len(f["options"]) >= 2]
+    if sum(len(f["options"]) * len(ids) for f, ids in menus) > limit:
+        return {}
+    rows, measured = {}, {}
+    for family, ids in menus:
         options = family["options"]
-        if family.get("alignments") or len(options) < 2:
-            continue
-        for key in family["ids"]:
-            if key not in eligible:
-                continue
-            remaining -= len(options)
-            if remaining < 0:
-                return {}
+        for key in ids:
             candidates, layout = {}, None
             for option in options:
                 if monotonic() >= deadline:
