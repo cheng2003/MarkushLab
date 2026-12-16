@@ -14,6 +14,10 @@ const simpleFragments = new Map([
   ['FC(F)(F)[*]', '三氟甲基'], ['[*]C(F)(F)F', '三氟甲基'],
 ])
 
+export function simpleFragmentName(smiles) {
+  return simpleFragments.get(smiles.replace(sitePattern,'[*]'))
+}
+
 export default function FormulaSubstituents({ combinations, assignment, moleculeId, draftFragments = [], siteLabels = null }) {
   const siteName = site => siteLabels?.[String(site)] || `R${site}`
   const [choice,setChoice] = useState(assignment ? 'assigned' : '0')
@@ -23,7 +27,7 @@ export default function FormulaSubstituents({ combinations, assignment, molecule
     if (linked) return {smiles:linked[2],sites:[Number(linked[1].slice(1))],linked:true}
     const smiles=part
     const sites = [...smiles.matchAll(sitePattern)].map(match=>Number(match[1])).sort((a,b)=>a-b)
-    return {smiles,sites,name:simpleFragments.get(smiles.replace(sitePattern,'[*]'))}
+    return {smiles,sites,name:simpleFragmentName(smiles)}
   }).sort((a,b)=>(a.sites[0]??Infinity)-(b.sites[0]??Infinity))
   const hasFragmentDrawing = fragments.some(fragment => !fragment.name)
   const endOrders = new Map(draftFragments.map(fragment=>[fragment.smiles,fragment.end_order]))

@@ -468,6 +468,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const batch=data.batch
   const [selected,setSelected]=useState(null)
   const [traceTarget,setTraceTarget]=useState(null)
+  const moleculeCard=useRef(null)
   const [selectedDraftGroup,setSelectedDraftGroup]=useState(null)
   const pendingDraftGroupRef=useRef(null)
   const [candidate,setCandidate]=useState('')
@@ -481,7 +482,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const [schemePreview,setSchemePreview]=useState(null)
   const [schemeOriginal,setSchemeOriginal]=useState(null)
   const [historicalBatch,setHistoricalBatch]=useState(null)
-  const [atoms,setAtoms]=useState(null)
+  const [highlight,setHighlight]=useState(null)
   const [schemeChoice,setSchemeChoice]=useState(null)
   const old=version&&version.revision.id!==data.project.head_id
   const latestDeferred=!onLayering&&data.versions.find(item=>item.id===data.project.head_id)?.stage>1
@@ -506,8 +507,18 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const historical=historicalBatch?.id===historicalId?historicalBatch:null
   const source=historicalId?historical?.batch:batch
   useEffect(()=>{
-    setSelected(null);setAtoms(null)
+    setSelected(null)
   },[historicalId,batch?.id])
+  useEffect(()=>{
+    setHighlight(null)
+    setTraceTarget(null)
+  },[batch?.id,revisionId])
+  useEffect(()=>{
+    if (!traceTarget || !moleculeCard.current) return
+    const card=moleculeCard.current
+    card.querySelector('[data-return-to-source]')?.focus({preventScroll:true})
+    card.querySelector('.mol')?.scrollIntoView({block:'center'})
+  },[traceTarget])
   useEffect(()=>{
     if (!version?.revision.id) return
     setSelectedDraftGroup(pendingDraftGroupRef.current)
@@ -539,6 +550,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     }).catch(error=>{if(alive)setCandidateError(error.message)})
     return()=>{alive=false}
   },[root,job?.id,job?.status,buildingCandidates])
+  if (versionSwitching) return null
   if(!batch&&!version) return <section className="panel"><Empty title="导入分子开始分析" Icon={FlaskConical}>
     <p>支持 Excel（.xlsx）和 UTF-8 CSV，第一行直接写表头，包含编号（编号 / 分子编号 / ID / No.）和 SMILES 两列。</p>
     <div className="import-guide">
@@ -608,9 +620,16 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const sourceChoices=moleculeChoices(source?.records||[])
   const row=draftGroup ? source?.records.find(item=>Object.hasOwn(draftGroup.assignments,item.id))
     : sourceChoices.find(item=>item.value===selected)?.record||source?.records[0]
+  const traceRevision=previewVersion?.revision.id
+  const activeTarget=traceTarget && traceTarget.line===row?.line && traceTarget.revisionId===traceRevision ? traceTarget : null
+  const activeHighlight=highlight && highlight.line===row?.line && highlight.revisionId===traceRevision ? highlight : null
+  const stage1Structure=!version||version.revision.stage===1
+  // A trace points into the original SMILES. Candidate alignments instead index
+  // the canonical SMILES, whose atom order may be completely different.
+  const candidateAlignment=activeHighlight?.order==='key'
+  const moleculeSmiles=stage1Structure && row?.key && !candidateAlignment ? row.raw||row.key : row?.key
   const group=draftGroup||groups.find(item=>row&&Object.hasOwn(item.assignments,row.id))
   const groupRef=group&&draft?.structures[group.name]
-  const stage1Structure=!version||version.revision.stage===1
   const editSavedFigures=Boolean(!old&&!viewingGroupedReference&&savedDraft&&version.job.status==='done')
   const editTotalFigures=Boolean(editSavedFigures&&total?.draft&&version.can_save_total_formula)
   const editVisibleFigures=previewingTotal ? editTotalFigures : editSavedFigures
@@ -709,16 +728,28 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const showCandidateTools=!stage1Structure||(!version&&!waitingForVersion&&!buildingCandidates)
   function selectMolecule(id,line) {
     setTraceTarget(null)
+    setHighlight(null)
     setSelected(line==null ? id : sourceChoices.find(choice=>choice.record.line===line)?.value)
     setSelectedDraftGroup(null)
   }
-  function locateAssignment(id,line) {
-    selectMolecule(id,line)
-    setAtoms(null)
-    setTraceTarget({line,revisionId})
+  function locateAssignment(id,line,alignment,originLabel='原处') {
+    const choice=line==null ? choiceById.get(id) : choiceByLine.get(line)
+    if (!choice || (id!=null && choice.record.id!==id)) return
+    const target={line:choice.record.line,revisionId:traceRevision}
+    selectMolecule(choice.value)
+    if (alignment?.length) setHighlight({...target,order:'key',atoms:alignment})
+    setTraceTarget({...target,originLabel,origin:document.activeElement,scrollY:window.scrollY})
+  }
+  function returnToSource() {
+    const {origin,scrollY}=traceTarget
+    setTraceTarget(null)
+    if (origin?.isConnected && origin.getClientRects().length) {
+      origin.focus({preventScroll:true})
+      origin.scrollIntoView({block:'center'})
+    } else window.scrollTo({top:scrollY})
   }
   function selectDraftGroup(name) {
-    setSelectedDraftGroup(name); setAtoms(null)
+    setSelectedDraftGroup(name); setHighlight(null); setTraceTarget(null)
   }
   function choosePreview(mode, groupName = null) {
     setSchemeChoice({revision:revisionId,mode})
@@ -977,7 +1008,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     const {id}=item
     const repairGroup=repairGroupFor(item)
     if (item.missingOnly) return <div key={'missing-'+id} className="list-row"><div><strong>漏覆盖 · {id}</strong></div>
-      <button className="text-button" onClick={()=>{selectMolecule(id);setAtoms(null)}}>定位</button>
+      <button className="text-button" onClick={()=>locateAssignment(id)}>定位</button>
       {repairGroup&&<button type="button" className="text-button"
         onClick={()=>edit(1,undefined,repairGroup.name,id)}>修正取值</button>}</div>
     const linkedIssues=(item.validationIssues||[]).filter(issue=>issue.group===repairGroup?.name)
@@ -985,7 +1016,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     return <React.Fragment key={index}><div className="list-row finding-row">
      <div><strong>{item.id?'分子 '+item.id:item.line!=null?`输入第 ${item.line} 行`:item.claim_id||item.group||'规则'}</strong>
       <small>{(item.reasons||[item.reason]).map(reason=>issueName[reason]||reason).join('；')}</small></div>
-     {(item.id||item.line!=null)&&<><button className="text-button" onClick={()=>{selectMolecule(item.id,item.line);setAtoms(item.atoms?.[0]||null)}}>定位</button>
+     {(item.id||item.line!=null)&&<><button className="text-button" onClick={()=>locateAssignment(item.id,item.line,item.atoms?.[0])}>定位</button>
        {repairGroup&&<button type="button" className="button primary small"
          onClick={()=>edit(1,undefined,repairGroup.name,item.id)}>修正取值</button>}
        {repairGroup&&<LinkedCutSuggestionButton group={repairGroup} issues={linkedIssues} assignments={linkedAssignments}
@@ -1001,7 +1032,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       {!!item.fragments?.length&&<div className="chips">{item.fragments.map((part,i)=><code className="chip" key={i}>{part}</code>)}</div>}
       {item.rebuild&&<p>回拼所得结构 <code>{item.rebuild}</code></p>}
       {item.atoms?.map((match,i)=><button type="button" key={i} className="text-button" onClick={()=>{
-        selectMolecule(item.id);setAtoms(match)
+        locateAssignment(item.id,item.line,match)
       }}>查看对齐 {i+1}</button>)}
     </details>}
     </React.Fragment>
@@ -1108,15 +1139,18 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
           )}
         </div></div>
       <div className={'structure-columns'+(draft?' with-draft-document':'')}>
-        <div className="structure-card"><div className="card-heading"><h3>原始分子</h3>
+        <div className="structure-card" ref={moleculeCard}><div className="card-heading"><h3>原始分子</h3>
+          {activeTarget&&
+            <button type="button" className="text-button" data-return-to-source onClick={returnToSource}>返回{activeTarget.originLabel}</button>}
           <select aria-label="选择分子" value={sourceChoices.find(choice=>choice.record===row)?.value||''}
-            onChange={e=>{selectMolecule(e.target.value);setAtoms(null)}}>
+            onChange={e=>selectMolecule(e.target.value)}>
             {!row&&<option value="">选择编号</option>}
             {sourceChoices.map(({record:r,value})=><option key={r.line} value={value}>
               编号 {r.id||'缺失'}{value!==r.id&&` · 第 ${r.line} 行`}
             </option>)}
           </select></div>
-          <Mol smiles={row?.key} atoms={atoms} monochrome={stage1Structure} alt={'分子 '+(row?.id||'')}/>
+          <Mol smiles={moleculeSmiles} atoms={activeHighlight?.atoms} monochrome={stage1Structure} alt={'分子 '+(row?.id||'')}/>
+          {candidateAlignment&&<button type="button" className="text-button" onClick={()=>setHighlight(null)}>清除对齐高亮</button>}
           {stage1Structure ? row?.raw&&<details className="structure-smiles">
             <summary>原始 SMILES</summary><code className="smiles">{row.raw}</code>
           </details> : <code className="smiles">{row?.raw||'—'}</code>}
@@ -1127,8 +1161,9 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
               path={root+'/revisions/'+previewVersion.revision.id+'/input-traces/'+row.line}
               refreshKey={previewVersion.job?.status}
               onDecide={onDecide} busy={batchAction}
-              locate={traceTarget?.line===row.line && traceTarget.revisionId===previewVersion.revision.id ? traceTarget : null}
-              onHighlight={setAtoms} activeAtoms={atoms}/>}
+              locate={activeTarget}
+              onHighlight={atoms=>setHighlight(atoms?.length ? {atoms,order:'raw',line:row.line,revisionId:traceRevision} : null)}
+              activeAtoms={candidateAlignment?null:activeHighlight?.atoms}/>}
           {row&&stage1Structure&&version&&!previewingTotal&&!viewingGroupedReference&&
             <AssignmentDecisions key={revisionId} {...{version,onDecide}} busy={batchAction} onLocate={locateAssignment}/>}
         </div>
@@ -1171,7 +1206,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       </div>
       {draft&&<Stage1ClaimPreview key={previewVersion.revision.id+':'+(showingAssisted?'assisted':previewingTotal?'total':'saved')}
         {...{draft,source}} version={previewVersion} outcome={previewVersion.job.result}
-        selectedGroup={group?.name} onSelectGroup={selectDraftGroup} onLocate={id=>{selectMolecule(id);setAtoms(null)}}
+        selectedGroup={group?.name} onSelectGroup={selectDraftGroup} onLocate={locateAssignment}
         onEditFigure={editVisibleFigures ? (item,fragment,location,initialMode)=>openDraftFigure(item,fragment,previewingTotal,location,initialMode) : undefined}
         onEditLinked={editLinkedRules ? openLinkedGroup : undefined}
         coreGroups={coreGroups} onReviewCore={reviewCore}
@@ -1289,7 +1324,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
               <button type="button" className="text-button" aria-label={'使用候选 '+option.id}
                 disabled={chosen(item).id===option.id} onClick={()=>{
                   setChoices(previous=>({...previous,[item.id]:option.id}))
-                  selectMolecule(item.input_ids[0]);setAtoms(null)
+                  selectMolecule(item.input_ids[0])
                 }}>{chosen(item).id===option.id?'当前使用':'用于基础稿'}</button>
             </div>)}
           </details>}
