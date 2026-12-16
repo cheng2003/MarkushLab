@@ -15,6 +15,7 @@ import { LinkedRCombo, LinkedRDialog, LinkedRGuide, linkedROptions, useLinkedRSi
 import Stage1ClaimPreview from './Stage1ClaimPreview'
 import { applyConfirmedChange, migrationNotes, useStage1Save } from './Stage1Save'
 import TotalFormulaComparison, { AssistedFormulaControls } from './TotalFormulaComparison'
+import ModelDesignChoices from './ModelDesignChoices'
 
 const defaultClaim = () => ({id:'C1', parent:null, title:'', text:'', groups:null, combinations:{}})
 const uniqueCombos = group => [...new Map((group.combinations ?? Object.values(group.assignments))
@@ -786,8 +787,8 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     } finally { setSchemeMessage('') }
   }
   async function previewDesign(identifier) {
-    if (old||!programResponse?.id||switchingScheme||versionSwitching) return
-    const job=programResponse.id
+    const job=identifier.startsWith('model-') ? assistedResponse?.id : programResponse?.id
+    if (old||!job||switchingScheme||versionSwitching) return
     const path=totalFormulaPath+'/designs/'+encodeURIComponent(identifier)
     setSchemeMessage('正在复核候选的变量与成文范围…')
     try {
@@ -864,6 +865,14 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       (outcome?.unassigned_ids?.length>0 || Object.keys(savedGroup.assignments).some(id=>!outcome?.verified_ids?.includes(id)))
     let preview
     openEditor(item.smiles, async (value,checkCanvas)=>{
+      if (value?.lockGroup) {
+        checkCanvas?.()
+        const result=await api(root+'/batches/'+batch.id+'/drawing/locks',{method:'POST',body:{
+          expected_head:revisionId,group:value.lockGroup,pins:value.pins,
+        }})
+        await onSaved(result,'已锁定选区并另存版本。后续调整将保留选中的原子和连接。')
+        return
+      }
       const result=fragment
         ? await saveChange(revisionId,revisionPath+'/fragment'+query,
           {original:item.smiles,replacement:value,format:'molfile',...fragmentTarget},checkCanvas)
@@ -871,6 +880,9 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       const notes = !fragment && preview?.preview_id===value.preview_id && migrationNotes(preview[value.choice])
       await onSaved(result, notes?.length ? '已保存新版本。'+notes.join('') : undefined)
     }, {
+      lockGroup:savedGroup && savedGroup.core===item.smiles && !old && !version.revision.reviewed_at &&
+        version.revision.stage===1 ? savedGroup.name : null,
+      lockChoices:savedGroup?.atom_choices,
       retrySavedCore:canRetry ? ()=>api(revisionPath+'/core/preview',
         {method:'POST',body:{group:item.group,replacement:item.smiles,retry_saved:true}}) : null,
       previewCore:fragment ? null : async (replacement,position_strategy)=>{
@@ -1068,6 +1080,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
           )}
           {canDraw&&<section aria-label="整批手绘" id={drawingEntryId} tabIndex={-1}>
             <BatchDrawing drawingRef={drawingRef} autoAdvice={data.chain_ai_auto} root={root} batchId={batch.id} initialFormula={followUp?.formula}
+              structureLocks={version?.structure_locks}
               records={batch.records} formulas={version?.revision.data.groups} revisionId={revisionId} {...{openEditor,onSaved}}
               disabled={Boolean(batchAction||stage1CoverageBusy||switchingScheme||versionSwitching||(!version&&buildingCandidates))}/>
           </section>}
@@ -1146,11 +1159,16 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         <Mol smiles={schemeOriginal.group.core} atoms={schemeOriginal.atoms} monochrome xSites={schemeOriginal.group.x_sites ?? (schemeOriginal.group.x1 ? 1 : 0)} alt={schemeOriginal.title+'结构图'}/>
       </div>
     </Modal>}
-    {stage1Structure&&version&&outcome&&showAssistedPanel&&
+    {stage1Structure&&version&&outcome&&showAssistedPanel&&(old||!assistedResponse?.result?.designs?.length)&&
       <AssistedFormulaControls key={revisionId+':assisted'} root={root} path={totalFormulaPath}
         available={canRequestModel} job={assistedJob} response={assistedResponse} selected={showingAssisted}
         reason={programTotal?.model_reason}
         canViewLocal={Boolean(programResponse?.result?.draft)} onPreview={previewStage1Scheme} refresh={refresh}/>}
+    {stage1Structure&&!old&&!!version?.structure_locks?.length&&
+      <p className="notice">已锁定 {version.structure_locks.length} 处骨架，可在「画通式拆整批」查看或解除。</p>}
+    {stage1Structure&&!old&&assistedResponse?.result?.designs?.length>0&&
+      <ModelDesignChoices result={assistedResponse.result} onPreview={previewDesign}
+        disabled={switchingScheme||versionSwitching} onEdit={canDraw&&!batchAction&&!stage1CoverageBusy?editDesign:null}/>}
     <section className="panel workspace-panel" aria-label="结构与权利要求">
       {batchTask?.kind==='scaffolds'&&<ActionStatus floating>正在提交骨架生成任务…</ActionStatus>}
       {batchTask?.kind==='assignments'&&<ActionStatus floating>正在更新 {batchTask.count} 条分子归属…</ActionStatus>}
@@ -1160,6 +1178,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       {...{root,version,refresh,viewingUnique,outcome,alreadyUnique,groupedReference,schemes}}
       switchingScheme={switchingScheme||versionSwitching}
       result={total} loadError={response?.error} inputCount={source?.records.length}
+      records={source?.records}
       job={totalFormulaJob} current={!old} compact={!compareFormulas}
       onSwitchScheme={previewStage1Scheme} onDesignPreview={previewDesign}
       onDesignEdit={canDraw&&!batchAction&&!stage1CoverageBusy?editDesign:null}

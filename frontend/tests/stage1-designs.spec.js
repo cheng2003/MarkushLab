@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 const button = (root,name)=>root.getByRole('button',{name,exact:true})
-async function upload(page, outlier=false) {
+async function upload(page, outlier=false, custom=null) {
   const title='候选设计 '+Date.now()
   await page.goto('/')
   await page.getByLabel('账号',{exact:true}).fill('browser-test')
@@ -12,13 +12,17 @@ async function upload(page, outlier=false) {
   await button(page,'创建项目').click()
   const id=await page.getByRole('option',{name:title,exact:true}).getAttribute('data-project')
   const root='/api/projects/'+id
-  const rows=['N','O'].flatMap(y=>['F','Cl','Br'].map(x=>x+'c1ccc(C(=O)N2CCCC'+y+'CCCCCC2)cc1'))
+  const rows=custom||['N','O'].flatMap(y=>['F','Cl','Br'].map(x=>x+'c1ccc(C(=O)N2CCCC'+y+'CCCCCC2)cc1'))
   if(outlier) rows.push('CCO')
   const csv=['编号,SMILES',...rows.map((m,i)=>'S'+i+','+m)].join('\n')
   await page.getByLabel('Excel 或 CSV 分子文件').setInputFiles({
     name:'macro.csv',mimeType:'text/csv',buffer:Buffer.from(csv)
   })
-  await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible()
+  if (!custom) await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible()
+  else {
+    await expect(button(page,'比较候选').or(button(page,'深度分析')).first()).toBeVisible({timeout:35000})
+    if (await button(page,'比较候选').isVisible()) await button(page,'比较候选').click()
+  }
   await expect(button(page,'深度分析')).toBeVisible({timeout:35000})
   return {root, head:async()=> (await (await page.request.get(root)).json()).project.head_id}
 }
@@ -102,5 +106,37 @@ test('调整要求仅在明确确认后提交，已成功的本地通式也可�
   await expect.poll(()=>payloads).toEqual([{confirmed:true,instruction:'保留大环'}])
   await expect(send).toBeDisabled()
   await page.unrouteAll({behavior:'wait'})
+  expect(await head()).toBe(before)
+})
+
+test('对称大环逐编号比较两个投影，查看时保持原稿',async({page})=>{
+  const rows=[6,7,8].flatMap(n=>['F','Cl','Br'].map(x=>x+'c1ccc(C(=O)N2CCCCCCO'+'C'.repeat(n)+'2)cc1'))
+  const {head}=await upload(page,false,rows)
+  const before=await head()
+  const view=page.locator('.design-orientation').first()
+  await view.locator('summary').click()
+  await expect(view).toContainText('2 种原子对应关系')
+  await expect(view.locator('img')).toHaveCount(2)
+  for (const id of ['S0','S1','S2']) {
+    await view.getByLabel('核对编号').selectOption({label:id})
+    const imgs=view.getByRole('img')
+    await imgs.first().scrollIntoViewIfNeeded()
+    await expect(imgs.first()).toHaveAttribute('alt',id+' 的位置 1')
+    await expect.poll(()=>imgs.evaluateAll(images=>images.every(img=>img.naturalWidth>0))).toBeTruthy()
+    expect(await imgs.first().getAttribute('src')).not.toEqual(await imgs.last().getAttribute('src'))
+  }
+  await page.screenshot({path:test.info().outputPath('orientation.png')})
+  expect(await head()).toBe(before)
+})
+
+test('同环取代数量保留中间缺口，限定组合由用户主动选择',async({page})=>{
+  const {head}=await upload(page,false,['N#Cc1c(F)c(Cl)c(F)c(C)c1','N#Cc1cc(Cl)cc(C)c1'])
+  const before=await head()
+  const choice=page.getByRole('article',{name:'同一骨架，限定已列组合'})
+  await choice.locator('.design-pattern summary').click()
+  await expect(choice).toContainText('m = 0、2')
+  await expect(choice).toContainText('未取代')
+  await button(choice,'预览草稿').click()
+  await expect(button(page.getByRole('dialog'),'采用此方案')).toBeEnabled()
   expect(await head()).toBe(before)
 })
