@@ -279,6 +279,16 @@ class LinkedRClassSelection(Strict):
     selected_ids: list[str] | None = Field(None, min_length=1, max_length=1000)
 
 
+class FormulaRefinement(Strict):
+    confirmed: bool = Field(strict=True)
+    instruction: str = Field("", max_length=300)
+
+
+class DesignSelection(Strict):
+    job_id: str = Field(min_length=1, max_length=64)
+    preview: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class SchemeSwitch(Strict):
     scheme: Literal["unique", "grouped"]
     assisted: bool = False

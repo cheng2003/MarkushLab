@@ -39,15 +39,16 @@ MAX_PAGES = 1200
 EXCERPT_LIMIT = 12000
 
 
-def enqueue_total_formula(db, project, revision, records, groups, *, refresh=False):
+def enqueue_total_formula(db, project, revision, records, groups, *, refresh=False, deep=False):
     key = f"total_formula:v{ALIGNMENT_VERSION}:{revision}"
-    previous = db.execute("""SELECT id,status FROM jobs WHERE project_id=? AND request_key LIKE ?
-                             ORDER BY created DESC,rowid DESC LIMIT 1""", (project, key + "%")).fetchone()
-    if previous and (not refresh or previous["status"] in {"queued", "running"}):
+    previous = db.execute("""SELECT id,status FROM jobs WHERE project_id=? AND target=? AND kind='total_formula'
+                             AND request_key LIKE ? ORDER BY created DESC,rowid DESC LIMIT 1""",
+                          (project, revision, key + "%")).fetchone()
+    if previous and (not (refresh or deep) or previous["status"] in {"queued", "running"}):
         return previous["id"]
     request_key = key + ":" + uid() if previous else key
     return enqueue(db, project, "total_formula", revision,
-                   {"records": records, "baseline": formula_metrics(groups),
+                   {"records": records, "baseline": formula_metrics(groups), "deep": deep, "refresh": refresh,
                     "baseline_group": groups[0] if len(groups) == 1 else None}, request_key)
 
 
@@ -63,6 +64,10 @@ def verified_formula_for_input(db, job, records):
         JOIN revisions old_revision ON old_revision.batch_id=old_batch.id AND old_revision.project_id=old_project.id
         JOIN jobs old_job ON old_job.target=old_revision.id AND old_job.project_id=old_project.id
         WHERE current_revision.id=? AND current_project.id=? AND current_project.created_by IS NOT NULL
+          AND current_project.deleted_at IS NULL AND old_project.deleted_at IS NULL
+          AND (current_project.id=old_project.id OR NOT EXISTS (
+              SELECT 1 FROM members m WHERE m.project_id IN (current_project.id, old_project.id)
+                  AND m.user_id<>current_project.created_by))
           AND old_job.kind='total_formula' AND old_job.status='done'
           AND json_extract(old_job.result,'$.status')='verified'
           AND json_extract(old_job.result,'$.alignment.status')='consistent'
@@ -77,7 +82,13 @@ def verified_formula_for_input(db, job, records):
         if alignment.get("review_ids") or alignment.get("unassessed_ids"):
             continue
         try:
+            if result.get("kind") == "merged" or result.get("model_call"):
+                continue
             if checked := checked_total_candidate(records, result["group"], alignment):
+                # A single independently recomputed program drawing is safe to re-check.
+                # Context, manual groups and resume maps never travel between projects.
+                if result.get("kind") and result["kind"] != "merged":
+                    checked["kind"] = result["kind"]
                 return checked
         except (KeyError, ValueError, RuntimeError):
             continue
@@ -589,21 +600,50 @@ class Worker:
                     result["comparison"] = compare_demo(payload["records"], candidates, progress)
             elif row["kind"] == "total_formula":
                 with self.store.connection() as db:
-                    result = verified_formula_for_input(db, row, payload["records"])
+                    deep = payload.get("deep", False)
+                    version = db.execute("SELECT data FROM revisions WHERE project_id=? AND id=?",
+                                         (row["project_id"], row["target"])).fetchone()
+                    rules = decode(version["data"]) if version else {}
+                    prior = db.execute("""SELECT result FROM jobs WHERE project_id=? AND target=?
+                        AND kind='total_formula' AND status='done' ORDER BY created DESC,rowid DESC LIMIT 1""",
+                                       (row["project_id"], row["target"])).fetchone() if deep else None
+                    result = None if deep or payload.get("refresh") else verified_formula_for_input(
+                        db, row, payload["records"])
+                limits = rules.get("write_combination_limits", False)
                 if result:
+                    from .formula_design import assess
                     progress("重验相同输入的已核对通式", completed=2, total=3)
-                else:
-                    result = propose_total_formula(payload["records"], progress)
+                    option = assess(payload["records"], [result["group"]], result["alignment"],
+                                    result.get("kind", "literal"), limits)
+                    if option:
+                        result["summary"] = {**option["summary"], "max_fragment": result["metrics"]["max_fragment_atoms"]}
+                        result["search"] = {"mode": "rechecked", "limited": False}
+                    else:
+                        result = None
+                if not result:
+                    result = propose_total_formula(payload["records"], progress, groups=rules.get("groups", []),
+                                                   limits=limits, deep=deep,
+                                                   previous=decode(prior["result"]) if prior else None)
                 result["baseline"] = payload["baseline"]
                 if result["status"] == "verified" and (baseline_group := payload.get("baseline_group")):
                     result["equivalent"] = same_formula(baseline_group, result["group"])
             elif row["kind"] == stage1_assist.JOB_KIND:
-                with self.store.connection() as db:
-                    current = db.execute("""SELECT 1 FROM projects WHERE id=? AND head_id=? AND batch_id=?
-                                            AND deleted_at IS NULL""",
-                                         (row["project_id"], row["target"], payload["batch_id"])).fetchone()
-                if current:
-                    result = stage1_assist.suggest(payload["records"], progress)
+                def authorized():
+                    with self.store.connection() as db:
+                        actor = payload.get("actor")
+                        return bool(db.execute("""SELECT 1 FROM projects p
+                            JOIN jobs j ON j.project_id=p.id AND j.id=? AND j.status='running'
+                            WHERE p.id=? AND p.head_id=? AND p.batch_id=? AND p.deleted_at IS NULL
+                            AND (? IS NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id=? AND (u.admin OR
+                                EXISTS (SELECT 1 FROM members m WHERE m.project_id=p.id AND m.user_id=u.id))))""",
+                            (job_id, row["project_id"], row["target"], payload["batch_id"], actor, actor)).fetchone())
+
+                if authorized():
+                    if payload.get("refine"):
+                        result = stage1_assist.refine(payload["records"], progress, instruction=payload["instruction"],
+                                                      before_send=authorized)
+                    else:
+                        result = stage1_assist.suggest(payload["records"], progress, before_send=authorized)
                     if result["status"] == "verified" and any(
                         same_formula(group, result["group"]) for group in payload["existing_formulas"]
                     ):

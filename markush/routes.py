@@ -76,9 +76,13 @@ def scoped(db, table, project, identifier):
 
 
 def job_view(row, full=True):
+    result = decode(row["result"]) if full else None
+    if result and row["kind"] == "total_formula":
+        from .formula_design import public_result
+        result = public_result(result)
     return {**{key: row[key] for key in ("id", "kind", "status", "target", "progress", "error", "created")},
             "timing": {key: value for key, value in (decode(row["timing"]) or {}).items() if key != "workload"} or None,
-            "result": decode(row["result"]) if full else None}
+            "result": result}
 
 
 @lru_cache(maxsize=64)
@@ -575,6 +579,8 @@ def install_routes(api, store, worker, current):
             if row["status"] != "failed":
                 raise HTTPException(409, "仅失败任务可重新排队。")
             if row["kind"] == stage1_assist.JOB_KIND:
+                if decode(row["payload"]).get("refine"):
+                    raise HTTPException(409, "请从当前通式重新确认发送调整要求。")
                 revision = row["target"]
                 rules, records, local = assisted_total_input(db, project, revision, user)
                 require_model_available(revision, rules, records, local)
