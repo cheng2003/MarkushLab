@@ -35,6 +35,7 @@ class DrawingTools(CutEvidence):
         self.positions = body.family is None
         self.labels, self.members, self.variants = {}, {}, {}
         _,manual,excluded,undo = resolve_choices(trial,body,allow_empty=True)
+        self.selected = {key:p.option for p in body.selections for key in p.ids}
         held = set(body.held_ids)
         if len(held)!=len(body.held_ids) or not held <= {k for f in trial["families"] for k in f["ids"]}:
             raise Stage1Conflict("保留的编号重复或不属于本次候选，请重新试算。")
@@ -103,13 +104,25 @@ class DrawingTools(CutEvidence):
             (matches if valid else conflicts if valid is False else unknown).append(code)
         return (matches + unknown + conflicts)[:limit], set(conflicts)
 
+    def compatible_positions(self):
+        # resolve_choices already rejected duplicate, excluded and undone picks.
+        # Held rows with no selection are neither examples nor new targets.
+        return [p["options_by_id"] for p in self.drawing["position_choices"]
+                if self.selected.items() <= p["options_by_id"].items()]
+
+    def matches_position(self, proposal):
+        # The comparator merges equivalent plans. Another position may have
+        # produced the same remaining cuts while also explaining every example.
+        picks = {k:p["option"] for p in proposal["picks"] for k in p["ids"]}
+        return any(picks.items() <= rule.items() for rule in self.compatible_positions())
+
     def transfer(self):
         """Generalize explicit examples within this drawing, never as a new positive lesson."""
         body, trial = self.body, self.drawing
         if (body.instruction.strip() or body.lock or body.undo_ids or self.positions
                 or not body.selections or not self.eligible):
             return None
-        examples = {key:p.option for p in body.selections for key in p.ids}
+        examples = self.selected
         if (not examples.keys() <= set(trial.get("cut_ids", ()))
                 or not set(trial["undoable_ids"]) <= examples.keys()):
             return None
@@ -129,8 +142,7 @@ class DrawingTools(CutEvidence):
         picks, _ = match_options(targets, conditions)
         # Multiple positional rules can agree on the example yet split the
         # target differently. Require consensus wherever those rules apply.
-        positions = [p["options_by_id"] for p in trial["position_choices"]
-                     if examples.items() <= p["options_by_id"].items()]
+        positions = self.compatible_positions()
         for pick in picks:
             pick["ids"] = [k for k in pick["ids"]
                            if all(k not in rule or rule[k] == pick["option"] for rule in positions)]

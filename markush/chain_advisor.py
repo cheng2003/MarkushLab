@@ -569,6 +569,10 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
                 note = f"{reason}。本机核对方案 {candidate['trial']}，{conflict}。已取消预选，请核对切口。"
                 selected, status = None, "needs_input"
                 break
+    if (selected and getattr(tools, "fixed_menu", False) and tools.positions
+            and tools.selected and not tools.matches_position(selected["proposal"])):
+        note += "没有同一种位置能同时解释已选切法和排序首项，已取消预选。请对照后决定。"
+        selected = local = None
     if getattr(tools, "fixed_menu", False) and tools.skipped:
         note += f"共 {len(tools.members)} 个候选，{tools.skipped} 个未做整批试算。"
     # Preserve the historical ranking for comparison clients. Only a separately
