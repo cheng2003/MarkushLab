@@ -1,10 +1,12 @@
 """Check cut boundaries on the fully reassembled molecule, independent of candidate ordering."""
 from dataclasses import dataclass, replace
+import json
 import re
 
 from rdkit import Chem
 
-from .chemistry import ASSIGNMENT_TERM, is_atom_variable, rebuild_molecule
+from .chemistry import (ASSIGNMENT_TERM, DIRECT_ASSIGNMENT_TERMS, DIRECT_BONDS, is_atom_variable,
+                        rebuild_molecule, split_linked_r_values)
 
 
 # Context matters. Neutral amines exclude acyl, sulfonyl, imine and aromatic nitrogen.
@@ -183,10 +185,14 @@ def trace(core, parts, sites, atom_choices=None):
 
 def atoms(mol, kind):
     # The first atom is the owner. The rest of each SMARTS only establishes context.
-    matches = mol.GetSubstructMatches(QUERIES[kind],maxMatches=4097)
+    return {m[0] for m in _matches(mol, QUERIES[kind])}
+
+
+def _matches(mol, query):
+    matches = mol.GetSubstructMatches(query, maxMatches=4097)
     if len(matches)>4096:
         raise ValueError("原子环境匹配超出核对上限")
-    return {m[0] for m in matches}
+    return matches
 
 
 def crossing(mol, left, right):
@@ -197,6 +203,169 @@ def crossing(mol, left, right):
     a,b = pairs[0]
     edge = mol.GetBondBetweenAtoms(a,b)
     return (a,b) if edge.GetBondType()==Chem.BondType.SINGLE and not edge.IsInRing() else None
+
+
+_ELEMENTS = {6:"碳", 7:"氮", 8:"氧", 9:"氟", 15:"磷", 16:"硫", 17:"氯", 35:"溴", 53:"碘"}
+_CENTRES = {k:QUERIES[k] for k in ("胺氮","酰胺氮","磺酰胺氮","醚氧","羰基碳","饱和碳")}
+_CENTRES["磺酰基硫"] = Chem.MolFromSmarts("[SX4;+0](=[OX1])(=[OX1])")
+
+
+def _local_groups(mol, members):
+    """A centre can qualify from its neighbours even when the whole group is split."""
+    names = []
+    for a in members:
+        symbol = _ELEMENTS.get(a.GetAtomicNum(), a.GetSymbol())
+        names.append({symbol, "环"+symbol} if a.IsInRing() else {symbol})
+    groups = []
+    for kind, query in _CENTRES.items():
+        for hit in _matches(mol, query):
+            names[hit[0]].add(kind)
+            if kind in ("羰基碳","磺酰基硫"):
+                groups.append((kind[:-1], set(hit)))
+    for a, kinds in zip(members, names, strict=True):
+        # Do not absorb a separately assigned hydrogen (or isotope) into the
+        # neighbouring term, e.g. -CH2- followed by R3=H is not R2=methyl.
+        if any(n.GetAtomicNum()==1 for n in a.GetNeighbors()):
+            continue
+        h = a.GetTotalNumHs()
+        if "饱和碳" in kinds:
+            if h==2:
+                kinds.add("亚甲基")
+            elif h==3:
+                kinds.add("甲基")
+                for n in a.GetNeighbors():
+                    if n.GetAtomicNum()==8 and n.GetTotalDegree()==2 and not n.GetFormalCharge():
+                        groups.append(("甲氧基", {a.GetIdx(), n.GetIdx()}))
+                    if n.GetAtomicNum()==7:
+                        groups.append(("氮及所连甲基", {a.GetIdx(), n.GetIdx()}))
+        if "氧" in kinds and h==1 and a.GetTotalDegree()==2 and not a.GetFormalCharge():
+            kinds.add("羟基")
+    return names, groups
+
+
+def _ring_facts(mol, ids):
+    for ring in mol.GetRingInfo().AtomRings():
+        if not ids.issuperset(ring):
+            continue
+        members = [mol.GetAtomWithIdx(i) for i in ring]
+        elements = {a.GetAtomicNum() for a in members}
+        yield "含环"
+        if elements != {6}:
+            yield "含杂环"
+        if 7 in elements:
+            yield "含氮环"
+        if all(mol.GetBondBetweenAtoms(i, ring[k-1]).GetIsAromatic() for k,i in enumerate(ring)):
+            yield "含芳环"
+            if elements=={6} and len(ring)==6:
+                yield "含苯环"
+        elif all(b.GetBondType()==Chem.BondType.SINGLE for a in members for b in a.GetBonds()):
+            yield "含饱和环"
+            if 7 in elements:
+                yield "含饱和含氮环"
+
+
+def _directed_facts(mol, ids, scaffold, neighbors, names, facts):
+    # Determine direction from the rebuilt graph, never from R numbering or SMILES order.
+    # The segment may have siblings, a zero-atom parent or more than one scaffold anchor.
+    boundary = [(i,j) for i in ids for j in neighbors[i] - ids]
+    reached = set(scaffold)
+    stack = list(scaffold)
+    while stack:
+        new = neighbors[stack.pop()] - ids - reached
+        stack.extend(new)
+        reached.update(new)
+    starts = [(i,j) for i,j in boundary if j in reached]
+    if len(starts)!=1:
+        return
+    start, _ = starts[0]
+    facts.update("从"+s+"起" for s in names[start])
+    if len(boundary)==1 and mol.GetAtomWithIdx(start).IsInRing():
+        facts.add("环及全部外侧取代基")
+        if ("含苯环" in facts and len(ids)==6
+                and all(not mol.GetAtomWithIdx(i).GetFormalCharge() and
+                        not mol.GetAtomWithIdx(i).GetNumRadicalElectrons() for i in ids)):
+            facts.add("仅苯基")
+    if len(boundary)==2:
+        end, = [i for i,j in boundary if j not in reached]
+        facts.update("到"+s+"止" for s in names[end])
+    # A side carbon must belong to this very segment. An outgoing branch port,
+    # carbonyl oxygen or ring closure does not count.
+    if len(boundary)>2:
+        return
+    path = set()
+    if len(boundary)==2:
+        path = {start} if start==end else set(Chem.GetShortestPath(mol,start,end))
+    for i in path or ids:
+        a = mol.GetAtomWithIdx(i)
+        if a.IsInRing() or not names[i].intersection(("饱和碳","胺氮","酰胺氮","磺酰胺氮")):
+            continue
+        if sum(mol.GetAtomWithIdx(j).GetAtomicNum()>1 for j in neighbors[i])<3:
+            continue
+        branches = (neighbors[i] & ids) - path
+        if not path:
+            # A terminal chain needs two outward carbon arms. Halogens on a
+            # linear chain must not establish a second carbon direction.
+            if i != start:
+                branches.discard(Chem.GetShortestPath(mol, start, i)[-2])
+            if sum("碳" in names[j] for j in branches)<2:
+                continue
+        if any("饱和碳" in names[j] and not mol.GetAtomWithIdx(j).IsInRing() for j in branches):
+            facts.add("含支链")
+            if "饱和碳" in names[i]:
+                facts.add("含碳支链")
+
+
+def segment_facts(core, parts, atom_choices=None) -> dict[str, frozenset[str]]:
+    """Positive facts for linked R values. Facts alone never certify a candidate or a cut."""
+    values, _ = split_linked_r_values(parts)
+    if not values:
+        raise ValueError("没有可追溯的相连变量。")
+    mol, owned = trace(core, parts, values, atom_choices)
+    members = [mol.GetAtomWithIdx(i) for i in range(mol.GetNumAtoms())]
+    neighbors = [{n.GetIdx() for n in a.GetNeighbors()} for a in members]
+    scaffold = {a.GetIdx() for a in members if not a.HasProp(ASSIGNMENT_TERM)
+                or is_atom_variable(a.GetProp(ASSIGNMENT_TERM))}
+    direct = {term: DIRECT_BONDS[b.GetBondType()]+"直连" for b in mol.GetBonds()
+              if b.HasProp(DIRECT_ASSIGNMENT_TERMS) and b.GetBondType() in DIRECT_BONDS
+              for term in json.loads(b.GetProp(DIRECT_ASSIGNMENT_TERMS))}
+    names, groups = _local_groups(mol, members)
+    result = {}
+    for site, ids in owned.items():
+        if not ids:
+            key = f"{site}={values[site]}"
+            if key not in direct:
+                raise ValueError("未能证实直连键。")
+            result[site] = frozenset([direct[key]])
+            continue
+        heavy = {i for i in ids if members[i].GetAtomicNum()>1}
+        if not heavy:
+            atom = members[next(iter(ids))]
+            isotope = atom.GetIsotope()
+            if len(ids)!=1 or isotope not in (0,1,2,3) or atom.GetFormalCharge():
+                raise ValueError("氢原子归属不明确。")
+            result[site] = frozenset([("氢","氢","氘","氚")[isotope]])
+            continue
+        facts = {f"重原子数{len(heavy)}", f"碳数{sum('碳' in names[i] for i in heavy)}"}
+        facts.update("含"+s for i in heavy for s in names[i])
+        if len(ids)==1:
+            facts.update("仅"+s for s in names[next(iter(ids))])
+        for name, group in groups:
+            if group <= ids:
+                facts.add("含"+name)
+                if group==ids:
+                    facts.add("仅"+name)
+        if all("饱和碳" in names[i] and not members[i].IsInRing() for i in ids):
+            facts.add("饱和碳链")
+            if all("亚甲基" in names[i] for i in ids):
+                facts.add("直链亚烷基")
+                if len(ids)==2:
+                    facts.add("仅亚乙基")
+            elif len(ids)==2 and {"含亚甲基","含甲基"} <= facts:
+                facts.add("仅乙基")
+        facts.update(_ring_facts(mol, ids))
+        _directed_facts(mol, ids, scaffold, neighbors, names, facts)
+        result[site] = frozenset(facts)
+    return result
 
 
 def _ring(mol, ids, kind):
