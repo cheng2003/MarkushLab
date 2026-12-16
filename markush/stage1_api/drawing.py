@@ -72,10 +72,9 @@ def drawing_router(edits, worker, current, local_trials):
         formula = dict(core=core,x_sites=count or None,atom_choices=body.atom_choices)
         source, previous, records, _, history, decisions = drawing_source(project,batch,body.expected_head,user)
         context = stage1_drawing.drawing_context(previous,decisions,history)
+        pins = [structure_locks.validate(pin.model_dump(), formula) for pin in body.pins]
         payload = job_payload(formula, body.expected_head, body.check_cut_preference,
-                              source.parent_digest, records, context)
-        if body.pins:
-            payload["pins"] = [structure_locks.validate(pin.model_dump(), formula) for pin in body.pins]
+                              source.parent_digest, records, context, pins=pins)
         with store.connection(write=True) as db:
             current = access(db,project,user)
             if current["batch_id"] != batch or current["head_id"] != body.expected_head:

@@ -119,8 +119,8 @@ def history_protection(group, history):
 
 def check_switch_history(db, head, target):
     """Switching pointers has no inheritance step. Never reactivate a stale lesson."""
-    from .structure_locks import for_revision
-    if for_revision(db, head) != for_revision(db, target):
+    from .structure_locks import for_revision, public
+    if public(for_revision(db, head)) != public(for_revision(db, target)):
         raise Stage1Conflict("两个版本锁定的骨架不同。请先解除当前锁定，或在版本记录中恢复为新版本并核对。")
     current, other = history_for(db, head), history_for(db, target)
     target_drawings = None

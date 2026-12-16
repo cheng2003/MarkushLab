@@ -6,10 +6,13 @@ from .stage1_drawing import catalog_version, drawing_context, history_for
 from .storage import decode, encode, enqueue, fingerprint, now, uid
 
 
-def job_payload(formula, head, preference, rules_digest, records, context):
+def job_payload(formula, head, preference, rules_digest, records, context, *, pins=None):
     """Use the exact same cache identity on a fresh trial and on a verified rebind."""
-    return dict(version=catalog_version(formula), formula=formula, expected_head=head,
-                check_cut_preference=preference, rules_digest=rules_digest, records=records, **context)
+    payload = dict(version=catalog_version(formula), formula=formula, expected_head=head,
+                   check_cut_preference=preference, rules_digest=rules_digest, records=records, **context)
+    if pins:
+        payload["pins"] = pins
+    return payload
 
 
 def job_key(batch, payload):
@@ -84,7 +87,12 @@ def inherit_title_edit(db, project, actor, batch, parent, revision, records):
     if len(rows)!=2:
         return
     before, after = decode(rows[parent]), decode(rows[revision])
-    if before["title"]==after["title"] or dict(before, title=after["title"], parent_id=parent)!=after:
+    # The first edit of an imported group can materialize the default empty
+    # evidence field. Any non-empty evidence still invalidates the old trial.
+    def comparable(rules):
+        return dict(rules, groups=[{"partial_evidence": {}, **g} for g in rules["groups"]])
+    if (before["title"]==after["title"] or
+            dict(comparable(before), title=after["title"], parent_id=parent) != comparable(after)):
         return
     try:
         body = DrawingScratch.model_validate_json(saved["body"])
@@ -98,12 +106,13 @@ def inherit_title_edit(db, project, actor, batch, parent, revision, records):
             return
         payload = decode(job["payload"])
         formula, preference = payload["formula"], payload["check_cut_preference"]
-        expected = job_payload(formula, parent, preference, fingerprint(rows[parent]), records, previous)
+        pins = payload.get("pins")
+        expected = job_payload(formula, parent, preference, fingerprint(rows[parent]), records, previous, pins=pins)
         if payload!=expected or job["request_key"]!=job_key(batch,expected):
             return
-        rebound = job_payload(formula, revision, preference, fingerprint(rows[revision]), records, current)
+        rebound = job_payload(formula, revision, preference, fingerprint(rows[revision]), records, current, pins=pins)
         trial = decode(job["result"])
-        if any(trial[k]!=v for k,v in formula.items()):
+        if trial.get("pins") != pins or any(trial[k]!=v for k,v in formula.items()):
             return
         _check_choices(body, trial)
     except (KeyError, TypeError, ValueError, AttributeError, RuntimeError, Stage1Conflict):

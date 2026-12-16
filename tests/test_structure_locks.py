@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 import pytest
+from fastapi.testclient import TestClient
 
 from markush import structure_locks
 from markush.chemistry import molecule, draft_figure_molfile
@@ -9,7 +10,7 @@ from markush.stage1_api.selection import CanvasSelection, preview_selection
 from markush.stage1_changes import Stage1Conflict
 from test_stage_01 import project_client
 from test_stage1_change_guard import base, approve
-from test_workflow import good, wait_job
+from test_workflow import HEADERS, PASSWORD, good, login, wait_job
 
 
 def ring(core="CCOc1ccc([*:7])cc1"):
@@ -94,6 +95,40 @@ def test_pin_follows_rows_after_rename_regrouping_and_rejects_disappearance():
     assert not structure_locks.conflict(locked, groups+[{"core":"NC","assignments":{"other":[]}}])
 
 
+def test_recut_cannot_relocate_selected_ring_to_other_end_of_same_biphenyl():
+    old = {"core":"Fc1ccc([*:1])cc1", "assignments":{"x":["Clc1ccc([*:1])cc1"]}}
+    other_end = {"core":"Clc1ccc([*:1])cc1", "assignments":{"x":["Fc1ccc([*:1])cc1"]}}
+    locks = [{"ids":["x"],"reference":ring(old["core"])}]
+    assert not structure_locks.conflict(locks, [old], bind=True)
+    assert "位置" in structure_locks.conflict(locks, [other_end])
+    # A different source traversal or a cut outside the ring is still allowed.
+    same = {"core":"[*:2]c1ccc([*:1])cc1","assignments":{"x":[*old["assignments"]["x"], "F[*:2]"]}}
+    assert not structure_locks.conflict(locks, [same], bind=True)
+    assert not structure_locks.conflict(locks, [dict(old, core="c1cc(F)ccc1[*:1]")])
+
+
+def test_project_shares_locks_only_with_authorized_members(base):
+    client, root, _, _ = base
+    path, head, lock = pin_group(base)
+    assert set(lock) == {"ids", "reference", "id", "source_revision"}
+    view = root + "/revisions/" + head
+    store = client.app.state.store
+    store.add_user("guest", PASSWORD)
+    guest = TestClient(client.app, headers=HEADERS)
+    try:
+        login(guest,"guest")
+        assert guest.get(view).status_code == 404
+        payload = {"expected_head":head, "release":lock["id"]}
+        assert guest.post(path + "/locks", json=payload).status_code == 404
+        good(client.put(root + "/members", json={"username":"guest", "role":"editor"}))
+        assert good(guest.get(view))["structure_locks"] == [lock]
+        unlocked = good(guest.post(path + "/locks", json=payload))["revision_id"]
+        assert not good(client.get(root + "/revisions/" + unlocked))["structure_locks"]
+        assert good(client.get(view))["structure_locks"] == [lock]
+    finally:
+        guest.close()
+
+
 def test_saved_pin_blocks_changes_and_stale_edit_and_requires_explicit_release(base):
     client, root, old_path, rules = base
     destructive = {"group":"G", "replacement":"CCO[*:1]"}
@@ -130,6 +165,24 @@ def test_restore_uses_current_branch_and_no_pointer_switch_bypass(base):
         with pytest.raises(Stage1Conflict, match="锁定"):
             check_switch_history(db,restored,rules["parent_id"])
         check_switch_history(db,restored,head)
+
+
+def test_title_rebind_keeps_draft_selection_without_creating_a_lock(base):
+    client, root, _, rules = base
+    path = root+"/batches/"+rules["batch_id"]+"/drawing"
+    raw = {"expected_head":rules["parent_id"], "core":"CCOc1ccc([*:7])cc1", "pins":[ring()]}
+    job = good(client.post(path, json=raw))
+    wait_job(client, root, job["job_id"])
+    good(client.post(path+"/draft", json={"job_id":job["job_id"], "expected_head":rules["parent_id"],
+                                         "instruction":"保护苯环"}))
+    updated = good(client.post(root+"/revisions", json=dict(rules,title="修改标题")))
+    head = updated["revision_id"]
+    wait_job(client, root, updated["job_id"])
+    assert not good(client.get(root+"/revisions/"+head))["structure_locks"]
+    draft = good(client.get(path+"/draft"))["draft"]
+    assert draft["job_id"] == good(client.post(path, json=dict(raw, expected_head=head)))["job_id"]
+    preflight = good(client.post(path+"/preview", json={"job_id":draft["job_id"],"expected_head":head}))
+    assert preflight["strict"]["pinned_count"] == 1
 
 
 def test_first_trial_can_pin_selected_atoms_and_direct_recalculation_cannot_drop_them(project_client):

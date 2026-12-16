@@ -734,7 +734,8 @@ def install_routes(api, store, worker, current):
                                                   and proj["batch_id"]==row["batch_id"]
                                                   and scope_progress.can_resume(result["draft_scope"])),
                        "assignment_decisions": decisions, "assignment_decision_options": options,
-                       "structure_locks": structure_locks.for_revision(db, revision) if row["stage"] == 1 else [],
+                       "structure_locks": structure_locks.public(structure_locks.for_revision(db, revision))
+                                          if row["stage"] == 1 else [],
                        "stage1_schemes": stage1_schemes,
                        "grouped_stage1_reference": grouped_reference,
                        "linked_chain_report": chain_report,

@@ -818,6 +818,12 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
     core = molecule(core_text)
     if not core:
         raise ValueError("无法解析骨架。")
+    if trace:
+        # Atom indices can change when vacant ports disappear or a linked
+        # fragment is zipped back. Keep provenance only on the in-memory trace.
+        for atom in core.GetAtoms():
+            if atom.GetAtomicNum():
+                atom.SetIntProp("_lock_source_index", atom.GetIdx())
     validate_core_components(core)
     validate_chain_terms(core, fragments)
     values, fragments = split_linked_r_values(fragments)

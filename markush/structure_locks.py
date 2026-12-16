@@ -8,9 +8,9 @@ import json
 
 from rdkit import Chem
 
-from .chemistry import atom_variable_count, atom_variable_positions, molecule, site_display_name
+from .chemistry import atom_variable_count, atom_variable_positions, molecule, rebuild_molecule, site_display_name
 from .stage1_changes import Stage1Conflict
-from .storage import decode, encode, uid
+from .storage import decode, encode, fingerprint, uid
 
 
 def for_revision(db, revision):
@@ -100,7 +100,42 @@ def validate(reference, formula):
                 atom_choices=formula.get("atom_choices"))
 
 
-def conflict(locks, groups):
+def public(locks):
+    return [{k: value for k, value in item.items() if not k.startswith("_")} for item in locks]
+
+
+def _projection(group, core, indices, key):
+    """Mark the selected real atoms in the fully reconstructed input.
+
+    A retained phenyl at the *other* end of an unsymmetrical biphenyl can
+    satisfy a core-only graph test. Comparing labelled full products admits
+    symmetry-equivalent permutations but rejects such relocation.
+    """
+    selected = set(indices)
+    roles = {}
+    for idx in indices:
+        atom = core.GetAtomWithIdx(idx)
+        if atom.GetAtomicNum():
+            ports = sorted(n.GetAtomMapNum() for n in atom.GetNeighbors()
+                           if not n.GetAtomicNum() and n.GetIdx() in selected)
+            roles[idx] = (atom.GetAtomMapNum(), *ports)
+    labels = {role: i+1 for i, role in enumerate(sorted(set(roles.values())))}
+    product = rebuild_molecule(group["core"], group["assignments"][key], trace=True,
+                               x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices"))
+    seen = set()
+    for atom in product.GetAtoms():
+        idx = atom.GetIntProp("_lock_source_index") if atom.HasProp("_lock_source_index") else None
+        if idx in roles:
+            seen.add(idx)
+            atom.SetAtomMapNum(labels[roles[idx]])
+        else:
+            atom.SetAtomMapNum(0)
+    if seen != roles.keys():
+        raise ValueError("无法追溯选区在原分子中的位置。")
+    return Chem.MolToSmiles(Chem.RemoveHs(product), canonical=True, isomericSmiles=True)
+
+
+def conflict(locks, groups, *, bind=False):
     if not locks:
         return None
     owners = {}
@@ -110,6 +145,7 @@ def conflict(locks, groups):
     marked = {}
     for slot, lock in enumerate(locks, 1):
         affected = {}
+        locations = {}
         for key in lock["ids"]:
             affected.setdefault(owners.get(key), []).append(key)
         try:
@@ -118,10 +154,27 @@ def conflict(locks, groups):
                 if index is not None:
                     if index not in marked:
                         marked[index] = _marked(groups[index])
-                    if _location(query, marked[index]):
+                    locations[index] = _location(query, marked[index])
+                    if locations[index]:
                         continue
                 return (f"涉及骨架锁 {slot} 的编号 {'、'.join(keys[:5])} 无法唯一保留原选区。"
                         "请保留锁定结构，或在「画通式拆整批」中先解除该锁。")
+            if not bind and "_proof" not in lock:
+                continue  # Staged until the user confirms which rows to apply.
+            basis = fingerprint(encode([
+                [groups[i]["core"], atom_variable_count(groups[i]), groups[i].get("atom_choices"),
+                 [(key, groups[i]["assignments"][key]) for key in keys]]
+                for i, keys in affected.items()]))
+            if lock.get("_basis") == basis and lock.get("_proof"):
+                continue
+            proof = fingerprint(encode([
+                _projection(groups[owners[key]], marked[owners[key]], locations[owners[key]], key)
+                for key in lock["ids"]]))
+            if lock.get("_proof", proof) != proof:
+                return (f"骨架锁 {slot} 在原分子中的位置或取值发生了变化。"
+                        "请保留原来的结构区域，或在「画通式拆整批」中先解除该锁。")
+            if bind:
+                lock.update(_basis=basis, _proof=proof)
         except (ValueError, RuntimeError, OverflowError):
             return "无法核对锁定结构，请返回原稿检查连接位置。"
     return None
@@ -143,7 +196,7 @@ def inherit(db, revision, parent, groups, *, add=None, release=None):
                 locks.append(dict(item, id=uid(), source_revision=revision))
         if len(locks) > 16:
             raise Stage1Conflict("当前版本最多保留 16 处骨架锁，请合并相邻选区。")
-    if reason := conflict(locks, groups):
+    if reason := conflict(locks, groups, bind=True):
         raise Stage1Conflict(reason)
     if locks:
         db.execute("INSERT INTO stage1_structure_locks VALUES (?,?)", (revision, encode(locks)))
