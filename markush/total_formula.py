@@ -1,6 +1,7 @@
 """Find a separately reviewable, finite, one-formula candidate for a whole batch."""
 
 import time
+from hashlib import sha256
 from collections import Counter, defaultdict
 from itertools import combinations_with_replacement
 
@@ -18,7 +19,7 @@ from .chemistry import (
 MAX_SITES = 12
 MAX_MATCHES = 256
 MAX_TEMPLATES = 32
-ALIGNMENT_VERSION = 9
+ALIGNMENT_VERSION = 11
 SINGLE = Chem.BondType.SINGLE
 BOND_TYPES = {str(kind): kind for kind in (SINGLE, Chem.BondType.DOUBLE, Chem.BondType.TRIPLE)}
 
@@ -62,11 +63,27 @@ def reference_alignment(rows, mols, deadline, *, deep=False, previous=None):
     cache = previous if previous and previous.get("reference_id") == rows[reference_index]["id"] else {}
     limit = 48 if deep else 16
     remaining_pairs = 1000000
-    for index, mol in enumerate(mols):
+    # Continue with previously untouched rows before spending another full
+    # slice on difficult rows. Restore source order before scoring layouts.
+    pending = set(cache.get("not_started", ()))
+    schedule = sorted(range(len(mols)), key=lambda i: (rows[i]["id"] not in pending, i))
+    previous_by_key = {}
+    duplicate_reuse = 0
+    for index in schedule:
+        mol = mols[index]
         if index == reference_index:
             states.append("reference")
             atom_maps.append([{i: i for i in range(mol.GetNumAtoms())}])
             continue
+        key = rows[index].get("key") if not previous else None
+        prior_index = previous_by_key.get(key) if key else None
+        if prior_index is not None and states[prior_index] == "matched":
+            atom_maps.append(atom_maps[prior_index])
+            states.append("matched")
+            duplicate_reuse += 1
+            continue
+        if key:
+            previous_by_key[key] = len(states)
         cached = cache.get("rows", {}).get(rows[index]["id"])
         if cached:
             atom_maps.append([dict(pairs) for pairs in cached])
@@ -79,12 +96,18 @@ def reference_alignment(rows, mols, deadline, *, deep=False, previous=None):
             atom_maps.append([])
             continue
         params = rdFMCS.MCSParameters()
-        params.Timeout = 1
+        params.Timeout = 2 if deep else 1
         params.AtomTyper = CorrespondingAtoms()
         params.BondTyper = rdFMCS.BondCompare.CompareOrderExact
         params.AtomCompareParameters.RingMatchesRingOnly = True
         params.BondCompareParameters.RingMatchesRingOnly = True
-        params.ProgressCallback = AlignmentBudget(min(deadline, time.monotonic() + (0.6 if deep else 0.12)))
+        complexity = mol.GetNumHeavyAtoms() + 5 * mol.GetRingInfo().NumRings()
+        allowance = (min(1.6, .6 + max(0, complexity - 32) / 80) if deep else
+                     min(.2, .12 + max(0, complexity - 45) / (400 if len(rows)<20 else 1800)))
+        # A single hard row should not starve the tail of a large batch.
+        instant = time.monotonic()
+        share = (deadline-instant) / max(1, len(rows)-len(states)-len(cache.get("rows", {})))
+        params.ProgressCallback = AlignmentBudget(min(deadline, instant + min(allowance, max(.12, 2*share))))
         common = rdFMCS.FindMCS([reference, mol], params)
         query = Chem.MolFromSmarts(common.smartsString) if common.smartsString else None
         if query is None:
@@ -110,8 +133,10 @@ def reference_alignment(rows, mols, deadline, *, deep=False, previous=None):
         else:
             remaining_pairs -= size
             atom_maps.append([dict(pairs) for pairs in unique])
-    return {"reference_index": reference_index, "reference_id": rows[reference_index]["id"], "maps": atom_maps,
-            "states": states, "reused": reused}
+    restore = sorted(range(len(schedule)), key=schedule.__getitem__)
+    return {"reference_index": reference_index, "reference_id": rows[reference_index]["id"],
+            "maps": [atom_maps[i] for i in restore], "states": [states[i] for i in restore],
+            "reused": reused, "duplicate_reuse": duplicate_reuse}
 
 
 def aligned_placements(options, alignment, deadline):
@@ -732,7 +757,8 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
     progress("寻找整批共同结构", completed=0, total=3)
     started = time.monotonic()
     trace = {} if trace is None else trace
-    cap = MAX_TEMPLATES * (3 if deep else 1)
+    complexity = max(m.GetRingInfo().NumRings() for m in mols)
+    cap = (MAX_TEMPLATES + min(32, max(0, complexity-2)*4 + len(mols)//50)) * (3 if deep else 1)
     trace["template_cap"] = cap
     progress("按整批共同参考核对结构位置", completed=0, total=3)
     allowance = min(38, 12 + len(ordered) / 16) * (2 if deep else 1)
@@ -740,9 +766,13 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
                                     deep=deep, previous=previous)
     trace["alignment_ms"] = round(1000 * (time.monotonic() - started))
     trace["reused_rows"] = alignment["reused"]
+    trace["reused_duplicates"] = alignment.get("duplicate_reuse", 0)
     trace["reference"] = {state: [row["id"] for row, actual in zip(ordered, alignment["states"], strict=True)
                                   if state == actual] for state in sorted(set(alignment["states"]))}
     # This bounded index is private to the originating job. Incomplete rows are always retried.
+    known_misses = dict((previous or {}).get("no_match", {}))
+    completed = set((previous or {}).get("attempted", ()))
+    attempted = []
     if collect is not None:
         cache = {}
         remaining = 100000
@@ -752,7 +782,9 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
                 if size <= remaining:
                     cache[row["id"]] = [list(mapping.items()) for mapping in maps]
                     remaining -= size
-        trace["_cache"] = {"reference_id": alignment["reference_id"], "rows": cache}
+        trace["_cache"] = {"reference_id": alignment["reference_id"], "rows": cache,
+                           "not_started": trace["reference"].get("not_started", []),
+                           "no_match": known_misses, "attempted": attempted}
     if time.monotonic() >= deadline:
         return {"status": "search_limited", "message": "本次搜索范围内没有找到通过整批核算的总通式。"}
     common, limited = scaffold(mols)
@@ -784,6 +816,21 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
     candidates = {(text, "literal"): molecule(text) for text in templates}
     candidates.update({(text, "bridge"): molecule(text) for text in bridges})
     candidates.update({(Chem.MolToSmiles(core), "variable"): core for core in expanded})
+    if collect is not None and time.monotonic() < deadline:
+        from .scaffold_network import shared_scaffolds
+
+        info = {}
+        try:
+            hypotheses = shared_scaffolds(mols, deadline, info, deep=deep)
+            for text in hypotheses:
+                if text not in templates and text not in bridges:
+                    candidates[text, "network"] = molecule(text)
+                    info["added"] = info.get("added", 0) + 1
+        except (RuntimeError, ValueError):
+            info["failed"] = True
+            trace["calculation_failed"] = trace.get("calculation_failed", 0) + 1
+        if info:
+            trace["network"] = info
     ranked = sorted(((kind, text, core) for (text, kind), core in candidates.items() if core),
                     key=lambda item: (-item[2].GetNumHeavyAtoms(), item[0] != "bridge", item[1], item[0]))
 
@@ -794,10 +841,23 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
 
     def search(layouts):
         nonlocal best, score
-        layouts = [item for item in layouts if item[:2] not in seen]
+        remaining = []
+        for item in layouts:
+            if item[:2] in seen:
+                continue
+            identity = sha256((item[0]+"\n"+item[1]).encode()).hexdigest()
+            # Only a zero-match result is conclusive. Deadlines, placement
+            # limits and rejected cuts must remain eligible for a deeper pass.
+            if identity in known_misses:
+                trace["reused_misses"] = trace.get("reused_misses", 0) + 1
+                seen.add(item[:2])
+                continue
+            remaining.append((identity, item))
+        layouts = sorted(remaining, key=lambda pair: pair[0] in completed)
         trace["templates"] = trace.get("templates", 0) + len(layouts)
-        trace["truncated"] = trace.get("truncated", 0) + max(0, len(layouts) - cap)
-        for kind, text, core in layouts[:cap]:
+        slots = cap + sum(item[0] == "network" for _, item in layouts)
+        trace["truncated"] = trace.get("truncated", 0) + max(0, len(layouts) - slots)
+        for signature, (kind, text, core) in layouts[:slots]:
             if time.monotonic() >= deadline:
                 break
             seen.add((kind, text))
@@ -805,6 +865,8 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
                 trace["filtered"] = trace.get("filtered", 0) + 1
                 continue
             trace["attempted"] = trace.get("attempted", 0) + 1
+            if len(attempted) < 1024:
+                attempted.append(signature)
             diag = {}
             try:
                 fitted = fit_explicit_layout(ordered, mols, core, deadline, alignment,
@@ -817,6 +879,8 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
                     rejected = trace.setdefault("rejections", {})
                     rejected[reason] = rejected.get(reason, 0) + 1
                     if "id" in diag:
+                        if reason == "no_match" and len(known_misses) < 1024:
+                            known_misses[signature] = diag["id"]
                         ids = trace.setdefault("first_failure", {}).setdefault(reason, [])
                         if diag["id"] not in ids:
                             ids.append(diag["id"])
@@ -830,6 +894,8 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
                 trace["not_exact"] = trace.get("not_exact", 0) + 1
                 continue
             if collect is not None:
+                if kind == "network":
+                    info["exact"] = info.get("exact", 0) + 1
                 collect(kind, candidate)
             check = candidate["alignment"]
             metrics = candidate["metrics"]

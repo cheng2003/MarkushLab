@@ -6,6 +6,7 @@ place every molecule, round trip it and trace the sites onto the original.
 """
 from collections import Counter, deque
 from dataclasses import dataclass
+from itertools import combinations, islice
 from time import monotonic
 
 from rdkit import Chem, rdBase
@@ -144,7 +145,7 @@ def _oxo_linkers(mol, keep):
     return units
 
 
-def _frame(mol, mode, main_ring, labels, exposed=None):
+def _frame(mol, mode, main_ring, labels, exposed=()):
     keep = _backbone(mol, main_ring)
     if len(keep) < 5:
         return None
@@ -153,7 +154,7 @@ def _frame(mol, mode, main_ring, labels, exposed=None):
     keep -= ignored
     branches = _branches(mol, keep, ignored)
     inner = {i for i in keep if not branches[i] and (i in units or _compressible(mol.GetAtomWithIdx(i), mode))}
-    inner.discard(exposed)
+    inner.difference_update(exposed)
     if mode == "length":
         # A macrocycle with a single fixed anchor would collapse to a loop.
         # Retain the two flanking atoms, so both ends remain in the drawing.
@@ -211,10 +212,10 @@ def _frame(mol, mode, main_ring, labels, exposed=None):
     return _Frame(mol, graph.GetMol(), fixed, paths, branches, values, starts)
 
 
-def _anchor_choices(mols, main_ring, deadline):
-    # CH2 can be part of a repeat or a true alternative to O / NH / S. If
-    # one vertex disappears during compression try exposing each candidate
-    # methylene, with the same match budget as a normal topology alignment.
+def _anchor_choices(mols, main_ring, deadline, limit):
+    # A methylene replacing a heteroatom can vanish inside an alkylene run.
+    # Start with the most informative rows, including ties at different lengths.
+    # Reserve a separate cap for combinations that do not match the reference.
     sizes = {}
     candidates = {}
     for mol in mols:
@@ -223,16 +224,22 @@ def _anchor_choices(mols, main_ring, deadline):
         candidates[mol] = [i for i in sorted(keep) if _compressible(mol.GetAtomWithIdx(i), "length")]
         sizes[mol] = len(keep) - len(candidates[mol])
     largest = max(sizes.values())
-    if largest - min(sizes.values()) != 1:
+    if largest == min(sizes.values()):
         return mols, {}
-    return (sorted(mols, key=lambda mol: -sizes[mol]),
-            {m: candidates[m] for m in mols if sizes[m] < largest})
+    choices = {}
+    for mol, size in sizes.items():
+        if size == largest:
+            continue
+        if largest-size > (3 if limit > 128 else 2):
+            raise _TrialLimit("anchor_limit")
+        choices[mol] = islice(combinations(candidates[mol], largest-size), limit + 1)
+    return sorted(mols, key=lambda mol: -sizes[mol]), choices
 
 
 def _columns(mols, mode, main_ring, limit, deadline, expose=False):
     anchors = {}
     if expose and mode == "length":
-        mols, anchors = _anchor_choices(mols, main_ring, deadline)
+        mols, anchors = _anchor_choices(mols, main_ring, deadline, limit)
     labels = {}
     ref = _frame(mols[0], mode, main_ring, labels)
     if not ref:
@@ -262,17 +269,22 @@ def _columns(mols, mode, main_ring, limit, deadline, expose=False):
         return new, distinct, order
 
     for mol in mols[1:]:
-        remaining = limit
+        # Anchor placements are separate graph queries. Keep both per-query
+        # and cumulative bounds: two missing columns may have O(n²) placements.
+        remaining = limit * (8 if mol in anchors else 1)
         best = None
-        for anchor in anchors.get(mol, (None,)):
+        for trial, anchor in enumerate(anchors.get(mol, ((),))):
             _tick(deadline)
+            if trial >= limit:
+                raise _TrialLimit("anchor_limit")
             frame = _frame(mol, mode, main_ring, labels, anchor)
             if (not frame or frame.graph.GetNumAtoms() != ref.graph.GetNumAtoms()
                     or frame.graph.GetNumBonds() != ref.graph.GetNumBonds()):
                 continue
-            matches = frame.graph.GetSubstructMatches(ref.graph, uniquify=False, maxMatches=remaining + 1)
+            allowance = min(limit, remaining)
+            matches = frame.graph.GetSubstructMatches(ref.graph, uniquify=False, maxMatches=allowance + 1)
             remaining -= len(matches)
-            if remaining < 0:
+            if len(matches) > allowance:
                 raise _TrialLimit("match_limit")
             for order in matches:
                 score = rank(frame, order)
@@ -441,7 +453,7 @@ def _validate(group, records, deadline, stats, reference_id):
                  for term in parts if term.startswith(f"R{index}=")}
         if {molecule(part).GetNumHeavyAtoms() for part in terms} != set(range(low, high + 1)):
             return None
-    for slot, values in group.get("atom_choices", {}).items():
+    for slot, values in (group.get("atom_choices") or {}).items():
         actual = {term.split("=", 1)[1] for parts in group["assignments"].values()
                   for term in parts if term.startswith(slot + "=")}
         if actual != set(values):
@@ -501,13 +513,13 @@ def _search(records, deadline, deep, trace):
         for mode in ("atoms", "length", "linker"):
             _tick(deadline)
             try:
-                cols = _columns(mols, mode, main_ring, limit, deadline, expose=deep)
+                cols = _columns(mols, mode, main_ring, limit, deadline, expose=deep or len(mols) <= 64)
                 with rdBase.BlockLogs():
                     proposal = cols and _draw(*cols, mode)
                 if not proposal:
                     continue
                 kind, group = proposal
-                signature = (group["core"], tuple((k, tuple(v)) for k, v in group.get("atom_choices", {}).items()))
+                signature = (group["core"], tuple((k, tuple(v)) for k, v in (group.get("atom_choices") or {}).items()))
                 if signature in seen:
                     continue
                 seen.add(signature)

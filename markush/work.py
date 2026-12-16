@@ -607,20 +607,13 @@ class Worker:
                     prior = db.execute("""SELECT result FROM jobs WHERE project_id=? AND target=?
                         AND kind='total_formula' AND status='done' ORDER BY created DESC,rowid DESC LIMIT 1""",
                                        (row["project_id"], row["target"])).fetchone() if deep else None
-                    # A single cached drawing cannot stand in for a multi-level merge.
-                    result = None if deep or payload.get("refresh") or len(rules.get("groups", [])) >= 3 else verified_formula_for_input(
+                    result = None if deep or payload.get("refresh") else verified_formula_for_input(
                         db, row, payload["records"])
                 limits = rules.get("write_combination_limits", False)
                 if result:
-                    from .formula_design import assess
+                    from .formula_design import recheck_drawing
                     progress("重验相同输入的已核对通式", completed=2, total=3)
-                    option = assess(payload["records"], [result["group"]], result["alignment"],
-                                    result.get("kind", "literal"), limits)
-                    if option:
-                        result["summary"] = {**option["summary"], "max_fragment": result["metrics"]["max_fragment_atoms"]}
-                        result["search"] = {"mode": "rechecked", "limited": False}
-                    else:
-                        result = None
+                    result = recheck_drawing(result, payload["records"], rules.get("groups", []), limits)
                 if not result:
                     result = propose_total_formula(payload["records"], progress, groups=rules.get("groups", []),
                                                    limits=limits, deep=deep,
