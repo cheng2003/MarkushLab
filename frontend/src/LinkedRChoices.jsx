@@ -300,8 +300,10 @@ function LinkedRBatch({path, name, assignments, canReset, saving, busy, mode, on
     setReuse(null)
     setIncludeRepairStructures(false)
     const subset = Object.fromEntries(ringReviewGroups.flatMap(item=>item.ids.map(id=>[id,assignments[id]])))
+    const otherRows = Object.entries(assignments).filter(([id])=>!Object.hasOwn(subset,id))
     await runPreview('正在请求 WorkBuddy 的环上位点建议…',path,{
       group:name, assignments:subset, ai_assign:true, review_exceptions:true,
+      ...(otherRows.length?{local_assignments:Object.fromEntries(otherRows)}:{}),
       include_repair_structures:includeRepairStructures, instruction:instruction.trim(),
     },result=>{
       if (result.recommendations.length||result.repair_preview) setExceptionAdvice(result)

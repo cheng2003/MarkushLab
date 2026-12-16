@@ -2363,6 +2363,7 @@ test('相连变量按位置一键拆分，同位置不同基团自动汇总并�
       return route.fulfill({response,json:{...await response.json(),exception_ai_available:true}})
     }
     expect(Object.keys(body.assignments)).toEqual(['A5'])
+    expect(Object.keys(body.local_assignments).sort()).toEqual(['A1','A2','A3','A4'])
     const url = route.request().url()
     const data = {group:body.group,assignments:body.assignments,remerge:true}
     const candidates = await (await page.request.post(url,{headers,data:{...data,strategy:'after_first_ring'}})).json()

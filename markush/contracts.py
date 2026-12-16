@@ -238,6 +238,9 @@ class LinkedRSplit(Strict):
     ai_assign: bool = False
     ai_classify: bool = False
     review_exceptions: bool = False
+    # Non-target rows already edited in the dialog, for full local verification only.
+    local_assignments: dict[str, list[Annotated[str, Field(min_length=1, max_length=4000)]]] | None = Field(
+        None, max_length=1000)
     include_repair_structures: bool = False
     instruction: str = Field("", max_length=300)
     assignments: dict[str, list[str]] | None = Field(None, max_length=1000)

@@ -82,6 +82,11 @@ def linked_router(edits, current, local_trials):
                 raise HTTPException(404, "当前基础草稿未引用该通式。")
             saved_group = group
             saved_ids = group["assignments"].keys()
+            if body.local_assignments is not None:
+                if (not body.review_exceptions or not body.assignments
+                        or not body.local_assignments.keys() <= saved_ids
+                        or body.local_assignments.keys() & body.assignments.keys()):
+                    raise ValueError("仅可为异常建议补充当前通式中未请求建议的编号。")
             if body.include_repair_structures and not body.review_exceptions:
                 raise ValueError("仅生成异常建议时可附带示例结构。")
             if body.review_exceptions or body.ai_classify:
@@ -101,6 +106,10 @@ def linked_router(edits, current, local_trials):
             feedback = RepairFeedback(saved_group, records, previous, body.include_repair_structures)
             proposal = suggest_chain_cuts(group, records, edges, body.instruction, exceptions=True,
                                           feedback=feedback, graph=graph)
+            # Never send other in-progress edits to the model. Verify against the
+            # state the user sees, including cuts already chosen in this dialog.
+            if body.local_assignments:
+                group = {**group, "assignments": {**body.local_assignments, **group["assignments"]}}
             return preview_repair(rules, records, previous, group, proposal)
         if graph:
             if (body.ai_assign or body.ai_classify or body.reference_id

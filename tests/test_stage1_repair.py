@@ -84,6 +84,31 @@ def test_opted_in_prompt_includes_core_and_canonical_smiles_but_no_ids(project_c
     assert "private-A" not in prompts[0] and "private-B" not in prompts[0]
 
 
+def test_partial_request_checks_other_unsaved_rows_only_locally(project_client, monkeypatch):
+    client, project = project_client
+    path = _optional_bond_case(client, project)
+    endpoint = path + "/linked-r-splits"
+    saved = _current_group(client, path)
+    prompts = []
+    _advisor(monkeypatch, {"choices": {"F1": 1}}, prompts)
+    complete = good(client.post(endpoint, json=_repair()))
+    requested = {"private-A": saved["assignments"]["private-A"]}
+    local = {"private-B": complete["assignments"]["private-B"]}
+
+    def ask(other):
+        return client.post(endpoint, json=_repair(assignments=requested, local_assignments=other))
+
+    partial = good(ask(local))
+    assert set(partial["assignments"]) == {"private-A"}
+    assert partial["repair_preview"]["can_apply"] and partial["repair_preview"]["after"] == 2
+    blocked = good(ask({"private-B": ["R3=private-local-only"]}))
+    assert not blocked["repair_preview"]["can_apply"]
+    assert prompts[-1] == prompts[-2] and "private-local-only" not in prompts[-1]
+    assert ask(requested).status_code in {400, 409, 422}
+    assert ask({"outside": local["private-B"]}).status_code in {400, 409, 422}
+    assert len(prompts) == 3 and _current_group(client, path) == saved
+
+
 def test_save_repair_persists_only_after_explicit_confirmation(project_client, monkeypatch):
     client, project = project_client
     path = _optional_bond_case(client, project)
