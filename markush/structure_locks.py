@@ -8,9 +8,11 @@ import json
 
 from rdkit import Chem
 
-from .chemistry import atom_variable_count, atom_variable_positions, molecule, rebuild_molecule, site_display_name
+from .chemistry import (ATOM_VARIABLE, LINKED_R_VALUE, atom_variable_count, atom_variable_positions,
+                        molecule, rebuild_molecule, site_display_name)
 from .stage1_changes import Stage1Conflict
 from .storage import decode, encode, fingerprint, uid
+from .term_semantics import absent_site
 
 
 def for_revision(db, revision):
@@ -104,6 +106,35 @@ def public(locks):
     return [{k: value for k, value in item.items() if not k.startswith("_")} for item in locks]
 
 
+def _selected_values(core, indices, terms):
+    # Two R sites on the same atom can swap their groups while keeping the
+    # labelled full product identical. Protect the selected variable's value
+    # separately, including a bridge, an explicit H or a vacant connection.
+    sites = set()
+    for idx in indices:
+        atom = core.GetAtomWithIdx(idx)
+        if number := atom.GetAtomMapNum():
+            sites.add(("X" if atom.GetAtomicNum() else "R") + str(number))
+    if not sites:
+        return []
+    values = []
+    for term in terms:
+        if match := ATOM_VARIABLE.fullmatch(term):
+            if "X" + match[1] in sites:
+                values.append(term)
+        elif match := LINKED_R_VALUE.fullmatch(term):
+            if match[1] in sites:
+                values.append(match[1] + "=" + Chem.MolToSmiles(molecule(match[2])))
+        elif number := absent_site(term):
+            if f"R{number}" in sites:
+                values.append(term)
+        else:
+            fragment = molecule(term)
+            if any(not a.GetAtomicNum() and f"R{a.GetAtomMapNum()}" in sites for a in fragment.GetAtoms()):
+                values.append(Chem.MolToSmiles(fragment))
+    return sorted(values)
+
+
 def _projection(group, core, indices, key):
     """Mark the selected real atoms in the fully reconstructed input.
 
@@ -132,7 +163,8 @@ def _projection(group, core, indices, key):
             atom.SetAtomMapNum(0)
     if seen != roles.keys():
         raise ValueError("无法追溯选区在原分子中的位置。")
-    return Chem.MolToSmiles(Chem.RemoveHs(product), canonical=True, isomericSmiles=True)
+    return [Chem.MolToSmiles(Chem.RemoveHs(product), canonical=True, isomericSmiles=True),
+            _selected_values(core, indices, group["assignments"][key])]
 
 
 def conflict(locks, groups, *, bind=False):

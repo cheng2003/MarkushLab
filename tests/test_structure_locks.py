@@ -107,6 +107,14 @@ def test_recut_cannot_relocate_selected_ring_to_other_end_of_same_biphenyl():
     assert not structure_locks.conflict(locks, [dict(old, core="c1cc(F)ccc1[*:1]")])
 
 
+def test_symmetry_cannot_exchange_a_selected_port_and_an_unselected_port():
+    core = "[*:1]C[*:2]"
+    locks = [{"ids":["x"],"reference":reference(core, [0, 1])}]
+    assert not structure_locks.conflict(locks, [{"core":core, "assignments":{"x":["F[*:1]","Cl[*:2]"]}}], bind=True)
+    assert not structure_locks.conflict(locks, [{"core":core, "assignments":{"x":["Cl[*:2]","[*:1]F"]}}])
+    assert "取值" in structure_locks.conflict(locks, [{"core":core, "assignments":{"x":["F[*:2]","Cl[*:1]"]}}])
+
+
 def test_project_shares_locks_only_with_authorized_members(base):
     client, root, _, _ = base
     path, head, lock = pin_group(base)
