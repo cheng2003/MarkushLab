@@ -827,12 +827,6 @@ select.layer-model { padding: 6px 11px; border-color: #d7e2de; color: #294348; f
 .core-options summary { cursor: pointer; color: var(--brand-dark); }
 .core-decision.save-confirmation { width: min(560px,95vw); }
 .core-decision .modal-footer { flex-wrap: wrap; gap: 8px; }
-.assessment-comparison .panel-padding { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,265px),1fr)); gap: 12px; font-size: 13px; }
-.assessment-comparison .chip { margin-left: 8px; }
-.assessment-comparison p { margin: 3px 0; }
-.assessment-comparison small { color: var(--muted); }
-.assessment-comparison .alert { margin: 0 16px 14px; }
-
 .chain-compare { margin-top: 10px; }
 .chain-compare .chips { margin: 8px 0; gap: 8px; }
 .comparison-result { background: #fff7e9; color: #744816; padding: 9px 12px; margin-top: 8px; border-radius: 6px; }

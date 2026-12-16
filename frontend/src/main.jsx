@@ -178,19 +178,6 @@ function ProjectActions({ local, onOpen }) {
   </div>
 }
 
-function VersionIdentity({ version, historical }) {
-  const {revision, stage1_assessment:assessment, job} = version
-  const reviewed = assessment?.reviewed?.result_digest
-  const review = job.status==='failed' ? '核算失败' : job.status!=='done' ? '核算中'
-    : !revision.reviewed_at ? '待人工复核'
-    : !reviewed || reviewed!==assessment.current?.result_digest ? '复核依据待核对'
-    : assessment.current.status==='verified' ? '已人工复核' : '已复核 · 差异待核对'
-  return <>
-    <span className="revision-identity" title={revision.id}>{historical?'历史版':'当前版'} {shortId(revision.id)}</span>
-    <span className="revision-review">{review}</span>
-  </>
-}
-
 function Workspace({ user, onLogout }) {
   const [projects, setProjects] = useState([])
   const [project, setProject] = useState(null)
@@ -592,7 +579,6 @@ function Workspace({ user, onLogout }) {
           <div className={'page-title'+(stage1?' stage1-project-title':'')}><div>
             <div className="eyebrow" title={filename}>{!stage1&&<span/>}{filename || '等待导入分子'}</div>
             <h1 title={data.project.name}>{data.project.name}</h1>
-            {stage1&&version&&<VersionIdentity version={version} historical={version.revision.id!==data.project.head_id}/>}
             {data.project.description && <p>{data.project.description}</p>}</div>
             {view==='structure'&&phase===1&&!data.batch&&<div className="title-actions">
               <input ref={moleculeInput} type="file" hidden aria-label="Excel 或 CSV 分子文件" accept=".xlsx,.csv" onChange={event=>{

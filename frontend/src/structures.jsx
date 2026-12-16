@@ -12,7 +12,7 @@ import GenerationProgress from './GenerationProgress'
 import InputAssignmentTrace from './InputAssignmentTrace'
 import { AssignmentDecisions } from './AssignmentDecisions'
 import { LinkedRCombo, LinkedRDialog, LinkedRGuide, linkedROptions, useLinkedRSites } from './LinkedRChoices'
-import Stage1ClaimPreview, { AssessmentComparison } from './Stage1ClaimPreview'
+import Stage1ClaimPreview from './Stage1ClaimPreview'
 import { applyConfirmedChange, migrationNotes, useStage1Save } from './Stage1Save'
 import TotalFormulaComparison, { AssistedFormulaControls } from './TotalFormulaComparison'
 
@@ -1062,8 +1062,6 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     {historicalId&&!source&&(historical?.error
       ? <div role="alert" className="alert error">历史批次加载失败。{historical.error}</div>
       : <div role="status" className="alert"><Busy>正在读取历史批次…</Busy></div>)}
-    {version?.stage1_assessment&&<AssessmentComparison assessment={version.stage1_assessment}
-      reviewedAt={version.revision.reviewed_at}/>}
     {chainAiPending&&<GenerationProgress job={chainAiJob}/>}
     {processingJob&&<GenerationProgress job={processingJob} onRetry={()=>run(async()=>{
       await api(root+'/jobs/'+processingJob.id+'/retry',{method:'POST'});await refresh()
@@ -1200,7 +1198,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
             onEdit={editVisibleFigures ? ()=>openGroupFigure(group,groupRef?.label||group.name,previewingTotal) : undefined}
             editLabel="编辑当前通式或固定结构"/>
             {stage1Structure ? <>
-              <details className="structure-smiles" open>
+              <details className="structure-smiles">
                 <summary>{fixedStructure?'结构 SMILES':'骨架 SMILES'}</summary><code className="smiles">{group.core}</code>
               </details>
               {groupCombos&&<FormulaSubstituents key={JSON.stringify([group.name,row?.id])} combinations={groupCombos}

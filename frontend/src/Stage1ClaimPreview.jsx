@@ -81,30 +81,6 @@ function assignmentGaps(result) {
     unassessed && ('位置未评估 '+unassessed+' 条')].filter(Boolean).join('，')
 }
 
-export function AssessmentComparison({assessment,reviewedAt}) {
-  const {reassessed,original,current,reviewed}=assessment
-  if (!reassessed) return null
-  const priorReview=reviewed && reviewed.result_digest!==original.result_digest && reviewed.result_digest!==current.result_digest
-  const entries=[['原始核验',original],['当前复评',current]]
-  if (priorReview) entries.push(['审核时核验',reviewed])
-  return <section className="panel assessment-comparison" aria-label="核验结果对照">
-    <div className="panel-head"><div>
-      <h2>核验结果对照</h2>
-      <p>下方草稿与统计采用当前复评结果。原始核验记录已保留。</p>
-    </div></div>
-    <div className="panel-padding">
-      {entries.map(([label,summary])=><div key={label}>
-        <strong>{label}</strong>
-        {reviewed?.result_digest && reviewed.result_digest===summary.result_digest && <span className="chip">审核依据</span>}
-        <p>{checkStatus[summary.status]||'未记录核验结论'} · 回拼一致 {summary.verified??'—'} 条</p>
-        <p>成文范围{summary.scope_complete==null?'未记录':summary.scope_complete?'已核算完毕':'尚未核完'}</p>
-        <small>核验版本 {summary.version??'未记录'} · 成文版本 {summary.render_version??'未记录'}</small>
-      </div>)}
-    </div>
-    {reviewedAt&&!reviewed&&<p className="alert warn">历史审核未绑定具体核验结果，无法确认当时采用的核验依据。</p>}
-  </section>
-}
-
 function IntegrityReport({report, onLocate}) {
   const [filter,setFilter] = useState('')
   const items = report.fragments.filter(item=>!filter || [item.group,...item.sites,item.term,...item.input_ids]
