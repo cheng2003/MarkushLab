@@ -39,7 +39,7 @@ function mostDistinct(ids,options) {
 
 export function PositionChoices({positions,position,onChange,matching,individual,available}) {
   const menu = positions.map(p=>({...p,options:new Map(Object.entries(p.options_by_id)),ids:matching(p)}))
-  const examples = [...individual].filter(([id,value])=>value&&available(id)&&menu.some(p=>p.options.has(id)))
+  const examples = [...individual].filter(([id,value])=>value&&available(id))
   for (const item of menu) {
     item.conflicts = examples.filter(([id,o])=>item.options.has(id)&&item.options.get(id)!==o).length
     item.unknown = examples.filter(([id])=>!item.options.has(id)).length
@@ -75,7 +75,7 @@ export function ComparedFragments({context,plans,selected,choose}) {
   if (!id) return null
   const family = families.find(f=>f.ids.includes(id))
   if (!family) return null
-  return <section className="drawing-family-body" aria-label={choose?'同一分子的归属对比':'建议取值核对'}>
+  return <section className={'drawing-family-body'+(choose?'':' drawing-proof')} aria-label={choose?'同一分子的归属对比':'建议取值核对'}>
     <div className="drawing-sample">
       <Mol compact monochrome smiles={records.get(id)?.key} alt={'对比分子 '+id}/>
       <div>
@@ -84,7 +84,7 @@ export function ComparedFragments({context,plans,selected,choose}) {
         </select></Field>
         {choose&&count>1&&id===example&&<p>此编号可对照 {count} 种不同切法。</p>}
         <p>{choose?'下方对照同一分子在各方案中的相连变量。选择方案将同时作用于本次比较的 '+ids.length+' 条。'
-            :'切换编号可逐条核对实际取值。确认后会填入上述所有编号。'}</p>
+            :'确认后填入全部 '+ids.length+' 条。'}</p>
       </div>
     </div>
     <div className="drawing-options">
@@ -106,13 +106,14 @@ export function ComparedFragments({context,plans,selected,choose}) {
 }
 
 function VerifiedPicks({plan,onPick,children,context}) {
-  const [open,setOpen] = useState(false)
+  const entries = plan.picks.map(p=>'第 '+p.family.slice(1)+' 类切法 '+p.option.slice(1)+' · '+p.ids.join('、'))
+  const brief = entries.join('　')
   return <div>
     <p>按同一条件在本机复验 {plan.ids.length} 条，整稿回拼 {plan.after} 条，额外结构{plan.scope_complete?' ':'至少 '}{plan.extra_count} 个。</p>
-    <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>查看符合条件的编号和取值图</summary>
-      {plan.picks.map(p=><p key={p.family+'-'+p.option}>第 {p.family.slice(1)} 类切法 {p.option.slice(1)} · {p.ids.join('、')}</p>)}
-      {open&&<ComparedFragments context={context} plans={[{proposal:plan}]}/>}
-    </details>
+    {brief.length<=90 ? <p>{brief}</p> : <details><summary>查看全部 {plan.ids.length} 条编号和切法</summary>
+      {entries.map(entry=><p key={entry}>{entry}</p>)}
+    </details>}
+    <ComparedFragments context={context} plans={[{proposal:plan}]}/>
     <button className="button secondary small" type="button" onClick={()=>onPick(plan)}>{children}</button>
   </div>
 }
