@@ -33,6 +33,15 @@
 .design-orientation div { display:grid; gap:4px; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); }
 .design-orientation figure { min-width:0; margin:0; text-align:center; }
 .design-orientation img { width:100%; height:150px; object-fit:contain; }
+.total-comparison > .design-orientation { margin:4px 14px; padding:8px 12px; border:1px solid var(--line); border-radius:8px; }
+.total-comparison > .design-orientation[open] { display:grid; grid-template-columns:minmax(180px,1fr) minmax(0,3fr); gap:0 16px; align-content:start; }
+.total-comparison > .design-orientation[open] > summary { font-weight:600; }
+.total-comparison > .design-orientation[open] > div { grid-column:2; grid-row:1/4; }
+.total-comparison > .design-orientation figure { background:#f6f9f8; padding:4px; border-radius:6px; }
+.total-comparison > .design-orientation img { height:176px; }
+@media(max-width:760px) {
+  .total-comparison > .design-orientation[open] { display:block; }
+}
 .design-levels { display:flex; gap:8px; margin-top:5px; flex-wrap:wrap; align-items:center; }
 .design-levels span { color:var(--muted); }
 @media(max-width: 600px) { .design-grid { grid-template-columns: 1fr; } }

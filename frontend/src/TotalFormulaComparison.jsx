@@ -3,7 +3,7 @@ import { ChevronDown, FlaskConical, Layers, ZoomIn } from 'lucide-react'
 import { api, structureUrl } from './api'
 import { ActionStatus, Badge, Modal, Mol } from './common'
 import GenerationProgress from './GenerationProgress'
-import FormulaDesigns, { PrimaryDesign } from './FormulaDesigns'
+import FormulaDesigns, { PrimaryDesign, PositionEvidence } from './FormulaDesigns'
 import { prepareOnIntent } from './aiPreview'
 
 export function AssistedFormulaControls({ root, path, available, job, response, selected, reason, canViewLocal, onPreview, refresh }) {
@@ -136,6 +136,7 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
     <FormulaDesigns key={version.revision.id} {...{path,job,result,refresh,model,modelBusy,records}}
       disabled={switchingScheme||working} onPreview={onDesignPreview} onEdit={onDesignEdit}
       showPrimary={Boolean(uniqueTrack||alreadyUnique&&compact)} onView={onViewOriginal||setLocalOriginal}/>
+  const showingPrimary=current&&expanded&&!compact&&tried&&!uniqueTrack&&result?.summary
   const notices = <>
     {working&&<ActionStatus floating>正在提交唯一通式试算…</ActionStatus>}
     {(error||loadError)&&<div className="alert error" role="alert">{error||loadError}</div>}
@@ -150,6 +151,7 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
         onClick={()=>post(path)}>重新试算唯一通式</button>
     </div>}
     {!uniqueTrack&&!groupedReference&&tried&&!alignmentNeedsRefresh&&result.alignment.status!=='consistent'&&
+      !showingPrimary?.risks?.includes(result.alignment.message)&&
       <p className="alert warn" role="status">{result.alignment.message||'通式连接位置待核对。'}</p>}
   </>
   const heading=<h2 id="total-comparison-title" aria-label="基础通式方案">
@@ -233,6 +235,7 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
       {schemeCard('total',uniqueTrack,uniqueFormulas,uniqueTrack?.fixed_count||0)}
       {schemeCard('grouped',groupedTrack,groupedFormulas,fixedCount)}
     </div>}
+    {showingPrimary?.projection_examples?.length>0&&<PositionEvidence key={job?.id} stats={showingPrimary} records={records}/>}
     {expanded&&designPanel}
     {originalPreview}
   </section>

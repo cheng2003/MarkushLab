@@ -266,8 +266,12 @@ test('延迟返回的候选切换工具栏时保留手绘输入',async({page})=>
   let release
   const hold=new Promise(resolve=>{release=resolve})
   await page.route('**/total-formula',async route=>{
-    if (route.request().method()==='GET') await hold
-    await route.continue()
+    if (route.request().method()!=='GET') return route.continue()
+    const response=await route.fetch()
+    const result=await response.json()
+    await hold
+    // Exercise the layout change even if a previous test seeded a matching drawing.
+    await route.fulfill({response,json:{...result,equivalent:false}})
   })
   const base=part=>'COc1cc('+part+')cnc1F'
   const rows=['OCCN2CCOCC2','OCCCN2CCCCC2','OCC(C)N2CCNCC2','SCCN2CCOCC2','OCCN2CCC(C)C2'].map(base)
@@ -278,7 +282,7 @@ test('延迟返回的候选切换工具栏时保留手绘输入',async({page})=>
     await field.fill(base('[*:18][*:19]'))
     const arrived=page.waitForResponse(r=>r.url().endsWith('/total-formula')&&r.request().method()==='GET'&&r.ok())
     release()
-    expect((await (await arrived).json()).equivalent).toBeFalsy()
+    expect((await (await arrived).json()).draft).toBeTruthy()
     await expect(page.locator('.total-comparison .scheme-bar')).toContainText(/比较方案|收起方案/)
     await expect(field).toHaveValue(base('[*:18][*:19]'))
     await button(modal,'试算整批').click()

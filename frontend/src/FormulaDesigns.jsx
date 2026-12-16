@@ -50,7 +50,7 @@ function SearchDetails({result}) {
   </details>
 }
 
-function PositionEvidence({stats,records}) {
+export function PositionEvidence({stats,records}) {
   const [picked,setPicked]=useState(0)
   const items=stats.projection_examples||[]
   const item=items[picked]||items[0]
@@ -69,7 +69,7 @@ function PositionEvidence({stats,records}) {
   </details>
 }
 
-function Summary({stats,records}) {
+function Summary({stats,records,inlineEvidence=true}) {
   return <>
     <div className="design-facts">回拼 {stats.verified}/{stats.total}（{Math.round(stats.verified*100/stats.total)}%）
       · 未覆盖 {stats.total-stats.verified} · 变量 {stats.variables}</div>
@@ -90,7 +90,7 @@ function Summary({stats,records}) {
     </details>)}
     <span className={stats.clean?'design-pass':'design-risk'}>{stats.clean?(stats.reason||'位置与成文核验通过'):stats.risks.join(' ')}</span>
     {stats.blocked&&<div className="design-risk">{stats.blocked}</div>}
-    {stats.projection_examples?.length>0&&<PositionEvidence stats={stats} records={records}/>}
+    {inlineEvidence&&stats.projection_examples?.length>0&&<PositionEvidence stats={stats} records={records}/>}
     {stats.flagged_ids?.length>0&&<details className="design-ids"><summary>需核对 {stats.flagged_ids.length} 条</summary>
       {stats.flagged_ids.join('、')}</details>}
     {stats.stereo_warnings>0&&<div className="design-risk">{stats.stereo_warnings} 条按输入保留未指定的立体信息。</div>}
@@ -100,7 +100,7 @@ function Summary({stats,records}) {
 export function PrimaryDesign({stats, disabled, onEdit, records}) {
   if (!stats) return null
   return <div className="design-primary"><strong>{stats.title}</strong>
-    <Summary stats={stats} records={records}/>
+    <Summary stats={stats} records={records} inlineEvidence={false}/>
     {onEdit&&!stats.blocked&&<button className="text-button" type="button" disabled={disabled}
       onClick={()=>onEdit(stats)}>在图上调整</button>}
   </div>
