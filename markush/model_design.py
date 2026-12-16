@@ -73,6 +73,17 @@ def evaluate(records, candidates, response, context, comparison, invalid, deadli
         stats = option["summary"]
         stats.update(strategy=STRATEGY.get(strategy), caution=CAUTION.get(caution),
                      max_fragment=candidate["metrics"]["max_fragment_atoms"])
+        if (stats["validation"] == "expanded" and stats["complete"] and stats["extra"]
+                and not context.get("limits") and monotonic() < deadline):
+            # This is a local change in claim scope, not a fourth AI drawing.
+            # Keep the wider verdict. Offer a separate, explicit preview only
+            # when the measured combinations pass all checks independently.
+            try:
+                limited = assess(records, [group], alignment, "variable", True)
+            except (ValueError, TypeError, RuntimeError, KeyError):
+                limited = None
+            if limited and limited["summary"]["clean"]:
+                stats["observed_preview"] = option["id"] + "-observed"
         options.append(({**candidate, "alignment": alignment}, option))
     comparison_note = _comparison(response, comparison)
     if not options:

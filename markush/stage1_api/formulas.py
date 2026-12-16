@@ -1,4 +1,6 @@
 """Total formula candidates and switching between draft schemes."""
+import hmac
+import secrets
 from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -6,14 +8,16 @@ from fastapi import APIRouter, Depends, HTTPException
 from .. import contracts as c
 from .. import stage1_assist
 from .. import stage1_drawing
+from .. import structure_locks
 from ..chemistry import coverage
 from ..export import structure_references
 from ..formula_design import public_result
 from ..layout_sampling import check_instruction
+from ..model_design import refinement_context
 from ..stage1_decisions import decisions_for
 from ..shared_layout import absorb_fixed_structures
 from ..stage1_validation import clean_stage1, consistent_reference, stage1_preview
-from ..storage import audit, decode, digest, encode, enqueue, now, save_revision, uid
+from ..storage import audit, decode, encode, enqueue, now, save_revision, uid
 from ..total_formula import ALIGNMENT_VERSION
 from ..work import calculate, enqueue_total_formula
 from ..routes import (
@@ -152,6 +156,11 @@ def total_formula_for_save(db, project, revision, rules, records, expected_job=N
         raise HTTPException(409, blocked)
     candidate = total_formula_result(db, project, revision, expected_job, assisted=assisted)
     alternative, _ = verified_total_rules(revision, rules, records, candidate)
+    locks = structure_locks.for_revision(db, parent or revision)
+    if blocked := structure_locks.conflict(locks, alternative["groups"]):
+        raise HTTPException(409, blocked)
+    if assisted and candidate.get("designs") and not candidate["designs"][0]["summary"]["clean"]:
+        raise HTTPException(409, "模型候选仍需核对，请先保留原稿。")
     alternative.update(case_evidence_ids=rules["case_evidence_ids"], support_evidence_ids=rules["support_evidence_ids"],
                        claims=rules["claims"], prior_document_ids=rules.get("prior_document_ids", []), scheme="unique")
     if candidate.get("algorithm_version", 1) != ALIGNMENT_VERSION:
@@ -170,30 +179,47 @@ def editable_figure_rules(db, project, revision, user, total_job, assisted=False
 
 def selected_design(db, project, revision, user, job_id, identifier):
     rules, records = editable_stage1_rules(db, project, revision, user)
-    result = total_formula_result(db, project, revision, job_id)
+    assisted = identifier.startswith("model-")
+    result = total_formula_result(db, project, revision, job_id, assisted=assisted)
     if not result or result.get("algorithm_version") != ALIGNMENT_VERSION:
         raise HTTPException(409, "请在本版草稿重新计算候选。")
     if identifier == "primary" and result.get("group") and result.get("summary"):
         design = {"groups": [result["group"]], "summary": result["summary"], "alignment": result["alignment"]}
     else:
         design = next((d for d in result.get("designs", []) if d["id"] == identifier), None)
+        if not design and assisted:
+            measured = next((d for d in result.get("designs", [])
+                             if d["summary"].get("observed_preview") == identifier), None)
+            if measured:
+                summary = measured["summary"]
+                design = {**measured, "summary": {**summary, "observed_only": True,
+                                                 "title": summary["title"] + " · 按实测组合限定"}}
     if not design or not design.get("groups"):
         raise HTTPException(409, "候选已更新，请刷新后重新比较。")
-    blocked = replacement_block(db, project, revision, rules)
+    locks = structure_locks.for_revision(db, revision)
+    blocked = (structure_locks.conflict(locks, design["groups"])
+               or replacement_block(db, project, revision, rules))
     scheme = "unique" if len(design["groups"]) == 1 else "grouped"
     alternative = c.Revision(
         batch_id=rules["batch_id"], parent_id=revision, stage=1, scheme=scheme,
         title=design["summary"]["title"], groups=design["groups"],
-        write_combination_limits=rules.get("write_combination_limits", False),
+        write_combination_limits=bool(design["summary"].get("observed_only")
+                                      or rules.get("write_combination_limits", False)),
         claims=rules["claims"] if can_save_total_formula(rules) else [c.Claim(id="C1")],
         case_evidence_ids=rules["case_evidence_ids"], support_evidence_ids=rules["support_evidence_ids"],
         prior_document_ids=rules.get("prior_document_ids", []),
-        reason="比较候选后选择。" + design["alignment"]["message"],
+        reason=("采用 WorkBuddy 建议并在本机逐条复算。" if assisted else "比较候选后选择。")
+               + design["alignment"]["message"],
     ).model_dump()
     return records, alternative, design["alignment"], blocked
 
 
-def review_design(snapshot, job_id, identifier):
+# A selection is a confirmation of this specific preview by this editor.
+# Restarting the service invalidates an unsubmitted preview, never a saved draft.
+_PREVIEW_SECRET = secrets.token_bytes(32)
+
+
+def review_design(snapshot, job_id, identifier, project, actor):
     records, rules, alignment, blocked = snapshot
     outcome = calculate(records, rules, [], lambda *_: None, alignment=alignment)
     draft = stage1_preview(rules)
@@ -201,7 +227,9 @@ def review_design(snapshot, job_id, identifier):
                         or not consistent_reference(alignment)
                         or len(outcome["verified_ids"]) != len(records)):
         blocked = "位置、片段或成文范围仍待复核，请先保留原稿。"
-    preview = digest(encode([job_id, identifier, rules, alignment, outcome["validation"]["render_digest"]]).encode())
+    payload = encode([project, actor, job_id, identifier, rules, alignment,
+                      outcome["validation"]["render_digest"], blocked]).encode()
+    preview = hmac.digest(_PREVIEW_SECRET, payload, "sha256").hex()
     return outcome, draft, blocked, preview
 
 
@@ -248,7 +276,7 @@ def formula_router(store, worker, current, assessments):
                     instruction = check_instruction(body.instruction, [r["id"] for r in records])
                 except ValueError as exc:
                     raise HTTPException(422, str(exc)) from None
-                request.update(refine=True, instruction=instruction)
+                request.update(refine=True, instruction=instruction, context=refinement_context(rules, local))
                 if existing and existing["status"] in {"queued", "running"}:
                     old = decode(existing["payload"])
                     if all(old.get(k) == v for k, v in request.items()):
@@ -274,7 +302,18 @@ def formula_router(store, worker, current, assessments):
         with store.connection() as db:
             access(db, project, user)
             base = scoped(db, "revisions", project, revision)
-            candidate = public_result(total_formula_result(db, project, revision, assisted=assisted))
+            raw = total_formula_result(db, project, revision, assisted=assisted)
+            locks = structure_locks.for_revision(db, revision)
+            if locks and raw:
+                for option in raw.get("designs", []):
+                    if blocked := structure_locks.conflict(locks, option["groups"]):
+                        option["summary"]["blocked"] = blocked
+                if raw.get("group"):
+                    if blocked := structure_locks.conflict(locks, [raw["group"]]):
+                        raw["blocked"] = blocked
+                        if raw.get("summary"):
+                            raw["summary"]["blocked"] = blocked
+            candidate = public_result(raw)
             if not candidate:
                 raise HTTPException(409, "总通式试算尚未完成。")
             if candidate["status"] != "verified":
@@ -292,7 +331,7 @@ def formula_router(store, worker, current, assessments):
                             alignment=candidate.get("alignment") or {"status": "unchecked"})
         needs_update = candidate.get("algorithm_version", 1) != ALIGNMENT_VERSION
         model_reason = total_formula_review_reason(candidate, draft)
-        preferred = not needs_update and model_reason is None and clean_stage1(checked)
+        preferred = not candidate.get("blocked") and not needs_update and model_reason is None and clean_stage1(checked)
         return {**candidate, "needs_update": needs_update, "preferred": preferred, "model_reason": model_reason,
                 "draft": draft, "check": {**candidate["check"], "draft_scope": checked["draft_scope"],
                                            "validation": validation_summary(checked)}}
@@ -301,7 +340,7 @@ def formula_router(store, worker, current, assessments):
     def preview_design(project: str, revision: str, identifier: str, job_id: str, user=Depends(current)):
         with store.connection() as db:
             snapshot = selected_design(db, project, revision, user, job_id, identifier)
-        outcome, draft, blocked, token = review_design(snapshot, job_id, identifier)
+        outcome, draft, blocked, token = review_design(snapshot, job_id, identifier, project, user["id"])
         _, rules, alignment, _ = snapshot
         return {"preview": token, "blocked": blocked, "title": rules["title"], "scheme": rules["scheme"],
                 "draft": draft, "alignment": alignment,
@@ -313,8 +352,8 @@ def formula_router(store, worker, current, assessments):
     def apply_design(project: str, revision: str, identifier: str, body: c.DesignSelection, user=Depends(current)):
         with store.connection() as db:
             snapshot = selected_design(db, project, revision, user, body.job_id, identifier)
-        outcome, _, blocked, token = review_design(snapshot, body.job_id, identifier)
-        if blocked or token != body.preview:
+        outcome, _, blocked, token = review_design(snapshot, body.job_id, identifier, project, user["id"])
+        if blocked or not hmac.compare_digest(token, body.preview):
             raise HTTPException(409, blocked or "候选内容已变化，请重新预览。")
         records, rules, alignment, _ = snapshot
         with store.connection(write=True) as db:
@@ -387,6 +426,8 @@ def formula_router(store, worker, current, assessments):
                     audit(wdb, project, user["id"], "project.switch_scheme", switch_existing)
             return {"revision_id": switch_existing, "scheme": body.scheme, "created": False}
         outcome = calculate(records, alternative, [], lambda _: None, alignment=alignment)
+        if body.assisted and not clean_stage1(outcome):
+            raise HTTPException(409, "模型候选仍需核对，请先保留原稿。")
         with store.connection(write=True) as db:
             latest_project = access(db, project, user)
             if latest_project["batch_id"] != batch_id or latest_project["head_id"] != head_id:
@@ -399,6 +440,8 @@ def formula_router(store, worker, current, assessments):
             if latest_head["stage"] != 1:
                 raise HTTPException(409, "项目已进入后续阶段，不能直接切换第一阶段通式方案。")
             if blocked := replacement_block(db, project, head_id, decode(latest_head["data"])):
+                raise HTTPException(409, blocked)
+            if blocked := structure_locks.conflict(structure_locks.for_revision(db, head_id), alternative["groups"]):
                 raise HTTPException(409, blocked)
             latest_tracks = stage1_scheme_tracks(db, project, batch_id, latest_head)
             if latest_tracks.get("unique") and not body.recreate:
@@ -420,6 +463,8 @@ def formula_router(store, worker, current, assessments):
             alternative, alignment = total_formula_for_save(
                 db, project, revision, rules, records, expected_job, assisted=assisted)
         outcome = calculate(records, alternative, [], lambda _: None, alignment=alignment)
+        if assisted and not clean_stage1(outcome):
+            raise HTTPException(409, "模型候选仍需核对，请先保留原稿。")
         if confirm and not clean_stage1(outcome):
             raise HTTPException(409, "唯一通式存在变量归属或成文范围差异，请先保存为待核对草稿。")
         with store.connection(write=True) as db:
