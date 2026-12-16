@@ -139,7 +139,8 @@ def test_refine_is_explicit_and_rechecks_current_access(project_client, monkeypa
     monkeypatch.setattr(stage1_assist, "available", lambda: True)
     calls = []
 
-    def refine(records, progress, *, instruction, before_send):
+    def refine(records, progress, *, instruction, before_send, context=None):
+        assert context["comparison"]["group_count"] == 2
         assert before_send() and instruction == "保留闭环"
         calls.append(len(records))
         return {"status":"no_candidate", "message":"未找到", "model_call":{"attempts":1}}

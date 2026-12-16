@@ -204,6 +204,12 @@ class FragmentSplitEdit(Strict):
     display_mode: Literal["independent", "paired"] = "independent"
 
 
+class FragmentTreePreview(Strict):
+    original: str = Field(min_length=1, max_length=4000)
+    group: str | None = Field(None, max_length=100)
+    parent_id: str | None = Field(None, min_length=1, max_length=64)
+
+
 class FragmentSplitRemove(Strict):
     split_id: str = Field(min_length=1, max_length=64)
     group: str = Field(min_length=1, max_length=100)

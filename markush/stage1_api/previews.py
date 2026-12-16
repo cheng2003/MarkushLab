@@ -1,4 +1,4 @@
-"""Only the four explicitly opted-in, read-only endpoints can be interrupted."""
+"""Only explicitly opted-in, read-only endpoints can be interrupted."""
 import asyncio
 from collections import OrderedDict
 from contextlib import suppress

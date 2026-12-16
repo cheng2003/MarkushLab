@@ -1,0 +1,16 @@
+.fragment-tree section { border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin-bottom:10px; }
+.fragment-tree .tree-heading,.tree-impact { display:flex; gap:6px 14px; align-items:center; flex-wrap:wrap; color:var(--brand-dark); font-size:13px; }
+.tree-heading span { color:#48635d; }
+.tree-structure { display:grid; grid-template-columns:minmax(140px,29%) minmax(0,1fr); gap:12px; margin-top:7px; align-items:center; }
+.fragment-tree .tree-structure .mol { min-height:0; height:100px; width:100%; object-fit:contain; }
+.tree-values { display:flex; align-items:center; gap:10px; font-size:13px; }
+.tree-values>div { display:flex; gap:6px; align-items:center; overflow-x:auto; }
+.fragment-tree .tree-values .mol { width:116px; height:82px; flex:none; }
+.tree-pairs { overflow:auto; max-height:290px; font-size:13px; }
+.tree-pairs>div,.tree-pairs>div>div { display:flex; gap:6px; align-items:center; }
+.tree-pairs>div+div { border-top:1px solid var(--line); }
+.tree-pairs span { flex:0 0 94px; overflow-wrap:anywhere; }
+.fragment-tree .tree-pairs .mol { width:105px; height:76px; }
+.fragment-tree details { margin-top:4px; color:#5a5550; cursor:pointer; font-size:13px; overflow-wrap:anywhere; }
+.fragment-tree .modal-footer { position:sticky; bottom:0; background:white; margin-top:12px; padding:10px 0 4px; }
+@media(max-width:650px){.tree-structure { grid-template-columns: minmax(0,1fr); }}

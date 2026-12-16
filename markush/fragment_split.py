@@ -4,10 +4,12 @@ from collections import defaultdict
 from functools import lru_cache
 from itertools import permutations, product
 import re
+from time import monotonic
 
 from rdkit import Chem, rdBase
 from rdkit.Chem import rdqueries
 
+from .ai_preview import checkpoint
 from .chemistry import (
     ASSIGNMENT_TERM,
     LINKED_R_VALUE,
@@ -657,7 +659,8 @@ def trace_sub_definitions(group, parts):
 
 
 def preview_fragment_split(rules, original_smiles, template_input, *, replacement_format="molfile",
-                           group_name=None, display_mode="independent", parent_id=None):
+                           group_name=None, display_mode="independent", parent_id=None,
+                           require_unique=False, deadline=None):
     """Match a user-drawn fragment template against all observed fragments at the same R site."""
     site, scaffold, sub_count, custom_names = parse_fragment_template(
         original_smiles, template_input, replacement_format=replacement_format, return_labels=True,
@@ -714,11 +717,15 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
     matched_fragments = []
     limited = []
     for smiles, input_ids in site_frags.items():
+        if deadline is not None:
+            checkpoint()
+            if monotonic() >= deadline:
+                raise TimeoutError
         if smiles in already_covered:
             continue
         try:
             branches = match_fragment_to_template(smiles, scaffold, sub_count, _compiled=compiled,
-                                                  require_unique=parent_id is not None)
+                                                  require_unique=require_unique or parent_id is not None)
         except TemplateSearchLimit as error:
             if smiles == original_smiles:
                 raise

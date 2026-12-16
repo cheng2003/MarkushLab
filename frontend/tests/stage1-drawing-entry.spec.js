@@ -262,6 +262,37 @@ test('逐条选择均为零时仍保护跨类位置选择',async({page})=>{
   await expect(modal).toContainText('拟采用 2 条')
 })
 
+test('延迟返回的候选切换工具栏时保留手绘输入',async({page})=>{
+  let release
+  const hold=new Promise(resolve=>{release=resolve})
+  await page.route('**/total-formula',async route=>{
+    if (route.request().method()!=='GET') return route.continue()
+    const response=await route.fetch()
+    const result=await response.json()
+    await hold
+    // Exercise the layout change even if a previous test seeded a matching drawing.
+    await route.fulfill({response,json:{...result,equivalent:false}})
+  })
+  const base=part=>'COc1cc('+part+')cnc1F'
+  const rows=['OCCN2CCOCC2','OCCCN2CCCCC2','OCC(C)N2CCNCC2','SCCN2CCOCC2','OCCN2CCC(C)C2'].map(base)
+  try {
+    const {entry,modal}=await workspace(page,'候选延迟返回时保留手绘输入',rows)
+    await entry.click()
+    const field=modal.getByLabel('整批通式 SMILES')
+    await field.fill(base('[*:18][*:19]'))
+    const arrived=page.waitForResponse(r=>r.url().endsWith('/total-formula')&&r.request().method()==='GET'&&r.ok())
+    release()
+    expect((await (await arrived).json()).draft).toBeTruthy()
+    await expect(page.locator('.total-comparison .scheme-bar')).toContainText(/比较方案|收起方案/)
+    await expect(field).toHaveValue(base('[*:18][*:19]'))
+    await button(modal,'试算整批').click()
+    await expect(modal.locator('details.drawing-family').nth(3)).toBeVisible()
+  } finally {
+    release()
+    await page.unrouteAll({behavior:'wait'})
+  }
+})
+
 test('手绘归组全数回拼，另行显示成文额外范围和手绘例外',async({page},info)=>{
   const base=part=>'COc1cc('+part+')cnc1F'
   const rows=['OCCN2CCOCC2','OCCCN2CCCCC2','OCC(C)N2CCNCC2','SCCN2CCOCC2','OCCN2CCC(C)C2'].map(base)
