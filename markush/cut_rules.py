@@ -1,5 +1,5 @@
 """Check cut boundaries on the fully reassembled molecule, independent of candidate ordering."""
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, replace
 import json
 import re
@@ -465,18 +465,36 @@ def lesson_boundary(core, parts, atom_choices=None):
         return (atom.GetAtomicNum(),atom.GetIsotope(),atom.GetFormalCharge(),methyl,aryl_link,
                 atom.GetIsAromatic(),atom.IsInRing(),tuple(sorted(multiple)),tuple(sorted(hetero)) if acyl else ())
 
+    # Count occurrences outwards from the one scaffold connection. An
+    # N-C bond on the far side of a tertiary amine is not another C-N entry.
+    starts = [i for i in owner for a in mol.GetAtomWithIdx(i).GetNeighbors() if a.GetIdx() not in owner]
+    if len(starts)!=1:
+        return None
+    depth = {starts[0]:0}
+    queue = deque(starts)
+    while queue:
+        i = queue.popleft()
+        for atom in mol.GetAtomWithIdx(i).GetNeighbors():
+            j = atom.GetIdx()
+            if j in owner and j not in depth:
+                depth[j] = depth[i]+1
+                queue.append(j)
+    if len(depth)!=len(owner):
+        return None
     roles = {i:endpoint(mol.GetAtomWithIdx(i)) for i in owner}
     counts, cuts = Counter(), []
     for bond in mol.GetBonds():
         i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
         if i not in owner or j not in owner:
             continue
-        if owner[i] > owner[j]:
+        if depth[i]==depth[j] or bond.IsInRing():
+            if owner[i]!=owner[j]:
+                return None
+            continue
+        if depth[i] > depth[j]:
             i,j = j,i
         edge = str(bond.GetBondType()), roles[i], roles[j]
         counts[edge] += 1
-        if roles[i]!=roles[j]:
-            counts[edge[0],roles[j],roles[i]] += 1
         if owner[i]!=owner[j]:
             cuts.append((owner[i],owner[j],edge))
     if cuts and all(counts[edge]==1 for _,_,edge in cuts):

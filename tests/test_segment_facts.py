@@ -205,3 +205,10 @@ def test_example_boundaries_preserve_acyl_environment_and_reject_repeated_motifs
     assert boundary("CC","Oc1ccccc1COc1ccccc1") is None
     assert boundary("CC","c1ccccc1")!=boundary("CC","C1CCCCC1")
     assert boundary("C(=O)","C(C)=C")!=boundary("C(=O)","CC")
+
+    # Orientation is defined by the scaffold, independent of SMILES order.
+    entering = boundary("OCC","N(C)CC")
+    assert entering and boundary("OCCC","N(C)CCC")==entering
+    assert lesson_boundary(PAIR,["R9=CCN(C)[*:1]", "R8=[*:1]CCO[*:8]"])==entering
+    assert boundary("OCC","N(C)CCN(C)CC") is None
+    assert boundary("OCCN(C)","CC")!=entering
