@@ -325,6 +325,7 @@ function CoreDecision({ plan, busy, error, onBack, onApply, onPosition }) {
 export default function StructureEditor({ value, previewCore, retrySavedCore, onSave, onClose, title = 'Ketcher 结构编辑',
                                           hint, submitLabel = '使用此结构', direct = false, cdxmlUrl,
                                           formulaXSites: initialXSites = null, batchChoices, representativeId,
+                                          batchPins = [], lockGroup = null, lockChoices,
                                           fragmentSites = null, fragmentConnectionNote, splitConfig = null,
                                           outputMolfile = false, formulaInput = false, initialMode = 'replace' }) {
   const instance = useRef(null)
@@ -334,6 +335,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const scaffoldXCleanupRef = useRef(null)
   const isBatch = batchChoices !== undefined
   const [choices, setChoices] = useState(batchChoices)
+  const [pins, setPins] = useState(batchPins)
   const formulaXSites = isBatch ? Object.keys(choices).length : initialXSites
   const xCountRef = useRef(formulaXSites || 0)
   const [selection, setSelection] = useState(null)
@@ -539,7 +541,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     }
   }
 
-  async function previewSelection({cutBond=false,label,merge=false}={}) {
+  async function previewSelection({cutBond=false,label,merge=false,pin=false}={}) {
     if (!canChoose || !ready || saving || previewing || selection) return
     if (merge && !isBatch) return
     const version = canvasVersion.current
@@ -555,10 +557,20 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       const key = selectionKey(instance.current.editor)
       if (label) body.label = label
       if (merge) body.merge = true
+      if (pin) {
+        if (pins.length>=16) throw new Error('单次最多选择 16 处。可以一起框选相邻位置。')
+        body.pin = true
+        body.atom_choices = choices || lockChoices || Object.fromEntries(
+          Array.from({length:formulaXSites||0},(_,i)=>['X'+(i+1),['CH','N']]))
+      }
       if (representativeId && !version) body.reference = value
       const result = await api('/structure/selection',{method:'POST',body})
       checkCanvas(version)
-      setSelection({...result,label,version,key})
+      if (pin) {
+        if (key!==selectionKey(instance.current.editor)) throw new Error('选区已变化，请重新选择。')
+        if (pins.some(p=>JSON.stringify(p)===JSON.stringify(result.pin))) throw new Error('本次已选中这一处。')
+        setPins([...pins,result.pin])
+      } else setSelection({...result,label,version,key})
       if (panelRef.current) panelRef.current.scrollTop = 0
     } catch (error) {
       if (error.name!=='AbortError') setError(error.message || '选区无法使用，请重新选择。')
@@ -856,6 +868,10 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
 
   async function save() {
     if (!ready || saving || previewing || corePlan || selection) return
+    if (!isBatch && pins.length) {
+      setError('请先点「仅锁定选区并另存版本」，或取消待锁定的选区。如需同时修改结构和锁定，请使用「画通式拆整批」。')
+      return
+    }
     const version=canvasVersion.current
     setSaving(true); setError('')
     try {
@@ -889,7 +905,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
             throw new Error('画布的 X 位和取值数量不一致。请重新标记缺少的 X 位，或移除多余的取值。')
           }
         }
-        await onSave(isBatch ? {smiles:result.smiles,choices} : result?.smiles ?? structure, ()=>checkCanvas(version))
+        await onSave(isBatch ? {smiles:result.smiles,choices,pins} : result?.smiles ?? structure, ()=>checkCanvas(version))
       }
     } catch (error) {
       if (error.name!=='AbortError') setError(error.message || '无法保存当前结构，请检查连接位置。')
@@ -1072,6 +1088,14 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
         </aside>}
         {allowCustomVar&&drawingPanel==='variables'&&<section className="drawing-panel" aria-label="变量设置">
           {canChoose ? <SelectionTools representativeId={representativeId} count={formulaXSites} canMerge={isBatch}
+            pins={pins} batch={isBatch}
+            onUnpin={isBatch||lockGroup ? index=>setPins(items=>items.filter((_,i)=>i!==index)) : null}
+            onSavePins={lockGroup && !canvasVersion.current && ready && !saving && !previewing ? async()=>{
+              setSaving(true);setError('')
+              try { await onSave({lockGroup,pins},()=>checkCanvas(0)) }
+              catch (e) { setError(e.message) }
+              finally { setSaving(false) }
+            }:null}
             onPreview={previewSelection} preview={selection} onApply={loadSelection} onCancel={()=>setSelection(null)}
             onRestore={restore?()=>loadSelection(null):null}/> : <h3>变量设置</h3>}
           {!selection&&<>

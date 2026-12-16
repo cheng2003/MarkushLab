@@ -14,3 +14,10 @@
 .canvas-selection-preview > div { display: grid; justify-items: center; gap: 4px; }
 .canvas-selection-preview .mol.compact { width: 100%; height: 135px; }
 .canvas-selection-tools .text-button, .canvas-selection-preview .text-button { font-size: 12px; justify-self: start; }
+.canvas-pins, .drawing-pins { font-size: 13px; overflow-wrap: anywhere; }
+.canvas-pins .mol.compact, .drawing-pins .mol.compact { width: 100%; height: 140px; }
+.canvas-pins .button { margin-top: 6px; }
+.drawing-pins { border-left: 3px solid var(--line); padding-left: 10px; }
+.drawing-pins > summary { cursor: pointer; font-weight: 600; }
+.drawing-pins > div { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.drawing-pins .mol.compact { max-width: 245px; }

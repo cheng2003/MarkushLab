@@ -8,6 +8,7 @@ import Fragment from './AssignmentFragment'
 import DrawingReview, { ComparedFragments, DrawingSummary, PositionChoices, SharedDecisions, TeachingAdvice, suggestedCut, useTeaching } from './DrawingReview'
 import ComparisonControls, {useCutComparison} from './CutComparison'
 import './BatchDrawing.css'
+import './CanvasSelection.css'
 
 function atomChoices(text) {
   if (!text.trim()) return null
@@ -463,6 +464,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
 
   return <>
     <section className="drawing-results" aria-label="整批试算结果">
+      {!!result.pins?.length&&<p role="status">确认保存时，将为本次采用的分子锁定 {result.pins.length} 处骨架。</p>}
       <div className={'drawing-sample drawing-overview'+(expanded?' expanded':'')}>
         <div className="drawing-core">
           <Mol smiles={result.core} xSites={result.x_sites} monochrome alt="试算通式"
@@ -485,7 +487,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
           {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
         </div>
       </div>
-      {resume&&<p role="status">{resume.local?'已恢复本轮手选和例外，请重新预检。':'已恢复暂存的偏好和选择。锁定、模型授权与保存确认需重新操作。'}</p>}
+      {resume&&<p role="status">{resume.local?'已恢复本轮手选和例外，请重新预检。':'已恢复暂存的偏好和选择。锁定归属、模型授权与保存确认需重新操作。'}</p>}
       {trial.fallback&&<p role="status">{trial.fallback}</p>}
       {unchanged&&<DrawingReview context={context} report={trial.report} advice={busy&&advice?.pending?null:advice} single={single} anchor={adviceAnchor}
         onPick={applyCompared} onScope={check}/>}
@@ -583,7 +585,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
       </div>
       <div className="chips">
         {scratch&&<button type="button" className="button secondary" onClick={()=>saveProgress(progress.current)}
-          title="只暂存到当前账号和基础稿，不提交版本，不保存锁定或模型授权">暂存并关闭</button>}
+          title="只暂存到当前账号和基础稿，不提交版本，不锁定归属或保存模型授权">暂存并关闭</button>}
         <button type="button" className={'button '+(ready?'secondary':'primary')}
           disabled={!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length))} onClick={()=>check()}>预检整批改动</button>
         {ready&&<button type="button" className="button primary" onClick={()=>save(true)}>确认保存整批</button>}
@@ -592,6 +594,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
     {preview&&<DecisionDialog title="确认整批拆分" busy={!!busy} pending={busy} onBack={()=>setPreview(null)}>
       <p>当前草稿尚未修改。确认后将生成新版本。</p>
       <div className="core-options"><section>
+        {!!chosenPlan.pinned_count&&<strong>同时锁定选区 {chosenPlan.pinned_count} 处，后续改稿将核对其原子与连接。</strong>}
         {preview.strict.scope_label&&<strong>整批将改为{preview.strict.scope_label}</strong>}
         {!!preview.strict.released_ids?.length&&<p>取消排除 {preview.strict.released_ids.join('、')}</p>}
         <DrawingSummary summary={preview.strict.drawing_summary}/>
@@ -633,7 +636,7 @@ function choiceSummary(draft) {
     draft.position?'另有跨类位置选择':null].filter(Boolean).join('，')
 }
 
-function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula}) {
+function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula,structureLocks}) {
   const [instruction,setInstruction] = useState('')
   const pendingAdvice = useRef(null)
   useEffect(()=>()=>pendingAdvice.current?.abort(),[])
@@ -654,7 +657,10 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
   const [stashError,setStashError] = useState('')
   const [previous,setPrevious] = useState(null)
   const [core,setCore] = useState(selectedFormula?.core || '')
+  const [sourceGroup,setSourceGroup] = useState(selectedFormula?.name)
   const [atoms,setAtoms] = useState(()=>groupAtoms(selectedFormula))
+  const [pins,setPins] = useState([])
+  const [release,setRelease] = useState(null)
   const [jobId,setJobId] = useState(null)
   const [available,setAvailable] = useState(false)
   const [trial,setTrial] = useState(null)
@@ -768,6 +774,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
         if (!active) return
         const family = task.report?.follow_up
         if (resuming) {
+          setPins(job.result.pins||[])
           setCore(job.result.core)
           setAtoms(Object.entries(job.result.atom_choices||{}).map(([k,v])=>k+'='+v.join('/')).join('；'))
         }
@@ -840,20 +847,34 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
       if (sites>12 || Object.keys(choices).some((_,index)=>!choices['X'+(index+1)])) {
         throw new Error('请从 X1 开始连续设置原子变量，最多 12 个。')
       }
-      openEditor(sample?.key || core.trim(),({smiles,choices})=>{
+      const currentGroup = !sample && !trial && !previous &&
+        formulas?.find(g=>g.name===sourceGroup&&g.core===core.trim()&&groupAtoms(g)===atoms)
+      openEditor(sample?.key || core.trim(),async({smiles,choices,pins:nextPins,lockGroup},checkCanvas)=>{
+        if (lockGroup) {
+          checkCanvas?.()
+          const result = await api(path+'/locks',{method:'POST',body:{
+            expected_head:expectedHead,group:lockGroup,pins:nextPins,
+          }})
+          await onSaved(result)
+          return
+        }
         const nextAtoms = atomText(choices)
-        change(setCore,smiles)
+        await run(smiles,false,nextAtoms,nextPins,true)
+        setOriginal(null)
+        setCore(smiles)
         setAtoms(nextAtoms)
-        run(smiles,false,nextAtoms)
+        setPins(nextPins)
       },{
         title:'绘制整批通式',formulaInput:true,formulaXSites:sites||null,
         batchChoices:choices,representativeId:sample?.id,submitLabel:'使用并试算',
+        batchPins:pins,lockGroup:currentGroup?.name,
       })
     } catch (error) { setError(error.message) }
   }
 
   function reuse(group) {
     if (!group) return
+    setSourceGroup(group.name)
     setAtoms(groupAtoms(group))
     change(setCore,group.core)
   }
@@ -869,7 +890,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     run(value,probe,nextAtoms)
   }
 
-  async function run(value=core,probe=false,atomText=atoms) {
+  async function run(value=core,probe=false,atomText=atoms,pending=pins,fromEditor=false) {
     remember()
     setError('')
     setTrial(null)
@@ -877,6 +898,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     try {
       const job = await api(path,{method:'POST',body:{
         core:value.trim(), expected_head:expectedHead, atom_choices:atomChoices(atomText),
+        ...(pending?.length?{pins:pending}:{}),
         ...(instruction.trim()?{check_cut_preference:true}:{}),
       }})
       if (!job.job_id) throw new Error('未收到整批拆分任务编号，请重新试算。')
@@ -892,6 +914,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
       setJobId(job.job_id)
     } catch (error) {
       setBusy('')
+      if (fromEditor) throw error
       setError(error.message)
     }
   }
@@ -906,6 +929,27 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
       </div>}
       <div className="drawing-inputs" hidden={!!trial&&!editing}>
       <p>按这张通式检查本批 {records.length} 条输入，确认前不会修改草稿。</p>
+      {!!structureLocks?.length&&<details className="drawing-pins">
+        <summary>已锁定 {structureLocks.length} 处骨架</summary>
+        <p>修改时须保留高亮选区。解除后可在新版本中调整，不会修改原稿。</p>
+        {structureLocks.map(({id,reference:pin,ids},index)=><div key={id}>
+          <Mol smiles={pin.core} xSites={pin.x_sites} atoms={pin.atoms} compact alt={'骨架锁 '+(index+1)}/>
+          <span>骨架锁 {index+1} · {ids.length} 条分子</span>
+          {!trial&&!previous&&<button type="button" className="text-button" onClick={()=>setRelease({id,index})}>
+            解除骨架锁 {index+1}
+          </button>}
+        </div>)}
+        {(trial||previous)&&<p>请先完成或退出本次试算，再重新打开后解除。</p>}
+      </details>}
+      {!!pins.length&&<details className="drawing-pins">
+        <summary>本次试算保留 {pins.length} 处选区</summary>
+        {pins.map((pin,index)=><div key={index}>
+          <Mol smiles={pin.core} xSites={pin.x_sites} atoms={pin.atoms} compact alt={'待锁定选区 '+(index+1)}/>
+          <button type="button" className="text-button" onClick={()=>change(setPins,pins.filter((_,i)=>i!==index))}>
+            取消选区 {index+1} 的锁定
+          </button>
+        </div>)}
+      </details>}
       {initialFormula&&!core&&!trial&&<button type="button" className="button secondary small"
         onClick={()=>reuse(initialFormula)}>继续核对 {initialFormula.name}</button>}
       {formulas?.length>0&&<Field label="沿用本稿通式"><select value="" onChange={e=>reuse(formulas[Number(e.target.value)])}>
@@ -972,7 +1016,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     </fieldset>
     {closing&&<DecisionDialog title="还有未暂存的选择" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setClosing(null)}>
       <p>{!trial&&'修改前的试算中，'}{choiceSummary(closing.draft)}。</p>
-      <p>暂存保留试算时的偏好和选择，不生成版本。锁定、授权和未试算的修改不会保留。</p>
+      <p>暂存保留试算时的偏好、选区和选择，不生成版本。归属锁定、授权和未试算的修改不会保留。</p>
       {scratch?.unavailable&&<p role="alert">暂存服务不可用。可继续核对或预检后保存新版本。</p>}
       {!!stashError&&<p role="alert" className="field-error">{stashError} 本次选择仍在窗口中。</p>}
       <div className="modal-footer">
@@ -980,6 +1024,20 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
         <button type="button" className="button secondary" data-initial-focus disabled={!!busy} onClick={()=>setClosing(null)}>继续核对</button>
         <button type="button" className="button primary" disabled={!!busy||!scratch||scratch.unavailable}
           onClick={()=>saveProgress(closing)}>{busy?'正在暂存…':trial?'暂存并关闭':'暂存修改前的选择并关闭'}</button>
+      </div>
+    </DecisionDialog>}
+    {release&&<DecisionDialog title="解除骨架锁" busy={!!busy} pending={busy} onBack={()=>setRelease(null)}>
+      <p>将解除骨架锁 {release.index+1} 并另存版本。其他骨架锁和已确认的分子归属保持不变，当前未提交的图和偏好不会写入。</p>
+      <div className="modal-footer">
+        <button type="button" className="button secondary" data-initial-focus disabled={!!busy} onClick={()=>setRelease(null)}>返回</button>
+        <button type="button" className="button primary" disabled={!!busy} onClick={async()=>{
+          setBusy('正在保存新版本…')
+          try {
+            const result=await api(path+'/locks',{method:'POST',body:{expected_head:expectedHead,release:release.id}})
+            await onSaved(result)
+          } catch (e) { setError(e.message);setRelease(null) }
+          finally { setBusy('') }
+        }}>确认解除并另存</button>
       </div>
     </DecisionDialog>}
     {overwrite&&<DecisionDialog title="覆盖已有暂存？" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setOverwrite(null)}>
@@ -996,7 +1054,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
   </Modal>
 }
 
-export default function BatchDrawing({root,batchId,revisionId,records,formulas,openEditor,onSaved,disabled,autoAdvice,initialFormula,drawingRef}) {
+export default function BatchDrawing({root,batchId,revisionId,records,formulas,openEditor,onSaved,disabled,autoAdvice,initialFormula,drawingRef,structureLocks}) {
   const [opened,setOpened] = useState(null)
   const expectedHead = revisionId || null
   const source = JSON.stringify([root,batchId,expectedHead])
@@ -1013,7 +1071,7 @@ export default function BatchDrawing({root,batchId,revisionId,records,formulas,o
     <button type="button" className="button secondary small" disabled={blocked}
       onClick={()=>setOpened({source})}><Pencil size={15}/>画通式拆整批</button>
     {opened?.source===source&&<DrawingDialog key={source} selectedFormula={opened.group}
-      {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice,initialFormula}} onClose={close}
+      {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice,initialFormula,structureLocks}} onClose={close}
       onSaved={async result=>{close();await onSaved(result)}}/>}
   </>
 }
