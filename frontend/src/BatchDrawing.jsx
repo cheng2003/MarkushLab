@@ -67,10 +67,15 @@ function DrawingFamily({labels, family, index, records, choices, excluded, undo,
   const [highlight,setHighlight] = useState(0)
   const alignments = family.alignments?.[sample]
   const available = family.ids.filter(id=>!excluded.has(id)&&!undo.has(id))
+  const editable = available.includes(sample)
   const chosen = available.filter(id=>choices.has(id))
   const pending = available.filter(untouched)
   const excludedCount = family.ids.filter(id=>excluded.has(id)&&!undo.has(id)).length
   const undoCount = family.ids.filter(id=>undo.has(id)).length
+  function viewSample(id) {
+    setSample(id)
+    setHighlight(0)
+  }
   return <details className="drawing-family" open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>第 {index+1} 类 · {family.ids.length} 条 · {family.options.length} 种切法
       {!!chosen.length&&<Badge tone="good">已选 {chosen.length} 条</Badge>}
@@ -89,26 +94,33 @@ function DrawingFamily({labels, family, index, records, choices, excluded, undo,
               aria-pressed={highlight===i} onClick={()=>setHighlight(i)}>骨架位置示例 {i+1}</button>)}</div>
             <p>高亮部分为可能的骨架位置。采用取值后仍需核对原子归属。</p>
           </div>}
-          <Field label="查看本类分子"><select value={sample} onChange={e=>{setSample(e.target.value);setHighlight(0)}}>
+          <Field label="查看本类分子"><select value={sample} onChange={e=>viewSample(e.target.value)}>
             {family.ids.map(id=><option key={id} value={id}>{id}{undo.has(id)?'（撤回）':excluded.has(id)?'（已排除）':''}</option>)}
           </select></Field>
           {family.ids.length>1&&<Field label={'单独调整 '+sample}>
-            <select disabled={!available.includes(sample)} value={available.includes(sample)?choices.get(sample)||'':''}
+            <select disabled={!editable} value={editable?choices.get(sample)||'':''}
               onChange={e=>onChoose([sample],e.target.value)}>
-              <option value="">暂不采用</option>
+              <option value="">{editable?'暂不采用':undo.has(sample)?'已撤回':'已排除'}</option>
               {family.options.map((option,n)=><option key={option.key} value={option.key}>切法 {n+1}</option>)}
             </select>
           </Field>}
         </div>
       </div>
-      <Exceptions {...{excluded,undo,onExclude}} ids={family.ids}/>
-      {available.length>0&&<div className="drawing-options">
+      <Exceptions {...{excluded,undo}} ids={family.ids} onExclude={id=>{
+        if (!available.length) viewSample(id)
+        onExclude(id)
+      }}/>
+      {!editable&&available.length>0&&<p role="status">
+        {sample} 已{undo.has(sample)?'撤回':'排除'}，请切换分子后再调整切法。
+        <button type="button" className="text-button" onClick={()=>viewSample(available[0])}>切换到 {available[0]}</button>
+      </p>}
+      {editable&&<div className="drawing-options">
         {family.options.map((option,n)=>{
           const selected = chosen.filter(id=>choices.get(id)===option.key)
           const previous = option.suggested_ids || []
           const references = (option.reference_ids?.[sample] || []).filter(id=>!excluded.has(id)&&!undo.has(id))
           const applied = selected.length===available.length
-          const changing = available.length-pending.length-selected.length
+          const changing = available.filter(id=>!untouched(id)&&choices.get(id)!==option.key)
           return <div key={option.key} className={'drawing-option'+(selected.length?' selected':'')}>
             <div className="form-strip">
               <strong>切法 {n+1}{option.scope_label&&" · "+option.scope_label}</strong>
@@ -122,10 +134,10 @@ function DrawingFamily({labels, family, index, records, choices, excluded, undo,
                 <button type="button" className="button secondary small" onClick={()=>onChoose(pending,option.key)}>
                   切法 {n+1} · 只填未选 {pending.length} 条
                 </button>}
-              {changing>0&&available.length>1
-                ? <details>
-                    <summary>整类改用切法 {n+1} · 替换 {changing} 条</summary>
-                    <p>将替换已选或暂不采用的编号 {available.filter(id=>!pending.includes(id)&&!selected.includes(id)).join('、')}。</p>
+              {changing.length>0&&family.ids.length>1
+                ? <details key={JSON.stringify([sample,changing,pending])}>
+                    <summary>整类改用切法 {n+1} · 替换 {changing.length} 条</summary>
+                    <p>将替换已选或暂不采用的编号 {changing.join('、')}。</p>
                     <button type="button" className="button secondary small" onClick={()=>onChoose(available,option.key)}>
                       确认改用切法 {n+1}（{available.length} 条）
                     </button>
@@ -143,7 +155,7 @@ function DrawingFamily({labels, family, index, records, choices, excluded, undo,
           </div>
         })}
       </div>}
-      {!!chosen.length && <button type="button" className="text-button" onClick={()=>onChoose(chosen,null)}>取消本类选择</button>}
+      {editable&&!!chosen.length && <button type="button" className="text-button" onClick={()=>onChoose(chosen,null)}>取消本类选择</button>}
     </div>}
   </details>
 }
@@ -223,6 +235,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
   const [undo,setUndo] = useState(()=>new Set(resume?.undo_ids))
   const [lock,setLock] = useState(false)
   const [preview,setPreview] = useState(null)
+  const [overwrite,setOverwrite] = useState(false)
   const [useLimited,setUseLimited] = useState(false)
   const chosenPlan = useLimited&&preview?.limited ? preview.limited : preview?.strict
   const [saveError,setSaveError] = useState('')
@@ -281,9 +294,23 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
     expected_head:expectedHead,job_id:jobId,instruction:trial.instruction,
     individual:[...individual],position,excluded_ids:[...excluded],undo_ids:[...undo],
   }),[expectedHead,jobId,trial.instruction,individual,position,excluded,undo])
-  // Dialog-local only. Don't carry a preview, a lock or a model reply to another result.
-  useEffect(()=>{ progress.current = unchanged ? null : draft },[progress,draft,unchanged])
+  // Keep the source of a restored draft across same-task retries, only in this dialog.
+  const fromScratch = !!resume && (resume===scratch?.draft || !!resume.fromScratch)
+  useEffect(()=>{ progress.current = unchanged ? null : {...draft,fromScratch} },[progress,draft,unchanged,fromScratch])
   async function saveProgress() {
+    const saved = scratch.draft
+    if (!overwrite && !fromScratch && saved && (
+      saved.job_id!==jobId ||
+      (saved.instruction && saved.instruction!==draft.instruction) ||
+      (saved.position && saved.position!==position) ||
+      saved.individual.some(([id,value])=>individual.get(id)!==value) ||
+      saved.excluded_ids.some(id=>!excluded.has(id)) ||
+      saved.undo_ids.some(id=>!undo.has(id))
+    )) {
+      setOverwrite(true)
+      return
+    }
+    setOverwrite(false)
     setBusy('正在暂存选择…')
     setError('')
     try {
@@ -475,6 +502,17 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
         {ready&&<button type="button" className="button primary" onClick={()=>save(true)}>确认保存整批</button>}
       </div>}
     </div>
+    {overwrite&&<DecisionDialog title="覆盖已有暂存？" busy={!!busy} onBack={()=>setOverwrite(false)}>
+      <p>原暂存包含{choiceSummary(scratch.draft)}。</p>
+      <p>本次将暂存{choiceSummary(draft)}。</p>
+      {scratch.draft.job_id!==jobId&&<p>两次试算的任务不同。</p>}
+      {scratch.draft.instruction!==draft.instruction&&<p>拆分偏好已改变。</p>}
+      <p>每份基础稿只保留你的一份暂存。覆盖后无法恢复原暂存，草稿版本不变。</p>
+      <div className="modal-footer">
+        <button type="button" className="button secondary" autoFocus onClick={()=>setOverwrite(false)}>返回选择</button>
+        <button type="button" className="button primary" onClick={saveProgress}>确认覆盖并关闭</button>
+      </div>
+    </DecisionDialog>}
     {preview&&<DecisionDialog title="确认整批拆分" busy={!!busy} onBack={()=>setPreview(null)}>
       <p>当前草稿尚未修改。确认后将生成新版本。</p>
       <div className="core-options"><section>
@@ -512,8 +550,10 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
 function choiceSummary(draft) {
   const undo = new Set(draft.undo_ids)
   const excluded = new Set(draft.excluded_ids.filter(id=>!undo.has(id)))
-  const count = draft.individual.filter(([id,value])=>value&&!excluded.has(id)&&!undo.has(id)).length
+  const active = draft.individual.filter(([id])=>!excluded.has(id)&&!undo.has(id))
+  const count = active.filter(([,value])=>value).length
   return ['逐条选择 '+count+' 条','排除 '+excluded.size+' 条',undo.size?'撤回 '+undo.size+' 条':null,
+    active.length>count?'暂不采用 '+(active.length-count)+' 条':null,
     draft.position?'另有跨类位置选择':null].filter(Boolean).join('，')
 }
 
