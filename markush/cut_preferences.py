@@ -43,7 +43,7 @@ _GROUP = "(" + "|".join([*_QUERIES, *cut_rules.SPECIAL, "单键直连"]) + ")"
 _WHOLE = re.compile("|".join(sorted(cut_rules.WHOLE_GROUPS, key=len, reverse=True)))
 _BICYCLE = re.compile(r"(?:双环|螺)\[[0-9.]+\]")
 _PLACE = (r"(R[1-9]\d*|第[一二三四五六七八九1-9][段位]|靠近?母核|贴近母核|最?内侧|近端|"
-          r"中间段?|最?外侧|远端|最?末端|末位|最后一?[段位]?)")
+          r"中间段?|最?外侧|远端|最?末端|末[位段]|最后一?[段位]?)")
 _ASSIGN = re.compile(_PLACE + r"(?:变量)?(?:必须)?((?:只|仅)?(?:保留|留|放|填)|是|为|=)" + _GROUP)
 _PLACE_GROUP = re.compile(r"(?:只把|把)?" + _GROUP + r"(?:给|归|留给|在|放在)" + _PLACE)
 _ISOLATE = re.compile(_GROUP + r"(?:必须)?(?:单列|单独(?:列出|一段|一位|成段|成一段))")
@@ -243,12 +243,33 @@ def fact_grounded(value, text):
     return value == "单键直连" and bool(re.search("单键|直连|零个原子|不占", text))
 
 
-def available_conditions(vocabulary, text):
-    """Do not offer incidental elements and fixed lengths just because they fit."""
-    named = set(_PORT.findall(text))
-    remainder = any(w in text for w in ("其余", "剩", "余下", "后边", "后面", "整支", "其后", "其他"))
+def _site_clauses(text, sites=()):
+    """Bind explicit names first. Ordinal positions follow the drawn chain."""
+    result = {}
+    for clause in re.split(r"[，,。；;、\n]", text):
+        tokens = list(_PORT.finditer(clause))
+        if not tokens:
+            places = {_site(m[1], sites) for m in re.finditer(_PLACE, clause)} if sites else set()
+            if len(places) == 1 and None not in places:
+                result.setdefault(places.pop(), []).append(clause)
+            continue
+        for i,token in enumerate(tokens):
+            start = token.start() if i else 0
+            end = tokens[i+1].start() if i+1<len(tokens) else len(clause)
+            result.setdefault(token[0], []).append(clause[start:end])
+    return {site:"，".join(clauses) for site,clauses in result.items()}
 
-    def supported(word):
+
+def _remainder(text):
+    return any(w in text for w in ("其余", "剩", "余下", "后边", "后面", "整支", "其后", "其他", "后半"))
+
+
+def available_conditions(vocabulary, text, sites=()):
+    """Do not offer incidental elements or borrow evidence from a different site."""
+    named = set(_PORT.findall(text))
+    clauses = _site_clauses(text, sites)
+
+    def supported(word, text):
         if fact_grounded(word, text):
             return True
         if word.startswith("仅") or word.endswith("直连") or word in ("氢","氘","氚"):
@@ -263,8 +284,9 @@ def available_conditions(vocabulary, text):
     for site, words in vocabulary.items():
         if named and site not in named:
             continue
-        result[site] = [word for word in words if supported(word)]
-        if remainder:
+        evidence = clauses.get(site, text)
+        result[site] = [word for word in words if supported(word, evidence)]
+        if _remainder(evidence):
             result[site].append("其余")
     return result
 
@@ -272,11 +294,7 @@ def available_conditions(vocabulary, text):
 def correction_terms(alternatives, vocabulary, instruction):
     """A changed site must have its own unambiguous supporting clause."""
     result = {}
-    for clause in re.split("[，,。；;]", instruction):
-        sites = set(_PORT.findall(clause))
-        if len(sites) != 1:
-            continue
-        site, = sites
+    for site,clause in _site_clauses(instruction).items():
         words = alternatives.get(site, set()).intersection(vocabulary.get(site, ()))
         grounded = [word for word in sorted(words) if fact_grounded(word, clause)]
         if grounded:
@@ -299,8 +317,10 @@ def fact_conditions(raw, vocabulary, resolved, core):
             raise ValueError
         invalid = set(values) - set(vocabulary[key])
         if invalid:
-            if invalid <= {"仅","含","从","到"} and vocabulary[key]:
-                # A bare operator has no meaning. Request another complete
+            incomplete = {"仅","含","从","到"} | {term[1:] for term in vocabulary[key]
+                                                   if term.startswith(("仅","含"))}
+            if invalid <= incomplete and vocabulary[key]:
+                # A bare name or operator has no meaning. Request another complete
                 # expression without applying or echoing any model text.
                 return None
             raise ValueError
@@ -354,6 +374,25 @@ def verify_interpretation(conditions, core, trials, original, *, atom_choices=No
         raise ValueError
     if _BICYCLE.search(original) or not set(_WHOLE.findall(original)) <= set(conditions.values()):
         raise ValueError
+    # The compact legacy reply must not substitute a different chemical
+    # group for an explicitly named one, even if that cut also rebuilds.
+    evidence = _site_clauses(original, sites)
+    supported_terms = set()
+    for site,value in conditions.items():
+        clause = evidence.get(site, original)
+        if value == "其余" and not any(fact_grounded(term,clause) for term in INTERPRETABLE):
+            continue
+        if value == "其余":
+            return None
+        if (fact_grounded(value, clause) or
+                (value == "亚甲基" and re.search(r"(?:一个|一颗|1个)饱和碳", clause)) or
+                (value == "单键直连" and "只连接" in clause)):
+            supported_terms.add(site)
+        elif not _remainder(clause) or any(
+                fact_grounded(term,clause) for term in INTERPRETABLE):
+            return None
+    if not supported_terms:
+        return None
     clauses = [f"{k}为{conditions[k]}" for k in sites if k in conditions and conditions[k] != "其余"]
     if not clauses:
         raise ValueError

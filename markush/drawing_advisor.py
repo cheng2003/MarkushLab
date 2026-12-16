@@ -118,6 +118,16 @@ class DrawingTools(CutEvidence):
         picks = {k:p["option"] for p in proposal["picks"] for k in p["ids"]}
         return any(picks.items() <= rule.items() for rule in self.compatible_positions())
 
+    def supports_teaching(self, proposal):
+        """A coarse signature hit cannot authorize different cuts on other rows."""
+        if self.positions:
+            return bool(self.selected) and self.matches_position(proposal)
+        verified = self.transfer()
+        if not verified:
+            return False
+        accepted = {k:p["option"] for p in verified["picks"] for k in p["ids"]}
+        return all(accepted.get(k) == p["option"] for p in proposal["picks"] for k in p["ids"])
+
     def transfer(self):
         """Generalize explicit examples within this drawing, never as a new positive lesson."""
         body, trial = self.body, self.drawing
@@ -261,9 +271,9 @@ def combined_interpretation(tools, report, began):
                     break
                 candidates.append(dict(trial=code,proposal=proposal,passed=True))
             else:
-                match = verify_interpretation(conditions,trial["core"],candidates,request.instruction,
-                                              atom_choices=trial.get("atom_choices"))["trial"]
-                if match:
+                result = verify_interpretation(conditions,trial["core"],candidates,request.instruction,
+                                               atom_choices=trial.get("atom_choices"))
+                if result and (match := result["trial"]):
                     picks.extend(other.variants[match][1])
                     ids.update(other.assignments(match))
         except (Stage1Conflict, RuntimeError, ValueError):

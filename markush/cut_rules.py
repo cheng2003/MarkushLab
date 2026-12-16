@@ -24,7 +24,7 @@ QUERIES = {name:Chem.MolFromSmarts(pattern) for name,pattern in ANCHORS.items()}
 ATOM = "(" + "|".join(ANCHORS) + ")"
 BEGINS = re.compile(r"(R[1-9]\d*)(?:从|以)(母核外侧的|靠母核的|末端的|远端的)?" + ATOM + r"(?:原子)?(?:开始|起)")
 ENDS = re.compile(r"(?:直?到|截至)(?:紧挨|紧邻)?" + ATOM + r"(?:前的|之前的|相邻的|的)" + ATOM + r"(?:原子)?(?:为止)?")
-REST = re.compile(r"(?:("+"|".join(ANCHORS)+r")及)?(?:剩余|其余|余下)(?:部分|片段)?(?:归|归入|给|留给)(R[1-9]\d*)")
+REST = re.compile(r"(?:("+"|".join(ANCHORS)+r")及)?(?:剩余|其余|余下|剩下)(?:的?(?:部分|片段))?(?:都|全部)?(?:归|归入|给|留给|放在|放入)(R[1-9]\d*)")
 SPECIAL = ("直链亚烷基", "单个杂原子")
 
 

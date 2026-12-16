@@ -287,3 +287,57 @@ def test_link_length_requires_independent_anchors_and_an_unbroken_alkylene(proje
     assert plan["variable_linker"]=="R9" and plan["ids"]==["B"]
     assert "直链亚烷基" in plan["conditions"]["R9"] and "仅亚乙基" not in plan["conditions"]["R9"]
     assert not model[1]
+
+
+def test_words_are_bound_to_the_named_site_in_both_model_protocols(project_client, model):
+    data = drawing(project_client, ("COCC","COCCC","COC(C)C"))
+    text = "R7放到氧为止，R4从紧跟着的碳开始。"
+    actions, prompts = model
+    actions.extend([match(R7=["到碳止"], R4=["从氧起"]),
+                    dict(tool="interpret",conditions={"R7":"亚甲基","R4":"其余"}),
+                    match(R7=["到氧止"], R4=["从碳起"])])
+    for instruction in (text, "R7一直写到氧，R4接后半截。"):
+        result = ask(data, instruction)
+        assert result["preselected"] is None and not result.get("combined")
+        assert not result["interpretation"]
+    assert "到碳止" not in prompts[0]["facts"]["R7"]
+    assert "从氧起" not in prompts[0]["facts"]["R4"]
+    result = ask(data,text)
+    assert result["combined"]["ids"] == list("ABC")
+
+
+@pytest.mark.parametrize("text", [
+    "内侧放到氧为止，外侧从紧跟着的碳开始。",
+    "R7放到氧为止 R4从紧跟着的碳开始。",
+    "R7放到氧为止、R4从紧跟着的碳开始。",
+])
+def test_boundary_clauses_cannot_exchange_words_without_commas(text):
+    from markush.cut_preferences import available_conditions
+    vocab = {k:["从氧起","到碳止","到氧止","从碳起"] for k in ("R4","R7")}
+    words = available_conditions(vocab,text,["R7","R4"])
+    assert "到氧止" in words["R7"] and "从氧起" not in words["R4"]
+    assert "从碳起" in words["R4"] and "到碳止" not in words["R7"]
+
+
+def test_incomplete_group_name_requires_a_full_condition_not_automatic_equality(project_client,model):
+    data = drawing(project_client,("OCC","OCN","OCF"))
+    model[0].extend([match(R7=["醚氧"],R4=["其余"]),match(R7=["仅醚氧"],R4=["其余"])])
+    report = ask(data,"R7只拿醚氧，R4接收剩余部分。")
+    assert report["history"][0]["tool"]=="clarify"
+    assert report["combined"]["ids"]==list("ABC")
+
+
+def test_coarse_taught_hit_cannot_preselect_a_repeated_cut(project_client, model):
+    from test_stage1_drawing import save
+    client,root,path,base,trial = drawing(project_client,("CCCN","CCCC"))
+    family, = trial["families"]
+    option = next(o for o in family["options"] if "R7=C([*:1])[*:7]" in o["assignments"]["A"])
+    original = dict(family=family["key"],option=option["key"],ids=["A"])
+    head = save(client,path,dict(base,selections=[original]))
+    base,trial = start(client,root,path,head,core=BASE.format("[*:7][*:4]"))
+    family, = trial["families"]
+    model[0].append(dict(tool="finish",trial=3))
+    report = good(client.post(path+"/compare",json=dict(base,family=family["key"],selections=[original],
+                                  held_ids=["A"],use_model=True)))
+    assert report["model_selected"]==3 and report["preselected"] is None
+    assert any(e["matching_taught"] for e in model[1][0]["measured"])
