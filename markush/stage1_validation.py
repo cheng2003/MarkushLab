@@ -227,10 +227,20 @@ def validate_stage1(records, rules, result, independent_products):
         "reconstruction": len(result["verified_ids"]) == len(records) and not result["issues"],
         "assignments": not any(i["code"].startswith("mapping_") or i["code"] == "assignment_not_allowed" for i in issues),
         "fragments": text_ok and all(item["emitted"] for item in fragments.values()),
-        "scope": scope["complete"] and not (scope["missing_ids"] or scope["extra_count"] or scope["input_issue_count"]),
     }
     if "alignment" in result:
         checks["reference"] = consistent_reference(result["alignment"])
+    status = scope_status(result, checks, issues, text_ok)
+    result["validation"] = {"version": VERSION, "render_version": RENDER_VERSION,
+                            "render_digest": rendered_digest(content),
+                            "status": status, "checks": checks, "issues": issues,
+                            "fragments": list(fragments.values()), "equivalent_ids": equivalent_ids, "rows": rows}
+
+
+def scope_status(result, checks, issues, text_ok):
+    """Same verdict for both the initial pass and a later, more complete scope audit."""
+    scope = result["draft_scope"]
+    checks["scope"] = scope["complete"] and not (scope["missing_ids"] or scope["extra_count"] or scope["input_issue_count"])
     if (issues or not text_ok or not checks.get("reference", True)
             or result["issues"] or result["pending"] or result["unassigned_ids"]
             or scope["missing_ids"] or (result["missing_ids"] and not result["truncated"])):
@@ -243,10 +253,7 @@ def validate_stage1(records, rules, result, independent_products):
         status = "verified"
     else:
         status = "needs_correction"
-    result["validation"] = {"version": VERSION, "render_version": RENDER_VERSION,
-                            "render_digest": rendered_digest(content),
-                            "status": status, "checks": checks, "issues": issues,
-                            "fragments": list(fragments.values()), "equivalent_ids": equivalent_ids, "rows": rows}
+    return status
 
 
 def repair_issue_details(issues, limit=3):

@@ -5,6 +5,7 @@ from hashlib import sha256
 from itertools import product
 
 from .scope_combinations import CombinationSpace
+from .storage import encode
 from .stage1_clause import has_all_slots, scope_slots
 from .chemistry import molecule, rebuild
 from .export import stage1_claim_body, stage1_draft
@@ -21,10 +22,11 @@ STOP_MESSAGES = {
     "sample": "取值组合较多，已抽查已列组合附近的搭配，其余组合尚未核对。",
     "budget": "本次已达到组合核算上限，仍有取值未核对。",
     "timeout": "本次已达到核算时限，仍有取值未核对。",
+    "capacity": "本稿续算记录已达容量上限，未核对的组合仍待确认。",
 }
 
 
-def _independent_children(definition, stop):
+def _independent_children(definition, stop, memo=None):
     """Restore concrete parent terms implied by freely combined child columns.
 
     Nested paragraphs enumerate actual rows. Explicit parent combination limits
@@ -40,6 +42,12 @@ def _independent_children(definition, stop):
         for values in product(*columns):
             if values in rows:
                 continue
+            cache_key = sha256(encode([child["scaffold"],child["site"],values]).encode()).hexdigest() if memo else None
+            if memo and cache_key in memo.children:
+                stop(cached=True)
+                memo.hits += 1
+                yield memo.children[cache_key]
+                continue
             if stop():
                 return
             try:
@@ -50,7 +58,10 @@ def _independent_children(definition, stop):
             if len(marks) != 1 or marks[0].GetAtomMapNum() != 1:
                 raise ValueError("子变量独立组合的连接端点不完整，请核对实际配对。")
             marks[0].SetAtomMapNum(child["site"])
-            yield canonical(fragment)
+            term = canonical(fragment)
+            if memo:
+                memo.children[cache_key] = term
+            yield term
 
 
 @dataclass
@@ -63,6 +74,7 @@ class _Domain:
     seen: set = field(default_factory=set)
     seed: tuple | None = None
     expanded: bool = False
+    chemistry_key: bytes = b""
 
     def excluded(self, parts):
         return any(tuple(t for t in parts if t in domain) not in allowed for domain,allowed in self.conditions)
@@ -79,33 +91,47 @@ class _Domain:
 
 
 class _Audit:
-    def __init__(self, targets, limit, matrix):
+    def __init__(self, targets, limit, matrix, memo=None):
+        self.memo = memo
+        self.novel = 0
         self.targets, self.limit = targets, limit
         self.products = defaultdict(set)
         self.extras = defaultdict(set)
         self.examples = {}
         self.matrix = [] if matrix else None
         self.attempted = self.child_attempts = 0
-        self.deadline = time.monotonic()+SCOPE_SECONDS
+        self.deadline = time.monotonic()+SCOPE_SECONDS if memo is None else None
 
     def expired(self):
-        return time.monotonic()>=self.deadline
+        return self.deadline is not None and time.monotonic()>=self.deadline
 
     def unavailable(self, domain):
         # Check only when a *new* tuple needs work. Finishing exactly at the
         # budget must not invalidate a completed claim.
-        if self.attempted+self.child_attempts>=self.limit:
+        if self.memo and self.memo.full:
+            domain.mark("capacity")
+        elif self.novel>=self.limit:
             domain.mark("budget")
         elif self.expired():
             domain.mark("timeout")
         else:
+            if self.deadline is None:
+                self.deadline = time.monotonic()+self.memo.seconds
+            self.novel += 1
             return False
         return True
 
     def check(self, domain, parts, *, witness=False):
         if parts in domain.seen:
             return True
-        if self.unavailable(domain):
+        cache = self.memo.products if self.memo else {}
+        token = None
+        if self.memo:
+            if not domain.chemistry_key:
+                d = domain.definition
+                domain.chemistry_key = encode([d["core"],d["x_sites"],d["atom_choices"]]).encode()
+            token = sha256(domain.chemistry_key+encode(parts).encode()).hexdigest()
+        if token not in cache and self.unavailable(domain):
             return False
         domain.seen.add(parts)
         d, info = domain.definition,domain.info
@@ -116,8 +142,18 @@ class _Audit:
         if excluded and witness:
             info["review"].append("正文的适用条件排除了该条款中已列的组合。")
         try:
-            key = rebuild(d["core"],parts,x_sites=d["x_sites"],atom_choices=d["atom_choices"])
+            if token in cache:
+                self.memo.hits += 1
+                key = cache[token]
+                if key is None:
+                    raise ChemicalExclusion("该搭配不满足通式的化学条件。")
+            else:
+                key = rebuild(d["core"],parts,x_sites=d["x_sites"],atom_choices=d["atom_choices"])
+                if self.memo:
+                    cache[token] = key
         except ChemicalExclusion as error:
+            if self.memo:
+                cache[token] = None
             # An impossible cross-product is a checked tuple. An explicitly
             # listed tuple must still reconstruct, even if it is impossible.
             info["checked_combinations"] += 1
@@ -176,14 +212,14 @@ class _Audit:
             domain.add_count(None)
             return
 
-        def child_stop():
-            if self.unavailable(domain):
+        def child_stop(*, cached=False):
+            if not cached and self.unavailable(domain):
                 return True
             self.child_attempts += 1
             return False
 
         try:
-            additional = sorted(set(_independent_children(d,child_stop)))
+            additional = sorted(set(_independent_children(d,child_stop,self.memo)))
             if additional:
                 domain.required,domain.options = scope_slots(d,additional)
         except ValueError as error:
@@ -198,7 +234,7 @@ class _Audit:
         domain.add_count(count)
         if count==len(domain.seen):
             return
-        large = count is not None and count>self.limit
+        large = count is not None and count>(MAX_SCOPE_COMBINATIONS if self.memo else self.limit)
         probes = 0
         # On an oversized domain, a lexicographic prefix can consist entirely
         # of impossible X/R combinations. Probe neighbours of a real witness
@@ -213,7 +249,7 @@ class _Audit:
         for parts in space.combinations(self.expired):
             if parts in domain.seen:
                 continue
-            if large and domain.expanded and probes>=LARGE_DOMAIN_PROBES:
+            if not self.memo and large and domain.expanded and probes>=LARGE_DOMAIN_PROBES:
                 domain.mark("sample")
                 return
             yield parts
@@ -225,7 +261,7 @@ class _Audit:
 
 
 def audit_stage1_scope(records, rules, listed_structures, *, limit=MAX_SCOPE_COMBINATIONS, content=None,
-                       claim_ranges=None):
+                       claim_ranges=None, memo=None):
     """Check each clause independently. Only independent clauses cover the input batch."""
     if content is None:
         content = stage1_claim_body(rules,stage1_draft(rules),include_scope=True)
@@ -277,7 +313,7 @@ def audit_stage1_scope(records, rules, listed_structures, *, limit=MAX_SCOPE_COM
               and not prepared[0].definition["x_sites"] and not prepared[0].definition.get("children"))
     # Absence from a truncated list does not prove a structure is extra.
     comparable = {k:v for k,v in targets.items() if not ranges.get(k, {}).get("listing_truncated")}
-    audit = _Audit(comparable,limit,matrix)
+    audit = _Audit(comparable,limit,matrix,memo)
     for domain in prepared:
         audit.witnesses(domain)
     # Prioritize all listed rows, then give each domain a turn before spending

@@ -31,3 +31,21 @@ def test_draft_is_not_teaching_or_authorization_and_rejects_late_writes(project_
     assert good(client.get(url))==dict(token=None,draft=None)
     assert client.post(url,json=dict(draft,previous_token=second)).status_code==409
 
+
+def test_enlarged_cut_catalog_does_not_reuse_a_cached_v8_trial(project_client,monkeypatch):
+    from markush import stage1_drawing
+
+    client,root,_,path=setup(project_client)
+    with monkeypatch.context() as older:
+        older.setattr(stage1_drawing,"DRAW_VERSION",8)
+        stale,trial=start(client,root,path)
+        old_choice=pick(trial,["A"])
+        token=good(client.post(path+"/draft",json=dict(stale,instruction="旧候选",
+                   individual=[["A",old_choice["option"]]],position="",excluded_ids=[],undo_ids=[])))["token"]
+    current,_=start(client,root,path)
+    assert current["job_id"]!=stale["job_id"]
+    assert start(client,root,path)[0]==current
+    assert client.post(path+"/preview",json=dict(stale,selections=[old_choice])).status_code==409
+    saved=good(client.get(path+"/draft"))
+    assert saved["token"]==token and saved["draft"] is None
+    assert good(client.get(root))["project"]["head_id"] is None

@@ -388,6 +388,34 @@ def drawing_positions(group, records, pending, families):
     return [p for p in proposals if p["matching"] >= 2]
 
 
+def supplement_cuts(group, pending, inputs, history, *, review):
+    """Recheck optional links even if several ordinary heavy-atom cuts exist.
+
+    Only a known single starting fragment can be recut. Never conflate
+    competing scaffold orientations, X values or independently moving sites.
+    """
+    from .drawing_alternatives import reviewed_cuts
+    from .linked_r_batch import linked_r_chain
+
+    if len(linked_r_chain(molecule(group["core"]))) != 1:
+        return
+    for key, item in pending.items():
+        if not item.get("unsplit") or not item["options"] or item.get("alignments"):
+            continue
+        choices = {combo_key(parts):parts for parts in item["options"]}
+        lesson = history.get(key, {}).get("chosen")
+        if not review and (not lesson or tuple(lesson) in choices):
+            continue
+        for parts in reviewed_cuts(group, item["options"][0], inputs[key]):
+            choices.setdefault(combo_key(parts), parts)
+        if len(choices) > MAX_ROW_CHOICES:
+            pending[key] = dict(code="search_limited", reason="补充切口后超过候选上限，请单独核对。", options=[])
+        elif lesson and tuple(lesson) not in choices:
+            pending[key] = dict(code="prior_unresolved", reason="原示教未能按本图重现，请核对原归属。", options=[])
+        else:
+            item["options"] = list(choices.values())
+
+
 def _shape(term):
     """A class is a presentation aid, never permission to adopt an assignment."""
     if ATOM_VARIABLE.fullmatch(term):

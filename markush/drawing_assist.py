@@ -4,6 +4,7 @@ from time import monotonic
 from fastapi import HTTPException
 
 from .chain_advisor import MAX_TRIALS
+from .cut_preferences import needs_separate_choices
 from .contracts import DrawingComparison, DrawingPreview
 from .stage1_decisions import check_plan_locks
 from .stage1_drawing import make_plan
@@ -43,6 +44,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     follow_up = None
     renamed = any(k != v for k,v in trial.get("site_labels", {}).items())
     instruction = body.instruction.strip()
+    scoped = needs_separate_choices(instruction)
     base = dict(expected_head=body.expected_head, job_id=body.job_id, excluded_ids=trial["excluded_ids"])
     for family in trial["families"]:
         ids = [k for k in family["ids"] if k not in held]
@@ -76,7 +78,9 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
             selections.extend(picks)
             continue
         passed = [t for t in report["trials"] if t["passed"]]
-        if report["local_preview"] and instruction:
+        if scoped:
+            item["reason"] = "偏好包含条件、例外或否定，请分情况核对归属。"
+        elif report["local_preview"] and instruction:
             item["reason"] = "有符合偏好的方案，但范围外扩或尚未核完，请确认。"
         elif report["note"]:
             item["reason"] = report["note"]
@@ -85,7 +89,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         # reasoning. Never upload complete structures or resolve a proven conflict.
         undecided = any("preference_match" not in t for t in passed)
         taught = any(o["suggested_ids"] for o in options)
-        if (not renamed and not follow_up and not report["skipped"] and len(passed)>1
+        if (not scoped and not renamed and not follow_up and not report["skipped"] and len(passed)>1
                 and ((instruction and undecided) or (not instruction and taught))):
             follow_up = focus
 

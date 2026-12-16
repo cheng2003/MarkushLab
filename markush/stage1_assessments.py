@@ -13,6 +13,16 @@ def _sha(text):
     return digest(text.encode("utf-8"))
 
 
+def assessment_identity(revision, job, records):
+    """Identify the exact immutable inputs without recalculating an older assessment."""
+    rules_digest = _sha(revision["data"])
+    source_key = [revision["project_id"], revision["id"], revision["batch_id"], job["id"],
+                  rules_digest, _sha(records), _sha(job["result"])]
+    source_digest = _sha(encode(source_key))
+    key = _sha(encode([source_digest, policy.VERSION, policy.RENDER_VERSION, rdBase.rdkitVersion]))
+    return rules_digest, source_digest, key
+
+
 def _summary(result, result_digest):
     report = result.get("validation") or {}
     verified = result.get("verified_ids")
@@ -70,21 +80,16 @@ class Stage1Assessments:
                 self._cache.popitem(last=False)
         return raw
 
-    def assess(self, revision, job, records, *, archived=None):
-        rules_digest = _sha(revision["data"])
+    def assess(self, revision, job, records, *, archived=None, extension=None):
+        rules_digest, source_digest, key = assessment_identity(revision, job, records)
         original = decode(job["result"])
-        # Include the exact job and revision, never just its visible compound IDs.
-        # Job progress, wall time and other mutable queue data are not included.
-        source_key = [revision["project_id"], revision["id"], revision["batch_id"], job["id"],
-                      rules_digest, _sha(records), _sha(job["result"])]
-        source_digest = _sha(encode(source_key))
-        key = _sha(encode([source_digest, policy.VERSION, policy.RENDER_VERSION, rdBase.rdkitVersion]))
         raw = None
-        if not policy.current_validation(original):
-            if archived and archived["assessment_key"] == key:
-                raw = archived["reassessment"]
-            if raw is None:
-                raw = self._reassess(key, revision["data"], records, original)
+        if archived and archived["assessment_key"] == key:
+            raw = archived["reassessment"]
+        elif extension and extension["assessment_key"] == key:
+            raw = extension["result"]
+        if raw is None and not policy.current_validation(original):
+            raw = self._reassess(key, revision["data"], records, original)
         result = decode(raw) if raw is not None else original
         current_digest = _sha(encode([key, _sha(raw)])) if raw is not None else source_digest
         return Assessment(key, {
@@ -102,4 +107,9 @@ class Stage1Assessments:
             archived = db.execute("""SELECT assessment_key,summary,reassessment FROM stage1_review_assessments
                                      WHERE project_id=? AND revision_id=?""",
                                   (revision["project_id"], revision["id"])).fetchone()
-        return self.assess(revision, job, records, archived=archived)
+        extension = None
+        if not revision["reviewed_at"] and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage1_scope_progress'").fetchone():
+            extension = db.execute("""SELECT assessment_key,result FROM stage1_scope_progress
+                                      WHERE revision_id=?""",(revision["id"],)).fetchone()
+        return self.assess(revision, job, records, archived=archived, extension=extension)

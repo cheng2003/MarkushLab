@@ -244,6 +244,8 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
   const [undo,setUndo] = useState(()=>new Set(resume?.undo_ids))
   const [lock,setLock] = useState(false)
   const [preview,setPreview] = useState(null)
+  const [useLimited,setUseLimited] = useState(false)
+  const chosenPlan = useLimited&&preview?.limited ? preview.limited : preview?.strict
   const [saveError,setSaveError] = useState('')
   const byId = useMemo(()=>new Map(records.map(row=>[row.id,row])),[records])
   const available = id => !excluded.has(id)&&!undo.has(id)
@@ -347,6 +349,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
         expected_head:expectedHead, job_id:jobId, selections, excluded_ids:excludedIds,
         undo_ids:[...undo], lock:lock&&manual>0, instruction:trial.instruction,scope_option:scopeOption,
       }})
+      setUseLimited(false)
       setPreview(plan)
     } catch (error) {
       setError(error.message)
@@ -356,12 +359,13 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
   }
 
   async function save(direct=false) {
-    if (busy || (direct ? !ready : !preview || planBlocked(preview.strict))) return
+    if (busy || (direct ? !ready : !preview || planBlocked(chosenPlan))) return
     setBusy('正在保存…')
     setSaveError('')
     try {
       const response = await api(path+'/apply',{method:'POST',body:{
         expected_head:expectedHead, preview_id:direct?ready:preview.preview_id, confirmed:true,
+        choice:!direct&&useLimited?'limited':'strict',
       }})
       await onSaved(response)
     } catch (error) {
@@ -471,7 +475,14 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
         {preview.strict.scope_label&&<strong>整批将改为{preview.strict.scope_label}</strong>}
         {!!preview.strict.released_ids?.length&&<p>取消排除 {preview.strict.released_ids.join('、')}</p>}
         <DrawingSummary summary={preview.strict.drawing_summary}/>
-        <SaveImpact item={preview.strict}/>
+        {preview.limited&&<div className="notice">
+          <strong>自由组合会产生{!preview.limited.original_complete&&'至少'} {preview.limited.original_extras} 个额外结构</strong>
+          <p>如只保护已列搭配，可在本次保存时写入以下限定。每个编号的归属保持不变，限定后已核完整个范围，额外结构为 0。</p>
+          {preview.limited.limit_paragraphs.map((item,i)=><p key={i}>{item.text}</p>)}
+          <label><input type="checkbox" checked={useLimited} disabled={!!busy||planBlocked(preview.limited)}
+            onChange={event=>setUseLimited(event.target.checked)}/> 仅保留已列组合，写入关联限定</label>
+        </div>}
+        <SaveImpact item={chosenPlan}/>
         {affected.length>0&&<p>其中 {affected.length} 条按位置统一选择，{rule.title}。</p>}
         {!!preview.strict.applied_ids?.length && <details>
           <summary>本次采用的编号（{preview.strict.applied_ids.length}）</summary>
@@ -484,8 +495,8 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
       </section></div>
       <div className="modal-footer">
         <button type="button" className="button secondary" autoFocus disabled={!!busy} onClick={()=>setPreview(null)}>返回选择</button>
-        <button type="button" className="button primary" disabled={!!busy||planBlocked(preview.strict)} onClick={()=>save()}>
-          {busy?'正在保存…':'确认保存新版本'}
+        <button type="button" className="button primary" disabled={!!busy||planBlocked(chosenPlan)} onClick={()=>save()}>
+          {busy?'正在保存…':useLimited?'确认按已列组合保存':'确认保存新版本'}
         </button>
       </div>
     </DecisionDialog>}

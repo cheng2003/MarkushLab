@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 from .chemistry import molecule, split_linked_r_values
 from .contracts import DrawingPreview
+from .cut_preferences import check_preference
 from .cut_rules import atoms, crossing, trace
 from .linked_r_batch import linked_r_chain, chain_sites
 from .stage1_drawing import make_plan
@@ -22,7 +23,7 @@ _BOUNDARIES = {
 }
 
 
-def _cuts(trial, family, key, sites):
+def _cuts(trial, family, key, sites, instruction=""):
     evidence = defaultdict(lambda: defaultdict(list))
     common = set(_BOUNDARIES)
     context = None
@@ -33,33 +34,42 @@ def _cuts(trial, family, key, sites):
         if set(linked) != set(sites) or (context is not None and fixed!=context):
             return {}
         context = fixed
+        if instruction:
+            matches, _ = check_preference(instruction,trial["core"],dict(classes=[family],assignments={key:parts}),
+                                          atom_choices=trial.get("atom_choices"))
+            if matches is None:
+                return {}
+            if not matches:
+                continue
         mol, owned = trace(trial["core"], parts, sites, trial.get("atom_choices"))
-        bond = crossing(mol,owned[sites[0]],owned[sites[1]])
-        if not bond:
-            continue
-        chain = owned[sites[0]]|owned[sites[1]]
+        chain = set().union(*owned.values())
+        bonds = {(a,b):crossing(mol,owned[a],owned[b]) for a,b in zip(sites,sites[1:])}
         for name, queries in _BOUNDARIES.items():
             points = set().union(*(atoms(mol,q) for q in queries)) & chain
             if len(points)!=1:
                 common.discard(name)
                 continue
             idx, = points
-            if idx not in bond:
-                continue
             # Do not transfer across a substituted branch or a charged centre.
             anchor = mol.GetAtomWithIdx(idx)
             if anchor.GetFormalCharge() or sum(n.GetAtomicNum()>1 for n in anchor.GetNeighbors()) != 2:
                 common.discard(name)
                 continue
-            side = "inside" if idx==bond[0] else "outside"
-            evidence[name][side].append(option["key"])
-    return {(name,context):{side:lst[0] for side,lst in pair.items()} for name,pair in evidence.items()
-            if name in common and len(pair)==2 and all(len(v)==1 for v in pair.values())}
+            for pair,bond in bonds.items():
+                if bond and idx in bond:
+                    side = "inside" if idx==bond[0] else "outside"
+                    rest = tuple((s,linked[s]) for s in sites if s not in pair)
+                    evidence[name,pair][side].append((option["key"],rest))
+    # A shared switch may move just the designated boundary. All other
+    # segments of that row must coincide for both proposed orientations.
+    return {(name,pair,context):{side:lst[0][0] for side,lst in sides.items()}
+            for (name,pair),sides in evidence.items() if name in common and len(sides)==2
+            and all(len(v)==1 for v in sides.values()) and sides["inside"][0][1]==sides["outside"][0][1]}
 
 
-def _members(trial, pending, lessons, deadline):
+def _members(trial, pending, lessons, deadline, instruction=""):
     edges = linked_r_chain(molecule(trial["core"]))
-    if len(edges)!=1:
+    if not edges or (len(edges)>1 and not instruction):
         return
     sites = chain_sites(edges)
     eligible = set(trial.get("cut_ids",())) - set(trial["excluded_ids"])
@@ -75,16 +85,16 @@ def _members(trial, pending, lessons, deadline):
             if scanned>600 or monotonic()>=deadline:
                 return  # incomplete evidence must not conceal conflicting lessons
             try:
-                choices = _cuts(trial,f,key,sites)
+                choices = _cuts(trial,f,key,sites,instruction)
             except (RuntimeError,ValueError):
                 continue
             for label, sides in choices.items():
                 found[label][key] = (f["key"],sides)
-    for (name, _), items in sorted(found.items(), key=lambda kv:-len(kv[1])):
+    for (name, pair, _), items in sorted(found.items(), key=lambda kv:-len(kv[1])):
         active = [k for k in items if k in pending]
         taught = [k for k in items if k in lessons]
         if active and (taught or len({items[k][0] for k in active})>1):
-            yield name, sites, items, active, taught
+            yield name, pair, items, active, taught
 
 
 def verified_cut_plan(plan, ids):
@@ -103,10 +113,11 @@ def shared_questions(batch, previous, records, prior, history, decisions, trial,
     """An independent preview per side; no editing, no majority vote and no implicit acceptance."""
     pending = {k for q in questions for k in q["ids"]}
     lessons = {k:p["option"] for p in initial for k in p["ids"] if k in trial["undoable_ids"]}
-    if not pending or request.instruction.strip():
+    if not pending:
         return []
+    instruction = request.instruction.strip()
     shared, consumed = [], set()
-    for name,sites,items,active,taught in _members(trial,pending,lessons,deadline):
+    for name,sites,items,active,taught in _members(trial,pending,lessons,deadline,instruction):
         if monotonic()>=deadline or len(shared)>=3:
             break
         if set(active)&consumed:
@@ -123,12 +134,13 @@ def shared_questions(batch, previous, records, prior, history, decisions, trial,
             picks = [dict(family=f, option=o, ids=ids) for (f,o),ids in groups.items()]
             try:
                 body = DrawingPreview(job_id=request.job_id,expected_head=request.expected_head,
-                                      excluded_ids=trial["excluded_ids"],selections=initial+picks)
+                                      excluded_ids=trial["excluded_ids"],selections=initial+picks,
+                                      instruction=instruction)
                 plan = make_plan(batch,previous,records,prior,history,trial,body,decisions=decisions)
                 if decisions:
                     check_plan_locks(previous,plan,decisions)
                 summary = plan["summary"]
-                if not verified_cut_plan(plan,active):
+                if summary.get("preference_review") or not verified_cut_plan(plan,active):
                     break
                 choices.append(dict(key=side, label=label, picks=picks, after=summary["after"],
                                     scope_complete=summary["scope_complete"], extra_count=summary["extra_count"]))

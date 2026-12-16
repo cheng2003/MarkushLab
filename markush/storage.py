@@ -115,6 +115,11 @@ CREATE TABLE IF NOT EXISTS stage1_assignment_decisions(
     source_revision TEXT NOT NULL REFERENCES revisions(id),
     PRIMARY KEY(revision_id,input_id), UNIQUE(revision_id,line)
 );
+CREATE TABLE IF NOT EXISTS stage1_scope_progress(
+    revision_id TEXT PRIMARY KEY REFERENCES revisions(id), assessment_key TEXT NOT NULL,
+    generation TEXT NOT NULL, result TEXT NOT NULL, evidence BLOB NOT NULL,
+    evidence_digest TEXT NOT NULL, updated INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS stage1_drawing_scratch(
     project_id TEXT NOT NULL REFERENCES projects(id), actor TEXT NOT NULL REFERENCES users(id),
     batch_id TEXT NOT NULL REFERENCES batches(id), parent_id TEXT NOT NULL,

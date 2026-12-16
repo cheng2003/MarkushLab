@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Download, FileText, Layers3 } from 'lucide-react'
 import { api, structureUrl } from './api'
 import { Modal, Mol, formatPatentText } from './common'
@@ -113,6 +113,55 @@ function IntegrityReport({report, onLocate}) {
         {!items.length&&<p>没有符合条件的变量取值。</p>}
       </div>
   </div>
+}
+
+// A slice commits independently. Closing this view stops scheduling new slices.
+function useScopeContinuation(path, digest, refresh) {
+  const current = useRef(null)
+  const [running,setRunning] = useState(false)
+  const [pausing,setPausing] = useState(false)
+  const [message,setMessage] = useState('')
+  const [error,setError] = useState('')
+  useEffect(()=>{
+    setRunning(false)
+    setPausing(false)
+    return ()=>{ current.current=null }
+  },[path])
+  async function start() {
+    if (!path || !digest || current.current) return
+    const task = {paused:false}
+    current.current=task
+    setRunning(true)
+    setMessage('')
+    setError('')
+    let expected=digest
+    try {
+      do {
+        const step=await api(path,{method:'POST',body:{expected_result_digest:expected}})
+        if (task!==current.current) return
+        expected=step.result_digest
+        setMessage('已核对 '+step.checked+' 组取值，发现'+(step.complete?'':'至少 ')+step.extras+' 个额外结构。')
+        if (!step.resumable) break
+      } while (!task.paused)
+    } catch (error) {
+      if (task===current.current) setError(error.message)
+    } finally {
+      if (task===current.current) {
+        try { await refresh() }
+        catch { setError('无法刷新本稿，请重新打开查看已保存的核算进度。') }
+        if (task===current.current) {
+          current.current=null
+          setRunning(false)
+          setPausing(false)
+        }
+      }
+    }
+  }
+  function pause() {
+    if (current.current) current.current.paused=true
+    setPausing(true)
+  }
+  return {running,pausing,pause,start,message,error}
 }
 
 function DraftScope({scope, inputCount, expanded=false, children}) {
@@ -433,7 +482,8 @@ function FragmentInputs({ fragment }) {
 export default function Stage1ClaimPreview({ draft, version, outcome, source, selectedGroup, onSelectGroup, onLocate,
                                              onEditFigure, onEditLinked, linkedSplitPath, onRemoveSplit, wordPath, schemeLabel,
                                              comparing, totalCheck, alignment, chainAiJob, chainReport, onApplyChain,
-                                             onSaveChainRepair, onToggleLimits, limitsPath, limitsBusy, limitsEnabled, issueCount = 0, coreGroups = [], onReviewCore }) {
+                                             onSaveChainRepair, onToggleLimits, limitsPath, limitsBusy: editing, limitsEnabled,
+                                             continuationPath, onScopeRefresh, issueCount = 0, coreGroups = [], onReviewCore }) {
   const [fragment, setFragment] = useState(null)
   const [removingSplitId, setRemovingSplitId] = useState(null)
   const [removeError, setRemoveError] = useState('')
@@ -441,7 +491,9 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   const [exportError, setExportError] = useState('')
   const [limitChange,setLimitChange]=useState(null)
   const assigning = ['queued','running'].includes(chainAiJob?.status)
-  const wordReady = Boolean(wordPath && version.job.status === 'done'&&!assigning)
+  const progress = useScopeContinuation(continuationPath,version.stage1_assessment?.current?.result_digest,onScopeRefresh)
+  const limitsBusy = editing || progress.running
+  const wordReady = Boolean(wordPath && version.job.status === 'done'&&!assigning&&!progress.running)
   const positionReview = (totalCheck || alignment) && (alignment?.status !== 'consistent' ||
     Boolean(alignment?.review_ids?.length || alignment?.unassessed_ids?.length))
   const verified = totalCheck?.verified ?? outcome?.verified_ids?.length
@@ -633,6 +685,17 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     </section>}
     {panel==='scope'&&scope&&<section className="draft-inspector" aria-label="成文范围">
       {different&&<strong>{coverageText}</strong>}
+      {scope.continuation&&<p>本稿已保存 {scope.continuation.proofs} 条核验记录，含子变量和化学排除记录。</p>}
+      {continuationPath&&<div className="scope-continuation">
+        <p>可分段核对剩余组合，进度自动保存。续算不会改变取值或收窄正文。</p>
+        <button type="button" className="button secondary small"
+          disabled={progress.running?progress.pausing:editing||exporting}
+          onClick={progress.running?progress.pause:progress.start}>
+          {progress.running?(progress.pausing?'本段结束后暂停':'暂停核算'):'继续核算成文范围'}
+        </button>
+        {progress.running&&<span role="status"> 正在核算… {progress.message}</span>}
+      </div>}
+      {progress.error&&<p role="alert" className="field-error">{progress.error}</p>}
       <DraftScope scope={scope} inputCount={count} expanded>
         {matrix&&<CombinationMatrix data={matrix} {...{scope,onLocate,limitsEnabled,limitsBusy}}
           onToggleLimits={onToggleLimits ? setLimitChange : undefined}/>}

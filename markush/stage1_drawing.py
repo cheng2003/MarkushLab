@@ -14,7 +14,7 @@ from .stage1_changes import edit_alignment, normalize_evidence, summarize_change
 from .stage1_mutations import combo_key
 from .storage import decode, digest, encode
 
-DRAW_VERSION = 8
+DRAW_VERSION = 9  # Expanded linked-cut catalog. Never reuse a pre-expansion drawing job.
 
 
 def _hash(value):
@@ -313,7 +313,9 @@ def catalog(payload):
     review = payload.get("check_cut_preference")
     if review or history:
         from .drawing_alternatives import reviewed_cuts
+        from .stage1_candidates import supplement_cuts
         inputs = {r["id"]:r["key"] for r in active}
+        supplement_cuts(group, undecided, inputs, history, review=review)
         for key, parts in list(auto.items()):
             lesson = history.get(key,{}).get("chosen")
             if not lesson and not (review and split_linked_r_values(parts)[0]):
@@ -437,7 +439,7 @@ def drawing_summary(records, trial, groups, applied, manual, excluded, undo, out
                 retained=sum(bool(r["retained"]) for r in rows), rows=rows)
 
 
-def make_plan(batch, previous, records, prior, history, trial, body, *, decisions=()):
+def make_plan(batch, previous, records, prior, history, trial, body, *, decisions=(), limit_pairs=False):
     from .work import calculate
 
     if body.scope_option:
@@ -462,6 +464,9 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
         draft["scheme"] = "unique" if len(groups)==1 else "grouped"
     else:
         draft = Revision(batch_id=batch, stage=1, title="手绘通式基础稿", groups=groups,reason=reason).model_dump()
+    if limit_pairs:
+        draft["write_combination_limits"] = True
+        draft["reason"] += "，仅保留已列组合"
     normalize_evidence(draft)
     alignment = edit_alignment(previous,draft,prior) if previous else None
     outcome = calculate(records,draft,[],lambda _:None,alignment=alignment)

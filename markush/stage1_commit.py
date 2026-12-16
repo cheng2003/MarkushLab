@@ -33,19 +33,22 @@ class Source:
     ai_digest: str | None = None
     drawing_job: str | None = None
     drawing_digest: str | None = None
+    scope_generation: str | None = None
 
     @classmethod
     def capture(cls, row, records, coverage, *, total=None, assisted=False, ai=None):
         return cls(parent_digest=fingerprint(row["data"]), reviewed_at=row["reviewed_at"],
                    records_digest=fingerprint(encode(records)),
                    coverage_digest=fingerprint(coverage["id"] + ":" + coverage["result"]),
+                   scope_generation=coverage["scope_generation"] if "scope_generation" in coverage.keys() else None,
                    total_job=total["id"] if total else None, assisted=assisted,
                    total_digest=fingerprint(total["result"]) if total else None,
                    ai_job=ai["id"] if ai else None, ai_digest=fingerprint(ai["result"]) if ai else None)
 
 
 def completed_coverage(db, project, revision):
-    job = db.execute("""SELECT id,result FROM jobs
+    job = db.execute("""SELECT id,result,(SELECT generation FROM stage1_scope_progress WHERE revision_id=jobs.target)
+                        AS scope_generation FROM jobs
                         WHERE project_id=? AND target=? AND kind='coverage' AND status='done'""",
                      (project, revision)).fetchone()
     if not job or not job["result"]:
@@ -132,6 +135,7 @@ class Stage1Commits:
         if (parent["reviewed_at"] != source.reviewed_at or fingerprint(parent["data"]) != source.parent_digest
                 or fingerprint(encode(records)) != source.records_digest
                 or fingerprint(coverage["id"] + ":" + coverage["result"]) != source.coverage_digest
+                or coverage["scope_generation"] != source.scope_generation
                 or rules["parent_id"] != parent["id"] or rules["batch_id"] != parent["batch_id"]):
             raise HTTPException(409, "草稿、核验依据或审核状态已变更，请重新核对。")
         self.evidence_rows(db, project, rules.get("case_evidence_ids", ()), "case")
@@ -181,6 +185,10 @@ class Stage1Commits:
                                    decision_change=plan.get("decision_change"), lock_proof=plan.get("lock_proof"),
                                    teaching=plan.get("teaching"))
             target = result["revision_id"]
+            if (entry.action.startswith("assignment.") and entry.source.scope_generation
+                    and plan["outcome"].get("draft_scope", {}).get("continuation")):
+                from .scope_progress import inherit_decision_progress
+                inherit_decision_progress(db, project, revision, target, entry.source.scope_generation)
             if start_chain:
                 result["chain_ai_job_id"] = enqueue(db, project, CHAIN_AI_JOB, target,
                                                      {"group": plan["summary"]["group"]}, CHAIN_AI_JOB + ":" + target)

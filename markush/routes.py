@@ -14,7 +14,7 @@ from .core_edit import plan_edit, prepare_form_changes
 from . import layering_models
 from . import pdf_vision
 from . import stage1_assist
-from . import stage1_drawing
+from . import stage1_drawing, scope_progress
 from . import workbuddy_sdk
 from .assignment_trace import input_assignment_trace
 from .candidate_comparison import DEMO_CSV
@@ -216,6 +216,7 @@ def stage1_scheme_tracks(db, project, batch_id, current_row):
             }
         if picked["unique"] is not None and picked["grouped"] is not None:
             break
+    scope_progress.apply_statuses(db, project, {s["revision_id"]:s for s in picked.values() if s})
     return {
         "active": revision_scheme(decode(current_row["data"])),
         "unique": picked["unique"],
@@ -423,6 +424,7 @@ def install_routes(api, store, worker, current):
                        ORDER BY j.created DESC,j.rowid DESC LIMIT 1) AS validation_status
                    FROM revisions r WHERE r.project_id=? ORDER BY r.created DESC,r.rowid DESC""",
                 (VALIDATION_VERSION, RENDER_VERSION, project))]
+            scope_progress.apply_statuses(db, project, {v["id"]:v for v in versions})
             jobs = [job_view(item, False) for item in db.execute(
                 "SELECT * FROM jobs WHERE project_id=? ORDER BY created DESC,rowid DESC LIMIT 40", (project,))]
             docs = [dict(item) for item in db.execute(
@@ -758,6 +760,9 @@ def install_routes(api, store, worker, current):
                        "claims": [claim_content(rules, claim) for claim in rules["claims"]],
                        "stage1_draft": draft if row["stage"] == 1 else None,
                        "stage1_assessment": assessment.summary if assessment else None,
+                       "can_continue_scope": bool(assessment and not row["reviewed_at"] and proj["head_id"]==revision
+                                                  and proj["batch_id"]==row["batch_id"]
+                                                  and scope_progress.can_resume(result["draft_scope"])),
                        "assignment_decisions": decisions, "assignment_decision_options": options,
                        "stage1_schemes": stage1_schemes,
                        "grouped_stage1_reference": grouped_reference,
@@ -862,6 +867,36 @@ def install_routes(api, store, worker, current):
         rules.setdefault("scheme", revision_scheme(rules))
         return rules, decode(batch["records"])
 
+    @api.post("/api/projects/{project}/revisions/{revision}/scope/continue")
+    def continue_scope(project: str, revision: str, body: c.ScopeContinuation, user=Depends(current)):
+        def snapshot(db):
+            project_row = access(db,project,user)
+            row = scoped(db,"revisions",project,revision)
+            if (row["stage"]!=1 or row["reviewed_at"] or project_row["head_id"]!=revision
+                    or project_row["batch_id"]!=row["batch_id"]):
+                raise HTTPException(409,"请在当前未审核的第一步稿件上继续核算。")
+            job = completed_coverage(db,project,revision)
+            records = scoped(db,"batches",project,row["batch_id"])["records"]
+            return row,job,records
+
+        with store.connection() as db:
+            row, job, raw = snapshot(db)
+            current_assessment = assessments.read(db,row,job,raw)
+            if body.expected_result_digest!=current_assessment.summary["current"]["result_digest"]:
+                raise HTTPException(409,"核验进度已更新，请刷新后继续。")
+            evidence = scope_progress.load(db,revision,current_assessment)
+        epoch,result,blob = scope_progress.advance(current_assessment,decode(row["data"]),decode(raw),evidence)
+        with store.connection(write=True) as db:
+            if snapshot(db)!=(row,job,raw):
+                raise HTTPException(409,"另一窗口已核算或更新了稿件，未覆盖其结果。")
+            scope_progress.persist(db,revision,current_assessment.key,epoch,result,blob)
+            audit(db,project,user["id"],"revision.scope",revision)
+        scope = current_assessment.result["draft_scope"]
+        return dict(result_digest=fingerprint(encode([current_assessment.key,fingerprint(result)])),
+                    resumable=scope_progress.can_resume(scope), complete=scope["complete"],
+                    checked=scope["checked_combinations"], extras=scope["extra_count"],
+                    progress=scope["continuation"], stop_reasons=scope["stop_reasons"])
+
     def calculate_limits(project, revision, enable, user):
         source, previous, records, prior, _ = edit_snapshot(project, revision, user)
         if source.reviewed_at:
@@ -874,13 +909,16 @@ def install_routes(api, store, worker, current):
         outcome = calculate(records, rules, [], lambda _: None, alignment=alignment)
         return source, previous, rules, records, prior, outcome
 
+    def limit_paragraphs(draft):
+        return [{"group": block["fragment_edit"]["group"], "text": block["text"]}
+                for block in draft["body"] if block.get("fragment_edit", {}).get("read_only")
+                and block.get("text")]
+
     @api.get("/api/projects/{project}/revisions/{revision}/combination-limits")
     def preview_limits(project: str, revision: str, enable: bool, user=Depends(current)):
         source, previous, rules, records, prior, outcome = calculate_limits(project, revision, enable, user)
         draft = stage1_preview(rules)
-        paragraphs = [{"group": block["fragment_edit"]["group"], "text": block["text"]}
-                      for block in draft["body"] if block.get("fragment_edit", {}).get("read_only")
-                      and block.get("text")]
+        paragraphs = limit_paragraphs(draft)
         summary = summarize_change(previous, rules, prior, outcome, len(records))
         preview_id = None
         if not enable or outcome["draft_scope"]["limited_groups"]:
@@ -1355,7 +1393,8 @@ def install_routes(api, store, worker, current):
                 return (source, frozenset(protected), frozenset((locked-held) | taught)), rules, records, row, job, raw
 
         context, rules, records, version, job, raw = snapshot()
-        previous = assessments.assess(version, job, raw).result
+        with store.connection() as db:
+            previous = assessments.read(db, version, job, raw).result
         request_key = digest(encode([body.group, body.assignments, sorted(body.excluded_ids)]).encode())
         key = (project, version["batch_id"], revision, user["id"], context, request_key)
         report = compare_chain_plans(rules, records, previous, body, protected_ids=context[1], taught_ids=context[2],
@@ -1726,11 +1765,31 @@ def install_routes(api, store, worker, current):
         source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
         plan = stage1_drawing.make_plan(batch,previous,records,prior,history,trial,body,decisions=decisions)
         owner = draw_owner(project,batch,body.expected_head,user)
-        return commits.put(owner,source,"revision.batch_drawing",{"strict":plan})
+        plans = {"strict":plan}
+        checked = plan["outcome"]
+        scope = checked["draft_scope"]
+        # Offer a second *fully checked* document only for a complete first drawing.
+        # No saved limits, exclusions, custom clauses or historical choices are rewritten.
+        if (previous is None and not body.scope_option and not body.excluded_ids
+                and len(plan["rules"]["groups"])==1 and len(checked["verified_ids"])==len(records)
+                and scope["extra_count"] and not scope["review"] and not scope["failed_combinations"]
+                and not checked["validation"]["issues"] and not plan["summary"].get("preference_review")):
+            limited = stage1_drawing.make_plan(batch,previous,records,prior,history,trial,body,
+                                               decisions=decisions,limit_pairs=True)
+            after = limited["outcome"]
+            if (clean_stage1(after) and after["draft_scope"]["limited_groups"]
+                    and limited["rules"]["groups"]==plan["rules"]["groups"]
+                    and set(after["verified_ids"])==set(checked["verified_ids"])):
+                paragraphs = limit_paragraphs(stage1_preview(limited["rules"]))
+                if paragraphs:
+                    limited["summary"].update(requires_confirmation=True,limit_paragraphs=paragraphs,
+                                              original_extras=scope["extra_count"],original_complete=scope["complete"])
+                    plans["limited"] = limited
+        return commits.put(owner,source,"revision.batch_drawing",plans)
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/apply",status_code=202)
     def apply_drawing(project: str, batch: str, body: c.DrawingApply, user=Depends(current)):
-        return commits.commit(draw_owner(project,batch,body.expected_head,user),user,body.preview_id,"strict",body.confirmed)
+        return commits.commit(draw_owner(project,batch,body.expected_head,user),user,body.preview_id,body.choice,body.confirmed)
 
     def submit_edit(project, revision, user, source, action, previous, draft, records, prior,
                     *, pending=(), outcome=None, ai_result=None, migration=None):
@@ -1848,7 +1907,9 @@ def install_routes(api, store, worker, current):
             raise HTTPException(409, "请审核当前版本。")
         if version["reviewed_at"]:
             raise HTTPException(409, "该版本已确认。")
-        task = db.execute("SELECT id,status,result FROM jobs WHERE project_id=? AND target=? AND kind='coverage'",
+        task = db.execute("""SELECT id,status,result,
+                          (SELECT generation FROM stage1_scope_progress WHERE revision_id=jobs.target) AS scope_generation
+                          FROM jobs WHERE project_id=? AND target=? AND kind='coverage'""",
                           (project, revision)).fetchone()
         if not task or task["status"] != "done" or not task["result"]:
             raise HTTPException(409, "等待核算完成。")
@@ -1862,7 +1923,8 @@ def install_routes(api, store, worker, current):
         assessment = None
         acknowledged = False
         if version["stage"] == 1:
-            assessment = assessments.assess(version, task, raw_records)
+            with store.connection() as db:
+                assessment = assessments.read(db, version, task, raw_records)
             if body.expected_result_digest and body.expected_result_digest != assessment.summary["current"]["result_digest"]:
                 raise HTTPException(409, "核验依据已更新，请刷新后重新确认。")
             result = assessment.result

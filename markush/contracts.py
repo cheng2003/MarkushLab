@@ -36,6 +36,10 @@ class Candidate(Strict):
     input_ids: list[str] | None = Field(None, min_length=1, max_length=1000)
 
 
+class ScopeContinuation(Strict):
+    expected_result_digest: str = Field(min_length=64, max_length=64)
+
+
 class Drawing(Strict):
     expected_head: str | None
     check_cut_preference: bool = Field(False,strict=True)
@@ -73,6 +77,7 @@ class DrawingPreview(DrawingAssist):
 
 class DrawingApply(Strict):
     expected_head: str | None
+    choice: Literal["strict", "limited"] = "strict"
     preview_id: str = Field(min_length=1, max_length=80)
     confirmed: bool = Field(strict=True)
 

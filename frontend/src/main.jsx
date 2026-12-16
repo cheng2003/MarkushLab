@@ -292,6 +292,7 @@ function Workspace({ user, onLogout }) {
   const versionSwitching = Boolean(currentVersion && loadedVersion?.revision.id !== currentVersion)
   const currentJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'coverage')?.status
   const currentChainJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'linked_chain_ai')?.status
+  const [scopeRefresh,setScopeRefresh] = useState(0)
   const currentReviewed = data?.versions.find(v => v.id === currentVersion)?.reviewed_at
   useEffect(() => {
     let active = true
@@ -308,7 +309,7 @@ function Workspace({ user, onLogout }) {
         else setMessage({type:'error',text:error.message})
       })
     return () => { active = false }
-  }, [project, currentVersion, currentJobStatus, currentChainJobStatus, currentReviewed])
+  }, [project, currentVersion, currentJobStatus, currentChainJobStatus, currentReviewed, scopeRefresh])
 
   const selectVersion = id => {
     const selected = data.versions.find(item=>item.id===id)
@@ -515,7 +516,7 @@ function Workspace({ user, onLogout }) {
             <div><strong>{NAV.find(n=>n.stage===i)?.label || stageName[i]}</strong>
               <small>{['','通式 · R 位 · 覆盖核算',layeringEnabled?'案例 · 本案依据 · 分层建议':'功能开发中','指定材料 · 对照 · 修订'][i]}</small></div>
             {i < 3 && <ChevronRight className="stage-arrow" size={18}/>}</div>)}</div>
-          {view === 'structure' && <StructureWorkspace key={project} {...{project,data,version,versionId,versionSwitching,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
+          {view === 'structure' && <StructureWorkspace key={project} onScopeRefresh={()=>setScopeRefresh(i=>i+1)} {...{project,data,version,versionId,versionSwitching,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
             onLatest={openLatest} onSaved={showSavedVersion} onRestore={requestRestore} onLayering={layeringEnabled?()=>openStage(2):undefined} onPrior={openPrior}/>}
           {layeringEnabled&&view === 'layering' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
             <Layering key={project} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}

@@ -157,7 +157,7 @@ async function batch(page,title,rows,auto=false) {
     }).toBe('done')
     return detail
   }
-  return {head,modal,confirm,results,input,open,run,preview,apply}
+  return {root,batch_id,head,modal,confirm,results,input,open,run,preview,apply}
 }
 
 test('未建稿可从画布试算整批，取消预检后能修改例外并重新确认', async ({page})=>{
@@ -605,4 +605,68 @@ test('偏好未核实时不把唯一常规切口视作自动采用',async ({page
   await expect(results).toContainText('自动匹配 0 条')
   await expect(button(modal,'预检整批改动')).toBeDisabled()
   expect(await head()).toBeNull()
+})
+
+test('首绘同时预检已列组合，明确选择后只生成一个限定稿',async ({page})=>{
+  const {root,head,open,run,preview,confirm}=await batch(page,'首绘关联限定',[
+    'A,Fc1nc(Br)cc(OC)c1','B,Fc1nc(Cl)cc(OCC)c1','C,Fc1nc(I)cc(OCCC)c1',
+  ])
+  await open('Fc1nc([*:12])cc([*:9])c1')
+  await run()
+  const plan=await preview()
+  const checkbox=confirm.getByRole('checkbox',{name:/仅保留已列组合/})
+  await expect(checkbox).not.toBeChecked()
+  await expect(confirm).toContainText('6 个额外结构')
+  await checkbox.check()
+  await button(confirm,'返回选择').click()
+  expect(await head()).toBeNull()
+  await preview()
+  await expect(checkbox).not.toBeChecked()
+  await checkbox.check()
+  await expect(confirm).toContainText(plan.response.limited.limit_paragraphs[0].text)
+  await button(confirm,'确认按已列组合保存').click()
+  await expect(confirm).toHaveCount(0)
+  const result = await (await page.request.get(root+'/revisions/'+await head())).json()
+  expect(result.job.result.draft_scope).toMatchObject({complete:true,extra_count:0})
+  expect(result.revision.data.write_combination_limits).toBe(true)
+  expect((await (await page.request.get(root)).json()).versions).toHaveLength(1)
+})
+
+test('大域续算支持暂停、刷新和恢复且不改正文',async ({page})=>{
+  test.setTimeout(120000)
+  const terms=['F','Cl','Br','I','C','CC','OC']
+  const rows=terms.map((v,i)=>'D'+i+',N#Cc1nc('+v+')c('+v+')c('+v+')c1'+v)
+  const {root,batch_id,head}=await batch(page,'大域核算续算',rows)
+  const group={name:'G',core:'N#Cc1nc([*:1])c([*:2])c([*:3])c1[*:4]',
+    assignments:Object.fromEntries(terms.map((v,i)=>['D'+i,[1,2,3,4].map(s=>'[*:'+s+']'+v)]))}
+  const save=await page.request.post(root+'/revisions',{headers,data:{batch_id,stage:1,title:'大域',groups:[group]}})
+  expect(save.ok()).toBeTruthy()
+  const {revision_id}=await save.json()
+  const get=async()=>await (await page.request.get(root+'/revisions/'+revision_id)).json()
+  await expect.poll(async()=>(await get()).job.status,{timeout:20000}).toBe('done')
+  const initial=await get()
+  expect(initial.can_continue_scope).toBe(true)
+  const resume=button(page,'继续核算成文范围')
+  async function visit() {
+    await page.reload()
+    await page.getByRole('button',{name:/^成文范围/}).first().click()
+    await expect(resume).toBeVisible()
+  }
+  await visit()
+  const first=page.waitForResponse(r=>r.url().endsWith('/scope/continue'))
+  await resume.click()
+  await button(page,'暂停核算').click()
+  const progress=await (await first).json()
+  expect(progress.resumable).toBe(true)
+  await expect(resume).toBeEnabled({timeout:20000})
+  await visit()
+  const panel=page.getByRole('region',{name:'成文范围',exact:true})
+  await expect(panel).toContainText('已保存 '+progress.progress.proofs+' 条核验记录')
+  await resume.click()
+  await expect(panel).toContainText('2394 个额外结构',{timeout:65000})
+  await expect(resume).toHaveCount(0)
+  expect(await head()).toBe(revision_id)
+  const final=await get()
+  expect(final.job.result.draft_scope).toMatchObject({complete:true,extra_count:2394})
+  expect(final.revision.data).toEqual(initial.revision.data)
 })

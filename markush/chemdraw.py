@@ -148,19 +148,25 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend=""):
         ET.SubElement(point(parent, "t", x, y), "s", font="3", size="10").text = text
 
     cut_indices = {index for _, index, _ in cuts}
+    variables = {}
+    for site, atom in atom_variable_positions(depiction, x_sites, drawing=True).items():
+        if (atom.GetFormalCharge() or atom.GetIsotope() or atom.GetNumRadicalElectrons()
+                or atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED):
+            raise ValueError(f"无法将 X{site} 的特殊原子属性安全地转换成 ChemDraw 变量。")
+        variables[atom.GetIdx()] = f"X{site}"
     for atom in depiction.GetAtoms():
-        if atom.GetAtomicNum():
-            continue
         index = atom.GetIdx()
+        if atom.GetAtomicNum() and index not in variables:
+            continue
         dummy = atom_nodes[index]
         x, y = coords[dummy.get("id")]
-        display = site_display_name(atom) if atom.GetAtomMapNum() else "*"
-        dummy.set("NodeType", "GenericNickname")
-        dummy.set("GenericNickname", display)
-        dummy.set("Element", "0")
-        dummy.attrib.pop("Isotope", None)
-        for child in dummy.findall("t"):
-            dummy.remove(child)
+        display = variables.get(index) or (site_display_name(atom) if atom.GetAtomMapNum() else "*")
+        # X is an atom in the formula, not a page caption over a fixed element.
+        # Preserve the bond references and position, never the seed's hydrogen count.
+        identity, position = dummy.get("id"), dummy.get("p")
+        dummy.clear()
+        dummy.attrib.update(id=identity, p=position, NodeType="GenericNickname",
+                            GenericNickname=display, Element="0")
         label(display, x, y, parent=dummy)
         if index not in cut_indices:
             continue
@@ -169,9 +175,6 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend=""):
         mark = ET.SubElement(page, "curve", id=str(next_id))
         next_id += 1
         cut_curves.append((mark, _cut_curve_points(nx, ny, x - nx, y - ny)))
-    for site, atom in atom_variable_positions(depiction, x_sites, drawing=True).items():
-        x, y = coords[atom_nodes[atom.GetIdx()].get("id")]
-        label(f"X{site}", x - 5, y + 3)
     if not substituent:
         for index, text in linked_scaffold_notes(depiction).items():
             x, y = coords[atom_nodes[index].get("id")]
@@ -201,6 +204,31 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend=""):
     page.set("BoundingBox", bounds)
     document.set("BoundingBox", bounds)
     return ET.tostring(document, encoding="utf-8", xml_declaration=True)
+
+
+def _check_variable_nodes(mol, x_sites, data):
+    """Check the editable variable and all its neighbours against the source graph."""
+    root = ET.fromstring(data)
+    nodes = root.findall(".//n")
+    ids = [node.get("id") for node in nodes]
+    if len(nodes) != mol.GetNumAtoms() or not all(ids) or len(set(ids)) != len(ids):
+        raise ValueError("ChemDraw 图的原子数或编号与通式不一致。")
+    neighbours = {key: [] for key in ids}
+    for bond in root.iter("b"):
+        begin, end = bond.get("B"), bond.get("E")
+        if begin not in neighbours or end not in neighbours:
+            raise ValueError("ChemDraw 图含有无法核实的连接位置。")
+        neighbours[begin].append(end)
+        neighbours[end].append(begin)
+    for site, atom in atom_variable_positions(mol, x_sites, drawing=True).items():
+        name = f"X{site}"
+        node = nodes[atom.GetIdx()]
+        expected = [ids[a.GetIdx()] for a in atom.GetNeighbors()]
+        if (node.get("NodeType") != "GenericNickname" or node.get("Element") != "0"
+                or node.get("GenericNickname") != name or list(node.itertext()) != [name]
+                or any(node.get(attr) for attr in ("Isotope", "Charge", "Radical", "NumHydrogens"))
+                or sorted(neighbours[node.get("id")]) != sorted(expected)):
+            raise ValueError(f"ChemDraw 图的 {name} 标号或连接位置与通式不一致。")
 
 
 def _cut_curve_points(nx, ny, dx, dy):
@@ -390,6 +418,150 @@ def cdxml_to_cdx(data):
     for page in pages:
         parts.append(_cdx_page_object(page))
     return CDX_HEADER + _cdx_obj(CDX_OBJ_DOCUMENT, int(root.get("id", "0")), b"".join(parts)) + CDX_END_OBJECT
+
+
+def _verify_drawing(cdx, data):
+    """Read the binary object tree against the original XML, before committing to OLE.
+
+    A valid CDX header or successful zip round trip cannot detect a swapped
+    drawing, incorrect chemical properties or reversed attachment coordinates.
+    Only the small subset of CDX emitted by this module is accepted.
+    """
+    error = "ChemDraw 对象与原图的原子、连接、标号或位置不一致。"
+    tags = {"CDXML": CDX_OBJ_DOCUMENT, "page": CDX_OBJ_PAGE, "fragment": CDX_OBJ_FRAGMENT,
+            "n": CDX_OBJ_NODE, "b": CDX_OBJ_BOND, "t": CDX_OBJ_TEXT, "curve": CDX_OBJ_CURVE}
+    offset = len(CDX_HEADER)
+
+    def read(fmt):
+        nonlocal offset
+        result = struct.unpack_from(fmt, cdx, offset)
+        offset += struct.calcsize(fmt)
+        return result
+
+    def check(node):
+        nonlocal offset
+        kind, identity = read("<HI")
+        if (kind, identity) != (tags[node.tag], int(node.get("id", "0"))):
+            raise ValueError(error)
+        props = {}
+        while True:
+            tag, = read("<H")
+            if tag == 0 or tag & 0x8000:
+                offset -= 2
+                break
+            length, = read("<H")
+            if length == 0xFFFF:
+                length, = read("<I")
+            if tag in props or length > len(cdx)-offset:
+                raise ValueError(error)
+            props[tag] = cdx[offset:offset+length]
+            offset += length
+
+        def number(code, value, signed=False):
+            if code in props or value is not None:
+                if value is None or int.from_bytes(props[code], "little", signed=signed) != int(value):
+                    raise ValueError(error)
+
+        if node.get("p"):
+            x, y = map(float, node.get("p").split())
+            if struct.unpack("<ii", props[CDX_PROP_2D_POSITION]) != (round(y * 65536), round(x * 65536)):
+                raise ValueError(error)
+        if node.tag == "n":
+            number(CDX_PROP_NODE_ELEMENT, node.get("Element"))
+            number(CDX_PROP_NODE_TYPE, CDX_NODE_TYPES.get(node.get("NodeType")))
+            number(CDX_PROP_ATOM_CHARGE, node.get("Charge"), signed=True)
+            number(CDX_PROP_ATOM_ISOTOPE, node.get("Isotope"))
+            number(CDX_PROP_ATOM_NUM_HYDROGENS, node.get("NumHydrogens"))
+            number(CDX_PROP_ATOM_ENHANCED_STEREO_TYPE, CDX_ENHANCED_STEREO_TYPES.get(node.get("EnhancedStereoType")))
+            if node.get("EnhancedStereoType") in ("And", "Or"):
+                number(CDX_PROP_ATOM_ENHANCED_STEREO_GROUP, node.get("EnhancedStereoGroupNum"))
+            if props.get(CDX_PROP_ATOM_GENERIC_NICKNAME, b"") != (
+                    b"\0\0" + node.get("GenericNickname").encode("ascii") if node.get("GenericNickname") else b""):
+                raise ValueError(error)
+        elif node.tag == "b":
+            number(CDX_PROP_BOND_BEGIN, node.get("B"))
+            number(CDX_PROP_BOND_END, node.get("E"))
+            number(CDX_PROP_BOND_ORDER, CDX_BOND_ORDER_MAP.get(node.get("Order")))
+            number(CDX_PROP_BOND_DISPLAY, CDX_BOND_DISPLAY_MAP.get(node.get("Display")))
+        elif node.tag == "t":
+            payload = props[CDX_PROP_TEXT]
+            count, = struct.unpack_from("<H", payload)
+            if payload[2+10*count:].decode("utf-8") != "".join(node.itertext()):
+                raise ValueError(error)
+        elif node.tag == "curve":
+            points = node.get("CurvePoints").split()
+            actual = props[CDX_PROP_CURVE_POINTS]
+            count, = struct.unpack_from("<H", actual)
+            if (count*2 != len(points) or list(struct.iter_unpack("<ii", actual[2:])) !=
+                    [(round(float(y)*65536),round(float(x)*65536)) for x,y in zip(points[::2],points[1::2])]):
+                raise ValueError(error)
+        for child in node:
+            if child.tag in tags:
+                check(child)
+        if read("<H") != (0,):
+            raise ValueError(error)
+
+    try:
+        check(ET.fromstring(data))
+        if not cdx.startswith(CDX_HEADER) or cdx[offset:] != CDX_END_OBJECT:
+            raise ValueError(error)
+    except (struct.error, KeyError, ET.ParseError) as exc:
+        raise ValueError(error) from exc
+
+
+def read_cdx_stream(content):
+    """Follow the CFB v3 CONTENTS directory entry, including after Word reorders sectors.
+
+    This reader is intentionally limited to MarkushLab's flat, three-stream
+    ChemDraw storages. Never scan unused sectors for an apparent CDX header.
+    """
+    error = "Word 中的 ChemDraw 对象缺少完整的结构数据流。"
+    end = 0xFFFFFFFE
+    if (len(content) < 1024 or len(content) % 512 or content[:8] != bytes.fromhex("d0cf11e0a1b11ae1")
+            or struct.unpack_from("<4H",content,26) != (3,0xFFFE,9,6)):
+        raise ValueError(error)
+    count, directory, _, cutoff, mini_start, mini_count = struct.unpack_from("<6I", content, 44)
+    if not 1 <= count <= 109 or cutoff != 4096:
+        raise ValueError(error)
+
+    def sector(i):
+        if i >= len(content)//512-1:
+            raise ValueError(error)
+        return content[(i+1)*512:(i+2)*512]
+
+    fat = struct.unpack(f"<{count*128}I", b"".join(sector(i) for i in struct.unpack_from(f"<{count}I",content,76)))
+
+    def chain(start, size, links=fat, pool=None):
+        unit = 512 if pool is None else 64
+        if size > len(content):
+            raise ValueError(error)
+        result = bytearray()
+        while len(result) < size:
+            if start >= len(links) or (pool is not None and (start+1)*unit > len(pool)):
+                raise ValueError(error)
+            result.extend(sector(start) if pool is None else pool[start*unit:(start+1)*unit])
+            start = links[start]
+        if start != end:
+            raise ValueError(error)
+        return bytes(result[:size])
+
+    entries = chain(directory, 512)
+    if entries[66] != 5 or entries[80:96] != CHEMDRAW_OLE_CLSID:
+        raise ValueError(error)
+    targets = [i for i in (128,256,384) if entries[i:i+18] == "CONTENTS\0".encode("utf-16le")
+               and entries[i+64:i+67] == b"\x12\0\x02"]
+    if len(targets) != 1:
+        raise ValueError(error)
+    start, size = struct.unpack_from("<IQ", entries, targets[0]+116)
+    if size >= cutoff:
+        cdx = chain(start, size)
+    else:
+        mini = chain(mini_start, mini_count*512)
+        pool = chain(*struct.unpack_from("<IQ", entries, 116))
+        cdx = chain(start, size, struct.unpack(f"<{len(mini)//4}I",mini), pool)
+    if not cdx.startswith(CDX_HEADER + struct.pack("<H", CDX_OBJ_DOCUMENT)) or not cdx.endswith(CDX_END_OBJECT):
+        raise ValueError(error)
+    return cdx
 
 
 def _cfbf_dir_entry(name, obj_type, color, left_id, right_id, child_id, start_sector, size, clsid=b"\x00" * 16):
@@ -659,6 +831,8 @@ class EditableFigures:
     def draw(self, doc, mol, width, height, inches, *, monochrome=False, x_sites=0, substituent=False,
              paragraph=None, legend="", description=""):
         data = cdxml(mol, x_sites=x_sites, substituent=substituent, legend=legend)
+        if x_sites:
+            _check_variable_nodes(mol, x_sites, data)
         inline_fragment = substituent and paragraph is not None
         preview_png, px_w, px_h = render_structure_png(
             mol, width, height, monochrome=monochrome, x_sites=x_sites, substituent=substituent,
@@ -730,8 +904,9 @@ class EditableFigures:
                 raise ValueError("Word 模板缺少结构图预览。")
             preview_png, width_pt, height_pt, description = preview_info
             cdx_bytes = cdxml_to_cdx(data)
+            _verify_drawing(cdx_bytes, data)
             ole_bytes = pack_chemdraw_ole(cdx_bytes)
-            if cdx_bytes not in ole_bytes:
+            if read_cdx_stream(ole_bytes) != cdx_bytes:
                 raise ValueError("ChemDraw 对象未保留对应的结构图数据。")
 
             img_target = unique_path("media/chemdrawPreview", ".png")
@@ -838,7 +1013,6 @@ class _EmbeddingAudit:
 def verify_word(data, figure_count, *, _audit=None):
     message = "导出的 Word 缺少可编辑 ChemDraw 对象。"
     document_classes = {document.casefold() for _, document in CHEMDRAW_PROGRAM_IDS}
-    cdx_prefix = CDX_HEADER + struct.pack("<H", CDX_OBJ_DOCUMENT)
     try:
         with ZipFile(io.BytesIO(data)) as archive:
             body = archive.read("word/document.xml")
@@ -848,8 +1022,10 @@ def verify_word(data, figure_count, *, _audit=None):
             rid = f"{{{R_NS}}}id"
             relations = {item.get("Id"): item.get("Target", "")
                          for item in relationships
-                         if item.get("Type", "").endswith("/oleObject") and item.get("TargetMode") != "External"}
+                         if item.get("Type") == OLE_REL_TYPE and item.get("TargetMode","Internal") == "Internal"}
             targets = [relations.get(item.get(rid), "") for item in objects]
+            if not all(targets):
+                raise ValueError("Word 结构图的文件关系与原图不一致。")
             if (len(objects) != figure_count or len(set(targets)) != figure_count
                     or any(item.get("ProgID", "").casefold() not in document_classes or item.get("Type") != "Embed"
                            for item in objects)
@@ -859,11 +1035,24 @@ def verify_word(data, figure_count, *, _audit=None):
                 if not target.startswith("embeddings/"):
                     raise ValueError(message)
                 content = archive.read("word/" + target)
-                if not content.startswith(bytes.fromhex("d0cf11e0a1b11ae1")) or cdx_prefix not in content:
-                    raise ValueError(message)
                 if _audit is not None and content != _audit.parts[obj.get(rid)][2]:
                     raise ValueError("Word 中的 ChemDraw 对象内容与原图不一致。")
+                if _audit is None:
+                    read_cdx_stream(content)
             if _audit is not None:
                 _audit.check(archive, root, relationships)
+            else:
+                images = {r.get("Id"):r.get("Target","") for r in relationships if r.get("Type")==IMAGE_REL_TYPE
+                          and r.get("TargetMode","Internal")=="Internal"}
+                drawings = root.findall(f".//{{{W_NS}}}object")
+                if len(drawings)!=figure_count or len({r.get("Id") for r in relationships})!=len(relationships):
+                    raise ValueError(message)
+                for drawing, obj in zip(drawings, objects, strict=True):
+                    shape = drawing.find(f"{{{V_NS}}}shape")
+                    image = drawing.find(f"{{{V_NS}}}shape/{{{V_NS}}}imagedata")
+                    if (shape is None or image is None or shape.get("id")!=obj.get("ShapeID")
+                            or drawing.find(f"{{{O_NS}}}OLEObject") is not obj
+                            or not archive.read("word/" + images[image.get(rid)])):
+                        raise ValueError(message)
     except (BadZipFile, ET.ParseError, KeyError) as exc:
         raise ValueError(message) from exc

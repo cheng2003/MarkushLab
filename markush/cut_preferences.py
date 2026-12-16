@@ -114,7 +114,7 @@ def _row_checks(core, parts, sites, requirements, atom_choices=None):
             yield any(direct_bond_type(molecule(values[s])) == Chem.BondType.SINGLE
                       for s in ([site] if site else sites))
             continue
-        if isinstance(group,cut_rules.Boundary) or group in cut_rules.SPECIAL:
+        if isinstance(group,(cut_rules.Boundary, cut_rules.Region)) or group in cut_rules.SPECIAL:
             if site is None or not exact:
                 yield None
             else:
@@ -133,11 +133,38 @@ def _row_checks(core, parts, sites, requirements, atom_choices=None):
 INTERPRETABLE = (*_GROUPS, *cut_rules.SPECIAL, "单键直连")
 
 
+# The model protocol carries a single positive rule for all selected rows.
+# Reject qualifications it cannot encode, even if a simplified rule happens
+# to fit one available cut exactly. Keep local trial inspection available.
+_QUALIFIED = re.compile(
+    r"如果|假如|假设|若|只有|除非|否则|要是|只要|就|才|(?<!规)则|(?<!同)时|例外|除外|"
+    r"除[^，。；,;]{0,40}(?:以外|之外|外)|不同情况|分情况|部分编号|个别|仅限|例如|比如|"
+    r"不|并非|未确定|未决定|别把|禁止|无需|或是|或者"
+)
+_ENGLISH_QUALIFIER = re.compile(
+    r"\b(?:if|unless|otherwise|when|whenever|except|only when|instead|not|never|either|depending on)\b", re.I
+)
+
+
+# A whole clause specifying zero atoms at a named site is an affirmative
+# constraint. It can be represented by a direct bond and must survive translation.
+_ZERO_ATOMS = re.compile(r"(?:^|(?<=[,，。；;、]))" + _PLACE +
+                         r"(?:不占(?:用)?(?:任何)?原子|为零个原子|含零个原子)(?=$|[,，。；;、])")
+
+
+def needs_separate_choices(instruction):
+    text = _ZERO_ATOMS.sub("", re.sub(r"\s+", "", instruction))
+    return bool(_QUALIFIED.search(text) or _ENGLISH_QUALIFIER.search(instruction))
+
+
 def verify_interpretation(conditions, core, trials, original, *, atom_choices=None):
     """An interpretation is a hypothesis for a human to confirm, never a saved preference."""
-    if not isinstance(conditions, dict) or not 1 <= len(conditions) <= 12:
+    if needs_separate_choices(original) or not isinstance(conditions, dict) or not 1 <= len(conditions) <= 12:
         raise ValueError
     sites = chain_sites(linked_r_chain(molecule(core)))
+    for match in _ZERO_ATOMS.finditer(re.sub(r"\s+", "", original)):
+        if conditions.get(_site(match[1],sites)) != "单键直连":
+            raise ValueError
     if (not conditions.keys() <= set(sites)
             or not set(re.findall(r"R[1-9]\d*", original)) <= conditions.keys()
             or any(value not in (*INTERPRETABLE, "其余") for value in conditions.values())

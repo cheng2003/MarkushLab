@@ -9,7 +9,7 @@ from . import workbuddy_sdk
 from .chain_session import comparison_channel
 from .chemistry import core_site_labels
 from .chain_tools import CutTools
-from .cut_preferences import INTERPRETABLE, check_preference, verify_interpretation
+from .cut_preferences import INTERPRETABLE, check_preference, needs_separate_choices, verify_interpretation
 from .stage1_mutations import combo_key
 
 MAX_ROUNDS = 3
@@ -397,7 +397,8 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
     group = getattr(tools, "group", None) or getattr(tools, "drawing", {})
     labels = {f"R{i}":name for i,name in core_site_labels(group["core"]).items()} if group.get("core") else {}
     renamed = any(k!=v for k,v in labels.items())
-    with comparison_channel(request.use_model and not renamed and bool(tools.members),deadline) as channel:
+    scoped = getattr(request,"interpret",False) and needs_separate_choices(request.instruction)
+    with comparison_channel(request.use_model and not renamed and not scoped and bool(tools.members),deadline) as channel:
         if tools.members:
             search.local()
             if not fixed:
@@ -414,6 +415,8 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
             note = "没有可比较的常规切法或完整备选。请核对保留的编号或未完成的连接段。"
         elif not trials:
             note = "本次计算达到时间上限，请缩小范围后重试。"
+        elif scoped:
+            status, note = "needs_input", "偏好包含条件、例外或否定，无法统一解释，请分情况核对归属。"
         elif request.use_model and renamed:
             status, note = "needs_input", "图上使用了自定义位点名，仅按图中标注在本机比较。"
         elif request.use_model and not search.incomplete:

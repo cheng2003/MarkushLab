@@ -429,7 +429,7 @@ function useTotalResponse(path, job) {
   return response?.id===job?.id ? response : null
 }
 
-export default function StructureWorkspace({ project,data,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onLatest,onSaved,onLayering,onPrior,onRestore }) {
+export default function StructureWorkspace({ project,onScopeRefresh,data,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onLatest,onSaved,onLayering,onPrior,onRestore }) {
   const root='/projects/'+project
   const {saveChange,confirmation}=useStage1Save(root)
   const batch=data.batch
@@ -1132,6 +1132,9 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
         onEditFigure={editVisibleFigures ? (item,fragment,location,initialMode)=>openDraftFigure(item,fragment,previewingTotal,location,initialMode) : undefined}
         onEditLinked={editLinkedRules ? openLinkedGroup : undefined}
         coreGroups={coreGroups} onReviewCore={reviewCore}
+        continuationPath={!showingAssisted&&!previewingTotal&&!viewingGroupedReference&&!versionSwitching&&version?.can_continue_scope
+          ? root+'/revisions/'+revisionId+'/scope/continue' : null}
+        onScopeRefresh={async()=>{onScopeRefresh();await refresh()}}
         limitsPath={root+'/revisions/'+revisionId+'/combination-limits'}
         onToggleLimits={editLinkedRules&&!version?.revision.reviewed_at&&variableCount>0 ? toggleCombinationLimits : undefined}
         limitsBusy={batchAction||stage1CoverageBusy}
