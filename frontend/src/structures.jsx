@@ -21,6 +21,23 @@ const copy = value => JSON.parse(JSON.stringify(value))
 const atomSiteCount = group => group?.x_sites ?? (group?.x1 ? 1 : 0)
 const hasVariables = group => atomSiteCount(group) > 0 || /\[(?:\d+)?\*:\d+\]/.test(group.core)
 
+function drawingFollowUp(summary,groups) {
+  if (!summary) return null
+  const {rows,applied}=summary
+  const pending=rows.filter(r=>r.status==='undecided').length
+  const excluded=rows.filter(r=>r.status==='excluded').length
+  const unmatched=rows.filter(r=>r.status==='unmatched').length
+  if (!pending&&!excluded&&!unmatched) return null
+  // A group can be renamed. Only a unique owner of all applied rows identifies this drawing.
+  const ids=new Set(rows.filter(r=>r.status==='automatic'||r.status==='selected').map(r=>r.id))
+  const owners=groups.filter(g=>Object.keys(g.assignments).some(id=>ids.has(id)))
+  const formula=owners.length===1&&ids.size===applied&&[...ids].every(id=>Object.hasOwn(owners[0].assignments,id))
+    ? owners[0] : undefined
+  const text=`上次手绘 · 切法待选 ${pending} 条 · 排除例外 ${excluded} 条`+
+    (unmatched?` · 暂未匹配 ${unmatched} 条`:'')
+  return {text,formula}
+}
+
 function moleculeChoices(records) {
   const identifiers = new Set(records.map(item=>item.id))
   return records.map(record=>{
@@ -431,6 +448,7 @@ function useTotalResponse(path, job) {
 
 export default function StructureWorkspace({ project,onScopeRefresh,data,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onLatest,onSaved,onLayering,onPrior,onRestore }) {
   const root='/projects/'+project
+  const drawingEntryId=useId()
   const {saveChange,confirmation}=useStage1Save(root)
   const batch=data.batch
   const [selected,setSelected]=useState(null)
@@ -662,8 +680,14 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const stage1CoverageBusy=stage1Structure&&['queued','running'].includes(version?.job.status)
   const processingJob=!old&&(buildingCandidates?job:stage1CoverageBusy?
     data.jobs.find(item=>item.id===version.job.id)||version.job:!version&&job?.status==='failed'?job:null)
+  const inDrawingView=stage1Structure&&!previewingTotal&&!viewingGroupedReference
+  const canDraw=inDrawingView&&!old&&!waitingForVersion&&!version?.revision.reviewed_at&&batch&&
+    (!version||version.revision.batch_id===batch.id)
+  const drawingSummary=inDrawingView&&!versionSwitching&&version&&version.revision.batch_id===source?.id&&
+    version.job.target===revisionId&&outcome?.drawing_summary
+  const followUp=canDraw&&drawingFollowUp(drawingSummary,savedGroups)
   const showDifferences=!viewingGroupedReference&&(!stage1Structure||findings.length>0||
-    !!outcome?.missing_ids.length||!!outcome?.extras.length||!!version?.delta)
+    !!outcome?.missing_ids.length||!!outcome?.extras.length||!!version?.delta||!!followUp)
   const showCandidateTools=!stage1Structure||(!version&&!waitingForVersion&&!buildingCandidates)
   function selectMolecule(id,line) {
     setTraceTarget(null)
@@ -1004,8 +1028,13 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         <div className="stat"><div><span>额外覆盖</span><FlaskConical size={18}/></div><strong>{outcome?.extras.length??'—'}</strong><small>{outcome?.exact?'精确覆盖':'相对于导入分子'}</small></div>
       </>}
     </div>
-    {stage1Structure&&!previewingTotal&&!viewingGroupedReference&&outcome?.drawing_summary&&
-      <DrawingSummary summary={outcome.drawing_summary} saved/>}
+    {canDraw&&<section className="panel panel-padding form-strip" aria-label="整批手绘" id={drawingEntryId} tabIndex={-1}>
+      <span>{followUp?.text||'画一张通式，核对整批分子的变量归属。确认前不会改稿。'}</span>
+      <BatchDrawing autoAdvice={data.chain_ai_auto} root={root} batchId={batch.id} initialFormula={followUp?.formula}
+        records={batch.records} formulas={version?.revision.data.groups} revisionId={revisionId} {...{openEditor,onSaved}}
+        disabled={Boolean(batchAction||stage1CoverageBusy||switchingScheme||versionSwitching||(!version&&buildingCandidates))}/>
+    </section>}
+    {drawingSummary&&<DrawingSummary summary={drawingSummary} saved/>}
     {stage1Structure&&version&&outcome&&<TotalFormulaComparison key={batch?.id||project}
       {...{root,version,refresh,viewingUnique,outcome,alreadyUnique,groupedReference,schemes}}
       switchingScheme={switchingScheme||versionSwitching}
@@ -1048,10 +1077,6 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         <p>{schemeLabel||version?.revision.title||'候选通式与实际取代组合'}</p></div>
         <div className="toolbar">
           {!stage1Structure&&version?.job.status==='done'&&<a className="button secondary small" href={'/api'+root+'/revisions/'+version.revision.id+'/word'}><Download size={16}/>导出 Word</a>}
-          {stage1Structure&&!old&&!previewingTotal&&!viewingGroupedReference&&!waitingForVersion&&
-            !version?.revision.reviewed_at&&batch&&<BatchDrawing autoAdvice={data.chain_ai_auto} root={root} batchId={batch.id}
-              records={batch.records} formulas={version?.revision.data.groups} revisionId={revisionId} {...{openEditor,onSaved}}
-              disabled={Boolean(batchAction||stage1CoverageBusy||switchingScheme||versionSwitching||(!version&&buildingCandidates))}/>}
           {stage1Structure&&editVisibleFigures&&group&&<button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy||switchingScheme}
             onClick={()=>openGroupFigure(group,groupRef?.label||group.name,previewingTotal)}>
             <Pencil size={14}/>{fixedStructure?'编辑固定结构':'编辑母核 / 变量'}
@@ -1194,10 +1219,12 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         <h2>{groupedFindings?'分子归类与覆盖核对':'待确认与覆盖差异'}</h2>
         <p>{groupedFindings?.length?`按通式和主要原因分为 ${groupedFindings.length} 组，每个分子只计一次。`:'按编号、位置和结构查看。'}</p></div>
         <Badge tone={findings.length||missing.length?'warn':'good'}>
-          {stage1Structure&&issueCount ? `${issueCount} 条分子待核对` : `${issueCount||otherReasons.length} 项待确认`}
+          {followUp&&'当前稿 '}{stage1Structure&&issueCount ? `${issueCount} 条分子待核对` : `${issueCount||otherReasons.length} 项待确认`}
         </Badge></div>
+        {followUp&&<div className="list-row"><span>{followUp.text}</span>
+          <a href={'#'+drawingEntryId}>返回手绘继续核对</a></div>}
         {job && ['queued','running'].includes(job.status)&&!version&&<div className="panel-padding"><Busy>{job.progress}</Busy></div>}
-        {!findings.length&&!outcome?.missing_ids.length&&!outcome?.extras.length?<Empty title="暂无差异或待确认项" Icon={Check}/>:
+        {!findings.length&&!outcome?.missing_ids.length&&!outcome?.extras.length?<Empty title={followUp?'当前稿暂无覆盖差异':'暂无差异或待确认项'} Icon={Check}/>:
           <div className="findings">
             {groupedFindings ? groupedFindings.map(item=>
               <FindingGroup key={revisionId+item.key} item={item} onLinked={openLinkedGroup} onCore={reviewCore}
