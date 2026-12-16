@@ -41,6 +41,17 @@ def test_measure_limits_and_keep_unassessed_rows():
         assert info["reason"] == expected
 
 
+def test_partial_decomposition_does_not_discard_other_members():
+    from markush.chemistry import validate_candidates
+    rows = import_csv(b"id,SMILES\nA,NCOCC(F)C(Cl)OC\nB,NCSCC(Br)C(F)OC\nC,NCSCC(O)C(Br)OC",
+                      retain_unspecified=True)
+    result = propose(rows)
+    validate_candidates(rows, result)
+    assert not any(c.get("validation_fallback") for c in result)
+    assert sorted(len(g["assignments"]) for c in result for g in c["groups"]) == [1, 2]
+    assert next(c for c in result if c.get("separate_reason"))["input_ids"] == ["A"]
+
+
 def test_rank_whole_ring_above_expanded_alternative_and_keep_it_in_deep_search():
     records = import_csv(macro_series())
     result = propose_total_formula(records)

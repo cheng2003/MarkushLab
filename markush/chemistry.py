@@ -2286,6 +2286,31 @@ def fixed_candidates(rows):
             for index, row in enumerate(rows, 1)]
 
 
+def retain_verified_partition(rows, candidates):
+    """Only separate explicitly pending IDs. A lost, duplicate or invalid ID still fails validation."""
+    by_id = {row["id"]: row for row in rows}
+    result = []
+    for item in candidates:
+        if not item["pending"] or not item["groups"]:
+            result.append(item)
+            continue
+        assigned = [key for group in item["groups"] for key in group["assignments"]]
+        pending = [entry["id"] for entry in item["pending"]]
+        if (not assigned or len(set(assigned+pending)) != len(assigned)+len(pending)
+                or Counter(assigned+pending) != Counter(item["input_ids"])
+                or not set(assigned+pending) <= by_id.keys()):
+            return candidates
+        result.append({**item, "input_ids": assigned, "pending": [], "alternatives": []})
+        for index, entry in enumerate(item["pending"], 1):
+            row = by_id[entry["id"]]
+            single, = fixed_candidates([row])
+            single["id"] = f"{item['id']}.fixed{index}"
+            single["groups"][0]["name"] = "单列结构 " + single["id"]
+            single["separate_reason"] = entry.get("reason") or "未能按同一连接位置拆分，保留原结构。"
+            result.append(single)
+    return result
+
+
 def propose(records, *, passes=None, trace=None, progress=None):
     from .shared_layout import absorb_fixed_structures, compact_verified_layouts
 
@@ -2375,6 +2400,8 @@ def propose(records, *, passes=None, trace=None, progress=None):
         if trace:
             trace("compact_verified_layouts", candidates)
     report("校验全部编号与已列组合", 11)
+    if any(item["pending"] and item["groups"] for item in candidates):
+        candidates = retain_verified_partition(valid, candidates)
     try:
         validate_candidates(records, candidates)
     except ValueError as exc:
