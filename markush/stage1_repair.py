@@ -4,7 +4,7 @@ from copy import deepcopy
 
 from .stage1_changes import edit_alignment, normalize_evidence
 from .stage1_mutations import combo_key, migrate_limits
-from .stage1_validation import check_repair, repair_issue_details
+from .stage1_validation import check_repair, failed_assignments, repair_issue_details, trial_summary
 from .work import calculate
 
 
@@ -101,9 +101,7 @@ def evaluate_repair(rules, records, previous, name, assignments, selected):
     try:
         check_repair(previous, outcome, changed)
     except ValueError as error:
-        failed = changed.difference(outcome["verified_ids"])
-        failed.update(changed.intersection(outcome["draft_scope"]["missing_ids"]))
-        failed.update(changed.intersection(i.get("id") for i in outcome["validation"]["issues"]))
+        failed = failed_assignments(outcome, changed)
         details = [i for i in outcome["validation"]["issues"] if i.get("id") in failed]
         explained = {i["id"] for i in details}
         for identifier in sorted(failed - explained):
@@ -179,21 +177,18 @@ def preview_repair(rules, records, previous, working, proposal):
                 break
     else:
         reason = "本次没有得到可校验的修正建议，原取值已保留。"
-    scope = outcome["draft_scope"]
     verified = set(outcome["verified_ids"])
-    count = len(outcome["verified_ids"])
     equivalents = [row["id"] for row in outcome["validation"].get("rows", ())
                    if row["id"] in selected and any(
                        term.get("equivalence_reason") == "local_branch"
                        for assignment in row["assignments"] for term in assignment["terms"])]
     return {**proposal, "withheld_assignments": held_assignments, "repair_preview": {
-        "before": len(previous["verified_ids"]), "after": count, "total": len(records),
-        "protected": len(previous["verified_ids"]), "remaining": len(records) - count,
-        "selected": len(selected), "can_apply": not reason, "withheld_ids": withheld,
+        **trial_summary(outcome, len(records), not reason, withheld),
+        "before": len(previous["verified_ids"]), "protected": len(previous["verified_ids"]),
+        "selected": len(selected),
         "issues": diagnostics, "equivalent_ids": equivalents,
         "remaining_ids": [r["id"] for r in records if not r["problems"]
                           and r["id"] not in verified],
         "reason": reason or (f"已保留 {len(withheld)} 条原取值。" + repair_issue_details(diagnostics) if withheld else ""),
-        "status": outcome["validation"]["status"], "scope_complete": scope["complete"],
-        "extra_count": scope["extra_count"],
+        "status": outcome["validation"]["status"],
     }}

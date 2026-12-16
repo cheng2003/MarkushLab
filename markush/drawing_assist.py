@@ -6,9 +6,7 @@ from .stage1_changes import Stage1Conflict
 from .chain_advisor import MAX_TRIALS
 from .cut_preferences import needs_separate_choices
 from .contracts import DrawingComparison, DrawingPreview
-from .stage1_decisions import check_plan_locks
-from .stage1_drawing import make_plan
-from .stage1_names import naming_issues
+from .stage1_drawing import trial_plan
 from .drawing_rules import shared_questions
 from .stage1_validation import clean_stage1
 
@@ -100,11 +98,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     auto = set(trial["auto_ids"]) - held
     if auto or selections:
         request = DrawingPreview(**base, selections=selections, instruction=instruction)
-        plan = make_plan(batch,previous,records,prior,history,trial,request)
-        if decisions:
-            check_plan_locks(previous,plan,decisions)
-        if problems := naming_issues(plan["rules"]):
-            plan["summary"].setdefault("blocked_reasons", []).extend(p["reason"] for p in problems)
+        plan = trial_plan(batch, previous, records, prior, history, decisions, trial, request)
     summary = plan["summary"] if plan else {}
     alternatives = []
     if plan and summary["extra_count"] and not summary.get("blocked_reasons"):

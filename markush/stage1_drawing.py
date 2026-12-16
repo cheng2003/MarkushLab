@@ -10,6 +10,7 @@ from .linked_r_batch import chain_pattern, chain_sites, linked_r_chain
 from .site_mapping import LinkedMapping, pair_groups, remap_terms, site_map
 from .stage1_candidates import drawing_positions, grouped_choices, solve_rows
 from .stage1_changes import Stage1Conflict, edit_alignment, normalize_evidence, summarize_change
+from .stage1_decisions import check_plan_constraints
 from .stage1_mutations import combo_key
 from .storage import decode, digest, encode
 
@@ -436,6 +437,13 @@ def drawing_summary(records, trial, groups, applied, manual, excluded, undo, out
                          review=key in concerns, reason="、".join(r["problems"]) or pending.get(key, "")))
     return dict(total=len(rows), applied=len(applied), verified=len(outcome["verified_ids"]),
                 retained=sum(bool(r["retained"]) for r in rows), rows=rows)
+
+
+def trial_plan(batch, previous, records, prior, history, decisions, trial, body):
+    """In-memory comparison. Saving always rechecks the current revision independently."""
+    plan = make_plan(batch, previous, records, prior, history, trial, body, decisions=decisions)
+    check_plan_constraints(previous, plan, decisions)
+    return plan
 
 
 def make_plan(batch, previous, records, prior, history, trial, body, *, decisions=(), limit_pairs=False):

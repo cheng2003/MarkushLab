@@ -7,13 +7,18 @@ connection or cross-project mutex is held while the caller considers a change.
 from dataclasses import dataclass
 from threading import Lock
 
-from fastapi import HTTPException
-
 from . import workbuddy_sdk
 from .linked_r_batch import CHAIN_AI_JOB, CHAIN_AI_SETTING
-from .stage1_decisions import check_plan_locks, decisions_for
-from .stage1_names import naming_issues
+from .stage1_changes import Stage1Conflict
+from .stage1_decisions import check_plan_constraints, decisions_for
 from .storage import decode, digest, encode, enqueue, now, save_revision, uid
+
+PREVIEW_TTL = 900
+PREVIEWS_PER_MEMBER = 8  # one user in one project, across endpoints and revisions
+PREVIEWS_PER_USER = 16
+PREVIEWS_PER_PROJECT = 16
+PREVIEWS_TOTAL = 32
+EXPIRED = "试算已失效，请返回编辑并重新核对。"
 
 
 def fingerprint(data):
@@ -52,7 +57,7 @@ def completed_coverage(db, project, revision):
                         WHERE project_id=? AND target=? AND kind='coverage' AND status='done'""",
                      (project, revision)).fetchone()
     if not job or not job["result"]:
-        raise HTTPException(409, "请等待当前草稿核算完成。")
+        raise Stage1Conflict("请等待当前草稿核算完成。")
     return job
 
 
@@ -79,6 +84,44 @@ class Stage1Commits:
     def owner(project, revision, user, endpoint, total_job=None, assisted=False):
         return project, revision, user["id"], endpoint, encode([total_job, assisted])
 
+    def _purge_expired(self):
+        # Called under the cache lock. Neither looking up nor retrying extends the TTL.
+        instant = self.clock()
+        for key, preview in list(self.previews.items()):
+            if preview.expires <= instant:
+                del self.previews[key]
+        return instant
+
+    def _remember(self, owner, source, action, plans, ai_result):
+        project, actor = owner[0], owner[2]
+        with self.lock:
+            instant = self._purge_expired()
+            # A bounded insertion-ordered scan avoids secondary indices that can
+            # drift on expiration, successful saves or rejected submissions.
+            own = []
+            by_project = by_actor = 0
+            for key, preview in self.previews.items():
+                same_project = preview.owner[0] == project
+                same_actor = preview.owner[2] == actor
+                by_project += same_project
+                by_actor += same_actor
+                if same_project and same_actor:
+                    own.append(key)
+            if (len(own) >= PREVIEWS_PER_MEMBER or by_actor >= PREVIEWS_PER_USER
+                    or by_project >= PREVIEWS_PER_PROJECT or len(self.previews) >= PREVIEWS_TOTAL):
+                if not own:
+                    raise Stage1Conflict("试算暂时繁忙，请保留当前编辑，稍后重试。")
+                del self.previews[own[0]]
+            token = uid()
+            self.previews[token] = Preview(owner, source, action, instant + PREVIEW_TTL, plans, ai_result)
+            return token
+
+    def _lookup(self, owner, token):
+        with self.lock:
+            self._purge_expired()
+            preview = self.previews.get(token)
+            return preview if preview and preview.owner == owner else None
+
     def put(self, owner, source, action, plans, *, ai_result=None):
         project, revision = owner[:2]
         with self.store.connection() as db:
@@ -86,30 +129,18 @@ class Stage1Commits:
             if decisions:
                 previous = decode(self.scoped(db, "revisions", project, revision)["data"])
         for plan in plans.values():
-            if decisions:
-                check_plan_locks(previous, plan, decisions)
-            if problems := naming_issues(plan["rules"]):
-                plan["summary"].setdefault("blocked_reasons", []).extend(item["reason"] for item in problems)
-                plan["summary"]["requires_confirmation"] = True
+            check_plan_constraints(previous if decisions else None, plan, decisions)
             blocked = plan["summary"].get("blocked_reasons")
             if blocked and owner[3] == "changes":
-                raise HTTPException(409, " ".join(blocked))
-        token = uid()
-        instant = self.clock()
-        with self.lock:
-            for key in list(self.previews):
-                if self.previews[key].expires <= instant:
-                    del self.previews[key]
-            while len(self.previews) >= 32:
-                del self.previews[next(iter(self.previews))]
-            self.previews[token] = Preview(owner, source, action, instant + 900, plans, ai_result)
+                raise Stage1Conflict(" ".join(blocked))
+        token = self._remember(owner, source, action, plans, ai_result)
         return {"preview_id": token, **{k: v["summary"] for k, v in plans.items()}}
 
     def submit(self, project, revision, user, source, action, plan, *, ai_result=None):
         owner = self.owner(project, revision, user, "changes")
         preview = self.put(owner, source, action, {"strict": plan}, ai_result=ai_result)
         if plan["summary"]["requires_confirmation"]:
-            raise HTTPException(409, detail={
+            raise Stage1Conflict({
                 **preview, "code": "stage1_confirmation_required",
                 "apply_path": f"/projects/{project}/revisions/{revision}/changes/apply",
             })
@@ -121,13 +152,13 @@ class Stage1Commits:
             if (trial["kind"] != "stage1_draw" or trial["target"] != rules["batch_id"]
                     or trial["status"] != "done" or not trial["result"]
                     or fingerprint(trial["payload"] + ":" + trial["result"]) != source.drawing_digest):
-                raise HTTPException(409, "整批拆分试算已更新，请重新核对。")
+                raise Stage1Conflict("整批拆分试算已更新，请重新核对。")
         if revision is None and source.drawing_job:
             current = self.access(db, project, user)
             records = decode(self.scoped(db, "batches", project, rules["batch_id"])["records"])
             if (current["head_id"] or rules["parent_id"] or current["batch_id"] != rules["batch_id"]
                     or fingerprint(encode(records)) != source.records_digest):
-                raise HTTPException(409, "当前批次或基础稿已变化，请重新试算。")
+                raise Stage1Conflict("当前批次或基础稿已变化，请重新试算。")
             return records
         _, records = self.editable(db, project, revision, user)
         parent = self.scoped(db, "revisions", project, revision)
@@ -137,26 +168,27 @@ class Stage1Commits:
                 or fingerprint(coverage["id"] + ":" + coverage["result"]) != source.coverage_digest
                 or coverage["scope_generation"] != source.scope_generation
                 or rules["parent_id"] != parent["id"] or rules["batch_id"] != parent["batch_id"]):
-            raise HTTPException(409, "草稿、核验依据或审核状态已变更，请重新核对。")
+            raise Stage1Conflict("草稿、核验依据或审核状态已变更，请重新核对。")
         self.evidence_rows(db, project, rules.get("case_evidence_ids", ()), "case")
         self.evidence_rows(db, project, rules.get("support_evidence_ids", ()), "support")
         if source.total_job is not None:
             latest = self.total_job(db, project, revision, source.assisted)
             if (not latest or latest["id"] != source.total_job or latest["status"] != "done"
                     or not latest["result"] or fingerprint(latest["result"]) != source.total_digest):
-                raise HTTPException(409, "总通式试算已更新，请重新核对。")
+                raise Stage1Conflict("总通式试算已更新，请重新核对。")
         if source.ai_job is not None:
             latest = self.scoped(db, "jobs", project, source.ai_job)
             if (latest["status"] != "done" or latest["target"] != revision or not latest["result"]
                     or fingerprint(latest["result"]) != source.ai_digest):
-                raise HTTPException(409, "归类建议已更新，请重新核对。")
+                raise Stage1Conflict("归类建议已更新，请重新核对。")
         return records
 
     def commit(self, owner, user, token, choice, confirmed):
         project, revision, actor, endpoint, source_key = owner
-        with self.lock:
-            entry = self.previews.get(token)
-        plan = entry.plans.get(choice) if entry and entry.owner == owner else None
+        if actor != user["id"]:
+            raise Stage1Conflict(EXPIRED)
+        entry = self._lookup(owner, token)
+        plan = entry.plans.get(choice) if entry else None
         if plan:
             rule_hash = fingerprint(encode(plan["rules"]))
             outcome_hash = fingerprint(encode(plan["outcome"]))
@@ -170,15 +202,17 @@ class Stage1Commits:
                             (revision is None and endpoint == "drawing_first" and receipt["project_id"] == project
                              and tuple(receipt)[2:5] == owner[2:])):
                 if receipt["choice"] != choice:
-                    raise HTTPException(409, "该次试算已保存，不能更改选择。")
+                    raise Stage1Conflict("该次试算已保存，不能更改选择。")
                 return decode(receipt["response"])
-            if not entry or entry.owner != owner or entry.expires <= self.clock():
-                raise HTTPException(409, "试算已失效，请返回编辑并重新核对。")
+            # Hashing and waiting for a writer may outlive or recycle the ticket.
+            # A durable matching receipt above remains replayable in either case.
+            if not entry or self._lookup(owner, token) is not entry:
+                raise Stage1Conflict(EXPIRED)
             if plan and plan["summary"].get("blocked_reasons"):
-                raise HTTPException(409, " ".join(plan["summary"]["blocked_reasons"]))
+                raise Stage1Conflict(" ".join(plan["summary"]["blocked_reasons"]))
             if (not plan or plan["summary"].get("unchanged")
                     or (plan["summary"]["requires_confirmation"] and not confirmed)):
-                raise HTTPException(409, "请先查看变化并明确选择要保存的方案。")
+                raise Stage1Conflict("请先查看变化并明确选择要保存的方案。")
             rules = plan["rules"]
             records = self._verify(db, project, revision, user, entry.source, rules)
             result = save_revision(db, project, actor, rules, records, [], entry.action, outcome=plan["outcome"],

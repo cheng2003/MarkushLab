@@ -2,7 +2,7 @@
 from collections import defaultdict
 
 from .stage1_changes import Stage1Conflict
-
+from .stage1_names import naming_issues
 from .partial_evidence import read_partial_evidence
 from .storage import decode
 
@@ -106,15 +106,19 @@ def _equivalent_locks(previous, draft, decisions, *, restore_records=None):
     return proof
 
 
-def check_plan_locks(previous, plan, decisions):
-    """Prove unchanged ownership for pure port renumbering before entering the write transaction."""
-    draft = plan["rules"]
-    proof = _equivalent_locks(previous, draft, decisions)
-    plan["lock_proof"] = proof
-    conflicts = list(_conflicts(previous, draft, plan["outcome"], decisions, proof))
-    if conflicts:
-        plan["summary"].setdefault("blocked_reasons", []).append(lock_error(conflicts))
-        plan["summary"]["requires_confirmation"] = True
+def check_plan_constraints(previous, plan, decisions):
+    """Apply the same lock and naming policy to trials and server-side previews."""
+    reasons = [item["reason"] for item in naming_issues(plan["rules"])]
+    if decisions:
+        proof = _equivalent_locks(previous, plan["rules"], decisions)
+        plan["lock_proof"] = proof
+        conflicts = list(_conflicts(previous, plan["rules"], plan["outcome"], decisions, proof))
+        if conflicts:
+            reasons.insert(0, lock_error(conflicts))
+    if reasons:
+        summary = plan["summary"]
+        summary["blocked_reasons"] = list(dict.fromkeys([*summary.get("blocked_reasons", ()), *reasons]))
+        summary["requires_confirmation"] = True
 
 
 def inherit_decisions(db, project, revision, rules, records, outcome, change, proof, *, restoring=False):

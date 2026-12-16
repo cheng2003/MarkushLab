@@ -272,6 +272,32 @@ def repair_issue_details(issues, limit=3):
     return " ".join(lines)
 
 
+def failed_assignments(outcome, identifiers):
+    """Row evidence shared by first drawing and repair, independent of whole-draft policy."""
+    ids = set(identifiers)
+    failed = ids.difference(outcome["verified_ids"])
+    failed.update(ids.intersection(outcome["draft_scope"]["missing_ids"]))
+    failed.update(ids.intersection(i.get("id") for i in outcome["validation"]["issues"]))
+    return failed
+
+
+def verified_cut_plan(plan, ids):
+    """A comparison may never promote a blocked or incomplete selection."""
+    summary, outcome = plan["summary"], plan["outcome"]
+    return (bool(ids) and set(ids).issubset(summary["applied_ids"])
+            and not (summary.get("blocked_reasons") or summary["lost"] or summary["scope_lost"]
+                     or outcome["claim_issues"] or not summary["checks"]["fragments"]
+                     or failed_assignments(outcome, ids)))
+
+
+def trial_summary(outcome, total, can_apply, withheld=()):
+    scope = outcome["draft_scope"]
+    count = len(outcome["verified_ids"])
+    return dict(can_apply=can_apply, after=count, total=total, remaining=total-count,
+                scope_complete=scope["complete"], extra_count=scope["extra_count"],
+                withheld_ids=list(withheld))
+
+
 def check_repair(before, after, identifiers):
     """Accept a partial repair only if it preserves all prior successful assignments."""
     verified = set(before["verified_ids"])

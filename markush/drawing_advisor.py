@@ -8,9 +8,8 @@ from .chemistry import split_linked_r_values
 from .contracts import DrawingChoice
 from .cut_preferences import check_preference
 from .stage1_candidates import MAX_ROW_CHOICES
-from .stage1_decisions import check_plan_locks
-from .stage1_drawing import resolve_choices, history_protection, make_plan
-from .drawing_rules import verified_cut_plan
+from .stage1_drawing import resolve_choices, history_protection, trial_plan
+from .stage1_validation import trial_summary, verified_cut_plan
 
 
 def _menu(trial, focus):
@@ -102,17 +101,12 @@ class DrawingTools(CutEvidence):
         ref, picks = self.variants[code]
         # The cache stores only neutral evidence. Apply the current preference after retrieval.
         request = self.body.model_copy(update={"selections":[*self.body.selections,*picks], "instruction":""})
-        plan = make_plan(self.batch,self.previous,self.records,self.prior,self.history,self.drawing,request)
-        if self.decisions:
-            check_plan_locks(self.previous,plan,self.decisions)
-        summary, outcome = plan["summary"], plan["outcome"]
+        plan = trial_plan(self.batch, self.previous, self.records, self.prior, self.history,
+                          self.decisions, self.drawing, request)
         chosen = {key:plan_group["assignments"][key] for plan_group in plan["rules"]["groups"]
                   for key in self.target["assignments"].keys() & plan_group["assignments"].keys()}
-        scope = outcome["draft_scope"]
-        invalid = chosen.keys()!=self.target["assignments"].keys() or not verified_cut_plan(plan,chosen)
-        result = dict(can_apply=not invalid, after=summary["after"],total=len(self.records),
-                      remaining=len(self.records)-summary["after"],extra_count=scope["extra_count"],
-                      scope_complete=scope["complete"],withheld_ids=[])
+        valid = chosen.keys() == self.target["assignments"].keys() and verified_cut_plan(plan, chosen)
+        result = trial_summary(plan["outcome"], len(self.records), valid)
         return dict(assignments=chosen, recommendations=self.members[code], repair_preview=result,
                     classes=[self.labels[code]], choice=ref, picks=[p.model_dump() for p in picks])
 
@@ -166,9 +160,8 @@ def combined_interpretation(tools, report, began):
         return None
     try:
         combined = request.model_copy(update={"selections":[*request.selections,*picks]})
-        plan = make_plan(tools.batch,tools.previous,tools.records,tools.prior,tools.history,trial,combined)
-        if tools.decisions:
-            check_plan_locks(tools.previous,plan,tools.decisions)
+        plan = trial_plan(tools.batch, tools.previous, tools.records, tools.prior, tools.history,
+                          tools.decisions, trial, combined)
         if verified_cut_plan(plan,ids):
             s = plan["summary"]
             return dict(picks=[p.model_dump() for p in picks],ids=sorted(ids),after=s["after"],
