@@ -130,6 +130,10 @@ CREATE TABLE IF NOT EXISTS stage1_drawing_history(
     revision_id TEXT PRIMARY KEY REFERENCES revisions(id),
     decisions TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS stage1_structure_locks(
+    revision_id TEXT PRIMARY KEY REFERENCES revisions(id),
+    locks TEXT NOT NULL
+);
 """
 
 
@@ -265,7 +269,8 @@ def enqueue(db, project, kind, target, payload, key):
 
 
 def save_revision(db, project, actor, rules, records, prior, action="revision.save", outcome=None, *,
-                  auto_total=False, alignment=None, decision_change=None, lock_proof=None, teaching=None):
+                  auto_total=False, alignment=None, decision_change=None, lock_proof=None, teaching=None,
+                  structure_add=None, structure_release=None):
     if rules["stage"] == 1:
         from .stage1_names import naming_issues
         if conflicts := naming_issues(rules):
@@ -277,12 +282,15 @@ def save_revision(db, project, actor, rules, records, prior, action="revision.sa
     db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?,NULL,NULL)", (
         identifier, project, rules["batch_id"], rules["parent_id"], rules["stage"], encode(rules), actor, now(),
     ))
-    if rules["stage"] == 1 and (rules["parent_id"] or decision_change or teaching):
+    if rules["stage"] == 1 and (rules["parent_id"] or decision_change or teaching or structure_add or structure_release):
         from .stage1_decisions import inherit_decisions
         from .stage1_drawing import inherit_teaching
+        from . import structure_locks
         parent = inherit_decisions(db, project, identifier, rules, records, outcome, decision_change, lock_proof,
                                    restoring=action == "revision.restore")
         inherit_teaching(db, identifier, rules, teaching, parent=parent)
+        structure_locks.inherit(db, identifier, parent["id"] if parent else None, rules["groups"],
+                                add=structure_add, release=structure_release)
     db.execute("UPDATE projects SET head_id=? WHERE id=?", (identifier, project))
     payload = {"records": records, "rules": rules, "prior": prior, "auto_total": auto_total}
     if alignment is not None:

@@ -11,6 +11,7 @@ from . import layering_models
 from . import pdf_vision
 from . import stage1_assist
 from . import scope_progress
+from . import structure_locks
 from . import workbuddy_sdk
 from .assignment_trace import input_assignment_trace
 from .candidate_comparison import DEMO_CSV
@@ -77,7 +78,7 @@ def scoped(db, table, project, identifier):
 
 def job_view(row, full=True):
     result = decode(row["result"]) if full else None
-    if result and row["kind"] == "total_formula":
+    if result and row["kind"] in ("total_formula", stage1_assist.JOB_KIND):
         from .formula_design import public_result
         result = public_result(result)
     return {**{key: row[key] for key in ("id", "kind", "status", "target", "progress", "error", "created")},
@@ -733,6 +734,7 @@ def install_routes(api, store, worker, current):
                                                   and proj["batch_id"]==row["batch_id"]
                                                   and scope_progress.can_resume(result["draft_scope"])),
                        "assignment_decisions": decisions, "assignment_decision_options": options,
+                       "structure_locks": structure_locks.for_revision(db, revision) if row["stage"] == 1 else [],
                        "stage1_schemes": stage1_schemes,
                        "grouped_stage1_reference": grouped_reference,
                        "linked_chain_report": chain_report,
