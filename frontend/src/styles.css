@@ -815,6 +815,8 @@ select.layer-model { padding: 6px 11px; border-color: #d7e2de; color: #294348; f
 
 .chain-compare { margin-top: 10px; }
 .chain-compare .chips { margin: 8px 0; gap: 8px; }
+.comparison-result { background: #fff7e9; color: #744816; padding: 9px 12px; margin-top: 8px; border-radius: 6px; }
+.chain-compare .comparison-result p { font-size: 13px; margin: 3px 0; }
 .chain-trial { display: flex; justify-content: space-between; flex-wrap: wrap; width: 100%; border: 1px solid var(--line); gap: 6px; padding: 9px 12px; background: white; border-radius: 8px; color: var(--ink); margin: 6px 0; font-size: 13px; }
 .chain-trial[aria-pressed=true] { border-color: var(--brand); color: var(--brand-dark); background: #e8f6ed; }
 .chain-trial small { width: 100%; text-align: left; }

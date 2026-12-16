@@ -168,7 +168,7 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
         }}
         title={adjustable ? '拖动标题栏可移动窗口，双击可最大化/还原' : undefined}>
         <h2>{title}</h2>
-        {pending&&<ActionStatus>{pending}</ActionStatus>}
+        {pending&&<ActionStatus>{pending.message||pending}</ActionStatus>}
         <div className="modal-header-actions">
           {adjustable && <button type="button" className="icon-button"
             aria-label={maximized ? '还原窗口' : '最大化窗口'}
@@ -176,7 +176,8 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
             onClick={() => setMaximized(v => !v)}>
             {maximized ? <Minimize2 size={18}/> : <Maximize2 size={18}/>}
           </button>}
-          <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}><X size={20}/></button>
+          <button type="button" className="icon-button" aria-label="关闭" title={pending?.stop?'停止等待并关闭':undefined}
+            onClick={onClose}><X size={20}/></button>
         </div>
       </header>
       {children}

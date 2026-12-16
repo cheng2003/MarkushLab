@@ -3,6 +3,30 @@ import { coreEdit } from './stage1-actions.js'
 
 const HEADERS = { 'X-Markush-Request': '1' }
 
+test('单轮无整批候选时说明未调用 AI，关闭可立即中止下一次等待',async({page})=>{
+  const {dialog,results,expectHeadUnchanged}=await openComparison(page,'单轮空候选关闭',{
+    candidates:0,trials:[],rounds:0,model_status:'local',selected:null,preselected:null,
+    note:'没有可比较的常规切法。',differences:[],local_selected:null,local_preview:null,
+  })
+  const single=dialog.getByRole('button',{name:'让 AI 单轮推荐'})
+  await single.click()
+  await expect(results).toContainText('未调用 AI')
+  let release
+  const gate=new Promise(resolve=>{release=resolve})
+  await page.route('**/linked-r-splits/compare',async route=>{
+    await gate
+    await route.fulfill({json:{trials:[],note:'迟到建议'}}).catch(()=>{})
+  })
+  try {
+    await single.click()
+    await expect(single).toBeDisabled()
+    await expect(dialog.getByRole('button',{name:'停止等待'})).toHaveCount(0)
+    await dialog.getByRole('button',{name:'关闭',exact:true}).click()
+    await expect(dialog).toHaveCount(0)
+  } finally { release() }
+  await expectHeadUnchanged()
+})
+
 test('WorkBuddy 结构授权仅用于本次比较，后续请求默认不携带授权', async ({page})=>{
   // openComparison 将模型请求转为本机试算，再返回模拟结果。
   const {dialog,results,comparisons,expectHeadUnchanged} = await openComparison(page,'合成结构授权单次',{})

@@ -636,7 +636,8 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
   },[trial?.jobId])
 
   function requestClose() {
-    if (busy&&!jobId) return
+    if (busy?.stop) busy.stop()
+    else if (busy&&!jobId) return
     const current = trial ? progress.current : previous
     if (!current?.dirty) return onClose()
     if (jobId) {
