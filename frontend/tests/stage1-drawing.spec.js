@@ -126,6 +126,8 @@ async function batch(page,title,rows,auto=false) {
     await control.click()
     const response = await submitted
     expect(response.ok()).toBeTruthy()
+    // Job creation, local save preflight and commit must never use the cancellation channel.
+    expect(response.request().headers()['x-markush-preview']).toBeUndefined()
     return {request:response.request().postDataJSON(),response:await response.json()}
   }
   async function run() {
@@ -159,6 +161,41 @@ async function batch(page,title,rows,auto=false) {
   }
   return {root,batch_id,head,modal,confirm,results,input,open,run,preview,apply}
 }
+
+test('图片识别等待中关闭编辑器，只中止本张图片并保留整批输入',async({page})=>{
+  const {head,modal,open,input}=await batch(page,'关闭图片识别',chainRows)
+  await open(chain)
+  await button(modal,'打开画布').click()
+  const editor=page.getByRole('dialog',{name:'绘制整批通式'})
+  await expect(button(editor,'使用并试算')).toBeEnabled({timeout:30000})
+  await button(editor,'从图片识别通式').click()
+  await editor.getByLabel('通式图片',{exact:true}).setInputFiles({
+    name:'synthetic.png',mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTYQAAAAASUVORK5CYII=', 'base64'),
+  })
+  const imagePath='**/api/structure/image-to-formula?*'
+  let release
+  const gate=new Promise(resolve=>{release=resolve})
+  await page.route(imagePath,async route=>{
+    await gate
+    await route.fulfill({json:{smiles:'CC',variables:[],warnings:[]}}).catch(()=>{})
+  })
+  try {
+    const started=page.waitForRequest(imagePath)
+    await button(editor,'识别并载入画布').click()
+    const request=await started
+    expect(request.headers()['content-type']).toContain('multipart/form-data')
+    const id=request.headers()['x-markush-preview']
+    expect(id).toMatch(/^[a-f0-9]{32}$/)
+    await expect(button(editor,'使用并试算')).toBeDisabled()
+    const cancelled=page.waitForResponse('**/api/ai/previews/'+id+'/cancel')
+    await button(editor,'关闭').click()
+    await expect(editor).toHaveCount(0)
+    expect((await cancelled).ok()).toBe(true)
+  } finally { release() }
+  await expect(input).toHaveValue(chain)
+  expect(await head()).toBeNull()
+})
 
 test('未建稿可从画布试算整批，取消预检后能修改例外并重新确认', async ({page})=>{
   const {head,modal,confirm,results,open,run,preview,apply} = await batch(page,'画通式 · 自动匹配',[
@@ -428,13 +465,14 @@ test('后台只按需请求一次翻译，例外调整后迟到结果不填入�
     const body=await response.json()
     await route.fulfill({response,json:{...body,ai_available:true}})
   })
-  let reply, calls=0
+  let reply, previewId, calls=0
   const waiting = new Promise(resolve=>{reply=resolve})
   await page.route('**/drawing/compare',async route=>{
     calls++
     expect(route.request().postDataJSON()).toMatchObject({interpret:true,include_structures:false,model_mode:'multi'})
+    previewId=route.request().headers()['x-markush-preview']
     await waiting
-    await route.fulfill({json:{note:'迟到的模型返回',trials:[],rounds:1}})
+    await route.fulfill({json:{note:'迟到的模型返回',trials:[],rounds:1}}).catch(()=>{})
   })
   await open(chain)
   await modal.getByLabel('本次整批拆分偏好').fill('靠近母核只留一小段，第二段不占原子')
@@ -442,10 +480,12 @@ test('后台只按需请求一次翻译，例外调整后迟到结果不填入�
   await expect(results).toContainText('正在后台核对')
   await expect.poll(()=>calls).toBe(1)
   await results.getByText(/^逐行排除例外/).click()
-  await results.getByRole('checkbox',{name:'排除 B'}).check()
-  const done = page.waitForResponse(r=>r.url().endsWith('/drawing/compare'))
-  reply()
-  await done
+  expect(previewId).toMatch(/^[a-f0-9]{32}$/)
+  const cancelled=page.waitForResponse('**/api/ai/previews/'+previewId+'/cancel')
+  try {
+    await results.getByRole('checkbox',{name:'排除 B'}).check()
+    expect((await cancelled).ok()).toBe(true)
+  } finally { reply() }
   await expect(results).not.toContainText('迟到的模型返回')
   await results.getByRole('checkbox',{name:'排除 B'}).uncheck()
   await expect(results).not.toContainText('迟到的模型返回')

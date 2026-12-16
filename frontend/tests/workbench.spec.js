@@ -2226,6 +2226,7 @@ test('先核对 AI 归类再整批采用，环内剩余分子可一起保留原�
     }}})
   })
   await page.route('**'+path+'/linked-r-splits/apply-ai',async route=>{
+    expect(route.request().headers()['x-markush-preview']).toBeUndefined()
     expect(route.request().postDataJSON()).toEqual({job_id:'visual-review',selected_ids:['B','C']})
     const response=await page.request.post(root+'/revisions',{headers,data:{
       ...revision.data,parent_id:next.revision_id,groups:[{...group,assignments:{...group.assignments,...verified.assignments}}],
@@ -2263,6 +2264,15 @@ test('先核对 AI 归类再整批采用，环内剩余分子可一起保留原�
   await report.getByRole('button',{name:'分法不合适？调整分法',exact:true}).click()
   await expect(report.getByRole('textbox',{name:'串联变量归属要求'})).toBeVisible()
   await expect(report.getByRole('button',{name:'不用 AI，手动选切法',exact:true})).toBeVisible()
+  await page.route('**'+path+'/linked-r-splits',async route=>{
+    expect(route.request().headers()['x-markush-preview']).toMatch(/^[a-f0-9]{32}$/)
+    expect(route.request().postDataJSON()).toMatchObject({ai_classify:true})
+    await route.fulfill({json:{classes:mockClasses}})
+  },{times:1})
+  await report.getByRole('textbox',{name:'串联变量归属要求'}).fill('先核对连接位')
+  await report.getByRole('button',{name:'按要求重新归类',exact:true}).click()
+  await expect(report).toContainText('按要求调整的建议')
+  await report.getByRole('button',{name:'返回默认建议',exact:true}).click()
   await report.getByRole('button',{name:'收起调整',exact:true}).click()
   await expect(report.getByRole('textbox',{name:'串联变量归属要求'})).toHaveCount(0)
   await report.screenshot({path:testInfo.outputPath('ai-review-desktop.png')})
@@ -2353,6 +2363,7 @@ test('相连变量按位置一键拆分，同位置不同基团自动汇总并�
       return route.fulfill({response,json:{...await response.json(),exception_ai_available:true}})
     }
     expect(Object.keys(body.assignments)).toEqual(['A5'])
+    expect(Object.keys(body.local_assignments).sort()).toEqual(['A1','A2','A3','A4'])
     const url = route.request().url()
     const data = {group:body.group,assignments:body.assignments,remerge:true}
     const candidates = await (await page.request.post(url,{headers,data:{...data,strategy:'after_first_ring'}})).json()

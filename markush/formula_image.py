@@ -1,10 +1,12 @@
 import base64
 import io
 import re
+from time import monotonic
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from . import workbuddy_sdk
+from .ai_preview import checkpoint, set_stage
 from .chemistry import atom_variable_positions, core_site_labels, draft_smiles_molecule, validated_formula_smiles
 
 
@@ -29,6 +31,7 @@ def _normalize_x_site_tokens(smiles, x_sites):
 
 
 def recognize_formula_image(data, x_sites):
+    set_stage("local")
     if not data or len(data) > IMAGE_LIMIT:
         raise ValueError("请选择一张不超过 8 MB 的 PNG 或 JPEG 图片。")
     try:
@@ -59,11 +62,13 @@ def recognize_formula_image(data, x_sites):
             "标在非芳环单键骨架的 Xn 写为 [C:n]。禁止把 Xn 写成 [*:n] 或 [Xn]。"
         )
     images = [{"label": "待识别的通式图", "data": base64.b64encode(buffer.getvalue()).decode("ascii")}]
+    checkpoint()
     try:
         result, _ = workbuddy_sdk.complete(
             prompt, model=FORMULA_IMAGE_MODEL, timeout=90, images=images, thinking="disabled",
-            priority=workbuddy_sdk.PRIORITY_INTERACTIVE,
+            profile="image", priority=workbuddy_sdk.PRIORITY_INTERACTIVE, deadline=monotonic() + 90, retries=0,
         )
+        checkpoint()
         output = workbuddy_sdk.parse_json(result)
     except workbuddy_sdk.WorkBuddySDKError as exc:
         raise ValueError(str(exc)) from exc

@@ -2,7 +2,8 @@ import React, { useEffect, useId, useState } from 'react'
 import { Pencil } from 'lucide-react'
 import { api } from './api'
 import { Busy, Field, Modal, Mol } from './common'
-import ComparisonControls, {useCutComparison, usePreviewRequest} from './CutComparison'
+import ComparisonControls, {useCutComparison} from './CutComparison'
+import { prepareAI, prepareOnIntent, usePreviewRequest } from './aiPreview'
 
 export const linkedRValue = /^(R[1-9][0-9]*)=(.+)$/
 const portPattern = /\[(?:\d+)?\*:(\d+)\]/g
@@ -241,6 +242,7 @@ function LinkedRBatch({path, name, assignments, canReset, saving, busy, mode, on
       .then(result=>{
         if (!active) return
         setCatalog(result)
+        if (result.ai_available&&result.unit_stats?.multi_unit) prepareAI('standard')
         setSelectedStrategy(prev=>result.position_strategies?.some(s=>s.id===prev) ? prev : (result.position_strategies?.[0]?.id || ''))
         setSelected(prev=>result.options.some(opt=>opt.retained_fragment===prev) ? prev : '')
       })
@@ -298,8 +300,10 @@ function LinkedRBatch({path, name, assignments, canReset, saving, busy, mode, on
     setReuse(null)
     setIncludeRepairStructures(false)
     const subset = Object.fromEntries(ringReviewGroups.flatMap(item=>item.ids.map(id=>[id,assignments[id]])))
+    const otherRows = Object.entries(assignments).filter(([id])=>!Object.hasOwn(subset,id))
     await runPreview('正在请求 WorkBuddy 的环上位点建议…',path,{
       group:name, assignments:subset, ai_assign:true, review_exceptions:true,
+      ...(otherRows.length?{local_assignments:Object.fromEntries(otherRows)}:{}),
       include_repair_structures:includeRepairStructures, instruction:instruction.trim(),
     },result=>{
       if (result.recommendations.length||result.repair_preview) setExceptionAdvice(result)
@@ -479,7 +483,7 @@ function LinkedRBatch({path, name, assignments, canReset, saving, busy, mode, on
         <p className="muted">
           2 段片段（{unitStats.two_unit} 条）直接第 1 段归 {nearDisplay}、第 2 段归 {farDisplay}；3 段及以上片段（{unitStats.multi_unit} 条）可输入偏好说明，自动统一归属。
         </p>
-        <div className="ai-linked-split-controls">
+        <div className="ai-linked-split-controls" {...prepareOnIntent('standard',catalog.ai_available&&!saving&&!busy)}>
           <input aria-label="多段归属偏好" maxLength={200} value={instruction} disabled={saving||busy}
             placeholder={`可选：如「连接基和第一个环归 ${nearDisplay}，外侧基团归 ${farDisplay}」`}
             onChange={event=>{setInstruction(event.target.value);setExceptionAdvice(null)}}/>
@@ -508,7 +512,8 @@ function LinkedRBatch({path, name, assignments, canReset, saving, busy, mode, on
         <summary>待确认 {reviewCount} 条（{reviewGroups.length} 组）</summary>
         <p className="muted">同组只需选择一次。未匹配或未通过回拼的分子保留原有取值。</p>
         {reviewOpen&&catalog.exception_ai_available&&ringReviewGroups.length>0&&
-          <div className="ai-linked-split-box" role="region" aria-label="环上 H 位点建议">
+          <div className="ai-linked-split-box" role="region" aria-label="环上 H 位点建议"
+            {...prepareOnIntent('standard',!saving&&!busy)}>
             <div className="ai-linked-split-head">
               <strong>AI 异常建议 · 环上 H 位点</strong>
               <small className="muted">WorkBuddy 从可回拼的环上位点中给出建议，并逐条验证。</small>
@@ -716,7 +721,12 @@ function LinkedChainBatch({path, name, assignments, labels, saving, busy, onAppl
     setReuse(null)
     clear()
     api(path,{method:'POST',body:{group:name,assignments:effectiveAssignments}})
-      .then(result=>{if (active) setCatalog(result)})
+      .then(result=>{
+        if (!active) return
+        setCatalog(result)
+        if (result.ai_available&&!Object.keys(staged).length&&result.pending_groups.some(group=>
+          group.cuts?.length||group.ring_hydrogen_cuts?.length||group.optional_bond_cuts?.length)) prepareAI('standard')
+      })
       .catch(err=>{if (active) setError(err.message)})
     return ()=>{active=false}
   },[path,name,effectiveAssignments,clear])
@@ -869,7 +879,8 @@ function LinkedChainBatch({path, name, assignments, labels, saving, busy, onAppl
         onClick={()=>{clearComparison();onApply(catalog.assignments)}}>应用 {available} 条唯一切法</button>
     </div>}
     {(hasRegular||hasExceptions||canCompare)&&stagedIds.length===0&&<div className="ai-linked-split-box cut-analysis" role="region" aria-label="相似片段归类">
-      {(hasRegular||hasExceptions)&&<div className="cut-analysis-row">
+      {(hasRegular||hasExceptions)&&<div className="cut-analysis-row"
+        {...prepareOnIntent('standard',catalog.ai_available&&!busy&&!saving&&!held.length)}>
         {hasRegular&&hasExceptions ? <select aria-label="分析范围" disabled={busy||saving} value={analysisMode}
           onChange={event=>{setAnalysisMode(event.target.value);setIncludeRepairStructures(false);clearComparison();setError('');setMessage('')}}>
           <option value="regular">常规切法 · {regularCount} 条</option>

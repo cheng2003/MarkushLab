@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from functools import lru_cache
 
+from .ai_preview import checkpoint
 from .chemistry import direct_bond_type, molecule, split_linked_r_values
 from .cut_preferences import check_preference, site_names
 from .linked_r_batch import (chain_split_plan, linked_r_chain, linked_r_graph, position_choices,
@@ -113,6 +114,7 @@ def _positions(group, records, pending):
         return []
     by_cut, lookup = {}, {}
     for n, row in enumerate(pending, 1):
+        checkpoint()
         if len(row["cuts"])<2 or not row["original"]:
             return []
         for key in row["ids"]:
@@ -140,6 +142,7 @@ def _families(pending):
     """Never resolve repeated placements of the same environment by enumeration order."""
     families = defaultdict(list)
     for index, row in enumerate(pending, 1):
+        checkpoint()
         if row.get("more_segments") or not row.get("sites") or not row.get("original"):
             continue
         options = list(dict.fromkeys(tuple(c) for name in CUTS for c in row.get(name, ())))
@@ -179,6 +182,7 @@ class CutEvidence:
         """Compute extra RDKit evidence, reporting only aggregate ranges and positive examples."""
         result = []
         for code in codes:
+            checkpoint()
             members = self.members[code]
             examples = []
             for parts in self._examples:
@@ -258,6 +262,7 @@ class CutTools(CutEvidence):
         self.group = {**original, "assignments":working}
         remaining = {k:v for k,v in working.items() if k not in self.protected}
         self.target = {**self.group, "assignments":remaining}
+        self._verified_cuts = {}  # bound to this one immutable comparison snapshot
         core = molecule(original["core"])
         self.graph = linked_r_graph(core, strict=True)
         self.edges = self.graph.edges if self.graph else linked_r_chain(core)
@@ -320,6 +325,7 @@ class CutTools(CutEvidence):
             return None
         match = None
         for code in codes:
+            checkpoint()
             assignments = {}
             for member in self.members[code]:
                 for key in member["ids"]:
@@ -342,7 +348,7 @@ class CutTools(CutEvidence):
     def trial(self, order, source):
         proposal = verify_chain_families(self.target, self.records, self.edges, self.pending, self.members,
                                          [self.labels[c] for c in order], source=source, skipped=self.skipped,
-                                         graph=self.graph)
+                                         graph=self.graph, verified_cuts=self._verified_cuts)
         if self.protected.intersection(proposal["assignments"]):
             raise ValueError("该方案触及受保护的编号，已停止试算。")
         return preview_repair(self.rules, self.records, self.previous, self.group, proposal)

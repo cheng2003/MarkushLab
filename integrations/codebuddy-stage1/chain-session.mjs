@@ -1,97 +1,138 @@
-// Dedicated to one user request. No conversation, credential or tool is shared across snapshots.
+// An idle runner has only fixed settings and an empty, private SDK directory.
+// Once claimed, the runner serves exactly one task, then exits. No resume.
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { unstable_v2_createSession as createSession } from '@tencent-ai/agent-sdk'
+import { query, unstable_v2_createSession as createSession } from '@tencent-ai/agent-sdk'
 
 const model = process.env.MARKUSH_STAGE1_SDK_MODEL
 const key = process.env.MARKUSH_STAGE1_SDK_KEY
-delete process.env.MARKUSH_STAGE1_SDK_MODEL
-delete process.env.MARKUSH_STAGE1_SDK_KEY
+const profile = process.env.MARKUSH_STAGE1_SDK_PROFILE
+const chain = !profile || profile === 'chain' // support already-running older Python hosts
 for (const name of Object.keys(process.env)) {
-  if (/^(CODEBUDDY_|WORKBUDDY_|ANTHROPIC_|OPENAI_|DEEPSEEK_)/i.test(name)) delete process.env[name]
+  if (/^(MARKUSH_STAGE1_|CODEBUDDY_|WORKBUDDY_|ANTHROPIC_|OPENAI_|DEEPSEEK_)/i.test(name)) delete process.env[name]
 }
 
-const directory = mkdtempSync(join(tmpdir(),'markush-cuts-'))
+const directory = mkdtempSync(join(tmpdir(), 'markush-private-'))
 const input = createInterface({input:process.stdin, crlfDelay:Infinity})
-// Attach the iterator before any await. A small local trial can finish before
-// SDK startup, and readline would otherwise drop the first complete line.
 const requests = input[Symbol.asyncIterator]()
 const began = Date.now()
 const bootstrap = Math.round(process.uptime()*1000)
-let session
-let timer
-function cleanup() {
-  clearTimeout(timer)
-  try { session?.close() } catch {}
-  input.close()
-  try { rmSync(directory,{recursive:true,force:true,maxRetries:2}) } catch {}
-}
+const write = data => process.stdout.write(JSON.stringify(data)+'\n')
+const stage = name => { if (profile) write({stage:name}) }
+let session, timer, current
 function limit(ms) {
   clearTimeout(timer)
-  timer = setTimeout(()=>{
-    process.exitCode=1
-    cleanup()
-    process.stdin.destroy()
-  },ms)
+  timer = setTimeout(() => {
+    session?.close?.()
+    process.exit(1)
+  }, ms)
   timer.unref()
 }
+// The parent also enforces the deadline and owns the entire process tree.
+input.on('close', () => {
+  if (current) {
+    void session?.interrupt?.().catch(()=>{})
+    limit(500)
+  } else if (session) {
+    session.close?.()
+    limit(500)
+  }
+})
+
+async function* singleMessage() {
+  const {prompt, images} = current
+  const content = [{type:'text', text:prompt}]
+  for (const image of images || []) {
+    content.push({type:'text', text:image.label})
+    content.push({type:'image', source:{type:'base64', media_type:'image/png', data:image.data}})
+  }
+  yield {type:'user', session_id:'', parent_tool_use_id:null, message:{role:'user',content}}
+}
+
 try {
   if (!key || !/^[A-Za-z0-9._-]{1,64}$/.test(model || '')) throw new Error()
-  limit(75000)
-  session = createSession({
-    cwd:directory, model, maxTurns:3, thinking:{type:'disabled'},
+  if (!chain && !['standard','layout','image'].includes(profile)) throw new Error()
+  limit(120000)
+  const options = {
+    cwd:directory, model, maxTurns:chain ? 3 : 1,
+    ...(chain || profile==='image' ? {thinking:{type:'disabled'}}
+      : {effort:'low', thinking:{type:'enabled',budgetTokens:2048}}),
+    includePartialMessages:true,
     tools:[], strictMcpConfig:true, mcpServers:{}, settingSources:[], persistSession:false,
     permissionMode:'dontAsk', canUseTool:async()=>({behavior:'deny',message:'No external tools allowed.'}),
-    systemPrompt:'Return a short JSON response to the current chemistry question. Do not call SDK tools.',
+    systemPrompt:chain ? 'Return a short JSON response to the current chemistry question. Do not call SDK tools.'
+      : profile==='layout' ? 'Return a short JSON object from the supplied SMILES.'
+      : 'Return one short JSON object that follows the supplied prompt. Do not call tools.',
     env:{
       CODEBUDDY_API_KEY:key, CODEBUDDY_INTERNET_ENVIRONMENT:'internal',
       CODEBUDDY_CONFIG_DIR:directory, CODEBUDDY_MAX_RETRIES:'0',
       CODEBUDDY_RETRY_WATCHDOG:'0', DISABLE_TELEMETRY:'1',
+      // The isolated JSON runner uses no plugins. Avoid populating thousands
+      // of marketplace files in every single-use directory.
+      CODEBUDDY_SKIP_BUILTIN_MARKETPLACE:'1', DISABLE_AUTOUPDATER:'1',
     },
-  })
-  await session.connect()
+  }
+  // query.connect() performs the handshake, but does not iterate the prompt.
+  // V2 Session.connect() only spawns the CLI. A control read completes its handshake.
+  session = chain ? createSession(options) : query({prompt:singleMessage(),options})
+  if (chain) await session.connect()
   const connected = Date.now()
-  // connect() only spawns the CLI. Start its read-only handshake while local
-  // checks run. This control call has no model prompt and changes no settings.
-  let ready
-  const initialize = session.getAvailableModes?.().then(()=>{ready=Date.now()}).catch(()=>{})
-  let waiting = connected
+  if (chain) await session.getAvailableModes()
+  else await session.connect()
+  const ready = Date.now()
+  stage('ready')
+  let waiting = ready
   let turn = 0
   for await (const line of requests) {
-    const {prompt, timeout_ms:timeout} = JSON.parse(line)
-    if (++turn>3 || typeof prompt!=='string' || prompt.length>50000 || !Number.isInteger(timeout) || timeout<1) throw new Error()
-    const started=Date.now()
-    limit(Math.min(timeout,30000))
+    current = JSON.parse(line)
+    const {prompt, timeout_ms:timeout, images} = current
+    if (++turn>(chain?3:1) || typeof prompt!=='string' || (chain && prompt.length>50000)
+        || Boolean(images?.length)!==(profile==='image') || !Number.isInteger(timeout) || timeout<1) throw new Error()
+    const started = Date.now()
+    limit(Math.min(timeout,chain?30000:300000))
     const meta = {turn,model,wait_input_ms:started-waiting}
-    if (turn===1) Object.assign(meta,{bootstrap_ms:bootstrap,connect_ms:connected-began})
+    if (turn===1) Object.assign(meta,{bootstrap_ms:bootstrap,connect_ms:connected-began,initialize_ms:ready-connected})
+    if (chain) await session.send(prompt)
+    meta.send_ms=Date.now()-started
+    stage('waiting')
     const models = new Set()
-    if (turn===1) {
-      await initialize
-      if (ready) meta.initialize_ms=ready-connected
-    }
-    const sending = Date.now()
-    await session.send(prompt)
-    meta.send_ms=Date.now()-sending
     let result
-    for await (const event of session.stream()) {
-      meta.first_event_ms ??= Date.now()-started
+    for await (const event of (chain ? session.stream() : session)) {
+      const elapsed = Date.now()-started
+      meta.first_event_ms ??= elapsed
+      if (event.type==='stream_event' && event.event?.type==='content_block_delta' && meta.first_delta_ms==null) {
+        meta.first_delta_ms=elapsed
+        stage('analyzing')
+      }
       if (event.type==='assistant' && event.message?.model) {
         models.add(event.message.model)
-        meta.assistant_ms ??= Date.now()-started
+        meta.assistant_ms ??= elapsed
       }
-      if (event.type==='result' && !event.is_error && event.subtype==='success') result=event.result
+      if (event.type==='result' && !event.is_error && event.subtype==='success') {
+        result=event.result
+        if (Number.isFinite(event.duration_api_ms)) meta.api_ms=event.duration_api_ms
+        if (event.usage) meta.usage=Object.fromEntries(Object.entries(event.usage).filter(([,v])=>Number.isFinite(v)))
+      }
     }
-    if (models.size!==1 || !models.has(model) || typeof result!=='string' || !result.trim() || result.length>4096) throw new Error()
-    meta.seconds=(Date.now()-started)/1000
-    process.stdout.write(JSON.stringify({...meta,output:result})+'\n')
+    if (models.size!==1 || !models.has(model) || typeof result!=='string' || !result.trim()
+        || (chain && result.length>4096)) throw new Error()
+    meta.model_ms=Date.now()-started
+    meta.seconds=meta.model_ms/1000
+    write({...meta,output:result})
+    current=null
+    if (!chain) break
     waiting = Date.now()
     limit(75000)
   }
 } catch {
-  process.stdout.write('{"error":"failed"}\n')
+  write({error:'failed'})
   process.exitCode=1
 } finally {
-  cleanup()
+  clearTimeout(timer)
+  session?.close?.()
+  input.close()
+  process.stdin.destroy()
+  try { rmSync(directory,{recursive:true,force:true,maxRetries:2}) } catch {}
 }

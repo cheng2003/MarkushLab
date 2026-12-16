@@ -617,7 +617,8 @@ def test_independent_stage1_scheme_tracks_switch_and_edit(project_client):
     assert u2_view["stage1_schemes"]["grouped"]["revision_id"] == g2
 
 
-def test_suggest_chain_cuts_retries_rejected_group_once_and_preserves_round1(monkeypatch):
+@pytest.mark.parametrize("expired", [False, True])
+def test_suggest_chain_cuts_retries_rejected_group_once_and_preserves_round1(monkeypatch, expired):
     from markush import linked_r_batch, workbuddy_sdk
     from markush.chemistry import molecule
     linked_r_chain = linked_r_batch.linked_r_chain
@@ -641,7 +642,14 @@ def test_suggest_chain_cuts_retries_rejected_group_once_and_preserves_round1(mon
         '{"choices":{"F2":1},"summary":"第二轮修正 F2"}',
     ]
 
+    clock = [10.0]
+    monkeypatch.setattr(linked_r_batch, "monotonic", lambda: clock[0])
+
     def fake_complete(prompt, **kwargs):
+        assert kwargs["profile"] == "standard" and kwargs.get("thinking") is None
+        assert kwargs["retries"] == 0 and kwargs["priority"] == workbuddy_sdk.PRIORITY_INTERACTIVE
+        assert kwargs["timeout"] == 120 and kwargs["deadline"] == 130
+        clock[0] += 120 if expired else 10
         prompts.append(prompt)
         return responses[len(prompts) - 1], {}
 
@@ -649,6 +657,10 @@ def test_suggest_chain_cuts_retries_rejected_group_once_and_preserves_round1(mon
     monkeypatch.setattr(workbuddy_sdk, "complete", fake_complete)
 
     res = linked_r_batch.suggest_chain_cuts(group, records, edges)
+    if expired:
+        assert len(prompts) == res["rounds"] == 1 and res["retried_groups"] == 0
+        assert set(res["assignments"]) == {"A"} and res["remaining_groups"] == 1
+        return
     assert res["rounds"] == 2
     assert res["retried_groups"] == 1
     assert len(prompts) == 2

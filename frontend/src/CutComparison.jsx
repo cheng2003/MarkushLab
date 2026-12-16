@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { api } from './api'
+import { prepareAI, prepareOnIntent, usePreviewRequest } from './aiPreview'
 
 const toolLabels = {inspect:'检查切口与示教', compare:'比较归属差异', trial:'重新试算整批',
   finish:'推荐已核验方案', abstain:'交给人工', request:'请求未完成'}
@@ -7,36 +7,6 @@ const toolLabels = {inspect:'检查切口与示教', compare:'比较归属差异
 export function preselected(report) {
   const id = Object.hasOwn(report,'preselected') ? report.preselected : report.selected
   return report.trials.find(t=>t.passed && t.trial===id)
-}
-
-// Only for read-only previews. A stopped request must never unlock a newer one or apply late results.
-export function usePreviewRequest(onBusy, onError) {
-  const active = useRef(null)
-  useEffect(()=>()=>active.current?.abort(),[])
-  return async (message,path,body,accept)=>{
-    if (active.current) return
-    const controller = new AbortController()
-    active.current=controller
-    const stop=()=>{
-      if (active.current!==controller) return
-      active.current=null
-      controller.abort()
-      onBusy('')
-    }
-    onError('')
-    onBusy({message,stop})
-    try {
-      const response=await api(path,{method:'POST',body,signal:controller.signal})
-      if (!controller.signal.aborted) accept(response)
-    } catch (error) {
-      if (!controller.signal.aborted) onError(error.message)
-    } finally {
-      if (active.current===controller) {
-        active.current=null
-        onBusy('')
-      }
-    }
-  }
 }
 
 // A preview and its selection expire together. Each caller still owns the
@@ -90,16 +60,18 @@ export default function ComparisonControls({title='比较其他切法',children,
     onCompare(mode,include)
   }
   return <details className="chain-compare inline-details">
-    <summary>{advanced&&'高级设置 · '}<span>{title}</span>{held.length>0?' · 已留人工 '+held.length+' 条':''}</summary>
+    <summary onClick={event=>{
+      if (available&&!busy&&!event.currentTarget.parentElement.open) prepareAI('chain')
+    }}>{advanced&&'高级设置 · '}<span>{title}</span>{held.length>0?' · 已留人工 '+held.length+' 条':''}</summary>
     <p>仅预览可回拼的方案，保留已选取值和受保护的编号。</p>
     {children}
     <div className="chips">
       <button type="button" className="button secondary small" disabled={busy}
         onClick={()=>run('local')}>本机比较</button>
       {available&&<>
-        <button type="button" className="button secondary small" disabled={busy}
+        <button type="button" className="button secondary small" disabled={busy} {...prepareOnIntent('chain',!busy)}
           onClick={()=>run('single')}>让 AI 单轮推荐</button>
-        <button type="button" className="button secondary small" disabled={busy}
+        <button type="button" className="button secondary small" disabled={busy} {...prepareOnIntent('chain',!busy)}
           onClick={()=>run('multi')}>让 AI 多轮试算</button>
       </>}
       {held.length>0&&<button type="button" className="text-button" disabled={busy}

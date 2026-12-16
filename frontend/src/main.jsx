@@ -302,7 +302,7 @@ function Workspace({ user, onLogout }) {
   }, [project, refresh])
 
   const fastPending = data?.jobs.some(j => (j.status === 'queued' || j.status === 'running') &&
-    !['pdf_ocr', 'pdf_ai_ocr', 'upper_layering', 'total_formula_assisted', 'chain_ai'].includes(j.kind))
+    !['pdf_ocr', 'pdf_ai_ocr', 'upper_layering', 'total_formula_assisted', 'linked_chain_ai'].includes(j.kind))
   const pending = fastPending || data?.jobs.some(j => j.status === 'queued' || j.status === 'running') ||
     data?.documents.some(doc => doc.status === 'queued' || doc.indexing || doc.ocr_status === 'queued' || doc.ocr_status === 'running' || doc.ai_ocr_status === 'queued' || doc.ai_ocr_status === 'running')
   useEffect(() => {

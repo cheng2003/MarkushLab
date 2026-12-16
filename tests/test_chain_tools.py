@@ -5,6 +5,7 @@ from time import monotonic
 import pytest
 from rdkit import rdBase
 
+from markush import workbuddy_process
 from markush import chain_advisor as advisor, chain_session, workbuddy_sdk as sdk
 from markush.chain_tools import CutTools, _composition, describe_cut, cut_signature
 from markush.chemistry import rebuild
@@ -169,19 +170,19 @@ def test_sdk_channel_is_scoped_and_checks_turn_and_model(monkeypatch):
             assert "MARKUSH_SECRET" not in kwargs["env"] and "DEEPSEEK_API_KEY" not in kwargs["env"]
             self.stdin=io.BytesIO()
             row = json.dumps(dict(model=sdk.MODEL,turn=1,output='{"tool":"abstain"}')).encode()+b"\n"
-            self.stdout=io.BytesIO(row*2)
+            self.stdout=io.BytesIO(b'{"stage":"ready"}\n'+row*2)
         def wait(self,timeout):
             return 0
     monkeypatch.setenv("MARKUSH_SECRET","no")
     monkeypatch.setenv("DEEPSEEK_API_KEY","no")
-    monkeypatch.setattr(chain_session.subprocess,"Popen",Stream)
+    monkeypatch.setattr(workbuddy_process.subprocess,"Popen",Stream)
     monkeypatch.setattr(sdk,"api_keys",lambda:["fake"])
     deadline=monotonic()+5
     with chain_session.comparison_channel(True,deadline) as client:
         assert client.complete("test",deadline=deadline,timeout=3)[0]=='{"tool":"abstain"}'
         with pytest.raises(sdk.WorkBuddySDKError):
             client.complete("test",deadline=deadline,timeout=3)
-    assert client.process.stdin.closed and client.process.stdout.closed
+    assert client.task.runner.process.stdin.closed and client.task.runner.process.stdout.closed
     assert sdk.GATE.status()["active"]==0
 
 
@@ -243,11 +244,11 @@ def test_busy_prewarm_still_gets_one_isolated_channel(monkeypatch):
             assert root.is_dir()
             roots.append(root)
             self.stdin=io.BytesIO()
-            self.stdout=io.BytesIO(b"".join(
+            self.stdout=io.BytesIO(b'{"stage":"ready"}\n'+b"".join(
                 json.dumps(dict(model=sdk.MODEL,turn=i,output="ok")).encode()+b"\n" for i in (1,2)))
         def wait(self,timeout):
             return 0
-    monkeypatch.setattr(chain_session.subprocess,"Popen",FakeProcess)
+    monkeypatch.setattr(workbuddy_process.subprocess,"Popen",FakeProcess)
     monkeypatch.setattr(sdk,"api_keys",lambda:["fake"])
     monkeypatch.setattr(sdk,"max_concurrency",lambda:1)
     deadline=monotonic()+3
@@ -255,8 +256,37 @@ def test_busy_prewarm_still_gets_one_isolated_channel(monkeypatch):
     with ExitStack() as stack:
         with sdk.GATE.slot():
             client=stack.enter_context(chain_session.comparison_channel(True,deadline))
-            assert client.process is None and not roots
+            assert client.task is None and not roots
         for i in (1,2):
             assert client.complete("test",deadline=deadline,timeout=1)[1]["turn"]==i
         assert len(roots)==1 and sdk.GATE.status()["active"]==1
     assert not roots[0].exists() and sdk.GATE.status()["active"]==0
+
+def test_trial_reuses_only_identical_successful_cuts_within_one_comparison(monkeypatch):
+    from markush import chain_tools, linked_r_batch
+    _, rows, edit, _ = sample("ether")
+    request = ChainComparison(group="G")
+    checks, drafts = [], []
+    verify = linked_r_batch.chain_split_plan
+    preview = chain_tools.preview_repair
+
+    def count_cuts(*args, **kw):
+        checks.append(kw["review_cut"])
+        return verify(*args, **kw)
+
+    def count_drafts(*args):
+        drafts.append(1)
+        return preview(*args)
+
+    monkeypatch.setattr(linked_r_batch, "chain_split_plan", count_cuts)
+    monkeypatch.setattr(chain_tools, "preview_repair", count_drafts)
+    for index in (1, 2):
+        tools = CutTools(edit["rules"], rows, edit["outcome"], request, (), ())
+        first = tools.trial(["P1"], "local")
+        assert first["repair_preview"]["can_apply"]
+        first["assignments"]["private-row"].clear()
+        again = tools.trial(["P1"], "agent")
+        assert rebuild(tools.group["core"], again["assignments"]["private-row"]) == rows[0]["key"]
+        assert len(checks) == 2*index-1
+        tools.trial(["P2"], "local")
+        assert len(checks) == 2*index and len(drafts) == 3*index

@@ -19,6 +19,7 @@ def test_formula_image_import_retains_r_custom_and_backbone_variables(tmp_path, 
 
     def complete(prompt, **kwargs):
         calls.append((kwargs["model"], kwargs["timeout"], kwargs.get("thinking")))
+        assert kwargs["profile"] == "image" and kwargs["retries"] == 0 and kwargs["deadline"] > 0
         assert kwargs["images"][0]["data"].startswith("iVBOR")
         assert "X1 到 X1" in prompt
         if model_fails:

@@ -181,7 +181,7 @@ export function suggestedCut(advice) {
 
 function ModelAdvice({advice,single,onPick,context,anchor}) {
   if (!advice) return null
-  if (advice.pending) return <p><ActionStatus>WorkBuddy 正在后台核对，可继续编辑或保存。</ActionStatus>
+  if (advice.pending) return <p><ActionStatus>{advice.message||'WorkBuddy 正在后台核对，'}可继续编辑或保存。</ActionStatus>
     <button className="text-button" type="button" onClick={advice.stop}>停止等待</button></p>
   const interpreted = advice.interpretation
   const attempts = advice.history?.filter(item=>item.tool==='match'&&item.status==='ok')||[]
