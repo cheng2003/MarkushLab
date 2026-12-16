@@ -61,6 +61,7 @@ def reference_alignment(rows, mols, deadline, *, deep=False, previous=None):
     atom_maps, states, reused = [], [], 0
     cache = previous if previous and previous.get("reference_id") == rows[reference_index]["id"] else {}
     limit = 48 if deep else 16
+    remaining_pairs = 1000000
     for index, mol in enumerate(mols):
         if index == reference_index:
             states.append("reference")
@@ -69,6 +70,7 @@ def reference_alignment(rows, mols, deadline, *, deep=False, previous=None):
         cached = cache.get("rows", {}).get(rows[index]["id"])
         if cached:
             atom_maps.append([dict(pairs) for pairs in cached])
+            remaining_pairs -= sum(map(len, cached))
             reused += 1
             states.append("matched")
             continue
@@ -98,9 +100,16 @@ def reference_alignment(rows, mols, deadline, *, deep=False, previous=None):
             for order in orders[:limit]:
                 exact = sum(reference.GetAtomWithIdx(a).GetAtomicNum() == mol.GetAtomWithIdx(b).GetAtomicNum()
                             for a, b in zip(ref_order, order, strict=True))
-                matches.append((exact, tuple(zip(ref_order, order, strict=True))))
+                matches.append((exact, tuple(sorted(zip(ref_order, order, strict=True)))))
         best = max((score for score, _ in matches), default=0)
-        atom_maps.append([dict(pairs) for pairs in sorted({pairs for score, pairs in matches if score == best})])
+        unique = sorted({pairs for score, pairs in matches if score == best})
+        size = sum(map(len, unique))
+        if size > remaining_pairs:
+            states[-1] = "match_limit"
+            atom_maps.append([])
+        else:
+            remaining_pairs -= size
+            atom_maps.append([dict(pairs) for pairs in unique])
     return {"reference_index": reference_index, "reference_id": rows[reference_index]["id"], "maps": atom_maps,
             "states": states, "reused": reused}
 
@@ -602,6 +611,7 @@ def same_formula(first, second):
     if a.GetNumAtoms() != b.GetNumAtoms() or a.GetNumBonds() != b.GetNumBonds():
         return False
     if linked_r_layout(a) or linked_r_layout(b) or chain_length_sites(a) or chain_length_sites(b):
+        from .stage1_mutations import combo_key
         if (first["core"] != second["core"] or atom_variable_count(first) != atom_variable_count(second)
                 or first.get("atom_choices") != second.get("atom_choices")):
             return False
@@ -610,7 +620,7 @@ def same_formula(first, second):
             allowed = group.get("combinations")
             if allowed is None:
                 allowed = group["assignments"].values()
-            combinations.append({tuple(sorted(parts)) for parts in allowed})
+            combinations.append({combo_key(parts) for parts in allowed})
         return combinations[0] == combinations[1]
 
     def terms(group, r_sites, x_sites):
@@ -665,6 +675,12 @@ def same_formula(first, second):
 
 def checked_total_candidate(records, group, alignment):
     labelled = any(LINKED_R_VALUE.fullmatch(part) for parts in group["assignments"].values() for part in parts)
+    if labelled:
+        # Renumbering a variable can reallocate its internal ports. Start with
+        # the same canonical traversal used when the old numbers are restored.
+        from .stage1_mutations import term_key
+        group = {**group, "assignments": {key: [term_key(p) if LINKED_R_VALUE.fullmatch(p) else p for p in parts]
+                                          for key, parts in group["assignments"].items()}}
     compact = group if labelled else fold_constant_substituents(group)
     result = coverage(records, [compact])
     if not result["exact"] and compact is not group:
@@ -685,7 +701,14 @@ def checked_total_candidate(records, group, alignment):
                       "extra": len(result["extras"]), "stereo_warnings": len(result["unspecified_stereo_ids"])}}
 
 
-def propose_total_formula(records, progress=lambda *args, **kwargs: None, *, time_limit=40):
+def propose_total_formula(records, progress=lambda *args, **kwargs: None, *, time_limit=None,
+                          deep=False, groups=(), limits=False, previous=None):
+    from .formula_design import design_formulas
+    return design_formulas(records, progress, time_limit=time_limit, deep=deep, groups=groups,
+                           limits=limits, previous=previous)
+
+
+def search_templates(records, progress, *, deadline, deep=False, trace=None, previous=None, collect=None):
     from .shared_layout import bridge_frameworks, ring_frameworks
 
     if any(row["problems"] for row in records):
@@ -699,12 +722,32 @@ def propose_total_formula(records, progress=lambda *args, **kwargs: None, *, tim
 
     progress("寻找整批共同结构", completed=0, total=3)
     started = time.monotonic()
-    deadline = started + time_limit
+    trace = {} if trace is None else trace
+    cap = MAX_TEMPLATES * (3 if deep else 1)
+    trace["template_cap"] = cap
     progress("按整批共同参考核对结构位置", completed=0, total=3)
-    alignment = reference_alignment(ordered, mols, min(deadline, started + 12))
+    allowance = min(38, 12 + len(ordered) / 16) * (2 if deep else 1)
+    alignment = reference_alignment(ordered, mols, min(deadline, started + allowance),
+                                    deep=deep, previous=previous)
+    trace["alignment_ms"] = round(1000 * (time.monotonic() - started))
+    trace["reused_rows"] = alignment["reused"]
+    trace["reference"] = {state: [row["id"] for row, actual in zip(ordered, alignment["states"], strict=True)
+                                  if state == actual] for state in sorted(set(alignment["states"]))}
+    # This bounded index is private to the originating job. Incomplete rows are always retried.
+    if collect is not None:
+        cache = {}
+        remaining = 100000
+        for row, state, maps in zip(ordered, alignment["states"], alignment["maps"], strict=True):
+            if state == "matched" and maps:
+                size = sum(map(len, maps))
+                if size <= remaining:
+                    cache[row["id"]] = [list(mapping.items()) for mapping in maps]
+                    remaining -= size
+        trace["_cache"] = {"reference_id": alignment["reference_id"], "rows": cache}
     if time.monotonic() >= deadline:
         return {"status": "search_limited", "message": "本次搜索范围内没有找到通过整批核算的总通式。"}
     common, limited = scaffold(mols)
+    trace["scaffold_timeout"] = bool(limited)
     anchors = shared_ring_anchors(mols)
     templates = set()
     context = molecule(common)
@@ -738,24 +781,47 @@ def propose_total_formula(records, progress=lambda *args, **kwargs: None, *, tim
     progress("对齐整批连接位并提取片段", completed=1, total=3)
     best, score = None, None
 
+    seen = set()
+
     def search(layouts):
         nonlocal best, score
-        for kind, text, core in layouts:
+        layouts = [item for item in layouts if item[:2] not in seen]
+        trace["templates"] = trace.get("templates", 0) + len(layouts)
+        trace["truncated"] = trace.get("truncated", 0) + max(0, len(layouts) - cap)
+        for kind, text, core in layouts[:cap]:
             if time.monotonic() >= deadline:
                 break
+            seen.add((kind, text))
             if kind == "literal" and core.GetNumHeavyAtoms() < 10 and "." in text:
+                trace["filtered"] = trace.get("filtered", 0) + 1
                 continue
+            trace["attempted"] = trace.get("attempted", 0) + 1
+            diag = {}
             try:
                 fitted = fit_explicit_layout(ordered, mols, core, deadline, alignment,
-                                             atom_variants=kind == "variable", keep_bridge=kind == "bridge")
+                                             atom_variants=kind == "variable", keep_bridge=kind == "bridge",
+                                             diagnostics=diag, deep=deep)
                 if not fitted:
+                    reason = "timeout" if time.monotonic() >= deadline else diag.get("reason")
+                    if not reason or reason == "matched":
+                        reason = "layout_rejected"
+                    rejected = trace.setdefault("rejections", {})
+                    rejected[reason] = rejected.get(reason, 0) + 1
+                    if "id" in diag:
+                        ids = trace.setdefault("first_failure", {}).setdefault(reason, [])
+                        if diag["id"] not in ids:
+                            ids.append(diag["id"])
                     continue
                 progress("逐编号回拼并核对整组组合", completed=2, total=3)
                 candidate = checked_total_candidate(records, *fitted)
             except (ValueError, RuntimeError):
+                trace["calculation_failed"] = trace.get("calculation_failed", 0) + 1
                 continue
             if not candidate:
+                trace["not_exact"] = trace.get("not_exact", 0) + 1
                 continue
+            if collect is not None:
+                collect(kind, candidate)
             check = candidate["alignment"]
             metrics = candidate["metrics"]
             rank = (check["status"] == "consistent", -len(check["review_ids"]), -len(check["unassessed_ids"]),
@@ -763,8 +829,8 @@ def propose_total_formula(records, progress=lambda *args, **kwargs: None, *, tim
             if score is None or rank > score:
                 best, score = candidate, rank
 
-    search(ranked[:MAX_TEMPLATES])
-    if not (score and score[0]) and time.monotonic() < deadline:
+    search(ranked)
+    if (deep or not (score and score[0])) and time.monotonic() < deadline:
         # A shared template can exist even if a connected MCS did not reach
         # all of its atoms. Use it for search, then independently fit and
         # record which positions are or are not supported by the alignment.
@@ -772,14 +838,14 @@ def propose_total_formula(records, progress=lambda *args, **kwargs: None, *, tim
                                           min_atoms=7, exclude_stereo=True, require_alignment=False)
         search(("variable", text, core) for core in extra
                if (text := Chem.MolToSmiles(core), "variable") not in candidates)
-    if not (score and score[0]) and time.monotonic() < deadline:
+    if (deep or not (score and score[0])) and time.monotonic() < deadline:
         # A corresponding position can be stereogenic in only some members.
         # Retaining it is allowed when the whole batch rebuilds with its
         # original stereochemistry and the fixed positions still align.
         aligned = grown_reference_templates(mols, alignment, deadline)
         search(("variable", text, core) for core in aligned
                if (text := Chem.MolToSmiles(core), "variable") not in candidates)
-    if not (score and score[0]) and time.monotonic() < deadline:
+    if (deep or not (score and score[0])) and time.monotonic() < deadline:
         def extended_bridges(mol):
             rings = ring_frameworks(mol, include_constituent_rings=True)
             return bridge_frameworks(mol, rings, allow_long_bridge=True)
@@ -796,9 +862,9 @@ def propose_total_formula(records, progress=lambda *args, **kwargs: None, *, tim
         additions.extend(("variable", text, core) for core in extra
                          if (text := Chem.MolToSmiles(core), "variable") not in candidates)
         additions.sort(key=lambda item: (-item[2].GetNumHeavyAtoms(), item[0] != "bridge", item[1]))
-        search(additions[:MAX_TEMPLATES])
+        search(additions)
     if best:
         return best
-    if limited or len(ranked) > MAX_TEMPLATES or time.monotonic() >= deadline:
+    if limited or trace.get("truncated") or time.monotonic() >= deadline:
         return {"status": "search_limited", "message": "本次搜索范围内没有找到通过整批核算的总通式。"}
     return {"status": "no_candidate", "message": "没有找到足够明确、能回拼整批的单一总通式。"}
