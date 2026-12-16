@@ -292,3 +292,81 @@ test('拒绝切断苯环和把氧当碳链，画布原样保留',async({page})=>
   await expect(canvas.getByTestId('atom')).toHaveCount(10)
   await expect(use).toBeEnabled()
 })
+
+test('显式合并两个 R 位，取消预览不改变量，确认后整批预检可回退',async({page},info)=>{
+  const original='NCc1ccc(C([*:1])[*:2])cc1'
+  const ctx=await workspace(page,'合并变量预检',[
+    'NCc1ccc(C(F)Cl)cc1','NCc1ccc(C(F)Br)cc1','NCc1ccc(C(O)Cl)cc1',
+  ],{current:true,original})
+  const {editor,canvas,head,before,modal,use}=ctx
+  const merge=button(editor,'合并选中 R 位')
+  await merge.click()
+  await expect(editor.getByRole('alert')).toContainText('至少两个编号 R 位')
+  await page.screenshot({path:info.outputPath('source.png')})
+  const points=await positions(canvas.getByTestId('atom'))
+  const r = points.filter(p=>p.label==='R#')
+  expect(r).toHaveLength(2)
+  const dist = p=>r.reduce((sum,v)=>sum+Math.hypot(p.x-v.x,p.y-v.y),0)
+  const carbon=points.filter(p=>p.label==='C').sort((a,b)=>dist(a)-dist(b))[0]
+  await box(page,[...r,carbon])
+  await button(editor,'L').click()
+  await expect(editor.getByRole('alert')).toContainText('移除现有变量')
+  await merge.click()
+  const confirm=button(editor,'确认合并为 R3')
+  await expect(confirm).toBeVisible()
+  await expect(editor.getByRole('group',{name:'选区预览'})).toContainText('R1、R2')
+  await expect(use).toBeDisabled()
+  await expect(canvas.getByText('R1',{exact:true})).toHaveCount(1)
+  await page.screenshot({path:info.outputPath('merge.png')})
+  await button(editor,'取消预览').click()
+  await expect(canvas.getByText('R2',{exact:true})).toHaveCount(1)
+  await merge.click()
+  await confirm.click()
+  await expect(canvas.getByText('R3',{exact:true})).toHaveCount(1)
+  await expect(canvas.getByText('R1',{exact:true})).toHaveCount(0)
+  await expect(canvas.getByText('R2',{exact:true})).toHaveCount(0)
+  const {body,result}=await trial(page,ctx)
+  expect(body.core).toContain('[*:3]')
+  expect(result.auto_ids.length).toBe(3)
+  const pending=page.waitForResponse('**/drawing/preview')
+  await button(modal,'预检整批改动').click()
+  const response=await pending
+  expect(response.ok()).toBeTruthy()
+  expect((await response.json()).strict.drawing_summary).toMatchObject({applied:3,total:3,verified:3})
+  await button(page,'返回选择').click()
+  expect(await head()).toBe(before)
+})
+
+test('双端合并只替换选中的 R2、R3，保留 X1、R9',async({page},info)=>{
+  const original='NC[O:1]CC([*:2])C([*:3])O[*:9]'
+  const ctx=await workspace(page,'双端合并保留原编号',[
+    'NCOCC(F)C(Cl)OC','NCSCC(Br)C(F)OC','NCSCC(O)C(Br)OC',
+  ],{current:true,original,x:'X1=O/S',noDraft:true})
+  const {editor,canvas,head,before,use}=ctx
+  const points=await positions(canvas.getByTestId('atom'))
+  const r=await positions(canvas.getByText(/^R[23]$/))
+  expect(r.length).toBe(2)
+  const carbons=r.map(p=>{
+    const d=v=>Math.hypot(v.x-p.x,v.y-p.y)
+    return points.filter(p=>p.label==='C').sort((a,b)=>d(a)-d(b))[0]
+  })
+  await box(page,[...r,...carbons])
+  await page.screenshot({path:info.outputPath('source.png')})
+  await button(editor,'合并选中 R 位').click()
+  const confirm=button(editor,'确认合并为 R4')
+  await expect(confirm).toBeVisible({timeout:4000})
+  await expect(editor.getByRole('group',{name:'选区预览'})).toContainText('R2、R3')
+  await confirm.click()
+  await expect(use).toBeEnabled()
+  await expect(canvas.getByText('R4',{exact:true})).toHaveCount(1)
+  await expect(canvas.getByText('X1',{exact:true})).toHaveCount(1)
+  await expect(canvas.getByText('R9',{exact:true})).toHaveCount(1)
+  await page.screenshot({path:info.outputPath('merged.png')})
+  const {body,result}=await trial(page,ctx)
+  expect(body.core).toContain('[*:4]')
+  expect(body.core).toContain('[*:9]')
+  expect(body.atom_choices).toEqual({X1:['O','S']})
+  expect(result.auto_ids.slice().sort()).toEqual(['A','B'])
+  expect(result.families.some(f=>f.ids.includes('C')&&f.options.length===2)).toBeTruthy()
+  expect(await head()).toBe(before)
+})

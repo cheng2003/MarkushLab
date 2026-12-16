@@ -538,17 +538,22 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     }
   }
 
-  async function previewSelection({cutBond=false,label}={}) {
+  async function previewSelection({cutBond=false,label,merge=false}={}) {
     if (!canChoose || !ready || saving || previewing || selection) return
+    if (merge && !isBatch) return
     const version = canvasVersion.current
     setSelecting('本机正在核对选区和原结构…')
     setError(''); setCustomVarNotice('')
     try {
+      if (merge && !(instance.current.editor.selection()?.atoms?.length>=3)) {
+        throw new Error('请一起框选至少两个编号 R 位和它们相连的骨架原子。')
+      }
       const molfile = await exportMolfileWithAliases(instance.current,customPortsRef.current)
       checkCanvas(version)
       const body = selectedSites(instance.current.editor,molfile,cutBond)
       const key = selectionKey(instance.current.editor)
       if (label) body.label = label
+      if (merge) body.merge = true
       if (representativeId && !version) body.reference = value
       const result = await api('/structure/selection',{method:'POST',body})
       checkCanvas(version)
@@ -1065,7 +1070,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
           {hint&&<p>{hint}</p>}
         </aside>}
         {allowCustomVar&&drawingPanel==='variables'&&<section className="drawing-panel" aria-label="变量设置">
-          {canChoose ? <SelectionTools representativeId={representativeId} count={formulaXSites}
+          {canChoose ? <SelectionTools representativeId={representativeId} count={formulaXSites} canMerge={isBatch}
             onPreview={previewSelection} preview={selection} onApply={loadSelection} onCancel={()=>setSelection(null)}
             onRestore={restore?()=>loadSelection(null):null}/> : <h3>变量设置</h3>}
           {!selection&&<>

@@ -100,3 +100,36 @@ def test_l_ring_and_carbon_contraction_preserve_real_endpoints():
 def test_refuse_ambiguous_or_invalid_selection(smiles, selection, message):
     with pytest.raises(ValueError, match=message):
         selected(smiles, **selection)
+
+
+@pytest.mark.parametrize("source,atoms,result,merged,label", [
+    ("NCc1ccc(C([*:1])[*:2])cc1", [6, 7, 8], "NCc1ccc([*:3])cc1", ["R1", "R2"], "R3"),
+    ("OCC[*:1][*:2]", [2, 3, 4], "OC[*:3]", ["R1", "R2"], "R3"),
+    ("N[C:1](=O)CC([*:3])C([*:2])O[*:9]", [4, 5, 6, 7], "N[C:1](=O)C[*:4]O[*:9]", ["R2", "R3"], "R4"),
+    ("N[C@H](F)C([*:3])C([*:4])Cl", [3, 4, 5, 6], "N[C@H](F)[*:1]Cl", ["R3", "R4"], "R1"),
+])
+def test_explicit_merge_replaces_only_selected_r_sites(source, atoms, result, merged, label):
+    option, = selected(source, atoms=atoms, merge=True)
+    assert option["core"] == canonical(result)
+    assert option["labels"] == [label]
+    assert option["merged"] == merged
+
+
+@pytest.mark.parametrize("source,selection,error", [
+    ("NCC([*:1])C([*:2])O", {"atoms": [0, 1]}, "移除现有变量"),
+    ("NCC([*:1])C([*:2])O", {"atoms": [2, 3, 4, 5], "label": "L"}, "移除现有变量"),
+    ("NCC([*:1])C([*:2])O", {"atoms": [2, 3, 4, 5], "merge": True, "label": "L"}, "单独框选"),
+    ("NCC([*:1])C([*:2])O", {"bond": [1, 2], "merge": True}, "单独框选"),
+    ("NCC([*:1])C([*:2])O", {"atoms": [2, 3], "merge": True}, "至少两个"),
+    ("NCC([*:1])C([*:2])O", {"atoms": [3, 5], "merge": True}, "相连的骨架"),
+    ("NCC([*:1])C([*:2])O", {"atoms": [3, 4, 5], "merge": True}, "切口不能经过变量"),
+    ("OC([*:1])([*:2])[*:3]", {"atoms": [1, 2, 3], "merge": True}, "切口不能经过变量"),
+    ("N[C:1](=O)CC([*:3])C([*:2])O[*:9]", {"atoms": [1, 2, 3, 4, 5, 6, 7], "merge": True}, "骨架 X 位"),
+    ("NC[C@H]([*:3])C([*:4])Cl", {"atoms": [2, 3, 4, 5], "merge": True}, "立体标记"),
+    ("C([*:1])CCC([*:2])O", {"atoms": [0, 1, 4, 5], "merge": True}, "连续片段"),
+    ("OC(C)([*:1])C([*:2])N", {"atoms": [1, 3, 4, 5], "merge": True}, "两条连接键"),
+    ("OC1C([*:1])C([*:2])CC1", {"atoms": [2, 3, 4, 5], "merge": True}, "切断了环"),
+])
+def test_merge_requires_an_unambiguous_explicit_selection(source, selection, error):
+    with pytest.raises(ValueError, match=error):
+        selected(source, **selection)
