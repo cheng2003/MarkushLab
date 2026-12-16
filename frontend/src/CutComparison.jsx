@@ -68,7 +68,7 @@ export function useCutComparison({path, body, instruction, onBusy, onError}) {
   return {comparison:preview?.comparison, trial:preview?.trial, chooseTrial, compare, clear}
 }
 
-export default function ComparisonControls({title='比较其他切法',children,available,busy,held=[],onClear,onCompare,comparison,selectedTrial,chooseTrial,emptyHint}) {
+export default function ComparisonControls({title='比较其他切法',children,available,busy,held=[],onClear,onCompare,comparison,selectedTrial,chooseTrial,emptyHint,advanced=false}) {
   const [share,setShare] = useState(false)
   const resultRef=useRef(null)
   useEffect(()=>{
@@ -90,8 +90,8 @@ export default function ComparisonControls({title='比较其他切法',children,
     onCompare(mode,include)
   }
   return <details className="chain-compare inline-details">
-    <summary>{title}{held.length>0?' · 已留人工 '+held.length+' 条':''}</summary>
-    <p>先在本机逐条回拼并核对整批草稿。已选取值和受保护的编号保持原状。选择方案仅用于预览。</p>
+    <summary>{advanced&&'高级设置 · '}<span>{title}</span>{held.length>0?' · 已留人工 '+held.length+' 条':''}</summary>
+    <p>仅预览可回拼的方案，保留已选取值和受保护的编号。</p>
     {children}
     <div className="chips">
       <button type="button" className="button secondary small" disabled={busy}
@@ -105,7 +105,7 @@ export default function ComparisonControls({title='比较其他切法',children,
       {held.length>0&&<button type="button" className="text-button" disabled={busy}
         onClick={onClear}>取消保留 {held.length} 条</button>}
     </div>
-    {available&&<small className="muted">以上 AI 按钮会向 WorkBuddy 发送偏好、匿名切口特征、示教匹配数和试算汇总。单轮只选方案，多轮可查询本地工具，最多 3 轮。请勿在偏好中填写机密信息。</small>}
+    {available&&<small className="muted">AI 比较会向 WorkBuddy 发送偏好、匿名切口特征、示教匹配数和试算汇总。请勿填写机密信息。</small>}
     {available&&<label className="ai-checkbox-row">
       <input type="checkbox" disabled={busy} checked={share} onChange={e=>setShare(e.target.checked)}/>
       仅本次比较向 WorkBuddy 提供最多 3 条分子结构和对应候选片段

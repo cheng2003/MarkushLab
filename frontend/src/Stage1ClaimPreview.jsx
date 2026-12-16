@@ -30,9 +30,9 @@ function LinkedReviewRow({ block, splitPath, onEdit }) {
   const target = counts?.missing_sites.length
     ? counts.missing_sites.map(site=>siteName(Number(site.slice(1)), block.site_labels)).join('、')
     : linkedNames(block)
-  const details = [counts?.choices && `${counts.choices} 条有多个可选切法`,
+  const details = [counts?.choices && `${counts.choices} 条有候选切法`,
     counts?.retainable && `${counts.retainable} 条可一起保留原通式`,
-    counts?.manual > (counts?.retainable || 0) && `${counts.manual-(counts.retainable||0)} 条需进一步核对`,
+    counts?.manual > (counts?.retainable || 0) && `${counts.manual-(counts.retainable||0)} 条暂无切法`,
     counts?.ready && `${counts.ready} 条有唯一切法`].filter(Boolean)
   return <div className="draft-review-row">
     <div aria-live="polite">
@@ -580,8 +580,9 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     !totalCheck && outcome?.scope==='open' && '部分核算',
     !totalCheck && !!outcome?.extras?.length && `额外覆盖 ${outcome.extras.length} 条`,
   ].filter(Boolean)
-  function panelButton(key, label, tone='') {
+  function panelButton(key, label, tone='', detail='') {
     return <button type="button" className={'review-toggle '+tone} aria-expanded={panel===key}
+      aria-label={detail?label+' · '+detail:undefined}
       onClick={()=>setPanel(panel===key?null:key)}>
       {label}<ChevronDown size={14} aria-hidden="true"/>
     </button>
@@ -723,14 +724,17 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
 
   return <section className="draft-preview draft-document" aria-label="基础权利要求草稿">
     <div className="draft-document-head" ref={documentHead}>
-      <h3><FileText size={18}/>{comparing&&schemeLabel?schemeLabel+' · 基础权利要求草稿':'基础马库什权利要求草稿'}</h3>
+      <div className="draft-heading">
+        <h3><FileText size={18}/>{comparing&&schemeLabel?schemeLabel+' · 基础权利要求草稿':'基础马库什权利要求草稿'}</h3>
+        {!!reviewSignals.length&&<p>{reviewSignals.join(' · ')}</p>}
+      </div>
       <div className="draft-tools">
         {(validation||auditIssues.length>0||reviewSignals.length>0)&&panelButton('checks',
-          allClean?'程序核验通过':reviewSignals.length?`核验详情 · ${reviewSignals.join(' · ')}`:
-          validation?.status==='expanded'?'核验详情':'核验待处理', allClean?'passed':'attention')}
-        {validation&&panelButton('trace',`片段溯源（${validation.fragments.length}）`)}
+          allClean?'程序核验通过':reviewSignals.length||validation?.status==='expanded'?'核验详情':'核验待处理',
+          allClean?'passed':'attention',reviewSignals.join(' · '))}
         {scope&&panelButton('scope',scopeSignals.length?`成文范围 · ${scopeSignals.join(' · ')}`:'成文范围',
           (partial||different||expanded)?'attention':'')}
+        {validation&&panelButton('trace','片段溯源')}
       </div>
       {wordReady&&<div className="title-actions"><a className="button secondary small" href={wordUrl.pathname+wordUrl.search}
         aria-disabled={exporting||undefined} onClick={exportSchemeWord}>

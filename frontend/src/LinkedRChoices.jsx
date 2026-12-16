@@ -691,6 +691,7 @@ function LinkedChainBatch({path, name, assignments, labels, saving, busy, onAppl
   const [error,setError]=useState('')
   const [message,setMessage]=useState('')
   const [activeGroup,setActiveGroup]=useState(null)
+  const [analysisMode,setAnalysisMode]=useState('regular')
   const runPreview=usePreviewRequest(onBusy,setError)
   const [instruction,setInstruction]=useState('')
   const [includeRepairStructures,setIncludeRepairStructures]=useState(false)
@@ -847,71 +848,48 @@ function LinkedChainBatch({path, name, assignments, labels, saving, busy, onAppl
     })
   }
   const regularCount = choices.filter(group=>group.cuts.length>0).reduce((sum,group)=>sum+group.ids.length,0)
-  const exceptionCount = choices.filter(group=>!group.cuts.length&&(group.ring_hydrogen_cuts?.length||group.optional_bond_cuts?.length)).reduce((sum,group)=>sum+group.ids.length,0)
-  const progressPct = catalog.total ? Math.round((catalog.preserved / catalog.total) * 100) : 100
+  const exceptions=hasExceptions&&(!hasRegular||analysisMode==='exceptions')
+  const graphIds=graph?choices.filter(row=>!row.more_segments&&row.cuts.length>1).flatMap(row=>row.ids):[]
+  const analysisLabel=graph
+    ? '可分析 '+graphIds.length+' 条'+(graphIds.length<=4?'（编号 '+graphIds.join('、')+'）':'')
+    : exceptions?'特殊环与单键省略':'常规切法 · '+regularCount+' 条'
   return <section className="linked-r-batch" aria-label={graph?'相连变量按端点拆分':'串联变量按位置拆分'}>
-    <div className="linked-chain-progress">
-      <div className="linked-chain-progress-top">
-        <p role="status">已拆完并回拼通过 <strong>{catalog.preserved} / {catalog.total}</strong> 条。</p>
-        <div className="linked-chain-badges">
-          {regularCount>0&&<span className="chip">常规多切法 {regularCount} 条</span>}
-          {exceptionCount>0&&<span className="chip warn">特殊环/单键 {exceptionCount} 条</span>}
-          {choiceCount===0&&manualCount===0&&<span className="chip good">已全部完成</span>}
-        </div>
-      </div>
-      <div className="linked-chain-bar" aria-hidden="true"><span style={{width:`${progressPct}%`}}/></div>
+    <div className="linked-counts" role="status">
+      <span>已回拼 <strong>{catalog.preserved} / {catalog.total}</strong></span>
+      {choiceCount>0&&<span>有候选 <strong>{choiceCount} 条</strong></span>}
+      {manualCount>0&&<span>暂无切法 <strong>{manualCount} 条</strong></span>}
     </div>
     {stagedIds.length>0&&<div className="linked-r-original-box">
       <p className="muted">已暂存当前段的切法。{stagedIds.length} 条还需确认其他相连段，整条回拼通过后才会写入草稿。</p>
       <button type="button" className="button secondary small" disabled={busy||saving} onClick={resetStaged}>重置未完成的分段选择</button>
     </div>}
     {available>0&&<div className="linked-chain-quick-row">
-      <span className="muted">有 {available} 条分子只有唯一可回拼切法，可直接一键填入：</span>
+      <span className="muted">仅一种切法能回拼</span>
       <button type="button" className="button primary small" disabled={busy||saving}
         onClick={()=>{clearComparison();onApply(catalog.assignments)}}>应用 {available} 条唯一切法</button>
     </div>}
-    {(hasRegular||hasExceptions||canCompare)&&stagedIds.length===0&&<div className="ai-linked-split-box" role="region" aria-label="相似片段归类">
-      <div className="ai-linked-split-head">
-        <strong>{graph?'相连段切法核对':hasExceptions&&!hasRegular?'AI 异常建议（特殊环 / 单键省略）':catalog.ai_available?'AI 辅助拆分':'按共同切口归类'}</strong>
-        <small className="muted">{catalog.ai_available
-          ? '所有 AI 建议均先经程序逐条回拼校验，确认后再写入草稿。'
-          : 'WorkBuddy 尚未配置，可先在本机按共同切口分组。'}</small>
-      </div>
-      {(catalog.ai_available||canCompare)&&<div className="ai-linked-input-row">
-        <input aria-label="串联变量归属要求" value={instruction} maxLength={300} disabled={busy||saving}
-          placeholder="可选，例如「内侧为亚甲基，羰基单列，外侧为甲氧基」"
-          onChange={event=>{setInstruction(event.target.value);clearComparison()}}/>
+    {(hasRegular||hasExceptions||canCompare)&&stagedIds.length===0&&<div className="ai-linked-split-box cut-analysis" role="region" aria-label="相似片段归类">
+      {(hasRegular||hasExceptions)&&<div className="cut-analysis-row">
+        {hasRegular&&hasExceptions ? <select aria-label="分析范围" disabled={busy||saving} value={analysisMode}
+          onChange={event=>{setAnalysisMode(event.target.value);setIncludeRepairStructures(false);clearComparison();setError('');setMessage('')}}>
+          <option value="regular">常规切法 · {regularCount} 条</option>
+          <option value="exceptions">特殊环与单键省略</option>
+        </select> : <strong>{analysisLabel}</strong>}
+        {catalog.ai_available&&<input aria-label="串联变量归属要求" value={instruction} maxLength={300} disabled={busy||saving}
+          placeholder="归属偏好（选填）" onChange={event=>{setInstruction(event.target.value);clearComparison();setError('');setMessage('')}}/>}
+        <button type="button" className="button primary small" disabled={busy||saving||held.length>0}
+          onClick={()=>suggest(exceptions)}>{catalog.ai_available?'智能分析':'本机归类'}</button>
       </div>}
-      {held.length>0&&<small className="muted">已留 {held.length} 条给人工。可比较其余切法，取消保留后可整批归类。</small>}
-      <div className="ai-linked-actions-list">
-        {hasRegular&&<div className="ai-linked-action-row">
-          <div className="ai-linked-action-meta">
-            <strong>批量归类常规分子（{regularCount} 条）</strong>
-            <small className="muted">把能正常切出各段的分子按结构分成几大类，核对代表图后一次采用。</small>
-          </div>
-          <button type="button" className="button primary small ai-action-btn" disabled={busy||saving||held.length>0} onClick={()=>suggest()}>
-            {catalog.ai_available?'生成 AI 归类建议':'生成本地归类'}
-          </button>
-        </div>}
-        {hasExceptions&&<div className="ai-linked-action-row">
-          <div className="ai-linked-action-meta">
-            <strong>{graph?'处理复杂相连段切法':'处理特殊环取 H / 单键省略（'+(exceptionCount||choiceCount)+' 条）'}</strong>
-            <small className="muted">{graph?'仅对有多种完整切法的分子请求建议，无法补齐没有候选的分子。':catalog.terminal_rule_available
-              ? '专门针对切不出常规段的环系或单键省略情况，由 AI 给出环上 H 位点或单键建议。'
-              : '专门针对待核对的特殊切法（如单键直连、环上取 H 或支链切口）生成建议。'}</small>
-            <label className="ai-checkbox-row"><input type="checkbox" aria-label="向 WorkBuddy 提供通式和示例分子结构"
-              checked={includeRepairStructures} disabled={busy||saving}
-              onChange={event=>setIncludeRepairStructures(event.target.checked)}/>
-              <span>向 WorkBuddy 提供通式和示例分子结构（可选，默认仅传片段与诊断）</span>
-            </label>
-          </div>
-          <button type="button" className={'button '+(hasRegular?'secondary':'primary')+' small ai-action-btn'}
-            disabled={busy||saving||held.length>0} onClick={()=>suggest(true)}>
-            生成 AI 异常建议
-          </button>
-        </div>}
-      </div>
+      {catalog.ai_available&&(hasRegular||hasExceptions)&&<div className="cut-sharing">
+        <small>WorkBuddy 将接收偏好、候选片段及{exceptions?'诊断信息':'切口特征'}。</small>
+        {exceptions&&<label className="ai-checkbox-row"><input type="checkbox" aria-label="向 WorkBuddy 提供通式和示例分子结构"
+          checked={includeRepairStructures} disabled={busy||saving} onChange={event=>setIncludeRepairStructures(event.target.checked)}/>
+          本次附上通式和示例分子结构
+        </label>}
+      </div>}
+      {held.length>0&&<small className="muted">已留 {held.length} 条给人工。取消保留后可整批归类。</small>}
       {canCompare&&<ComparisonControls {...{held,comparison}} selectedTrial={trial?.trial}
+        advanced
         emptyHint={graph&&!held.length&&`请展开“待确认 ${choiceCount} 条”逐组核对。${manualCount?'另有 '+manualCount+' 条暂无候选。':''}`}
         chooseTrial={option=>{chooseTrial(option);setReuse(null)}}
         busy={busy||saving} available={catalog.ai_available} onCompare={compare} onClear={()=>holdForReview([])}/>}
@@ -938,7 +916,6 @@ function LinkedChainBatch({path, name, assignments, labels, saving, busy, onAppl
     </div>}
     {choiceCount>0&&<details className="inline-details linked-chain-section">
       <summary>待确认 {choiceCount} 条（{choices.length} 组）</summary>
-      <p className="muted">不用 AI 也可手动逐组点选切法，或点「预览同类分子」把 1 组的切法批量套用到其他同类组；选完后点右下角「保存并重新核算」。</p>
       {choices.map(group=>{
         const opened = group===focusedGroup
         const recommended = suggested.get(group.ids[0])
@@ -1086,11 +1063,14 @@ export function LinkedRDialog({group, splitPath, hasClaimRestrictions, openEdito
   return <Modal title="设置相连变量拆分" pending={saving?'正在保存拆分结果…':batchMessage} onClose={requestClose}>
     <form className="dialog-form linked-r-editor" inert={saving?'':undefined} onSubmit={save}>
       {layout?.error ? <p className="field-error" role="alert">{layout.error}</p> : !sites ? <Busy>正在读取连接端点…</Busy> : <>
+        <div className="linked-r-layout">
         <div className="linked-r-overview">
+          <strong>当前通式</strong>
           <Mol smiles={group.core} atoms={anchor==null?null:[anchor]} xSites={group.x_sites??Number(Boolean(group.x1))}
-            alt="当前通式" compact monochrome/>
-          <p className="linked-r-intro">通式中的相连变量为 <strong>{displayComponents.join(' / ')}</strong>。保存取值后会更新草稿。</p>
+            alt="当前通式" monochrome/>
+          <p className="linked-r-intro">相连变量　<strong>{displayComponents.join(' / ')}</strong></p>
         </div>
+        <div className="linked-r-work">
         {activeTab==='manual'&&<LinkedRGuide sites={sites} siteLabels={siteLabels} listId={listId}
           options={existingOptions} onHighlight={setAnchor} compact/>}
         {batchPath&&<>
@@ -1141,14 +1121,16 @@ export function LinkedRDialog({group, splitPath, hasClaimRestrictions, openEdito
         {!current&&<p className="muted">在完整规则中添加{rowName}后即可填写取值。</p>}
         {(needsFullRules||!current)&&<button type="button" className="text-button" onClick={openFullRules}>在完整规则中核对其他取代基或条款</button>}
         </>}
+        </div>
+        </div>
       </>}
       {error&&<p className="field-error" role="alert">{error}</p>}
       <div className="modal-footer">
-        <button type="button" className="button secondary" disabled={saving||(batchBusy&&!batchMessage.stop)} onClick={requestClose}>取消</button>
         {incomplete&&tab==='manual'
           ? <small className="muted">请回到按端点拆分，完成或重置暂存的选择。</small>
-          : draft!==group ? <small className="muted">已有未保存的拆分修改，点击右侧按钮生效。</small>
-          : !batchBusy&&siteNames.length>0&&<small className="muted">先选择拆法或修改取值，再保存。</small>}
+          : draft!==group ? <small className="muted">有未保存的修改</small>
+          : !batchBusy&&siteNames.length>0&&<small className="muted">选择切法或修改取值后可保存</small>}
+        <button type="button" className="button secondary" disabled={saving||(batchBusy&&!batchMessage.stop)} onClick={requestClose}>取消</button>
         <button className="button primary linked-save-current" disabled={!siteNames.length||draft===group||saving||batchBusy||incomplete}>{saving?'保存中…':'保存并重新核算'}</button>
       </div>
     </form>
