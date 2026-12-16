@@ -238,6 +238,9 @@ def _local_groups(mol, members):
                         groups.append(("甲氧基", {a.GetIdx(), n.GetIdx()}))
                     if n.GetAtomicNum()==7:
                         groups.append(("氮及所连甲基", {a.GetIdx(), n.GetIdx()}))
+        if ("氮" in kinds and h == 1 and a.GetDegree() == 2 and a.GetTotalValence() == 3
+                and not a.GetIsAromatic() and not a.GetFormalCharge() and not a.GetNumRadicalElectrons()):
+            kinds.add("NH")
         if "氧" in kinds and h==1 and a.GetTotalDegree()==2 and not a.GetFormalCharge():
             kinds.add("羟基")
     return names, groups
@@ -279,15 +282,29 @@ def _directed_facts(mol, ids, scaffold, neighbors, names, facts):
         return
     start, _ = starts[0]
     facts.update("从"+s+"起" for s in names[start])
+    benzene = ("含苯环" in facts and len(ids)==6
+               and all(not mol.GetAtomWithIdx(i).GetFormalCharge()
+                       and not mol.GetAtomWithIdx(i).GetNumRadicalElectrons()
+                       and mol.GetRingInfo().NumAtomRings(i)==1 for i in ids))
     if len(boundary)==1 and mol.GetAtomWithIdx(start).IsInRing():
         facts.add("环及全部外侧取代基")
-        if ("含苯环" in facts and len(ids)==6
-                and all(not mol.GetAtomWithIdx(i).GetFormalCharge() and
-                        not mol.GetAtomWithIdx(i).GetNumRadicalElectrons() for i in ids)):
+        if benzene:
             facts.add("仅苯基")
     if len(boundary)==2:
         end, = [i for i,j in boundary if j not in reached]
         facts.update("到"+s+"止" for s in names[end])
+        if benzene and start!=end:
+            distance = len(Chem.GetShortestPath(mol,start,end))-1
+            if distance in (1,2,3):
+                facts.add("仅"+"邻间对"[distance-1]+"亚苯基")
+        if len(ids)==2 and start!=end and all("碳" in names[i] and
+                not mol.GetAtomWithIdx(i).IsInRing() and not mol.GetAtomWithIdx(i).GetFormalCharge()
+                for i in ids):
+            kind = mol.GetBondBetweenAtoms(start,end).GetBondType()
+            if kind == Chem.BondType.TRIPLE:
+                facts.add("仅碳碳三键")
+            if kind == Chem.BondType.DOUBLE:
+                facts.add("仅碳碳双键")
     # A side carbon must belong to this very segment. An outgoing branch port,
     # carbonyl oxygen or ring closure does not count.
     if len(boundary)>2:

@@ -131,3 +131,16 @@ def test_carbonyl_oxygen_is_not_a_branch_and_an_ester_oxygen_is_not_an_ether():
 def test_malformed_or_incomplete_cuts_do_not_return_partial_facts(bad):
     with pytest.raises(ValueError):
         segment_facts(PAIR, bad)
+
+
+@pytest.mark.parametrize("middle,kind", [
+    ("c1ccccc1","邻亚苯基"), ("c1cccc([*:1])c1","间亚苯基"),
+    ("c1ccc([*:1])cc1","对亚苯基"), ("C#C","碳碳三键"), ("C=C","碳碳双键"),
+    ("N","NH"), ("[NH2+]",None), ("N(C)",None), ("CC#C",None), ("C#CC",None),
+    ("c1ccncc1",None), ("c1cc(Cl)c([*:1])cc1",None), ("c1ccc2cccc([*:1])c2c1",None),
+])
+def test_two_attachments_require_a_complete_exact_fragment(middle,kind):
+    term = middle if "[*:1]" in middle else middle+"[*:1]"
+    facts = segment_facts(PAIR,["R8=[*:8]"+term, "R9=O[*:1]"])["R8"]
+    check = {"仅"+s for s in ("邻亚苯基","间亚苯基","对亚苯基","碳碳三键","碳碳双键","NH")}
+    assert facts & check == ({"仅"+kind} if kind else set())
