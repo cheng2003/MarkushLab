@@ -5,7 +5,8 @@ import { StandaloneStructServiceProvider } from 'ketcher-standalone'
 import { Focus, ImageIcon, ScanLine, Type } from 'lucide-react'
 import 'ketcher-react/dist/index.css'
 import { Field, Modal, Mol } from './common'
-import { api } from './api'
+import { api, discardTicket } from './api'
+import FragmentTree from './FragmentTree'
 import { prepareAI, usePreviewRequest } from './aiPreview'
 import { DecisionDialog, planBlocked, SaveImpact, usePreviewTicket } from './Stage1Save'
 import { AtomChoices, SelectionTools, selectedSites, selectionKey } from './CanvasSelection'
@@ -350,6 +351,8 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const [mode, setMode] = useState(initialMode === 'split' && splitConfig ? 'split' : 'replace')
   const [displayMode, setDisplayMode] = useState(splitConfig?.nested?'paired':'independent')
   const [splitPreview, setSplitPreview] = useState(null)
+  const [tree, setTree] = useState(null)
+  usePreviewTicket(tree?.preview_id)
   const [matching, setMatching] = useState(false)
   const [imagePending, setImagePending] = useState('')
   const recognize = usePreviewRequest(setImagePending,setError)
@@ -386,6 +389,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const close = () => {
     if (saving || matching || selecting) return
     if (imagePending) imagePending.stop()
+    if (tree) { setTree(null); return }
     corePlan ? backToCanvas() : onClose()
   }
 
@@ -437,6 +441,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     if (!ready || !ketcher) return
     const clearPreview = () => {
       canvasVersion.current++
+      setTree(null)
       setSelection(null)
       setRestore(null)
       setCustomVarNotice('')
@@ -913,6 +918,31 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     finally { setSaving(false) }
   }
 
+  function previewTree() {
+    if (!ready || saving || previewing || !splitConfig?.treePath) return
+    const version=canvasVersion.current
+    return recognize('本机正在按原片段分层拆分…',splitConfig.treePath,splitConfig.treeBody,result=>{
+      if (version!==canvasVersion.current) {
+        discardTicket(result.preview_id)
+        checkCanvas(version)
+      }
+      setTree({...result,version})
+    })
+  }
+
+  async function saveTree() {
+    if (!tree?.preview_id || saving) return
+    setSaving(true)
+    try {
+      checkCanvas(tree.version)
+      await splitConfig.applyTree(tree.preview_id)
+      onClose()
+    } catch (e) {
+      setTree(null)
+      setError(e.message||'请重新预览分层方案。')
+    } finally { setSaving(false) }
+  }
+
   async function previewSplit() {
     if (!ready || saving || previewing || !canSplit) return
     const version=canvasVersion.current
@@ -1027,6 +1057,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     : matching ? '正在匹配子位点…'
     : saving&&!corePlan ? (previewCore?'正在核对母核变化…':'正在处理画布结构…') : '')
   return <Modal title={title} pending={pending} onClose={close} wide captureEscape adjustable>
+    {tree&&<FragmentTree plan={tree} busy={saving} onBack={()=>setTree(null)} onSave={saveTree}/>}
     <div className="drawing-toolbar" role="group" aria-label="结构编辑工具">
       {canSplit&&<div className="chips editor-mode-tabs" role="tablist" aria-label="片段编辑方式">
         <button type="button" role="tab" className={'chip '+(mode==='replace'?'selected':'')} aria-selected={mode==='replace'}
@@ -1034,6 +1065,8 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
         <button type="button" role="tab" className={'chip '+(mode==='split'?'selected':'')} aria-selected={mode==='split'}
           disabled={saving||previewing} onClick={()=>switchMode('split')}>{splitConfig.nested?'继续拆分子 R 位':'拆分为子 R 位'}</button>
       </div>}
+      {canSplit&&splitConfig.treePath&&<button type="button" className="drawing-tool" disabled={!ready||saving||previewing}
+        onClick={previewTree}>按原片段自动分层</button>}
       <button type="button" className="drawing-tool" disabled={!ready||saving||previewing} onClick={fitDrawing}>
         <Focus size={16} aria-hidden="true"/>适应画布
       </button>

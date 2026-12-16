@@ -845,6 +845,9 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     const splitConfig = canSplitHere ? {
       site: item.sites[0],
       nested: Boolean(nestedValue),
+      treePath:root+'/revisions/'+revisionId+'/fragment-split/tree'+query,
+      treeBody:{original:item.smiles,group:location?.group,...(nestedValue?{parent_id:location.split_id}:{})},
+      applyTree:async previewId=>onSaved(await applyConfirmedChange(root,revisionId,previewId)),
       onPreviewSplit: (template, displayMode) => api(
         root+'/revisions/'+revisionId+'/fragment-split/preview'+query,
         {method:'POST', body:{original:item.smiles, template, format:'molfile', display_mode:displayMode,

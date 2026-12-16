@@ -2632,3 +2632,50 @@ test('多端点变量自动拆分双键三键与组合限定确认并导出Word'
   expect(wordBuf.slice(0,2).toString()).toBe('PK')
   expect(wordBuf.length).toBeGreaterThan(5000)
 })
+test('按原片段自动归纳三层，返回不改稿，确认一次另存并保留每层追溯', async ({page},info)=>{
+  const name='合成案例 · 三级归纳'
+  await openProject(page,name)
+  const project=await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const root='/api/projects/'+project
+  const headers={'X-Markush-Request':'1'}
+  const parts=['F','Cl','Br'].map(x=>'c1ccc(OCCc2ccc('+x+')cc2)cc1')
+  const csv=['id,SMILES',...parts.map((s,i)=>'M'+i+',c1ccccc1-'+s)].join('\n')
+  const upload=await page.request.post(root+'/imports',{headers,multipart:{file:{
+    name:'tree.csv',mimeType:'text/csv',buffer:Buffer.from(csv),
+  }}})
+  expect(upload.ok()).toBeTruthy()
+  const {batch_id}=await upload.json()
+  const assignments=Object.fromEntries(parts.map((s,i)=>['M'+i,['[*:2]'+s]]))
+  const r=await page.request.post(root+'/revisions',{headers,data:{
+    batch_id,stage:1,title:name,write_combination_limits:true,groups:[{name:'系列',core:'c1ccccc1[*:2]',assignments}],
+  }})
+  expect(r.ok()).toBeTruthy()
+  const {revision_id}=await r.json()
+  const head=async()=> (await (await page.request.get(root)).json()).project.head_id
+  await page.reload()
+  await expect(coverageCount(page)).toHaveText('3 / 3')
+  const draft=page.getByRole('region',{name:/基础.*权利要求草稿/})
+  await draft.locator('.draft-line button[data-fragment="片段 A1"]').first().click()
+  const start=page.getByRole('button',{name:'按原片段自动分层'})
+  await start.click()
+  const dialog=page.getByRole('dialog',{name:'分层拆分预览'})
+  await expect(dialog.locator('section')).toHaveCount(3)
+  await expect(dialog).toContainText('R2b → R2c')
+  await expect.poll(()=>dialog.locator('img').evaluateAll(imgs=>imgs.length===12&&imgs.every(img=>img.naturalWidth>0))).toBeTruthy()
+  await page.screenshot({path:info.outputPath('recursive.png')})
+  await dialog.getByRole('button',{name:'返回画布'}).click()
+  expect(await head()).toBe(revision_id)
+  await start.click()
+  await dialog.getByRole('button',{name:'采用分层并另存'}).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(draft.getByLabel('已拆分的子 R 位')).toContainText('R2b → R2c')
+  const next=await head()
+  expect(next).not.toBe(revision_id)
+  await page.reload()
+  await expect(draft.getByLabel('已拆分的子 R 位')).toContainText('R2b → R2c')
+  await expect(coverageCount(page)).toHaveText('3 / 3')
+  const trace=page.locator('.input-assignment-trace')
+  await trace.getByText('查看逐分子取值与追溯',{exact:true}).click()
+  await trace.getByText('查看子变量取值',{exact:true}).click()
+  await expect(trace).toContainText('R2c')
+})
