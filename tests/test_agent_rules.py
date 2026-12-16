@@ -341,3 +341,38 @@ def test_coarse_taught_hit_cannot_preselect_a_repeated_cut(project_client, model
                                   held_ids=["A"],use_model=True)))
     assert report["model_selected"]==3 and report["preselected"] is None
     assert any(e["matching_taught"] for e in model[1][0]["measured"])
+
+
+def test_explicit_rule_checks_the_entire_menu_beyond_the_class_budget(project_client,monkeypatch):
+    from test_workflow import wait_job
+    from markush import drawing_assist
+
+    core = "COc1nc({})cc(F)c1Br"
+    tails = ("CC","CCC","CCCl","CCOC","CCCC","CCCOC","CCCN","CCCOCC","CCCF","CCCCO")
+    csv = "id,SMILES\n"+"".join(f"T{i},{core.format('N'+t)}\n" for i,t in enumerate(tails))
+    client,root,_,path = setup(project_client,csv.encode())
+    job = good(client.post(path,json=dict(core=core.format("[*:19][*:2]"),expected_head=None,
+                                          check_cut_preference=True)))["job_id"]
+    trial = wait_job(client,root,job)
+    assert len(trial["families"])==10
+    request = dict(job_id=job,expected_head=None,instruction="R19为胺氮，剩下的片段都放入R2")
+    result = good(client.post(path+"/assist",json=request))
+    assert not result["follow_up"] and not result["questions"] and result["attempts"]==1
+    picks = result["selections"]
+    assert {k for p in picks for k in p["ids"]}=={f"T{i}" for i in range(len(tails))}
+    by_id = {(f["key"],o["key"]):o["assignments"] for f in trial["families"] for o in f["options"]}
+    for p in picks:
+        for key in p["ids"]:
+            links,_ = split_linked_r_values(by_id[p["family"],p["option"]][key])
+            assert links["R19"]=="N([*:1])[*:19]"
+    verified = good(client.post(path+"/preview",json=dict(request,selections=picks)))["strict"]
+    assert verified["after"]==10 and verified["scope_complete"] and not verified["extra_count"]
+    # No shortcut on a tie, incomplete scope, or failure to finish all options.
+    for patch in ({"check_preference":lambda *a,**kw:(True,"")},
+                  {"clean_stage1":lambda *a:False},{"MAX_OPTION_CHECKS":3}):
+        with monkeypatch.context() as guarded:
+            for attr,value in patch.items():
+                guarded.setattr(drawing_assist,attr,value)
+            partial = good(client.post(path+"/assist",json=request))
+            assert partial["question_count"] and not partial.get("preview_id")
+    assert good(client.get(root))["project"]["head_id"] is None

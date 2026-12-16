@@ -13,6 +13,9 @@ from .stage1_drawing import trial_plan
 from .stage1_validation import verified_cut_plan
 
 
+MAX_OPTION_CHECKS = 600
+
+
 # We compare both sides of one chemically identifiable atom. A repeated
 # matching atom or multiple ways of assigning a side leaves that row separate.
 _BOUNDARIES = {
@@ -139,7 +142,7 @@ def shared_questions(batch, previous, records, prior, history, decisions, trial,
     return shared
 
 
-def measure_options(trial, eligible, deadline, *, limit=600):
+def measure_options(trial, eligible, deadline, *, limit=MAX_OPTION_CHECKS):
     """Measure whole option sets or abstain. Never prove uniqueness from a shortlist."""
     from .cut_rules import segment_facts
 
