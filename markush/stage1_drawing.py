@@ -2,15 +2,16 @@
 from collections import defaultdict
 from copy import deepcopy
 import json
+from math import prod
 
-from fastapi import HTTPException
-
-from .chemistry import atom_variable_count, core_site_labels, is_atom_variable, molecule, rebuild, split_linked_r_values
+from .chemistry import atom_variable_count, is_atom_variable, molecule, rebuild, split_linked_r_values
 from .contracts import AssignmentDecision, Group, Revision
-from .linked_r_batch import _chain_pattern, chain_sites, linked_r_chain
+from .cut_preferences import check_preference, site_names
+from .linked_r_batch import chain_pattern, chain_sites, linked_r_chain
 from .site_mapping import LinkedMapping, pair_groups, remap_terms, site_map
-from .stage1_candidates import drawing_positions, grouped_choices, solve_rows
-from .stage1_changes import edit_alignment, normalize_evidence, summarize_change
+from .stage1_candidates import MAX_X_COMBINATIONS, drawing_positions, grouped_choices, solve_rows
+from .stage1_changes import Stage1Conflict, edit_alignment, normalize_evidence, summarize_change
+from .stage1_decisions import check_plan_constraints
 from .stage1_mutations import combo_key
 from .storage import decode, digest, encode
 
@@ -42,7 +43,7 @@ def drawing_key(group):
     return _hash(formula)
 
 
-def _owner(groups, identifier):
+def assignment_owner(groups, identifier):
     if not groups:
         return None
     if len(groups) != 1:
@@ -133,7 +134,7 @@ def check_switch_history(db, head, target):
                 target_drawings = {drawing_key(g) for g in decode(row["data"])["groups"]}
             conflict |= active["drawing"] in target_drawings
         if conflict:
-            raise HTTPException(409, "两个方案的排除或示教决定不同。为保留当前决定，请在版本记录中"
+            raise Stage1Conflict("两个方案的排除或示教决定不同。为保留当前决定，请在版本记录中"
                                 "核对目标方案后恢复为新版本。")
 
 
@@ -218,7 +219,7 @@ def inherit_teaching(db, revision, rules, updates, *, parent):
         same_scope = context == context_of(data)
         moves, signatures = _drawing_transfers(data["groups"], rules["groups"])
         for key, item in previous.items():
-            state = _owner(owners[key], key)
+            state = assignment_owner(owners[key], key)
             entry = dict(source=item["source"], state=state, context=context)
             entry.update(_exceptions(item, moves=signatures))
             if (same_scope and item.get("chosen") and item["context"] in (context, legacy)
@@ -238,7 +239,7 @@ def inherit_teaching(db, revision, rules, updates, *, parent):
         elif item != decisions.get(key):
             old = decisions.get(key, {})
             same_lesson = item.get("chosen") and all(old.get(k) == item.get(k) for k in ("drawing","chosen","before"))
-            decisions[key] = dict(item, state=_owner(owners[key], key),
+            decisions[key] = dict(item, state=assignment_owner(owners[key], key),
                                   source=old["source"] if same_lesson else revision, context=context)
     if decisions:
         db.execute("INSERT INTO stage1_drawing_history VALUES (?,?)",(revision, encode(decisions)))
@@ -251,7 +252,7 @@ def drawing_context(rules, decisions, history):
         claims = rules["claims"]
         if (len(claims) != 1 or claims[0].get("groups") is not None or claims[0].get("text")
                 or claims[0].get("combinations") or rules["scope"] != "finite"):
-            raise HTTPException(409, "当前稿有单独的条款范围，请从对应母核编辑并保留限定。")
+            raise Stage1Conflict("当前稿有单独的条款范围，请从对应母核编辑并保留限定。")
         protected.update(k for k, groups in _owners(rules["groups"]).items()
                          if len(groups) != 1 or not _eligible(groups[0]) or groups[0].get("partial_evidence", {}).get(k))
     return dict(protected=sorted(protected), history=history)
@@ -269,7 +270,7 @@ def _reference_hints(group, auto, families, history):
     def pattern(parts):
         # Match only within the same X domain and concrete element assignment.
         variables = tuple(sorted(t for t in parts if is_atom_variable(t)))
-        return variables, _chain_pattern(parts, sites)
+        return variables, chain_pattern(parts, sites)
 
     by_value = defaultdict(set)
     for key, parts in auto.items():
@@ -288,6 +289,14 @@ def _reference_hints(group, auto, families, history):
                 matches = [by_value[variables, i, v] for i,v in enumerate(values) if v is not None]
                 if matches and (refs := set.intersection(*matches)):
                     option.setdefault("reference_ids", {})[key] = sorted(refs)
+
+
+def catalog_version(formula):
+    """Invalidate only old trials that stopped at the pre-pruning X budget."""
+    choices = formula.get("atom_choices") or {}
+    if prod(map(len, choices.values())) > MAX_X_COMBINATIONS:
+        return f"{DRAW_VERSION}.x1"
+    return DRAW_VERSION
 
 
 def catalog(payload):
@@ -343,7 +352,7 @@ def catalog(payload):
                     undoable.append(key)
     available = set(auto) | {k for family in families for k in family["ids"]}
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
-    labels = {f"R{i}":name for i,name in core_site_labels(group["core"]).items()}
+    labels = site_names(group["core"])
     return {**group, "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
             "position_choices":positions, "cut_ids":[k for k,item in undecided.items() if item.get("unsplit")],
             "protected_ids":[r["id"] for r in rows if r["id"] in protected and not r["problems"]],
@@ -353,7 +362,7 @@ def catalog(payload):
                 dict(id=r["id"], code="invalid_input", reason="、".join(r["problems"])) for r in rows if r["problems"]]}
 
 
-def _choices(trial, body, *, allow_empty=False):
+def resolve_choices(trial, body, *, allow_empty=False):
     options = {(f["key"],o["key"]):o["assignments"] for f in trial["families"] for o in f["options"]}
     available = set(trial["auto"]) | {k for f in trial["families"] for k in f["ids"]}
     undo = set(body.undo_ids)
@@ -362,20 +371,20 @@ def _choices(trial, body, *, allow_empty=False):
     excluded = set(requested)
     if (len(excluded | undo) != len(requested)+len(body.undo_ids)
             or not excluded <= available or not undo <= set(trial["undoable_ids"])):
-        raise HTTPException(409, "排除或撤回的编号不在当前试算中，或重复选择。")
+        raise Stage1Conflict("排除或撤回的编号不在当前试算中，或重复选择。")
     manual = {}
     for item in body.selections:
         pool = options.get((item.family,item.option), {})
         for key in item.ids:
             if key not in pool or key in manual or key in excluded or key in undo:
-                raise HTTPException(409, "同一编号只能采用本类的一种有效切法，不能同时排除或撤回。")
+                raise Stage1Conflict("同一编号只能采用本类的一种有效切法，不能同时排除或撤回。")
             manual[key] = pool[key]
     if body.lock and not manual:
-        raise HTTPException(409, "请选择需要锁定的人工归属。")
+        raise Stage1Conflict("请选择需要锁定的人工归属。")
     applied = {k:v for k,v in trial["auto"].items() if k not in excluded}
     applied.update(manual)
     if not allow_empty and not (applied or undo or excluded or trial["excluded_ids"]):
-        raise HTTPException(409, "请先选定要采用的归属或例外。")
+        raise Stage1Conflict("请先选定要采用的归属或例外。")
     return applied, manual, excluded, undo
 
 
@@ -410,11 +419,11 @@ def _merge(previous, formula, applied, undo, history):
             existing[name] = restored
         destination = existing[name]
         if not _eligible(destination) or not same_formula(destination, old["formula"]):
-            raise HTTPException(409, "原通式已改变，不能直接撤回示教，请先核对当前归属。")
+            raise Stage1Conflict("原通式已改变，不能直接撤回示教，请先核对当前归属。")
         destination["assignments"][key] = old["parts"]
     groups = [g for g in groups if g["assignments"] or g["name"] not in touched]
     if not groups or len(groups)>1000:
-        raise HTTPException(409, "撤回或拆分后需保留至少一套通式，且不超过 1000 套。")
+        raise Stage1Conflict("撤回或拆分后需保留至少一套通式，且不超过 1000 套。")
     return groups
 
 
@@ -439,6 +448,13 @@ def drawing_summary(records, trial, groups, applied, manual, excluded, undo, out
                 retained=sum(bool(r["retained"]) for r in rows), rows=rows)
 
 
+def trial_plan(batch, previous, records, prior, history, decisions, trial, body):
+    """In-memory comparison. Saving always rechecks the current revision independently."""
+    plan = make_plan(batch, previous, records, prior, history, trial, body, decisions=decisions)
+    check_plan_constraints(previous, plan, decisions)
+    return plan
+
+
 def make_plan(batch, previous, records, prior, history, trial, body, *, decisions=(), limit_pairs=False):
     from .work import calculate
 
@@ -446,7 +462,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
         from .drawing_alternatives import scope_plan
         return scope_plan(batch, previous, records, prior, history, decisions, trial, body)
 
-    applied, manual, excluded, undo = _choices(trial, body)
+    applied, manual, excluded, undo = resolve_choices(trial, body)
     released = set(trial["excluded_ids"]) - excluded - undo
     formula = _formula(trial)
     signature = drawing_key(formula)
@@ -454,7 +470,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     for key, terms in applied.items():
         if key not in rows or rebuild(formula["core"], terms, x_sites=atom_variable_count(formula),
                                      atom_choices=formula["atom_choices"]) != rows[key]["key"]:
-            raise HTTPException(409, "有取值未能按编号回拼，不能应用该方案。")
+            raise Stage1Conflict("有取值未能按编号回拼，不能应用该方案。")
     groups = _merge(previous, formula, applied, undo, history)
     reason = f"整批手绘拆分，采用 {len(applied)} 条，人工选择 {len(manual)} 条，排除 {len(excluded)} 条，撤回 {len(undo)} 条"
     if released:
@@ -471,7 +487,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     alignment = edit_alignment(previous,draft,prior) if previous else None
     outcome = calculate(records,draft,[],lambda _:None,alignment=alignment)
     if not set(applied) <= set(outcome["verified_ids"]):
-        raise HTTPException(409, "整批试算未能核对所有选中编号。")
+        raise Stage1Conflict("整批试算未能核对所有选中编号。")
     if previous is None:
         previous = dict(groups=[], claims=[], scope="finite")
         prior = dict(verified_ids=[], generated_smiles=[], validation={"checks":{}}, claim_ranges=[],
@@ -482,7 +498,6 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     summary.update(applied_ids=list(applied), manual_ids=list(manual), excluded_ids=sorted(excluded),
                    undo_ids=sorted(undo), released_ids=sorted(released))
     if applied and body.instruction.strip():
-        from .cut_preferences import check_preference
         match, conflict = check_preference(body.instruction, formula["core"],
                                             dict(assignments=applied, classes=[formula]),atom_choices=formula.get("atom_choices"))
         if match is not True:
@@ -500,10 +515,38 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
             item = {field:old[field] for field in ("drawing","chosen","before")}
         if key in manual:
             before = (old["before"] if old.get("chosen") and old["drawing"] == signature
-                      else _owner(owners[key], key))
+                      else assignment_owner(owners[key], key))
             item = dict(drawing=signature, chosen=list(combo_key(applied[key])), before=before)
         item.update(_exceptions(old, exclude=signature) if key in excluded else _exceptions(old, release=signature))
         updates[key] = item or None
     return dict(summary=summary, rules=draft, outcome=outcome, teaching=updates,
                 decision_change=AssignmentDecision(action="lock", lines=[rows[k]["line"] for k in manual])
                 if body.lock else None)
+
+
+def preview_plans(batch, previous, records, prior, history, decisions, trial, body):
+    """Offer combination limits only after independent revalidation of the exact same assignments."""
+    from .stage1_validation import clean_stage1, limit_paragraphs, stage1_preview
+
+    plan = make_plan(batch,previous,records,prior,history,trial,body,decisions=decisions)
+    plans = {"strict":plan}
+    checked = plan["outcome"]
+    scope = checked["draft_scope"]
+    # Offer a second *fully checked* document only for a complete first drawing.
+    # No saved limits, exclusions, custom clauses or historical choices are rewritten.
+    if (previous is None and not body.scope_option and not body.excluded_ids
+            and len(plan["rules"]["groups"])==1 and len(checked["verified_ids"])==len(records)
+            and scope["extra_count"] and not scope["review"] and not scope["failed_combinations"]
+            and not checked["validation"]["issues"] and not plan["summary"].get("preference_review")):
+        limited = make_plan(batch,previous,records,prior,history,trial,body,
+                            decisions=decisions, limit_pairs=True)
+        after = limited["outcome"]
+        if (clean_stage1(after) and after["draft_scope"]["limited_groups"]
+                and limited["rules"]["groups"]==plan["rules"]["groups"]
+                and set(after["verified_ids"])==set(checked["verified_ids"])):
+            paragraphs = limit_paragraphs(stage1_preview(limited["rules"]))
+            if paragraphs:
+                limited["summary"].update(requires_confirmation=True,limit_paragraphs=paragraphs,
+                                          original_extras=scope["extra_count"],original_complete=scope["complete"])
+                plans["limited"] = limited
+    return plans

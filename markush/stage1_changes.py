@@ -13,6 +13,14 @@ from .stage1_mutations import combo_key
 from .stage1_validation import clean_stage1, consistent_reference
 
 
+class Stage1Conflict(Exception):
+    """A rejected edit or stale basis. Only the HTTP boundary assigns a status code."""
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.detail = detail
+
+
 def normalize_evidence(rules):
     rules["groups"] = [clear_stale_partial_evidence(g) for g in rules["groups"]]
 

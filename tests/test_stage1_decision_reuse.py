@@ -9,7 +9,7 @@ from markush.contracts import CoreEdit, Revision
 from markush.core_edit import plan_edit
 from markush.site_mapping import remap_terms, site_map
 from markush.stage1_mutations import combo_key
-from markush.stage1_decisions import check_plan_locks
+from markush.stage1_decisions import check_plan_constraints
 from markush.work import calculate
 from stage1_test_actions import confirm_change, restore_revision
 from test_stage_01 import project_client, save_rules
@@ -236,7 +236,7 @@ def test_one_pending_row_does_not_erase_other_verified_locked_cuts_or_written_li
     assert prior["verified_ids"] == ["A","B"]
     target = core.replace(":56]", ":1]")
     plan = plan_edit(rules, rows, CoreEdit(group="G", replacement=target), prior=prior)["strict"]
-    check_plan_locks(rules, plan, [dict(id="A",kind="lock"), dict(id="B",kind="lock")])
+    check_plan_constraints(rules, plan, [dict(id="A",kind="lock"), dict(id="B",kind="lock")])
     assert not plan["summary"].get("blocked_reasons")
     assert not plan["summary"]["lost"] and plan["outcome"]["verified_ids"] == ["A","B"]
     after, = plan["rules"]["groups"]

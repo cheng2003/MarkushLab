@@ -143,7 +143,7 @@ def _cut_bond_pair(source, bond_idx, connection):
         return Chem.MolToSmiles(Chem.RemoveHs(near)), Chem.MolToSmiles(Chem.RemoveHs(far))
 
 
-def _hydrogen_cut_pairs(fragment, connection, atom_indices):
+def hydrogen_cut_pairs(fragment, connection, atom_indices):
     if not atom_indices or connection.bond_type != "SINGLE":
         return
     explicit = Chem.AddHs(fragment, onlyOnAtoms=list(atom_indices))
@@ -490,7 +490,7 @@ def _verify_cut_assignment(group, ctx, identifier, ordinary, near_smiles, far_sm
 def _ring_hydrogen_cuts(fragment, connection, segment=None):
     if segment is None:
         segment = segment_fragment_units(fragment, connection)
-    return set(_hydrogen_cut_pairs(fragment, connection, segment.get("terminal_first_ring_atoms", ())))
+    return set(hydrogen_cut_pairs(fragment, connection, segment.get("terminal_first_ring_atoms", ())))
 
 
 def _group_pending_cuts(ctx, pending, *, group=None):
@@ -1021,7 +1021,7 @@ def chain_sites(edges):
     return list(dict.fromkeys(site for edge in edges for site in (edge.near_site, edge.far_site)))
 
 
-def _skip_linker(fragment, edge):
+def skip_linker(fragment, edge):
     if edge.bond_type != "SINGLE":
         return None
     anchor = next((atom for atom in fragment.GetAtoms()
@@ -1057,7 +1057,7 @@ def chain_candidates(original, edges, *, terminal_hydrogen=False, optional_bond=
         edge = edges[len(prefix)]
         options = split_fragments(fragment, edge, allow_hydrogen=terminal_hydrogen and remaining == 1)
         next_cuts = [(near, far, used_optional) for near in sorted(options) for far in sorted(options[near])]
-        if optional_bond and (skipped := _skip_linker(fragment, edge)):
+        if optional_bond and (skipped := skip_linker(fragment, edge)):
             next_cuts.append((*skipped, True))
         budget -= len(next_cuts)
         if budget < 0:
@@ -1108,7 +1108,7 @@ def execute_terminal_hydrogen_rule(paths, edge, rule):
     prefix, terminal, atoms = paths[selection - 1]
     if number not in atoms:
         return None
-    pairs = set(_hydrogen_cut_pairs(molecule(terminal), edge, [number - 1]))
+    pairs = set(hydrogen_cut_pairs(molecule(terminal), edge, [number - 1]))
     if len(pairs) != 1:
         return None
     (pair,) = pairs
@@ -1139,7 +1139,7 @@ def _chain_value(smiles):
     return None
 
 
-def _chain_pattern(parts, sites):
+def chain_pattern(parts, sites):
     values, _ = split_linked_r_values(parts)
     return tuple(_chain_value(values[site]) for site in sites)
 
@@ -1217,7 +1217,7 @@ def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=No
             elif values and set(values) == set(sites):
                 if verifies(parts, identifier):
                     preserved += 1
-                    references.add(_chain_pattern(parts, sites))
+                    references.add(chain_pattern(parts, sites))
                 else:
                     flag(identifier, "当前取值未能拼回原分子，请核对已有片段。")
             else:
@@ -1270,7 +1270,7 @@ def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=No
                 chosen = review_cut
                 if chosen is None and len(verified) == 1 and not fallback_h:
                     chosen, = verified
-                    references.add(_chain_pattern(verified[chosen], sites))
+                    references.add(chain_pattern(verified[chosen], sites))
                 if chosen in verified:
                     assignments[identifier] = verified[chosen]
                     continue
@@ -1310,8 +1310,8 @@ def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=No
     # Show all viable cuts, including terminal H versus direct on a two-site tail.
     supported = _reference_matcher(()) if independent else _reference_matcher(references)
     for identifier, tail, tail_sites, hydrogen, direct in optional_rows:
-        matches = {cut: parts for cut, parts in direct.items() if supported(_chain_pattern(parts, sites))}
-        h_matches = [parts for parts in hydrogen.values() if supported(_chain_pattern(parts, sites))]
+        matches = {cut: parts for cut, parts in direct.items() if supported(chain_pattern(parts, sites))}
+        h_matches = [parts for parts in hydrogen.values() if supported(chain_pattern(parts, sites))]
         if len(matches) + len(h_matches) == 1:
             assignments[identifier] = h_matches[0] if h_matches else next(iter(matches.values()))
         elif not matches and len(hydrogen) == 1 and (not direct or (not independent and len(tail_sites) == 2)):

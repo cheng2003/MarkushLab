@@ -1,11 +1,11 @@
 """Compare and explicitly teach whole-batch recuts of a verified two-site split."""
-from fastapi import HTTPException
+from .stage1_changes import Stage1Conflict
 
 from .chemistry import atom_variable_count, core_site_labels, labels, molecule, rebuild, split_linked_r_values
 from .contracts import DrawingChoice
-from .linked_r_batch import (_hydrogen_cut_pairs, _skip_linker, linked_r_chain,
+from .linked_r_batch import (hydrogen_cut_pairs, skip_linker, linked_r_chain,
                              remerge_linked_r_assignments)
-from .stage1_drawing import _owner, drawing_key, make_plan, same_formula
+from .stage1_drawing import assignment_owner, drawing_key, make_plan, same_formula
 from .stage1_mutations import combo_key, term_key
 
 
@@ -32,7 +32,7 @@ def _terminal_h(fragment, edge):
             if a.GetAtomicNum() > 1 and a.GetDegree() == 1 and a.GetTotalNumHs()]
     if len(ends) != 1:
         return None
-    pairs = set(_hydrogen_cut_pairs(fragment, edge, ends))
+    pairs = set(hydrogen_cut_pairs(fragment, edge, ends))
     return next(iter(pairs)) if len(pairs) == 1 else None
 
 
@@ -99,7 +99,7 @@ def _recuts(trial, requested=None):
     if not tails:
         return
 
-    for key, label, split in (("direct", f"{near} 取单键直连", _skip_linker),
+    for key, label, split in (("direct", f"{near} 取单键直连", skip_linker),
                               ("terminal_h", f"{far} 取末端 H", _terminal_h)):
         if requested and requested != key:
             continue
@@ -128,7 +128,7 @@ def reviewed_cuts(group, parts, input_key):
                     atom_choices=group.get("atom_choices")) == input_key):
                 options.append(choice)
                 seen.add(signature)
-    except (ValueError,RuntimeError,HTTPException):
+    except (ValueError,RuntimeError,Stage1Conflict):
         # One incomplete search cannot justify auto-filling any of its cuts.
         return [parts]
     return options
@@ -215,7 +215,7 @@ def _plans(batch, previous, records, prior, history, decisions, trial, body, bas
         menu = {**trial, "auto":{}, "auto_ids":[], "families":[family]}
         try:
             plan = make_plan(batch, previous, records, prior, history, menu, request)
-        except (ValueError, RuntimeError, HTTPException):
+        except (ValueError, RuntimeError, Stage1Conflict):
             # A rejected cut or failed calculation says nothing about the baseline.
             continue
         if _comparable(plan, ids):
@@ -223,7 +223,7 @@ def _plans(batch, previous, records, prior, history, decisions, trial, body, bas
                 # No saved draft exists on the first drawing. Undo must restore
                 # the independently verified regular cut, not delete the only group.
                 for identifier, lesson in plan["teaching"].items():
-                    lesson["before"] = _owner([group], identifier)
+                    lesson["before"] = assignment_owner([group], identifier)
             yield key, label, plan
 
 
@@ -247,4 +247,4 @@ def scope_plan(batch, previous, records, prior, history, decisions, trial, body)
         summary["risks"].append(f"本批改为{label}，请确认变量取值和成文范围。撤回示教可恢复原切法。")
         plan["rules"]["reason"] += f"，{label}"
         return plan
-    raise HTTPException(409, "当前整批无法安全采用该切法。请核对本稿取值、既有示教和例外后重新试算。")
+    raise Stage1Conflict("当前整批无法安全采用该切法。请核对本稿取值、既有示教和例外后重新试算。")

@@ -24,7 +24,7 @@ def combo_key(parts):
     return tuple(sorted(term_key(term) for term in parts))
 
 
-def _remap_ports(parts, port_map):
+def remap_ports(parts, port_map):
     """Rename internal ports simultaneously, leaving the variable and scaffold labels intact."""
     if not port_map:
         return parts
@@ -46,7 +46,7 @@ def _remap_ports(parts, port_map):
 
 def apply_linked_edit(before, group, claims, records, port_map, planner):
     """Apply validated cuts to inputs, then translate inherited limits using the same planner."""
-    working = {identifier: _remap_ports(parts, port_map) for identifier, parts in group["assignments"].items()}
+    working = {identifier: remap_ports(parts, port_map) for identifier, parts in group["assignments"].items()}
     result = planner({**group, "assignments": working}, records)
     group["assignments"] = {**working, **result["assignments"]}
     migrate_limits(before, group, claims, claims, records, port_map=port_map, planner=planner)
@@ -143,7 +143,7 @@ def _extra_limits(after, extras, old_product, new_product, port_map, planner):
             continue
         identifier = str(len(rows))
         keys[identifier] = key
-        working[identifier] = _remap_ports(parts, port_map)
+        working[identifier] = remap_ports(parts, port_map)
         rows.append({"id": identifier, "key": target, "problems": []})
     if not rows:
         return translated
@@ -234,7 +234,7 @@ def _match_limits(before, after, records, old_product, new_product, listed, port
         for key in unresolved:
             # Preserve the pending boundary for a later repair, without producing a different molecule.
             parts = listed[key]
-            pending = _remap_ports(parts, port_map)
+            pending = remap_ports(parts, port_map)
             if new_product(tuple(pending)) in (None, old_product(tuple(parts))):
                 translated[key] = pending
     return translated

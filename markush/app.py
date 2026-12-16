@@ -19,6 +19,7 @@ from .chemistry import (core_site_labels, draft_figure_molfile_with_labels, draf
 from .fragment_split import molfile_to_mapped_smiles
 from .formula_image import IMAGE_LIMIT, recognize_formula_image
 from .routes import install_routes
+from .stage1_changes import Stage1Conflict
 from .spreadsheet import molecule_template_xlsx
 from .storage import LOCAL_PREVIEW_USER, Store, audit, digest, instance_lock, make_secret, now, uid, verify_password
 from .work import Worker
@@ -113,6 +114,10 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
                 session_cache.clear()
             session_cache[token_hash] = (user, row["expires"], moment + SESSION_CACHE_TTL)
         return dict(user)
+
+    @api.exception_handler(Stage1Conflict)
+    async def stage1_conflict(_, exc):
+        return JSONResponse({"detail": exc.detail}, 409)
 
     @api.exception_handler(ValueError)
     async def invalid_value(_, exc):

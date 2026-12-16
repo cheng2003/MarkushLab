@@ -1,8 +1,8 @@
 """Private, explicitly saved selections. No revision, teaching, model permission or approval."""
-from fastapi import HTTPException
+from .stage1_changes import Stage1Conflict
 
 from .stage1_commit import fingerprint
-from .stage1_drawing import DRAW_VERSION
+from .stage1_drawing import catalog_version
 from .storage import decode, encode, now, uid
 
 
@@ -19,7 +19,8 @@ def read(db,project,actor,batch,head):
     job = db.execute("""SELECT payload,result FROM jobs WHERE id=? AND project_id=?
                      AND target=? AND status='done' AND kind='stage1_draw'""",
                      (body["job_id"],project,batch)).fetchone()
-    if (not job or not job["result"] or decode(job["payload"]).get("version")!=DRAW_VERSION
+    payload = decode(job["payload"]) if job else {}
+    if (not job or not job["result"] or payload.get("version") != catalog_version(payload.get("formula", {}))
             or fingerprint(job["payload"]+":"+job["result"])!=saved["drawing_digest"]):
         body = None
     return dict(draft=body,token=saved["token"],created=saved["created"])
@@ -29,7 +30,7 @@ def write(db,project,actor,batch,body,trial,drawing_digest):
     key = (project,actor,batch,body.expected_head or "")
     saved = _get(db,key)
     if (saved["token"] if saved else None)!=body.previous_token:
-        raise HTTPException(409, "另一窗口已暂存新选择。当前选择仍在这里，请先核对，未覆盖另一窗口。")
+        raise Stage1Conflict("另一窗口已暂存新选择。当前选择仍在这里，请先核对，未覆盖另一窗口。")
     options = {k:{o["key"] for o in f["options"]} for f in trial["families"] for k in f["ids"]}
     excluded, undo = set(body.excluded_ids), set(body.undo_ids)
     if (len(dict(body.individual))!=len(body.individual)
@@ -38,7 +39,7 @@ def write(db,project,actor,batch,body,trial,drawing_digest):
             or not excluded<=options.keys()|set(trial["auto_ids"])
             or not undo<=set(trial["undoable_ids"]) or len(excluded)!=len(body.excluded_ids)
             or len(undo)!=len(body.undo_ids)):
-        raise HTTPException(409, "暂存的选择与本次试算不符。")
+        raise Stage1Conflict("暂存的选择与本次试算不符。")
     token = uid()
     db.execute("""INSERT INTO stage1_drawing_scratch VALUES(?,?,?,?,?,?,?,?)
         ON CONFLICT(project_id,actor,batch_id,parent_id) DO UPDATE SET token=excluded.token,

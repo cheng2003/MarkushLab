@@ -7,9 +7,9 @@ from time import monotonic
 
 from . import workbuddy_sdk
 from .chain_session import comparison_channel
-from .chemistry import core_site_labels
 from .chain_tools import CutTools
-from .cut_preferences import INTERPRETABLE, check_preference, needs_separate_choices, verify_interpretation
+from .cut_preferences import (INTERPRETABLE, check_preference, needs_separate_choices, site_instruction,
+                              site_names, verify_interpretation)
 from .stage1_mutations import combo_key
 
 MAX_ROUNDS = 3
@@ -172,6 +172,9 @@ class _Search:
     def __init__(self, tools, deadline, cache=None, snapshot=None, instruction=""):
         self.tools, self.deadline = tools, deadline
         self.instruction = instruction.strip()
+        self.group = getattr(tools, "group", None) or getattr(tools, "drawing", {})
+        self.labels = site_names(self.group.get("core"))
+        self.resolved = site_instruction(self.instruction, self.labels)
         self.incomplete = False
         self.interpretation = None
         self.cache, self.snapshot, self.cache_hits = cache, snapshot, 0
@@ -202,7 +205,7 @@ class _Search:
         if metrics["passed"] and self.instruction:
             # Apply the current instruction *after* reading reusable, neutral trials.
             # Neither the explanation nor any row identifiers go into the prompt.
-            group = getattr(self.tools, "group", None) or getattr(self.tools, "drawing", {})
+            group = self.group
             match, reason = check_preference(self.instruction, group.get("core"), checked, atom_choices=group.get("atom_choices"))
             if match is not None:
                 visible["preference_match"] = metrics["preference_match"] = match
@@ -341,7 +344,7 @@ class _Search:
                 return "timeout", None, "已到时间上限，保留本机方案。"
             active = {entry["code"] for obs in self.observations for entry in obs["applied"]}
             can_expand = not fixed and i+1 < limit and not self.tools.positions and len(self.attempted)<MAX_TRIALS
-            payload = dict(preferences=request.instruction, observations=self.observations, results=self.history,
+            payload = dict(preferences=self.resolved, observations=self.observations, results=self.history,
                            remaining_rounds=limit-i, allow_trial=can_expand)
             if getattr(request,"interpret",False) and self.instruction:
                 payload.update(interpret=True, allowed_values=[*INTERPRETABLE,"其余"])
@@ -394,11 +397,10 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
     """Offline paired trials can give both arms the same measured initial evidence."""
     deadline = began + BUDGET_SECONDS
     search = _Search(tools, deadline, cache, snapshot, request.instruction)
-    group = getattr(tools, "group", None) or getattr(tools, "drawing", {})
-    labels = {f"R{i}":name for i,name in core_site_labels(group["core"]).items()} if group.get("core") else {}
-    renamed = any(k!=v for k,v in labels.items())
-    scoped = getattr(request,"interpret",False) and needs_separate_choices(request.instruction)
-    with comparison_channel(request.use_model and not renamed and not scoped and bool(tools.members),deadline) as channel:
+    labels = search.labels
+    scoped = getattr(request,"interpret",False) and needs_separate_choices(search.resolved or request.instruction)
+    enabled = request.use_model and search.resolved is not None and not scoped and bool(tools.members)
+    with comparison_channel(enabled, deadline) as channel:
         if tools.members:
             search.local()
             if not fixed:
@@ -417,8 +419,8 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
             note = "本次计算达到时间上限，请缩小范围后重试。"
         elif scoped:
             status, note = "needs_input", "偏好包含条件、例外或否定，无法统一解释，请分情况核对归属。"
-        elif request.use_model and renamed:
-            status, note = "needs_input", "图上使用了自定义位点名，仅按图中标注在本机比较。"
+        elif search.resolved is None:
+            status, note = "needs_input", "指令中的位点名无法与图上标注一一对应，请核对。"
         elif request.use_model and not search.incomplete:
             if workbuddy_sdk.available():
                 status, suggested, note = search.advise(request, fixed, channel, paired_evidence=paired_evidence)
@@ -428,7 +430,7 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
     close_ms = round(1000*(monotonic()-cleanup))
     passed = [t for t in trials if t["passed"]]
     selected = local
-    if getattr(request, "interpret", False) and request.instruction.strip():
+    if search.resolved is None or (getattr(request, "interpret", False) and request.instruction.strip()):
         selected = None
     elif status == "abstained":
         selected = None
@@ -448,10 +450,14 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
     if not passed and not note:
         note = "整批复核未通过，保留当前草稿。"
     differences = [tools.compare(passed[0], t) for t in passed[1:]]
-    if renamed:
-        for item in differences:
-            item["by_site"] = {labels.get(k,k):n for k,n in item["by_site"].items()}
-    if suggested and _conflicting_destinations(request.instruction):
+    if any(k != v for k,v in labels.items()):
+        # Only translate tool feedback once the final round has ended.
+        for item in [*differences, *search.history]:
+            if "by_site" in item:
+                item["by_site"] = {labels.get(k,k):n for k,n in item["by_site"].items()}
+            for evidence in item.get("evidence", []):
+                evidence["sites"] = [labels.get(k,k) for k in evidence["sites"]]
+    if suggested and _conflicting_destinations(search.resolved):
         selected, status = None, "needs_input"
         note = "同一段取值出现两个互斥的归属要求，请先明确保留在哪个位置。"
     elif suggested and differences and not request.instruction.strip() and not search.taught_supports(suggested):

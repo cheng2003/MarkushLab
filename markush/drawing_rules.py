@@ -2,16 +2,15 @@
 from collections import defaultdict
 from time import monotonic
 
-from fastapi import HTTPException
+from .stage1_changes import Stage1Conflict
 
 from .chemistry import molecule, split_linked_r_values
 from .contracts import DrawingPreview
 from .cut_preferences import check_preference
 from .cut_rules import atoms, crossing, trace
 from .linked_r_batch import linked_r_chain, chain_sites
-from .stage1_drawing import make_plan
-from .stage1_decisions import check_plan_locks
-from .stage1_names import naming_issues
+from .stage1_drawing import trial_plan
+from .stage1_validation import verified_cut_plan
 
 
 # We compare both sides of one chemically identifiable atom. A repeated
@@ -97,17 +96,6 @@ def _members(trial, pending, lessons, deadline, instruction=""):
             yield name, pair, items, active, taught
 
 
-def verified_cut_plan(plan, ids):
-    """Same whole-draft requirements for a single trial or a cross-family proposal."""
-    summary, out = plan["summary"], plan["outcome"]
-    ids = set(ids)
-    return (bool(ids) and ids <= set(summary["applied_ids"])
-            and not (summary.get("blocked_reasons") or summary["lost"] or summary["scope_lost"]
-                     or naming_issues(plan["rules"]) or out["claim_issues"]
-                     or not summary["checks"]["fragments"] or ids & set(out["draft_scope"]["missing_ids"])
-                     or any(i.get("id") in ids for i in out["validation"]["issues"])))
-
-
 def shared_questions(batch, previous, records, prior, history, decisions, trial, request,
                      questions, initial, deadline):
     """An independent preview per side; no editing, no majority vote and no implicit acceptance."""
@@ -136,15 +124,13 @@ def shared_questions(batch, previous, records, prior, history, decisions, trial,
                 body = DrawingPreview(job_id=request.job_id,expected_head=request.expected_head,
                                       excluded_ids=trial["excluded_ids"],selections=initial+picks,
                                       instruction=instruction)
-                plan = make_plan(batch,previous,records,prior,history,trial,body,decisions=decisions)
-                if decisions:
-                    check_plan_locks(previous,plan,decisions)
+                plan = trial_plan(batch, previous, records, prior, history, decisions, trial, body)
                 summary = plan["summary"]
                 if summary.get("preference_review") or not verified_cut_plan(plan,active):
                     break
                 choices.append(dict(key=side, label=label, picks=picks, after=summary["after"],
                                     scope_complete=summary["scope_complete"], extra_count=summary["extra_count"]))
-            except (HTTPException,ValueError,RuntimeError):
+            except (Stage1Conflict,ValueError,RuntimeError):
                 break
         if len(choices)==2:
             shared.append(dict(atom=name,ids=active,choices=choices,taught=taught,suggested=suggested,

@@ -5,7 +5,7 @@ import { Badge, Busy, Field, Modal, Mol } from './common'
 import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
 import Fragment from './AssignmentFragment'
 import DrawingReview, { DrawingSummary, SharedDecisions } from './DrawingReview'
-import ComparisonControls, {preselected} from './CutComparison'
+import ComparisonControls, {useCutComparison} from './CutComparison'
 import './BatchDrawing.css'
 
 function atomChoices(text) {
@@ -175,38 +175,27 @@ function ComparedFragments({labels, comparison, families, records, selected, cho
 function DrawingComparison({path,trial,records,base,menu,busy,setBusy,onPick}) {
   const [focus,setFocus] = useState(menu[0].key)
   const [instruction,setInstruction] = useState('')
-  const [comparison,setComparison] = useState(null)
-  const [option,choose] = useState(null)
   const [error,setError] = useState('')
-  function clear() {
-    setComparison(null)
-    choose(null)
-    setError('')
-  }
-  async function compare(mode,include) {
+  const {comparison, trial:option, chooseTrial:choose, compare, clear} = useCutComparison({
+    path, body:{...base, family:focus||null}, instruction, onError:setError,
+    onBusy:(active,mode)=>setBusy(!active?'':mode==='local'?'正在逐个核对整批方案…':'正在比较候选，等待 WorkBuddy 返回…'),
+  })
+  function change(setValue, value) {
     clear()
-    setBusy(mode==='local'?'正在逐个核对整批方案…':'正在比较候选，等待 WorkBuddy 返回…')
-    try {
-      const report=await api(path+'/compare',{method:'POST',body:{
-        ...base, family:focus||null, use_model:mode!=='local', model_mode:mode==='single'?'single':'multi',
-        include_structures:include, instruction:instruction.trim(),
-      }})
-      setComparison(report)
-      choose(preselected(report))
-    } catch (e) { setError(e.message) }
-    finally { setBusy('') }
+    setError('')
+    setValue(value)
   }
   const proposal = option?.proposal
   const ids = proposal?.picks.flatMap(p=>p.ids) || []
   return <section className="drawing-family">
     <ComparisonControls title="比较整批切法" available={trial.available} busy={!!busy}
       onCompare={compare} comparison={comparison} selectedTrial={option?.trial} chooseTrial={choose}>
-      <Field label="比较范围"><select value={focus} onChange={e=>{clear();setFocus(e.target.value)}}>
+      <Field label="比较范围"><select value={focus} onChange={e=>change(setFocus,e.target.value)}>
         {menu.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}
       </select></Field>
       <Field label="希望如何拆分"><input maxLength={300} value={instruction} disabled={!!busy}
         placeholder="可选，例如「内侧为亚乙基，外侧为甲氧基」"
-        onChange={e=>{clear();setInstruction(e.target.value)}}/></Field>
+        onChange={e=>change(setInstruction,e.target.value)}/></Field>
     </ComparisonControls>
     {error&&<p className="field-error" role="alert">{error}</p>}
     {comparison&&<ComparedFragments labels={trial.result.site_labels} comparison={comparison} families={trial.result.families}

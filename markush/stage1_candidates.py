@@ -9,10 +9,11 @@ from .chemistry import (ATOM_VARIABLE, ELEMENT_VALUES, LINKED_R_VALUE, atom_vari
                         decompose, draft_attachment_atoms, molecule, rebuild, serialize_draft_mol, set_x1_element)
 from .term_semantics import (CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain,
                              remove_vacant, vacant_endpoint)
-from .stage1_mutations import _remap_ports, combo_key, term_key
+from .stage1_mutations import combo_key, remap_ports, term_key
 
 MAX_ROW_CHOICES = 64
 MAX_X_COMBINATIONS = 16
+MAX_X_ALIGNMENTS = 256
 MAX_CONCRETE_TRIALS = 64
 MAX_PLACEMENT_TRIALS = 256
 
@@ -45,18 +46,18 @@ def possible_absences(core, choices):
         yield site
 
 
-def concrete_variants(group, domains):
+def concrete_variants(group, options):
     """Sanitize only after removing each possible subset of absent aromatic N ports.
 
     Two subsets with the same unlabelled graph can assign a substituent to
     different sites. Keep both. Charge even rejected variants to one budget.
     """
-    if not domains:
-        yield group["core"], [], []
-        return
     choices = group.get("atom_choices")
     remaining = MAX_CONCRETE_TRIALS
-    for option in product(*domains):
+    for option in options:
+        if not option:
+            yield group["core"], [], []
+            continue
         variables = [f"X{i}={s}" for i, s in enumerate(option, 1)]
         base = concrete_core(group, variables)
         possible = sorted(possible_absences(base, choices))
@@ -150,7 +151,7 @@ def split_concrete(group, records, concrete, variables, vacancies):
         mapping = {port: original[edge] for edge, port in actual.items() if port != original[edge]}
 
     def restore(parts):
-        return [*variables, *vacancies, *_remap_ports(parts, mapping)]
+        return [*variables, *vacancies, *remap_ports(parts, mapping)]
 
     split = decompose(records, concrete, collect_choices=True)
     can_suggest = concrete == group["core"] and not variables and not vacancies
@@ -258,6 +259,55 @@ def linked_drawing_choices(row, initial):
     return list(choices.values()), False
 
 
+def _x_query(core, positions, domains):
+    """A necessary subgraph, never a candidate drawing.
+
+    Joining fragments can remove ports and add bonds, but cannot remove a
+    scaffold heavy atom or its bond to another fixed or variable heavy atom.
+    Ignore bond orders here: aromaticity can change on substitution or closure.
+    """
+    query = Chem.RWMol()
+    indices = {}
+    allowed = {atom.GetIdx():{ELEMENT_VALUES[v] for v in domains[i-1]}
+               for i,atom in positions.items()}
+    for atom in core.GetAtoms():
+        if atom.GetAtomicNum() <= 1:
+            continue
+        numbers = allowed.get(atom.GetIdx(), {atom.GetAtomicNum()})
+        smarts = "[" + ",".join(f"#{n}" for n in sorted(numbers)) + "]"
+        indices[atom.GetIdx()] = query.AddAtom(Chem.AtomFromSmarts(smarts))
+    for bond in core.GetBonds():
+        u,v = bond.GetBeginAtomIdx(),bond.GetEndAtomIdx()
+        if u in indices and v in indices:
+            query.AddBond(indices[u],indices[v],Chem.BondType.UNSPECIFIED)
+    return query.GetMol(), [indices[positions[i].GetIdx()] for i in range(1,len(domains)+1)]
+
+
+def _x_options(target, query, columns, domains):
+    """Union all orientations. Carbon and CH remain separate terms when both fit."""
+    if target is None:
+        raise ReconstructionUncertain("无法解析输入分子。")
+    matches = target.GetSubstructMatches(query, uniquify=False, maxMatches=MAX_X_ALIGNMENTS+1)
+    if len(matches)>MAX_X_ALIGNMENTS:
+        raise CandidateSearchLimit("X 位的骨架对齐超过搜索上限，请单独核对。")
+    options = set()
+    for order in matches:
+        choices = []
+        for column, domain in zip(columns, domains, strict=True):
+            atom = target.GetAtomWithIdx(order[column])
+            # Same necessary condition as validate_ch_sites. D/T must remain
+            # explicit terms and cannot stand for the ordinary H of CH.
+            ordinary_ch = (atom.GetTotalNumHs(includeNeighbors=True) == 1 and
+                           not any(a.GetAtomicNum() == 1 and a.GetIsotope() for a in atom.GetNeighbors()))
+            choices.append([v for v in domain if ELEMENT_VALUES[v] == atom.GetAtomicNum()
+                            and (v != "CH" or ordinary_ch)])
+        for option in product(*choices):
+            options.add(option)
+            if len(options)>MAX_X_COMBINATIONS:
+                raise CandidateSearchLimit("本条分子仍有过多 X 取值组合，超过试算上限，请缩小取值范围。")
+    return tuple(sorted(options))
+
+
 def solve_rows(group, records):
     """Keep ambiguous alignments separate from unique solutions, even across X choices."""
     count = atom_variable_count(group)
@@ -265,15 +315,41 @@ def solve_rows(group, records):
     core = molecule(group["core"])
     if not core:
         raise ValueError("当前通式无法解析。")
-    if count:
-        atom_variable_positions(core, count, atom_choices=choices)
+    positions = atom_variable_positions(core, count, atom_choices=choices) if count else {}
     domains = [(choices or {}).get(f"X{i}", ("CH","N")) for i in range(1, count+1)]
     rows = {r["id"]:r for r in records if not r["problems"]}
     if not rows:
         return {}, {}
-    if prod(map(len,domains)) > MAX_X_COMBINATIONS:
-        return {}, {key:dict(code="search_limited", reason="X 取值组合超过试算上限，请缩小取值范围。", options=[])
-                    for key in rows}
+    if prod(map(len,domains)) <= MAX_X_COMBINATIONS:
+        return _solve_options(group, rows, product(*domains))
+
+    # Large nominal domains may have very few possibilities on a particular
+    # molecule. Share decomposition only across identical surviving domains.
+    query, columns = _x_query(core, positions, domains)
+    batches = defaultdict(dict)
+    auto, pending = {}, {}
+    for key,row in rows.items():
+        try:
+            options = _x_options(molecule(row["key"]),query,columns,domains)
+        except CandidateSearchLimit as exc:
+            pending[key] = dict(code="search_limited", reason=str(exc), options=[])
+        except (ValueError, RuntimeError):
+            pending[key] = dict(code="calculation_failed", reason="X 位对齐未能核完，请重新试算或单独核对。", options=[])
+        else:
+            if options:
+                batches[options][key] = row
+            else:
+                pending[key] = dict(code="template_mismatch", reason="输入与母核连接、X 位元素或 CH 氢数不符。", options=[])
+    for options, subset in batches.items():
+        matched, waiting = _solve_options(group, subset, options)
+        auto.update(matched)
+        pending.update(waiting)
+    return ({k:auto[k] for k in rows if k in auto}, {k:pending[k] for k in rows if k in pending})
+
+
+def _solve_options(group, rows, x_options):
+    count = atom_variable_count(group)
+    choices = group.get("atom_choices")
     found = defaultdict(dict)
     diagnostics, uncertain, incomplete, alignments = {}, set(), set(), {}
     exclusions, failed = {}, set()
@@ -311,7 +387,7 @@ def solve_rows(group, records):
             values[signature] = parts
 
     try:
-        variants = list(concrete_variants(group, domains))
+        variants = list(concrete_variants(group, x_options))
     except CandidateSearchLimit as exc:
         return {}, {key:dict(code="search_limited", reason=str(exc), options=[]) for key in rows}
     except (ValueError, RuntimeError):

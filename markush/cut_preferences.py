@@ -4,7 +4,7 @@ import re
 
 from rdkit import Chem
 
-from .chemistry import core_site_labels, direct_bond_type, molecule, split_linked_r_values
+from .chemistry import ELEMENT_SYMBOLS, core_site_labels, direct_bond_type, molecule, split_linked_r_values
 from .linked_r_batch import chain_sites, linked_r_chain
 from . import cut_rules
 
@@ -24,13 +24,13 @@ _GROUPS = {
     "乙氧基": ("[OX2;H0]-[CH2;X4]-[CH3;X4]", 3),
     "羟基": ("[OX2;H1]", 1),
     "氨基": ("[NX3;H2]", 1),
-    "胺氮": (cut_rules._ANCHORS["胺氮"], 1),
-    "硫": ("[#16]", 1),
+    "胺氮": (cut_rules.ANCHORS["胺氮"], 1),
+    "硫": (cut_rules.ANCHORS["硫"], 1),
     "氨基氮": ("[NX3;H1,H2]", 1),
-    "醚氧": ("[OX2;H0](-[#6;!$(C=O)])-[#6;!$(C=O)]", 1),
+    "醚氧": (cut_rules.ANCHORS["醚氧"], 1),
     "连接氧": ("[OX2;H0]", 1),
-    "氧": ("[#8]", 1),
-    "氮": ("[#7]", 1),
+    "氧": (cut_rules.ANCHORS["氧"], 1),
+    "氮": (cut_rules.ANCHORS["氮"], 1),
     "氢": ("[1#1,0#1]", 1),
     "卤素": ("[F,Cl,Br,I]", 1),
     "卤原子": ("[F,Cl,Br,I]", 1),
@@ -45,6 +45,44 @@ _ASSIGN = re.compile(_PLACE + r"(?:变量)?(?:必须)?((?:只|仅)?(?:保留|留
 _PLACE_GROUP = re.compile(r"(?:只把|把)?" + _GROUP + r"(?:给|归|留给|在|放在)" + _PLACE)
 _ISOLATE = re.compile(_GROUP + r"(?:必须)?(?:单列|单独(?:列出|一段|一位|成段|成一段))")
 _ALL = re.compile(r"(?:整批|所有编号|所有类别|全部编号|每条分子)(?:均|都)?[，,：:]?")
+
+
+def site_names(core):
+    return {f"R{i}": name for i, name in core_site_labels(core).items()} if core else {}
+
+
+# Translate a complete token once. Sequential substitution corrupts swapped R1/R2,
+# and a partial match could silently interpret a stale R10 as the displayed R1.
+_LABEL = re.compile(r"(?:环)?[A-Za-z][A-Za-z0-9'_-]*")
+_PORT = re.compile(r"R[1-9]\d*")
+
+
+def site_instruction(text, labels):
+    """Resolve visible site names before local parsing or sharing anonymous tool evidence."""
+    lookup = {name: key for key, name in labels.items()}
+    if len(lookup) != len(labels):
+        return None
+    if all(k == v for k,v in labels.items()):
+        if labels and any(token not in lookup and token.startswith(("环", "R"))
+                          for token in _LABEL.findall(text)):
+            return None
+        return text
+    if re.search(r"(?:环|[A-Za-z])\s+[A-Za-z0-9]", text):
+        return None
+
+    def resolve(match):
+        token = match[0]
+        if token not in lookup or (token in ELEMENT_SYMBOLS and not token.startswith("R")):
+            raise ValueError
+        return lookup[token]
+    try:
+        return _LABEL.sub(resolve, text)
+    except ValueError:
+        return None
+
+
+def _displayed(text, labels):
+    return _PORT.sub(lambda match: labels[match[0]], text)
 
 
 def _site(place, sites):
@@ -159,7 +197,10 @@ def needs_separate_choices(instruction):
 
 def verify_interpretation(conditions, core, trials, original, *, atom_choices=None):
     """An interpretation is a hypothesis for a human to confirm, never a saved preference."""
-    if needs_separate_choices(original) or not isinstance(conditions, dict) or not 1 <= len(conditions) <= 12:
+    labels = site_names(core)
+    original = site_instruction(original, labels)
+    if (original is None or needs_separate_choices(original)
+            or not isinstance(conditions, dict) or not 1 <= len(conditions) <= 12):
         raise ValueError
     sites = chain_sites(linked_r_chain(molecule(core)))
     for match in _ZERO_ATOMS.finditer(re.sub(r"\s+", "", original)):
@@ -177,17 +218,19 @@ def verify_interpretation(conditions, core, trials, original, *, atom_choices=No
         raise ValueError
     if "其余" in conditions.values():
         clauses.append("其余归"+sites[-1])
-    text = "，".join(clauses)
+    text = _displayed("，".join(clauses), labels)
     matches = {t["trial"]:check_preference(text,core,t["proposal"],atom_choices=atom_choices)[0]
                for t in trials if t["passed"]}
     supported = [n for n,ok in matches.items() if ok]
     number = supported[0] if len(supported)==1 and None not in matches.values() else None
-    return dict(conditions=conditions, trial=number)
+    return dict(conditions={labels[k]:v for k,v in conditions.items()}, trial=number)
 
 
 def check_preference(instruction, core, proposal, *, atom_choices=None):
     """Return (match, reason). An inconclusive check is never positive evidence."""
-    text = re.sub(r"\s+", "", instruction).removeprefix("请")
+    labels = site_names(core)
+    instruction = site_instruction(instruction, labels)
+    text = re.sub(r"\s+", "", instruction or "").removeprefix("请")
     if not text or not core or not proposal["assignments"]:
         return None, ""
     scope = _ALL.match(text)
@@ -200,15 +243,7 @@ def check_preference(instruction, core, proposal, *, atom_choices=None):
         if not edges:
             return None, ""  # forks, cycles and multiple chains have no single outer end
         sites = chain_sites(edges)
-        # Match R numbers exactly as displayed on the drawing. Translate back to
-        # internal atom-map numbers only after resolving all position words.
-        labels = core_site_labels(core)
-        visible = [labels[int(site[1:])] for site in sites]
-        if len(set(labels.values())) != len(labels):
-            return None, ""
-        lookup = dict(zip(visible,sites,strict=True))
-        requirements = [(lookup.get(place), group, exact, clause)
-                        for place,group,exact,clause in _requirements(text, visible)]
+        requirements = _requirements(text, sites)
         if not requirements:
             return None, ""
         counts = [0] * len(requirements)
@@ -223,7 +258,7 @@ def check_preference(instruction, core, proposal, *, atom_choices=None):
                     unknown = True
     except (ValueError, RuntimeError):
         return None, ""
-    reason = "，".join(f"{count} 条不符合「{rule[3]}」" for count, rule in zip(counts, requirements) if count)
+    reason = "，".join(f"{count} 条不符合「{_displayed(rule[3], labels)}」" for count, rule in zip(counts, requirements) if count)
     if reason:
         return False, reason
     return (None if unknown else True), ""

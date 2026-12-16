@@ -10,9 +10,9 @@ import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
 import { CHEMDRAW_CANVAS_SETTINGS, installKetcherLocalization, KETCHER_SIMPLIFIED_BUTTONS } from './ketcherConfig'
 
 const provider = new StandaloneStructServiceProvider()
-const CUSTOM_VAR_PATTERN = /^[A-Za-z][A-Za-z0-9'_-]{0,11}$/
+const CUSTOM_VAR_PATTERN = /^(?:[A-Za-z][A-Za-z0-9'_-]{0,11}|环[A-Z])$/
 const CUSTOM_SITE_AAM_OFFSET = 1000
-const CORE_PRESETS = ['X', 'Y', 'Z', 'X1', 'X2', 'X3', 'Y1', 'Ra', 'Rb', 'R1a', 'R1b']
+const CORE_PRESETS = ['X', 'Y', 'Z', 'X1', 'X2', 'X3', 'Y1', 'Ra', 'Rb', 'R1a', 'R1b', '环A', '环B']
 const SPLIT_PRESETS = ['Ra', 'Rb', 'R1a', 'R1b', 'Y1', 'Y2', 'Z']
 const CHAIN_PRESETS = [[1, 6], [1, 4], [1, 3], [0, 4], [2, 6]]
 
@@ -99,6 +99,9 @@ async function exportMolfileWithAliases(ketcher, customPorts = null) {
     const alias = (atom.alias || '').trim()
     const pseudo = atom.isPseudo?.() ? (atom.label || '').trim() : ''
     const customLabel = CUSTOM_VAR_PATTERN.test(alias) ? alias : (CUSTOM_VAR_PATTERN.test(pseudo) ? pseudo : '')
+    if (/[^\x00-\x7f]/.test(alias || pseudo) && !CUSTOM_VAR_PATTERN.test(alias || pseudo)) {
+      throw new Error('中文变量名仅支持环A至环Z，请检查画布中的标签。')
+    }
     if (customLabel) {
       const savedPort = customPorts?.get(aid) || 0
       const aam = savedPort ? CUSTOM_SITE_AAM_OFFSET + savedPort : (Number(atom.aam) || 0)
@@ -155,7 +158,7 @@ async function exportMolfileWithAliases(ketcher, customPorts = null) {
     if (!best || bestDist > 0.25) {
       best = atomEntries.find(entry => !matched.has(entry.lineIdx) && entry.idx === custom.seq) || best
     }
-    if (!best) continue
+    if (!best) throw new Error('无法确定变量的连接位置，请检查画布。')
     matched.add(best.lineIdx)
     const aam = custom.aam || best.aam || 0
     lines[best.lineIdx] = `${best.prefix}${best.idx} "${custom.label}"${best.gap}${best.xStr} ${best.yStr} ${best.zStr} ${aam}${best.tail}`
@@ -490,22 +493,25 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       throw new Error('SMILES 已解析，但画布未能载入结构。请检查变量标记和键型。')
     }
     customPortsRef.current.clear()
-    if (customHeader && instance.current?.editor) {
-      try {
-        const customMap = JSON.parse(customHeader)
-        struct.atoms.forEach((atom, aid) => {
-          const label = customMap[String(atom.aam)]
-          if (label) {
-            const siteNum = Number(atom.aam) > CUSTOM_SITE_AAM_OFFSET ? Number(atom.aam) - CUSTOM_SITE_AAM_OFFSET : 0
-            if (siteNum > 0) customPortsRef.current.set(aid, siteNum)
-            // Keep atom.aam = 0 in Ketcher so no invisible ".1003." AAM text inflates the selection box.
-            const action = fromAtomsAttrs(editor.render.ctab, aid, {
-              label: 'C', alias: label, rglabel: null, aam: 0,
-            }, true)
-            editor.update(action, true)
-          }
-        })
-      } catch { /* ignore malformed header */ }
+    if (customHeader) {
+      const pending = new Map(Object.entries(JSON.parse(customHeader)))
+      const updates = []
+      struct.atoms.forEach((atom, aid) => {
+        const key = String(atom.aam)
+        const label = pending.get(key)
+        if (!label || !CUSTOM_VAR_PATTERN.test(label) || Number(key) <= CUSTOM_SITE_AAM_OFFSET) return
+        pending.delete(key)
+        updates.push({aid, label, port: Number(key) - CUSTOM_SITE_AAM_OFFSET})
+      })
+      if (pending.size) throw new Error('画布未完整载入变量名和对应位置，请重新载入通式。')
+      for (const {aid,label,port} of updates) {
+        customPortsRef.current.set(aid, port)
+        // Keep the original port outside Ketcher's visible atom mapping.
+        const action = fromAtomsAttrs(editor.render.ctab, aid, {
+          label: 'C', alias: label, rglabel: null, aam: 0,
+        }, true)
+        editor.update(action, true)
+      }
     }
   }
 
@@ -556,7 +562,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       return
     }
     if (!CUSTOM_VAR_PATTERN.test(label)) {
-      setError('变量名需以英文字母开头，仅限字母、数字、下划线或撇号（最多 12 位），如 X1、Y1、R1a、Ra。')
+      setError('中文变量名支持环A至环Z。英文变量名以字母开头，允许字母、数字、下划线、连字符或撇号，最多 12 位。')
       return
     }
     const ketcher = instance.current
@@ -620,9 +626,9 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       return
     }
     const isNativeR = rNum >= 1 && rNum <= 32 && !portInUseByOther && (siteNum === 0 || siteNum === rNum)
-    if (isNativeR) {
-      customPortsRef.current.delete(aid)
-    } else if (siteNum > 0) {
+    // Undoing a change back to the original R number must restore the
+    // alias on the same port, including non-consecutive numbers.
+    if (siteNum > 0) {
       customPortsRef.current.set(aid, siteNum)
     }
     const attrs = isNativeR
@@ -901,7 +907,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
               disabled={saving||previewing} onChange={event=>setSmilesInput(event.target.value)}/></Field>
             <button type="submit" className="button secondary" disabled={!ready||saving||previewing||!smilesInput.trim()}>载入画布</button>
           </form>
-          <p>支持 [*:1]、[R1]、R1、*、[Y1]、[C1-C6] 及 ChemDraw SMILES（含 CXSMILES）。{formulaXSites>0?'请沿用原 X 位原子映射编号。':''}</p>
+          <p>支持 [*:1]、[R1]、R1、*、[Y1]、[环A]、[C1-C6] 及 ChemDraw SMILES（含 CXSMILES）。{formulaXSites>0?'请沿用原 X 位原子映射编号。':''}</p>
         </section>}
         {drawingPanel==='reference'&&<aside className="drawing-panel drawing-reference" aria-label={referenceLabel}>
           <h3>{isFragment?'正文片段原图':value&&isFormula?'编辑前的通式':'编辑说明'}</h3>
@@ -928,7 +934,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
           <p>先在画布选中一个原子，再应用自定义名称或点选常用标签。</p>
           <div className="drawing-fields">
             <Field label="自定义变量名"><input className="mono" maxLength={12}
-              placeholder="例如 Y1、R1a、Ra"
+              placeholder="例如 环A、Y1、R1a"
               value={customVarInput} disabled={!ready||saving||previewing}
               onChange={event=>{setCustomVarInput(event.target.value); setCustomVarNotice('')}}
               onKeyDown={event=>{if (event.key==='Enter') { event.preventDefault(); applyCustomVar() }}}/></Field>

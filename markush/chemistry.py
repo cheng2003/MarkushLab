@@ -136,14 +136,15 @@ def attachment_bond_types(mol):
 
 
 FULLWIDTH_SMILES = str.maketrans("（）［］：＊＝＃｜　", "()[]:*=#| ")
-CUSTOM_VAR_LABEL = re.compile(r"^[A-Za-z][A-Za-z0-9'_-]{0,11}$")
+RING_LABEL = r"环[A-Z]"
+CUSTOM_VAR_LABEL = re.compile(rf"(?:[A-Za-z][A-Za-z0-9'_-]{{0,11}}|{RING_LABEL})")
 CHAIN_LENGTH_LABEL = re.compile(r"^C(0|[1-9]\d?)-C([1-9]\d?)$")
 CUSTOM_SITE_AAM_OFFSET = 1000
 ELEMENT_SYMBOLS = frozenset(Chem.GetPeriodicTable().GetElementSymbol(z) for z in range(1, 119))
 CUSTOM_BRACKET_VAR = re.compile(
-    r"\[(R[1-9]\d*[a-zA-Z][A-Za-z0-9']*|R(?!(?:e|h|u|n|f|g)\])[a-z][a-z0-9']*|[XYZLQ]\d*|[AB][1-9]\d*|Ar\d*|Het\d*|Cy\d*|C(?:0|[1-9]\d?)-C[1-9]\d?)\]"
+    r"\[(" + RING_LABEL + r"|R[1-9]\d*[a-zA-Z][A-Za-z0-9']*|R(?!(?:e|h|u|n|f|g)\])[a-z][a-z0-9']*|[XYZLQ]\d*|[AB][1-9]\d*|Ar\d*|Het\d*|Cy\d*|C(?:0|[1-9]\d?)-C[1-9]\d?)\]"
 )
-CUSTOM_CX_LABEL = re.compile(r"^_?([A-Za-z][A-Za-z0-9'_-]{0,11})$")
+CUSTOM_CX_LABEL = re.compile(r"_?(" + CUSTOM_VAR_LABEL.pattern + ")")
 
 
 def parse_chain_length_label(label):
@@ -186,6 +187,8 @@ def custom_variable_label(atom):
             raw = raw[1:]
         if CUSTOM_VAR_LABEL.fullmatch(raw):
             return raw
+        if not raw.isascii():
+            raise ValueError("中文位点名只支持环A至环Z，请检查变量名。")
     return ""
 
 
@@ -245,6 +248,8 @@ def read_molfile_with_custom_labels(molfile, *, original_isotopes=None, auto_num
             continue
         if in_atom_block and (match := V3000_ATOM_LINE.match(line)):
             prefix, idx_str, token, rest = match.groups()
+            if not token.isascii() and not re.fullmatch(RING_LABEL, token.strip('"')):
+                raise ValueError("中文位点名只支持环A至环Z，请检查变量名。")
             custom = None
             if token.startswith('"') and token.endswith('"'):
                 inner = token[1:-1].strip()
@@ -322,11 +327,16 @@ def draft_smiles_molecule(text, *, auto_number=True):
         return None
 
     # 1. Preserve custom bracketed Markush labels like [X1], [Y1], [Z], [R1a] first.
-    custom_tokens = []
+    # A pasted SMILES can contain arbitrary atom maps. Temporary markers must
+    # never alias a real port (including R numbers supplied outside brackets).
+    custom_tokens = {}
+    occupied = {int(number) for number in re.findall(r"[0-9]+", smiles)}
+    markers = (n for n in count(900001) if n not in occupied)
 
     def replace_custom(match):
-        custom_tokens.append(match[1])
-        return f"[*:{900000 + len(custom_tokens)}]"
+        marker = next(markers)
+        custom_tokens[marker] = match[1]
+        return f"[*:{marker}]"
 
     smiles = CUSTOM_BRACKET_VAR.sub(replace_custom, smiles)
 
@@ -349,8 +359,10 @@ def draft_smiles_molecule(text, *, auto_number=True):
     # Restore custom bracketed variable labels.
     if custom_tokens:
         for atom in mol.GetAtoms():
-            if atom.GetAtomicNum() == 0 and 900001 <= atom.GetAtomMapNum() <= 900000 + len(custom_tokens):
-                label = custom_tokens[atom.GetAtomMapNum() - 900001]
+            if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() in custom_tokens:
+                label = custom_tokens[atom.GetAtomMapNum()]
+                if atom.HasProp("atomLabel") and atom.GetProp("atomLabel").removeprefix("_") != label:
+                    raise ValueError("同一变量位置有两个不同的名称，请核对 SMILES 和附加标签。")
                 atom.SetAtomMapNum(0)
                 atom.SetProp("atomLabel", label)
 
@@ -362,9 +374,13 @@ def draft_smiles_molecule(text, *, auto_number=True):
 
     # Read CXSMILES / drawing labels on dummy atoms (_R1, R1, R1a, X1, Y, etc.).
     for atom in mol.GetAtoms():
-        if atom.GetAtomicNum() or not atom.HasProp("atomLabel"):
+        if not atom.HasProp("atomLabel"):
             continue
         raw_label = atom.GetProp("atomLabel").strip()
+        if atom.GetAtomicNum():
+            if not raw_label.isascii():
+                raise ValueError("环变量名只能标在通式中的变量位置，不能替换真实元素。")
+            continue
         if match := re.fullmatch(r"_?R([1-9]\d*)", raw_label):
             number = int(match[1])
             if number > 2_147_483_647:
@@ -2475,6 +2491,10 @@ def draft_figure_molfile(mol, x_sites, *, substituent=False):
 
 
 def format_svg_variable_label(label, *, compact=False):
+    if re.fullmatch(RING_LABEL, label):
+        # RDKit lays out bytes, not Chinese glyphs. Reserve a single two-letter
+        # atom label so bond ends, highlights and the viewport still fit.
+        return "Ww"
     if compact and (match := re.fullmatch(r"([A-Za-z]+)(\d+)([a-zA-Z]*)", label)):
         return f"{match[1]}<sub>{match[2]}{match[3]}</sub>"
     return label
@@ -2567,7 +2587,8 @@ def draw_substituent(drawer, mol, *, highlight=None):
     for atom in mol.GetAtoms():
         if atom.GetAtomicNum() == 0 and (site := atom.GetAtomMapNum()):
             index = atom.GetIdx()
-            options.atomLabels[index] = "" if index in cuts else substituent_variable_label(atom) or f"R{site}"
+            label = substituent_variable_label(atom) or f"R{site}"
+            options.atomLabels[index] = "" if index in cuts else format_svg_variable_label(label)
     drawer.DrawMolecule(depiction, highlightAtoms=highlight or [])
     black = (0., 0., 0.)
     drawer.SetColour(black)
@@ -2585,6 +2606,38 @@ def draw_substituent(drawer, mol, *, highlight=None):
         p1 = Point2D(cx + uy * half_width, cy - ux * half_width)
         p2 = Point2D(cx - uy * half_width, cy + ux * half_width)
         drawer.DrawWavyLine(p1, p2, black, black, 6, min(2.4, 0.09 * length), True)
+
+
+def ring_labels(mol):
+    return {atom.GetIdx(): name for atom in mol.GetAtoms()
+            if (name := custom_variable_label(atom)) and re.fullmatch(RING_LABEL, name)}
+
+
+def ring_label_boxes(drawing, names):
+    """Follow RDKit's exact glyph positions, including west-facing and internal sites.
+
+    The SVG and Cairo renderers use the same FreeType layout. Only paths owned
+    by the target atom are labels. Bonds and highlighted circles stay in place.
+    """
+    for index, name in names.items():
+        paths = re.findall(rf"<path class='atom-{index}' d='[^']+' fill='[^']+'\s*/>", drawing)
+        if len(paths) != 2:
+            raise ValueError(f"无法可靠定位 {name} 的图示，请核对通式。")
+        positions = [(float(x),float(y)) for path in paths
+                     for x,y in re.findall(r"[ML] (-?[\d.]+) (-?[\d.]+)", path)]
+        xs, ys = zip(*positions)
+        bounds = min(xs),min(ys),max(xs),max(ys)
+        yield index, name, paths, bounds
+
+
+def _svg_ring_labels(drawing, names):
+    for index, name, paths, (left,top,right,bottom) in ring_label_boxes(drawing,names):
+        size = min((right-left)/1.85, (bottom-top)*1.15)
+        text = (f"<text class='atom-{index}' x='{(left+right)/2:.2f}' y='{(top+bottom)/2:.2f}' "
+                f"text-anchor='middle' dominant-baseline='central' font-size='{size:.2f}' "
+                f"font-family='Microsoft YaHei, SimHei, sans-serif'>{name}</text>")
+        drawing = drawing.replace(paths[0], text, 1).replace(paths[1], "", 1)
+    return drawing
 
 
 @lru_cache(maxsize=4096)
@@ -2606,7 +2659,7 @@ def _svg_cached(smiles, highlight_key, width, height, monochrome, x1, x_sites, s
         draw_variable_labels(mol, options, x1=x1, x_sites=x_sites)
         drawer.DrawMolecule(mol, highlightAtoms=visible)
     drawer.FinishDrawing()
-    drawing = drawer.GetDrawingText()
+    drawing = _svg_ring_labels(drawer.GetDrawingText(), ring_labels(mol))
     if monochrome and not visible:
         # RDKit can color individual annotations outside the atom palette.
         for color in set(re.findall(r"#[0-9a-fA-F]{6}\b", drawing)):

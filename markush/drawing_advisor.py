@@ -1,16 +1,15 @@
 """Compare current drawing choices in memory, without first saving an incomplete revision."""
 from collections import defaultdict
 
-from fastapi import HTTPException
+from .stage1_changes import Stage1Conflict
 
-from .chain_tools import CutEvidence, POSITION_LABELS, _description, _signature
+from .chain_tools import CutEvidence, POSITION_LABELS, describe_cut, cut_signature
 from .chemistry import split_linked_r_values
 from .contracts import DrawingChoice
 from .cut_preferences import check_preference
 from .stage1_candidates import MAX_ROW_CHOICES
-from .stage1_decisions import check_plan_locks
-from .stage1_drawing import _choices, history_protection, make_plan
-from .drawing_rules import verified_cut_plan
+from .stage1_drawing import resolve_choices, history_protection, trial_plan
+from .stage1_validation import trial_summary, verified_cut_plan
 
 
 def _menu(trial, focus):
@@ -18,7 +17,7 @@ def _menu(trial, focus):
         return [(p["id"],p["options_by_id"]) for p in trial["position_choices"]]
     family = next((f for f in trial["families"] if f["key"]==focus), None)
     if not family or family.get("alignments"):
-        raise HTTPException(409, "请先人工核对骨架位置，或重新选择本次试算中的类别。")
+        raise Stage1Conflict("请先人工核对骨架位置，或重新选择本次试算中的类别。")
     return [(o["key"], {k:o["key"] for k in family["ids"]}) for o in family["options"]]
 
 
@@ -33,18 +32,18 @@ class DrawingTools(CutEvidence):
         self.history, self.decisions, self.drawing, self.body = history, decisions, trial, body
         self.positions = body.family is None
         self.labels, self.members, self.variants = {}, {}, {}
-        _,manual,excluded,undo = _choices(trial,body,allow_empty=True)
+        _,manual,excluded,undo = resolve_choices(trial,body,allow_empty=True)
         held = set(body.held_ids)
         if len(held)!=len(body.held_ids) or not held <= {k for f in trial["families"] for k in f["ids"]}:
-            raise HTTPException(409, "保留的编号重复或不属于本次候选，请重新试算。")
+            raise Stage1Conflict("保留的编号重复或不属于本次候选，请重新试算。")
         frozen = set(manual) | held | excluded | undo | set(trial["undoable_ids"])
         frozen.update(trial["excluded_ids"])
         menu = _menu(trial,body.family)
         if not 2<=len(menu)<=MAX_ROW_CHOICES:
-            raise HTTPException(409, "请选择至少有两种完整切法且未超过搜索上限的类别，或核对可用的位置规则。")
+            raise Stage1Conflict("请选择至少有两种完整切法且未超过搜索上限的类别，或核对可用的位置规则。")
         rows = set.intersection(*(set(mapping) for _,mapping in menu)) - frozen
         if not rows:
-            raise HTTPException(409, "没有可供比较的未选择编号，已选取值及例外保持不变。")
+            raise Stage1Conflict("没有可供比较的未选择编号，已选取值及例外保持不变。")
         options = {k:(f["key"],{o["key"]:o["assignments"][k] for o in f["options"]})
                    for f in trial["families"] for k in f["ids"] if k in rows}
         self.target = dict(assignments=options)
@@ -62,7 +61,7 @@ class DrawingTools(CutEvidence):
                 sites = tuple(values)
                 if (not values or unchanged.setdefault(key,sorted(ordinary))!=sorted(ordinary)
                         or layouts.setdefault(key,sites)!=sites):
-                    raise HTTPException(409, "切法涉及不同骨架或原子变量，请逐类确认归属。")
+                    raise Stage1Conflict("切法涉及不同骨架或原子变量，请逐类确认归属。")
                 additions[family,option].append(key)
                 members.append(dict(code=code, ids=[key], sites=sites, cut=tuple(values.values())))
             first = members[0]
@@ -71,7 +70,7 @@ class DrawingTools(CutEvidence):
                 label = POSITION_LABELS[ref]
             else:
                 labels = trial.get("site_labels", {})
-                label, _ = _description([labels.get(k,k) for k in first["sites"]],tuple(map(_signature,first["cut"])))
+                label, _ = describe_cut([labels.get(k,k) for k in first["sites"]],tuple(map(cut_signature,first["cut"])))
             self.labels[code] = dict(label=label, reason=f"适用于 {len(members)} 条未选择的编号")
             picks = [DrawingChoice(family=f,option=o,ids=ids) for (f,o),ids in additions.items()]
             self.variants[code] = (ref, picks)
@@ -102,17 +101,12 @@ class DrawingTools(CutEvidence):
         ref, picks = self.variants[code]
         # The cache stores only neutral evidence. Apply the current preference after retrieval.
         request = self.body.model_copy(update={"selections":[*self.body.selections,*picks], "instruction":""})
-        plan = make_plan(self.batch,self.previous,self.records,self.prior,self.history,self.drawing,request)
-        if self.decisions:
-            check_plan_locks(self.previous,plan,self.decisions)
-        summary, outcome = plan["summary"], plan["outcome"]
+        plan = trial_plan(self.batch, self.previous, self.records, self.prior, self.history,
+                          self.decisions, self.drawing, request)
         chosen = {key:plan_group["assignments"][key] for plan_group in plan["rules"]["groups"]
                   for key in self.target["assignments"].keys() & plan_group["assignments"].keys()}
-        scope = outcome["draft_scope"]
-        invalid = chosen.keys()!=self.target["assignments"].keys() or not verified_cut_plan(plan,chosen)
-        result = dict(can_apply=not invalid, after=summary["after"],total=len(self.records),
-                      remaining=len(self.records)-summary["after"],extra_count=scope["extra_count"],
-                      scope_complete=scope["complete"],withheld_ids=[])
+        valid = chosen.keys() == self.target["assignments"].keys() and verified_cut_plan(plan, chosen)
+        result = trial_summary(plan["outcome"], len(self.records), valid)
         return dict(assignments=chosen, recommendations=self.members[code], repair_preview=result,
                     classes=[self.labels[code]], choice=ref, picks=[p.model_dump() for p in picks])
 
@@ -124,7 +118,8 @@ def combined_interpretation(tools, report, began):
     from .cut_preferences import verify_interpretation
 
     trial, request = tools.drawing, tools.body
-    conditions = report["interpretation"]["conditions"]
+    displayed = report["interpretation"]["conditions"]
+    conditions = {key: displayed[name] for key, name in trial["site_labels"].items() if name in displayed}
     focus = report["trials"][report["interpretation"]["trial"]-1]
     if (not request.family or request.lock or report["skipped"] or not report["screening_complete"]
             or not all(t["passed"] for t in report["trials"])
@@ -160,19 +155,18 @@ def combined_interpretation(tools, report, began):
                 if match:
                     picks.extend(other.variants[match][1])
                     ids.update(other.assignments(match))
-        except (HTTPException, RuntimeError, ValueError):
+        except (Stage1Conflict, RuntimeError, ValueError):
             continue
     if len(picks)<2 or monotonic()>=end:
         return None
     try:
         combined = request.model_copy(update={"selections":[*request.selections,*picks]})
-        plan = make_plan(tools.batch,tools.previous,tools.records,tools.prior,tools.history,trial,combined)
-        if tools.decisions:
-            check_plan_locks(tools.previous,plan,tools.decisions)
+        plan = trial_plan(tools.batch, tools.previous, tools.records, tools.prior, tools.history,
+                          tools.decisions, trial, combined)
         if verified_cut_plan(plan,ids):
             s = plan["summary"]
             return dict(picks=[p.model_dump() for p in picks],ids=sorted(ids),after=s["after"],
                         extra_count=s["extra_count"],scope_complete=s["scope_complete"])
-    except (HTTPException,RuntimeError,ValueError):
+    except (Stage1Conflict,RuntimeError,ValueError):
         return None
 

@@ -18,6 +18,26 @@ RENDER_VERSION = 5  # Reassess ordered ports against visible claim wording.
 CHECKS = {"inputs", "variables", "reconstruction", "assignments", "fragments", "scope"}
 
 
+def stage1_preview(rules, *, inherit=False):
+    draft = stage1_draft(rules)
+    content = stage1_claim_body(rules, draft, inherit=inherit)
+    draft.update({key: content[key] for key in ("body", "fragments", "sub_definitions", "text_audit")})
+    if rules["stage"] == 1:
+        draft["structure_review"] = {
+            "groups": [(draft["structures"][group["name"]]["label"], "、".join(group["assignments"]) or "无", group["core"])
+                       for group in rules["groups"]],
+            "inputs": content["inputs"],
+            "mappings": content["mappings"],
+        }
+    return draft
+
+
+def limit_paragraphs(draft):
+    return [{"group": block["fragment_edit"]["group"], "text": block["text"]}
+            for block in draft["body"] if block.get("fragment_edit", {}).get("read_only")
+            and block.get("text")]
+
+
 def current_validation(result):
     report = result.get("validation") or {}
     claims = (result.get("draft_scope") or {}).get("claim_checks") or []
@@ -270,6 +290,32 @@ def repair_issue_details(issues, limit=3):
     if len(rows) > limit:
         lines.append(f"另有 {len(rows) - limit} 项待核对。")
     return " ".join(lines)
+
+
+def failed_assignments(outcome, identifiers):
+    """Row evidence shared by first drawing and repair, independent of whole-draft policy."""
+    ids = set(identifiers)
+    failed = ids.difference(outcome["verified_ids"])
+    failed.update(ids.intersection(outcome["draft_scope"]["missing_ids"]))
+    failed.update(ids.intersection(i.get("id") for i in outcome["validation"]["issues"]))
+    return failed
+
+
+def verified_cut_plan(plan, ids):
+    """A comparison may never promote a blocked or incomplete selection."""
+    summary, outcome = plan["summary"], plan["outcome"]
+    return (bool(ids) and set(ids).issubset(summary["applied_ids"])
+            and not (summary.get("blocked_reasons") or summary["lost"] or summary["scope_lost"]
+                     or outcome["claim_issues"] or not summary["checks"]["fragments"]
+                     or failed_assignments(outcome, ids)))
+
+
+def trial_summary(outcome, total, can_apply, withheld=()):
+    scope = outcome["draft_scope"]
+    count = len(outcome["verified_ids"])
+    return dict(can_apply=can_apply, after=count, total=total, remaining=total-count,
+                scope_complete=scope["complete"], extra_count=scope["extra_count"],
+                withheld_ids=list(withheld))
 
 
 def check_repair(before, after, identifiers):

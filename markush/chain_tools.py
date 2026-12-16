@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 
 from .chemistry import direct_bond_type, molecule, split_linked_r_values
-from .cut_preferences import check_preference
+from .cut_preferences import check_preference, site_names
 from .linked_r_batch import (chain_split_plan, linked_r_chain, linked_r_graph, position_choices,
                              verify_chain_families)
 from .linked_r_graph import graph_split_plan
@@ -18,7 +18,7 @@ CUTS = ("cuts", "optional_bond_cuts", "ring_hydrogen_cuts")
 
 
 @lru_cache(maxsize=4096)
-def _signature(smiles):
+def cut_signature(smiles):
     """Structural evidence only. Keep element, isotope and orientation at each endpoint."""
     if absent_site(smiles):
         return ("absent", 0, 0, ())
@@ -42,7 +42,7 @@ def _signature(smiles):
     return (kind, mol.GetNumHeavyAtoms(), mol.GetRingInfo().NumRings(), tuple(sorted(ends)))
 
 
-def _description(sites, signatures):
+def describe_cut(sites, signatures):
     def label(sig):
         if sig[0] == "absent":
             return "不存在"
@@ -57,7 +57,7 @@ def _description(sites, signatures):
 
 @lru_cache(maxsize=4096)
 def _composition(smiles):
-    kind, heavy, rings, ends = _signature(smiles)
+    kind, heavy, rings, ends = cut_signature(smiles)
     if kind == "absent":
         return "不存在"
     if kind == "direct":
@@ -147,7 +147,7 @@ def _families(pending):
             continue
         seen = defaultdict(list)
         for number, cut in enumerate(options, 1):
-            signature = tuple(map(_signature, cut))
+            signature = tuple(map(cut_signature, cut))
             seen[signature].append((number, cut))
         for signature, matches in seen.items():
             if len(matches) != 1:
@@ -184,7 +184,7 @@ class CutEvidence:
             for parts in self._examples:
                 sites = members[0]["sites"]
                 if all(s in parts for s in sites):
-                    examples.append(tuple(_signature(parts[s]) for s in sites))
+                    examples.append(tuple(cut_signature(parts[s]) for s in sites))
             segments = []
             for column in zip(*(m["cut"] for m in members), strict=True):
                 counts = []
@@ -195,7 +195,7 @@ class CutEvidence:
                                    sum(a.IsInRing() for a in atoms), sum(a.GetFormalCharge() for a in atoms)))
                 segments.append({field:[min(ns),max(ns)] for field,ns in
                                  zip(("carbons","aromatic_atoms","ring_atoms","charge"),zip(*counts),strict=True)})
-            observed = {tuple(map(_signature,m["cut"])) for m in members}
+            observed = {tuple(map(cut_signature,m["cut"])) for m in members}
             hits = sum(s in observed for s in examples)
             result.append(dict(code=code, sites=list(members[0]["sites"]), ranges=segments,
                                matching_taught=hits, taught_checked=len(examples)))
@@ -298,6 +298,7 @@ class CutTools(CutEvidence):
         families = positions or _families(self.pending)
         self.skipped = max(0, len(families) - MAX_FAMILIES)
         self.members, self.labels = {}, {}
+        displayed = site_names(self.group["core"])
         for i, (key, members) in enumerate(families[:MAX_FAMILIES], 1):
             code = f"P{i}"
             self.members[code] = [dict(m,code=code) for _,m in members]
@@ -306,7 +307,7 @@ class CutTools(CutEvidence):
                 reason = "按相同位置重新核对每条分子，逐条确认切口后再计算整批。"
             else:
                 sites, signature = key
-                label, reason = _description(sites, signature)
+                label, reason = describe_cut([displayed.get(k,k) for k in sites], signature)
             self.labels[code] = dict(label=label, reason=reason, families=[code])
 
     def matching_untried(self, instruction, active, expired):

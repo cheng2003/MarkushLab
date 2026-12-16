@@ -830,6 +830,10 @@ class EditableFigures:
 
     def draw(self, doc, mol, width, height, inches, *, monochrome=False, x_sites=0, substituent=False,
              paragraph=None, legend="", description=""):
+        # Our binary CDX nickname encoding is ASCII. Keep the whole document
+        # on the image path rather than substituting a number or a fixed atom.
+        if any(not atom.GetAtomicNum() and not site_display_name(atom).isascii() for atom in mol.GetAtoms()):
+            raise ValueError("含中文变量名的通式请使用图片版 Word。")
         data = cdxml(mol, x_sites=x_sites, substituent=substituent, legend=legend)
         if x_sites:
             _check_variable_nodes(mol, x_sites, data)

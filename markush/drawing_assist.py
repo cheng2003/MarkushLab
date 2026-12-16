@@ -1,14 +1,12 @@
 """Read-only first-drawing coordinator. All picks still pass the normal preview and commit path."""
 from time import monotonic
 
-from fastapi import HTTPException
+from .stage1_changes import Stage1Conflict
 
 from .chain_advisor import MAX_TRIALS
-from .cut_preferences import needs_separate_choices
+from .cut_preferences import needs_separate_choices, site_instruction
 from .contracts import DrawingComparison, DrawingPreview
-from .stage1_decisions import check_plan_locks
-from .stage1_drawing import make_plan
-from .stage1_names import naming_issues
+from .stage1_drawing import trial_plan
 from .drawing_rules import shared_questions
 from .stage1_validation import clean_stage1
 
@@ -42,9 +40,9 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     questions, comparisons = [], []
     attempts = 0
     follow_up = None
-    renamed = any(k != v for k,v in trial.get("site_labels", {}).items())
     instruction = body.instruction.strip()
-    scoped = needs_separate_choices(instruction)
+    resolved = site_instruction(instruction, trial.get("site_labels", {}))
+    scoped = needs_separate_choices(resolved if resolved is not None else instruction)
     base = dict(expected_head=body.expected_head, job_id=body.job_id, excluded_ids=trial["excluded_ids"])
     for family in trial["families"]:
         ids = [k for k in family["ids"] if k not in held]
@@ -63,9 +61,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         request = DrawingComparison(**base, selections=selections, instruction=instruction, family=focus)
         try:
             report = compare(request)
-        except HTTPException as exc:
-            if exc.status_code != 409:
-                raise
+        except Stage1Conflict as exc:
             questions.append(dict(item, reason=str(exc.detail)))
             continue
         attempts += report["attempts"]
@@ -78,7 +74,9 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
             selections.extend(picks)
             continue
         passed = [t for t in report["trials"] if t["passed"]]
-        if scoped:
+        if resolved is None:
+            item["reason"] = "指令中的位点名无法与图上标注一一对应，请核对。"
+        elif scoped:
             item["reason"] = "偏好包含条件、例外或否定，请分情况核对归属。"
         elif report["local_preview"] and instruction:
             item["reason"] = "有符合偏好的方案，但范围外扩或尚未核完，请确认。"
@@ -89,7 +87,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         # reasoning. Never upload complete structures or resolve a proven conflict.
         undecided = any("preference_match" not in t for t in passed)
         taught = any(o["suggested_ids"] for o in options)
-        if (not scoped and not renamed and not follow_up and not report["skipped"] and len(passed)>1
+        if (not scoped and resolved is not None and not follow_up and not report["skipped"] and len(passed)>1
                 and ((instruction and undecided) or (not instruction and taught))):
             follow_up = focus
 
@@ -102,11 +100,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     auto = set(trial["auto_ids"]) - held
     if auto or selections:
         request = DrawingPreview(**base, selections=selections, instruction=instruction)
-        plan = make_plan(batch,previous,records,prior,history,trial,request)
-        if decisions:
-            check_plan_locks(previous,plan,decisions)
-        if problems := naming_issues(plan["rules"]):
-            plan["summary"].setdefault("blocked_reasons", []).extend(p["reason"] for p in problems)
+        plan = trial_plan(batch, previous, records, prior, history, decisions, trial, request)
     summary = plan["summary"] if plan else {}
     alternatives = []
     if plan and summary["extra_count"] and not summary.get("blocked_reasons"):
