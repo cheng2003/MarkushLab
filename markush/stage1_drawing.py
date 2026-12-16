@@ -9,7 +9,7 @@ from .contracts import AssignmentDecision, Group, Revision
 from .cut_preferences import check_preference, site_names
 from .linked_r_batch import chain_pattern, chain_sites, linked_r_chain
 from .site_mapping import LinkedMapping, TerminalExpansion, pair_groups, remap_terms, site_map, terminal_expansion
-from .stage1_candidates import MAX_X_COMBINATIONS, drawing_positions, grouped_choices, solve_rows
+from .stage1_candidates import MAX_X_COMBINATIONS, drawing_positions, grouped_choices, multi_anchor_ports, solve_rows
 from .stage1_changes import Stage1Conflict, edit_alignment, normalize_evidence, summarize_change
 from .stage1_decisions import check_plan_constraints
 from .stage1_mutations import combo_key
@@ -311,7 +311,10 @@ def catalog_version(formula):
     """Keep previous jobs outside the changed candidate domains usable."""
     choices = formula.get("atom_choices") or {}
     version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
-    if formula.get("core") and len(linked_r_chain(molecule(formula["core"]))) > 1:
+    core = molecule(formula.get("core"))
+    if core and atom_variable_count(formula) and multi_anchor_ports(core):
+        version = f"{version}.anchor1"
+    if core and len(linked_r_chain(core)) > 1:
         return f"{version}.inner1"
     return version
 

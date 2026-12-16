@@ -12,7 +12,7 @@ from .chemistry import (ATOM_VARIABLE, DUMMY_ATOM, ELEMENT_VALUES, LINKED_R_VALU
                         draft_attachment_atoms, linked_r_layout, molecule, normalize_markush_smiles, rebuild,
                         serialize_draft_mol, set_x1_element, validated_formula_smiles, x1_atom)
 from .term_semantics import (CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain,
-                             remove_vacant, vacant_endpoint)
+                             absent_site, remove_vacant, vacant_endpoint)
 from .stage1_mutations import combo_key, remap_ports, term_key
 from .total_formula import MAX_SITES, find_placements, variable_template
 
@@ -139,19 +139,60 @@ def drawing_assignments(split, records, concrete, *, can_suggest):
             yield key, parts
 
 
+def multi_anchor_ports(core):
+    """A multi-ended variable uses generated port numbers even for scaffold bonds."""
+    ports = {}
+    for name, entries in linked_r_layout(core).items():
+        anchors = [p for p in entries if p["atom_index"] is not None]
+        if len(anchors) > 1:
+            for p in anchors:
+                ports[name, p["atom_index"], p["bond_type"]] = p["port"]
+    return ports
+
+
+def _concrete_anchors(group, concrete, variables, vacancies):
+    """Follow each actual scaffold atom through substitution, deletion and canonicalization.
+
+    CX atom properties do not change the atom map or canonical SMILES. Use them
+    transiently to recover source indices, never to break ties by atom order or
+    by the first match to a potentially symmetric graph.
+    """
+    source = concrete_core(group, variables)
+    for atom in source.GetAtoms():
+        atom.SetIntProp("markushOrigin", atom.GetIdx())
+    projected = remove_vacant(source, [absent_site(term) for term in vacancies], group.get("atom_choices"))
+    Chem.SanitizeMol(projected)
+    tagged = Chem.MolToCXSmiles(projected, Chem.SmilesWriteParams(), Chem.CXSmilesFields.CX_ATOM_PROPS)
+    ordered = molecule(tagged)
+    if (ordered is None or tagged.partition(" |")[0] != concrete.partition(" |")[0]
+            or serialize_draft_mol(projected) != concrete
+            or any(not a.HasProp("markushOrigin") for a in ordered.GetAtoms())):
+        raise ReconstructionUncertain("具体化后的骨架、立体信息或连接位置无法核对。")
+    indices = [int(a.GetProp("markushOrigin")) for a in ordered.GetAtoms()]
+    if sorted(indices) != [a.GetIntProp("markushOrigin") for a in projected.GetAtoms()]:
+        raise ReconstructionUncertain("具体化后未能逐一对应原骨架原子。")
+    return {(name, indices[index], kind): port
+            for (name, index, kind), port in multi_anchor_ports(ordered).items()}
+
+
 def split_concrete(group, records, concrete, variables, vacancies):
     """Return concrete cuts in the port namespace of the original drawing.
 
     Removing an X map or vacant position frees an integer. Canonicalization
-    can also reorder bonds. Only a named R–R edge with the same bond type
-    identifies an internal port across these two representations.
+    can also reorder bonds. Match R–R edges by their named endpoints and
+    multi-ended scaffold bonds by their variable, source atom and bond type.
     """
     from .linked_r_graph import internal_connections
 
     mapping = {}
     if concrete != group["core"]:
-        original = internal_connections(molecule(group["core"]))
+        core = molecule(group["core"])
+        original = internal_connections(core)
         actual = internal_connections(molecule(concrete))
+        anchors = multi_anchor_ports(core)
+        if anchors:
+            original.update(anchors)
+            actual.update(_concrete_anchors(group, concrete, variables, vacancies))
         if original.keys() != actual.keys():
             raise ReconstructionUncertain("具体化后相连 R 位或键型改变，无法对应原通式端口。")
         mapping = {port: original[edge] for edge, port in actual.items() if port != original[edge]}
