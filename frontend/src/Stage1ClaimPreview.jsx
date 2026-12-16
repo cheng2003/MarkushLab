@@ -1,6 +1,7 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { ChevronDown, Download, FileText, Layers3, ZoomIn } from 'lucide-react'
-import { api, structureUrl } from './api'
+import { api, discardTicket, structureUrl } from './api'
+import { usePreviewTicket } from './Stage1Save'
 import { ActionStatus, Modal, Mol, formatPatentText } from './common'
 import { ChainClassPreview } from './LinkedRChoices'
 import { prepareOnIntent, usePreviewRequest } from './aiPreview'
@@ -210,13 +211,14 @@ function DraftScope({scope, inputCount, records, expanded=false, children}) {
 
 function LimitPreview({path, enable, before, total, busy, onSave, onClose}) {
   const [result,setResult]=useState(null)
+  usePreviewTicket(result?.preview_id)
   const [error,setError]=useState('')
   const [saveError,setSaveError]=useState('')
   const [attempt,setAttempt]=useState(0)
   useEffect(()=>{
     let active=true
     api(path+'?enable='+enable)
-      .then(value=>{if (active) setResult(value)})
+      .then(value=>{if (active) setResult(value);else discardTicket(value?.preview_id)})
       .catch(err=>{if (active) setError(err.message)})
     return ()=>{active=false}
   },[path,enable,attempt])

@@ -222,8 +222,11 @@ class CoreEdit(Strict):
     format: Literal["smiles", "molfile"] = "smiles"
 
 
-class CoreApply(Strict):
+class PreviewTicket(Strict):
     preview_id: str = Field(min_length=1, max_length=80)
+
+
+class CoreApply(PreviewTicket):
     choice: Literal["strict", "alternative", "include_unassigned"]
     confirmed: bool = Field(False, strict=True)
 

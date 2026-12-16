@@ -118,15 +118,42 @@ def test_two_editors_cannot_take_over_or_expire_each_others_confirmation(base):
     apply = path + "/core/apply"
     raw = {"group": "G", "replacement": "CCOc1ccccc1"}
     action = approve(good(client.post(preview, json=raw)))
+    discard = root + "/previews/discard"
+    ticket = {"preview_id": action["preview_id"]}
     login(client, "editor")
+    assert good(client.post(discard, json=ticket)) == {"ok": True}
     assert client.post(apply, json=action).status_code == 409
     for _ in range(33):
         good(client.post(preview, json=raw))
     login(client, "reviewer")
     saved = good(client.post(apply, json=action))
+    assert good(client.post(discard, json=ticket)) == {"ok": True}
     assert good(client.post(apply, json=action)) == saved
     login(client, "editor")
     assert client.post(apply, json=action).status_code == 409
+
+
+def test_discard_only_releases_the_named_unsaved_preview(base):
+    client, root, path, _ = base
+    raw = {"group": "G", "replacement": "CCOc1ccccc1"}
+    first, second = [approve(good(client.post(path + "/core/preview", json=raw))) for _ in range(2)]
+    for _ in range(2):
+        assert good(client.post(root + "/previews/discard", json={"preview_id": first["preview_id"]})) == {"ok": True}
+    assert client.post(path + "/core/apply", json=first).status_code == 409
+    assert good(client.post(path + "/core/apply", json=second))["revision_id"]
+
+
+def test_abandoning_many_projects_preserves_other_open_windows(service):
+    active = identity("active")
+    original = issue(service, active)
+    for i in range(50):
+        owner = identity(f"P{i}")
+        token = issue(service, owner)
+        service.discard("active", "A", token)
+        assert service._lookup(owner, token)
+        service.discard(owner[0], "A", token)
+        assert not service._lookup(owner, token)
+    assert service._lookup(active, original)
 
 
 @pytest.mark.parametrize("change", ["head_id", "batch_id", "deleted_at"])

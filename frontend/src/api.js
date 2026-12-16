@@ -1,4 +1,28 @@
+// Only this document's unsubmitted edit tickets. AI tasks and saved revisions
+// have separate lifetimes. Lost connections still fall back to server expiry.
+const tickets = new Map()
+
+function rememberTicket(path, id) {
+  const project = path.match(/^\/projects\/[^/?]+(?=\/)/)?.[0]
+  if (!project || !id) return
+  tickets.set(id, project)
+  setTimeout(()=>tickets.delete(id), 900000)
+}
+
+export function discardTicket(id) {
+  const project = tickets.get(id)
+  if (!project) return
+  tickets.delete(id)
+  api(project+'/previews/discard',{method:'POST',body:{preview_id:id},keepalive:true}).catch(()=>{})
+}
+
+if (typeof window!=='undefined') window.addEventListener('pagehide', event=>{
+  if (!event.persisted) for (const id of tickets.keys()) discardTicket(id)
+})
+
 export async function api(path, { method = 'GET', body, signal, previewId, keepalive, cache } = {}) {
+  // Never send a discard for a save that may have already reached the server.
+  if (method==='POST' && body?.preview_id && /\/apply(?:\?|$)/.test(path)) tickets.delete(body.preview_id)
   const headers = method === 'GET' ? {} : { 'X-Markush-Request': '1' }
   if (previewId) headers['X-Markush-Preview'] = previewId
   if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json'
@@ -12,8 +36,10 @@ export async function api(path, { method = 'GET', body, signal, previewId, keepa
     const error = new Error(message || '请求失败，请稍后重试。')
     error.status = response.status
     error.detail = detail
+    if (detail?.code==='stage1_confirmation_required') rememberTicket(path, detail.preview_id)
     throw error
   }
+  if (data?.preview_id) rememberTicket(path, data.preview_id)
   return data
 }
 
