@@ -3,6 +3,7 @@ import { ChevronDown, FlaskConical, Layers, ZoomIn } from 'lucide-react'
 import { api, structureUrl } from './api'
 import { ActionStatus, Badge, Modal, Mol } from './common'
 import GenerationProgress from './GenerationProgress'
+import FormulaDesigns, { PrimaryDesign } from './FormulaDesigns'
 import { prepareOnIntent } from './aiPreview'
 
 export function AssistedFormulaControls({ root, path, available, job, response, selected, reason, canViewLocal, onPreview, refresh }) {
@@ -11,7 +12,7 @@ export function AssistedFormulaControls({ root, path, available, job, response, 
   async function post(address) {
     setWorking(true); setError('')
     try {
-      await api(address, {method:'POST'})
+      await api(address, {method:'POST',body:address===path+'/assist'?{confirmed:true,instruction:''}:undefined})
       await refresh()
     } catch (error) { setError(error.message) }
     finally { setWorking(false) }
@@ -27,7 +28,7 @@ export function AssistedFormulaControls({ root, path, available, job, response, 
         用 WorkBuddy 查找唯一通式
       </button>
       <span className="muted">{reason==='position_review'&&'程序已回拼整批结构，参考连接位仍待核对。'}
-        将本批结构交给企业模型，返回后由本机核对骨架及整组取值。</span>
+        向 WorkBuddy 发送最多 24 个去掉编号的代表结构，最多纠错一次，整批在本机核对。</span>
     </div>}
     {active&&<GenerationProgress job={job} onRetry={available&&!working?()=>post(root+'/jobs/'+job.id+'/retry'):undefined}/>}
     {job?.status==='done'&&!response&&<p className="muted" role="status">正在载入模型通式…</p>}
@@ -67,10 +68,13 @@ function validationLabel(track) {
 export default function TotalFormulaComparison({ root, version, job, result, loadError, current, refresh,
                                                  viewingUnique, onPreview, onSwitchScheme, switchingScheme = false,
                                                  onViewOriginal, outcome, alreadyUnique, groupedReference, schemes, inputCount,
-                                                 compact = false, actions, expanded, setExpanded }) {
+                                                 compact = false, actions, expanded, setExpanded,
+                                                 model, modelBusy, onDesignPreview, onDesignEdit }) {
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
   const [localOriginal, setLocalOriginal] = useState(null)
+  const [openedRevision, setOpenedRevision] = useState(null)
+  const showCompactDesigns = openedRevision===version.revision.id
   const path = root+'/revisions/'+version.revision.id+'/total-formula'
   async function post(address) {
     setWorking(true); setError('')
@@ -127,10 +131,14 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
     {formulas.map(group=><FormulaThumbnail key={group.name} group={group} label={group.label}
       onView={()=>viewOriginal(mode,group,group.label)}/>)}
   </ul>
+  const designPanel = current&&outcome?.exact&&outcome?.generated_count>1&&
+    <FormulaDesigns key={version.revision.id} {...{path,job,result,refresh,model,modelBusy}}
+      disabled={switchingScheme||working} onPreview={onDesignPreview} onEdit={onDesignEdit}
+      showPrimary={Boolean(uniqueTrack||alreadyUnique&&compact)} onView={onViewOriginal||setLocalOriginal}/>
   const notices = <>
     {working&&<ActionStatus floating>正在提交唯一通式试算…</ActionStatus>}
     {(error||loadError)&&<div className="alert error" role="alert">{error||loadError}</div>}
-    {!uniqueTrack&&!groupedReference&&processing&&<GenerationProgress job={job} onRetry={working?undefined:()=>post(root+'/jobs/'+job.id+'/retry')}/>}
+    {(!uniqueTrack||current)&&!groupedReference&&processing&&<GenerationProgress job={job} onRetry={working?undefined:()=>post(root+'/jobs/'+job.id+'/retry')}/>}
     {!uniqueTrack&&!groupedReference&&job?.status==='done'&&!result&&!loadError&&<p className="muted" role="status">正在载入试算结果…</p>}
     {!uniqueTrack&&!groupedReference&&result&&!tried&&<div className="alert warn" role="status"><p>{result.message}</p>
       {result.status==='search_limited'&&<button className="button secondary small" type="button" disabled={working}
@@ -155,9 +163,13 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
         {!job&&canTryTotal&&current&&<button className="text-button" type="button" disabled={working} onClick={()=>post(path)}>
           {working?'正在提交…':alreadyUnique?'试算其他通式方案':'试算唯一通式'}
         </button>}
+        {designPanel&&<button type="button" className="text-button" aria-expanded={showCompactDesigns}
+          onClick={()=>setOpenedRevision(showCompactDesigns?null:version.revision.id)}>
+          {showCompactDesigns?'收起候选':'比较候选'}<ChevronDown size={15}/>
+        </button>}
         {actions}
       </div>
-      {notices}{originalPreview}
+      {notices}{showCompactDesigns&&designPanel}{originalPreview}
     </section>
   }
   const uniqueReady = Boolean(uniqueTrack || groupedReference || tried)
@@ -181,6 +193,8 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
           {fixed>0&&<span><strong>{fixed}</strong> 个固定结构</span>}
           {track?.verified!=null&&<span>回拼一致 {track.verified}{inputCount!=null?' / '+inputCount:''}</span>}
         </div>}
+        {current&&isUnique&&tried&&!uniqueTrack&&<PrimaryDesign stats={result.summary} disabled={switchingScheme}
+          onEdit={onDesignEdit}/>}
         {!selected&&ready&&<div className="total-option-actions">
           <button className="button secondary small" type="button" disabled={switchingScheme}
             onClick={()=>switchTo(mode)}>查看{title}草稿</button>
@@ -209,6 +223,7 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
       {schemeCard('total',uniqueTrack,uniqueFormulas,uniqueTrack?.fixed_count||0)}
       {schemeCard('grouped',groupedTrack,groupedFormulas,fixedCount)}
     </div>}
+    {expanded&&designPanel}
     {originalPreview}
   </section>
 }
