@@ -38,6 +38,21 @@ function drawingFollowUp(summary,groups) {
   return {text,formula}
 }
 
+function scopeWarnings(scope) {
+  if (!scope) return ''
+  const notes=[]
+  const extras=scope.extra_count ?? scope.extra_examples?.length
+  if (!scope.complete) notes.push('尚未核完')
+  if (extras) {
+    const lowerBound=!scope.complete || scope.extra_count==null
+    notes.push(`发现${lowerBound?'至少':''} ${extras} 个额外结构`)
+  }
+  if (scope.missing_ids?.length) notes.push(`${scope.missing_ids.length} 条未覆盖`)
+  if (scope.unverified_ids?.length) notes.push(`${scope.unverified_ids.length} 条尚未核实`)
+  if (!notes.length&&(scope.review?.length||scope.input_issue_count)) notes.push('有待核对项')
+  return notes.join(' · ')
+}
+
 function moleculeChoices(records) {
   const identifiers = new Set(records.map(item=>item.id))
   return records.map(record=>{
@@ -683,11 +698,14 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const inDrawingView=stage1Structure&&!previewingTotal&&!viewingGroupedReference
   const canDraw=inDrawingView&&!old&&!waitingForVersion&&!version?.revision.reviewed_at&&batch&&
     (!version||version.revision.batch_id===batch.id)
-  const drawingSummary=inDrawingView&&!versionSwitching&&version&&version.revision.batch_id===source?.id&&
-    version.job.target===revisionId&&outcome?.drawing_summary
+  const savedOutcome=inDrawingView&&!versionSwitching&&version&&version.revision.batch_id===source?.id&&
+    version.job.target===revisionId&&outcome
+  const drawingSummary=savedOutcome?.drawing_summary
+  const scope=savedOutcome?.draft_scope
+  const scopeNotice=scopeWarnings(scope)
   const followUp=canDraw&&drawingFollowUp(drawingSummary,savedGroups)
-  const showDifferences=!viewingGroupedReference&&(!stage1Structure||findings.length>0||
-    !!outcome?.missing_ids.length||!!outcome?.extras.length||!!version?.delta||!!followUp)
+  const hasFindings=!!(findings.length||outcome?.missing_ids.length||outcome?.extras.length)
+  const showDifferences=!viewingGroupedReference&&(!stage1Structure||hasFindings||!!version?.delta||!!followUp||!!scopeNotice)
   const showCandidateTools=!stage1Structure||(!version&&!waitingForVersion&&!buildingCandidates)
   function selectMolecule(id,line) {
     setTraceTarget(null)
@@ -1217,15 +1235,21 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     {(showDifferences||showCandidateTools)&&<div className={showDifferences&&showCandidateTools?'two-col lower-panels':'lower-panels'}>
       {showDifferences&&<section className="panel"><div className="panel-head"><div>
         <h2>{groupedFindings?'分子归类与覆盖核对':'待确认与覆盖差异'}</h2>
-        <p>{groupedFindings?.length?`按通式和主要原因分为 ${groupedFindings.length} 组，每个分子只计一次。`:'按编号、位置和结构查看。'}</p></div>
-        <Badge tone={findings.length||missing.length?'warn':'good'}>
-          {followUp&&'当前稿 '}{stage1Structure&&issueCount ? `${issueCount} 条分子待核对` : `${issueCount||otherReasons.length} 项待确认`}
+        <p>{groupedFindings?.length?`按通式和主要原因分为 ${groupedFindings.length} 组，每个分子只计一次。`
+          :scope?'按输入编号核对归组，按权利要求核算成文范围。':'按编号、位置和结构查看。'}</p></div>
+        <Badge tone={findings.length||missing.length?'warn':scope?'':'good'}>
+          {stage1Structure&&issueCount ? `${issueCount} 条分子待核对` : scope&&!otherReasons.length
+            ? '输入编号归组 · 暂无差异或待确认项' : `${issueCount||otherReasons.length} 项待确认`}
         </Badge></div>
+        {scope&&<div className="list-row" role="group" aria-label="成文范围核算摘要">
+          <strong>成文范围</strong>
+          <Badge tone={scopeNotice?'warn':''}>{scopeNotice||'已核完，未发现额外结构'}</Badge>
+        </div>}
         {followUp&&<div className="list-row"><span>{followUp.text}</span>
           <a href={'#'+drawingEntryId}>返回手绘继续核对</a></div>}
         {job && ['queued','running'].includes(job.status)&&!version&&<div className="panel-padding"><Busy>{job.progress}</Busy></div>}
-        {!findings.length&&!outcome?.missing_ids.length&&!outcome?.extras.length?<Empty title={followUp?'当前稿暂无覆盖差异':'暂无差异或待确认项'} Icon={Check}/>:
-          <div className="findings">
+        {!hasFindings&&!scope&&<Empty title="暂无差异或待确认项" Icon={Check}/>}
+        {hasFindings&&<div className="findings">
             {groupedFindings ? groupedFindings.map(item=>
               <FindingGroup key={revisionId+item.key} item={item} onLinked={openLinkedGroup} onCore={reviewCore}
                 onRules={name=>edit(1,undefined,name)} renderRow={renderFinding}/>) :
