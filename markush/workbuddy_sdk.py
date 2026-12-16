@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from . import ai_preview
+from .model_policy import local_only
 from .workbuddy_process import Runner
 
 MODEL = "deepseek-v4.1-flash"
@@ -33,6 +34,8 @@ class WorkBuddySDKError(Exception):
 
 
 def api_keys():
+    if local_only():
+        return []
     multi = os.environ.get("WORKBUDDY_API_KEYS", "").strip()
     if multi:
         keys = [part.strip() for part in re.split(r"[,;\r\n]+", multi) if part.strip()]
@@ -166,6 +169,8 @@ def _enabled():
 
 
 def _spawn(key, profile):
+    if local_only():
+        raise WorkBuddySDKError("纯本地模式已关闭外部模型。")
     return Runner(shutil.which("node") or "node", SESSION_RUNNER, runner_environment(key), MODEL, profile)
 
 
@@ -245,6 +250,8 @@ class TaskSession:
         self.runner.close()
 
     def request(self, prompt, images, end):
+        if local_only():
+            raise WorkBuddySDKError("纯本地模式已关闭外部模型。")
         self.turn += 1
         if self.turn > (3 if self.profile == "chain" else 1):
             raise WorkBuddySDKError("已达到对话上限。")
@@ -338,6 +345,8 @@ def complete(
     deadline=None,
     profile=None,
 ):
+    if local_only():
+        raise WorkBuddySDKError("纯本地模式已关闭外部模型。")
     node = shutil.which("node")
     keys = api_keys()
     requested = model or MODEL

@@ -20,6 +20,7 @@ from .fragment_split import molfile_to_mapped_smiles
 from .formula_image import IMAGE_LIMIT, recognize_formula_image
 from .routes import install_routes
 from .stage1_api.previews import install_previews, preview_user
+from .model_policy import local_only
 from .stage1_changes import Stage1Conflict
 from .spreadsheet import molecule_template_xlsx
 from .storage import LOCAL_PREVIEW_USER, Store, audit, digest, instance_lock, make_secret, now, uid, verify_password
@@ -133,6 +134,9 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     def public_config():
         return {"mailbox": bool(mailbox), "domains": list(mailbox["domains"]) if mailbox else []}
 
+    def client_user(user):
+        return {**user, "local_only": True} if local_only() else user
+
     def start_session(db, user_id, response):
         token = secrets.token_urlsafe(32)
         db.execute("DELETE FROM sessions WHERE expires <= ?", (now(),))
@@ -158,7 +162,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
                 db.execute("INSERT INTO users VALUES(?,?,?,?)",
                            (user_id, email, make_secret(secrets.token_urlsafe(32)), admin))
             start_session(db, user_id, response)
-        return {"id": user_id, "username": email, "admin": admin}
+        return client_user({"id": user_id, "username": email, "admin": admin})
 
     @api.post("/api/login")
     def login(body: c.Credentials, response: Response, request: Request):
@@ -183,7 +187,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
             start_session(db, row["id"], response)
         with auth_lock:
             recent.clear()
-        return {key: row[key] for key in ("id", "username", "admin")}
+        return client_user({key: row[key] for key in ("id", "username", "admin")})
 
     @api.post("/api/register", status_code=201)
     def register(body: c.Register, response: Response, request: Request):
@@ -209,11 +213,11 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
                        (user_id, username, make_secret(body.password), 0))
             audit(db, None, user_id, "user.register", user_id)
             start_session(db, user_id, response)
-        return {"id": user_id, "username": username, "admin": 0}
+        return client_user({"id": user_id, "username": username, "admin": 0})
 
     @api.get("/api/me")
     def me(user=Depends(current)):
-        return user
+        return client_user(user)
 
     @api.post("/api/logout")
     def logout(request: Request, response: Response, user=Depends(current)):

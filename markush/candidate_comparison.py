@@ -1,5 +1,4 @@
 import json
-import os
 from functools import cmp_to_key
 from time import monotonic
 
@@ -8,6 +7,7 @@ from rdkit import Chem
 
 from .chemistry import atom_variable_count, core_site_labels, coverage, import_csv, molecule
 from .contracts import Revision
+from .model_policy import deepseek_key
 
 
 DEMO_CSV = b"no.,SMILES\n1,Fc1nccc(C)c1\n2,Fc1nccc(CC)c1\n3,Clc1nccc(C)c1\n"
@@ -227,7 +227,7 @@ def checked_recommendation(value, allowed_ids):
 
 def compare_demo(records, candidates, progress):
     result = {"status": "unavailable", "label": FLASH_LABEL, "recommendations": []}
-    key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    key = deepseek_key()
     if not key or records != import_csv(DEMO_CSV):
         return result
 

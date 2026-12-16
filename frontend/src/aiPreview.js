@@ -14,6 +14,7 @@ const phases = {
 // These are hints to prepare an empty environment. Never include project data.
 const lastHint = new Map()
 export function prepareAI(profile) {
+  if (document.documentElement.dataset.localOnly==='true') return
   const now = performance.now()
   if (lastHint.has(profile) && now-lastHint.get(profile)<5000) return
   lastHint.set(profile,now)
