@@ -5,6 +5,7 @@ from contextlib import suppress
 import re
 from time import monotonic
 
+from anyio import from_thread
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -20,9 +21,9 @@ def _key(request, user, token):
     return user["id"], digest(request.cookies.get("markush_session", "").encode()), token
 
 
-async def _watch(request, preview):
+async def _watch(disconnected, preview):
     while not preview.stopped.is_set():
-        if await request.is_disconnected():
+        if await disconnected():
             preview.stopped.set()
             return
         await asyncio.sleep(0.15)
@@ -34,14 +35,20 @@ def preview_user(current):
         registry = request.app.state.ai_previews
         token = request.headers.get("x-markush-preview")
         key = _key(request, user, token) if token is not None else None
-        preview = ai_preview.Preview()
+        read_lock = asyncio.Lock()
+
+        async def disconnected():
+            async with read_lock:
+                return await request.is_disconnected()
+
+        preview = ai_preview.Preview(disconnected=lambda: from_thread.run(disconnected))
         if key:
             if key in registry:
                 raise HTTPException(409, "本次预览正在进行，请勿重复提交。")
             if request.app.state.early_stops.get(key, 0) > monotonic():
                 raise ai_preview.PreviewCancelled()
             registry[key] = preview
-        monitor = asyncio.create_task(_watch(request, preview))
+        monitor = asyncio.create_task(_watch(disconnected, preview))
         try:
             with ai_preview.bind(preview):
                 yield user

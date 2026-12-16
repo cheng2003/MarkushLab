@@ -82,7 +82,7 @@ def test_disconnected_preview_sets_its_own_signal():
             return True
     state = ai_preview.Preview()
     with ai_preview.bind(state):
-        asyncio.run(_watch(Gone(), state))
+        asyncio.run(_watch(Gone().is_disconnected, state))
         with pytest.raises(ai_preview.PreviewCancelled):
             ai_preview.checkpoint()
     ai_preview.checkpoint()

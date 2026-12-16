@@ -1,4 +1,5 @@
 """Request-scoped signals for read-only UI previews. Workers and saves have no signal."""
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -13,6 +14,7 @@ class PreviewCancelled(Exception):
 class Preview:
     stopped: Event = field(default_factory=Event)
     stage: str = "local"
+    disconnected: Callable[[], bool] | None = None
 
 
 _current = ContextVar("stage1_preview", default=None)
@@ -31,6 +33,14 @@ def bind(preview):
 def cancelled():
     preview = _current.get()
     return preview is not None and preview.stopped.is_set()
+
+
+def stop_before_turn():
+    """A fast tool result can arrive between periodic disconnection checks."""
+    preview = _current.get()
+    if preview and preview.disconnected and not preview.stopped.is_set() and preview.disconnected():
+        preview.stopped.set()
+    return cancelled()
 
 
 def checkpoint():

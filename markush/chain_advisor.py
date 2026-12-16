@@ -446,7 +446,7 @@ class _Search:
             sites = chain_sites(linked_r_chain(molecule(self.group["core"])))
             facts = available_conditions(self.measured, self.resolved, sites)
         for i in range(limit):
-            if getattr(self.tools, "cancelled", lambda: False)():
+            if ai_preview.stop_before_turn() or getattr(self.tools, "cancelled", lambda: False)():
                 return "cancelled", None, "已停止后续请求。"
             if self.deadline - monotonic() < 1:
                 return "timeout", None, "已到时间上限，保留本机方案。"
