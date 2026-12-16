@@ -119,6 +119,9 @@ def history_protection(group, history):
 
 def check_switch_history(db, head, target):
     """Switching pointers has no inheritance step. Never reactivate a stale lesson."""
+    from .structure_locks import for_revision, public
+    if public(for_revision(db, head)) != public(for_revision(db, target)):
+        raise Stage1Conflict("两个版本锁定的骨架不同。请先解除当前锁定，或在版本记录中恢复为新版本并核对。")
     current, other = history_for(db, head), history_for(db, target)
     target_drawings = None
     for key in current.keys() | other.keys():
@@ -375,7 +378,8 @@ def catalog(payload):
     available = set(auto) | {k for family in families for k in family["ids"]}
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
     labels = site_names(group["core"])
-    return {**group, "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
+    return {**group, **({"pins": payload["pins"]} if payload.get("pins") else {}),
+            "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
             "position_choices":positions, "cut_ids":[k for k,item in undecided.items() if item.get("unsplit") or item.get("inner_link")],
             "reviewed_cut_ids":[k for k,item in undecided.items() if item.get("reviewed_cut")],
             "protected_ids":[r["id"] for r in rows if r["id"] in protected and not r["problems"]],

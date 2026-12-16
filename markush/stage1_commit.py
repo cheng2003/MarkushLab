@@ -7,7 +7,7 @@ connection or cross-project mutex is held while the caller considers a change.
 from dataclasses import dataclass
 from threading import Lock
 
-from . import workbuddy_sdk
+from . import structure_locks, workbuddy_sdk
 from .linked_r_batch import CHAIN_AI_JOB, CHAIN_AI_SETTING
 from .stage1_changes import Stage1Conflict
 from .stage1_decisions import check_plan_constraints, decisions_for
@@ -152,10 +152,14 @@ class Stage1Commits:
         with self.store.connection() as db:
             self._purge_obsolete(db)
             decisions = decisions_for(db, revision)
+            locks = structure_locks.for_revision(db, revision)
             if decisions:
                 previous = decode(self.scoped(db, "revisions", project, revision)["data"])
         for plan in plans.values():
             check_plan_constraints(previous if decisions else None, plan, decisions)
+            if reason := structure_locks.conflict([*locks, *plan.get("structure_add", [])], plan["rules"]["groups"]):
+                plan["summary"].setdefault("blocked_reasons", []).append(reason)
+                plan["summary"]["requires_confirmation"] = True
             blocked = plan["summary"].get("blocked_reasons")
             if blocked and owner[3] == "changes":
                 raise Stage1Conflict(" ".join(blocked))
@@ -243,12 +247,13 @@ class Stage1Commits:
             records = self._verify(db, project, revision, user, entry.source, rules)
             result = save_revision(db, project, actor, rules, records, [], entry.action, outcome=plan["outcome"],
                                    decision_change=plan.get("decision_change"), lock_proof=plan.get("lock_proof"),
-                                   teaching=plan.get("teaching"))
+                                   teaching=plan.get("teaching"), structure_add=plan.get("structure_add"),
+                                   structure_release=plan.get("structure_release"))
             target = result["revision_id"]
             if entry.action=="revision.save" and revision and not entry.source.reviewed_at:
                 from .drawing_scratch import inherit_title_edit
                 inherit_title_edit(db, project, actor, rules["batch_id"], revision, target, records)
-            if (entry.action.startswith("assignment.") and entry.source.scope_generation
+            if (entry.action.startswith(("assignment.", "structure.")) and entry.source.scope_generation
                     and plan["outcome"].get("draft_scope", {}).get("continuation")):
                 from .scope_progress import inherit_decision_progress
                 inherit_decision_progress(db, project, revision, target, entry.source.scope_generation)

@@ -36,7 +36,8 @@ export function selectedSites(editor, molfile, cutBond) {
   return {molfile,atom_count:coords.length,...(edge ? {bond:chosen} : {atoms:chosen})}
 }
 
-export function SelectionTools({representativeId, onPreview, preview, onApply, onCancel, onRestore, count, canMerge}) {
+export function SelectionTools({representativeId, onPreview, preview, onApply, onCancel, onRestore, count, canMerge,
+                                pins, onUnpin, onSavePins, batch}) {
   if (preview) return <div className="canvas-selection-preview" role="group" aria-label="选区预览">
     <strong>选择要载入画布的结构</strong>
     {preview.options.map(option=><div key={option.core}>
@@ -57,9 +58,22 @@ export function SelectionTools({representativeId, onPreview, preview, onApply, o
     <div className="chips">
       <button type="button" className="chip" onClick={()=>onPreview()}>保留选区为母核</button>
       <button type="button" className="chip" onClick={()=>onPreview({cutBond:true})}>按选中键切分</button>
+      {onUnpin&&(batch||onSavePins)&&<button type="button" className="chip" onClick={()=>onPreview({pin:true})}
+        title="只固定选中的原子和内部连接，允许继续修改外围">锁定选区</button>}
       {canMerge&&<button type="button" className="chip" title="一起框选至少两个编号 R 位及其相连骨架"
         onClick={()=>onPreview({merge:true})}>合并选中 R 位</button>}
     </div>
+    {!!pins?.length&&<div className="canvas-pins">
+      <span>已选 {pins.length} 处。{batch?'保存整批时锁定图中高亮部分。外围仍可调整。'
+        :onSavePins?'另存后会保留高亮部分，原稿保持不变。':'图已修改，请先取消选区锁定并保存新图。'}</span>
+      {pins.map((item,i)=><div key={i}>
+        <Mol smiles={item.core} xSites={item.x_sites} atoms={item.atoms} compact alt={'待锁定选区 '+(i+1)}/>
+        <button type="button" className="text-button" onClick={()=>onUnpin(i)}>取消选区 {i+1} 的锁定</button>
+      </div>)}
+      {onSavePins&&<button type="button" className="button secondary small" onClick={onSavePins}>
+        仅锁定选区并另存版本
+      </button>}
+    </div>}
     {onRestore&&<button type="button" className="text-button" onClick={onRestore}>还原上次选区操作</button>}
   </div>
 }

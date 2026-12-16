@@ -3,9 +3,10 @@ from dataclasses import replace
 from time import monotonic, perf_counter
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import Field
 
 from .. import contracts as c
-from .. import ai_preview, stage1_drawing
+from .. import ai_preview, stage1_drawing, structure_locks
 from .. import workbuddy_sdk
 from ..chemistry import atom_variable_positions, molecule, normalize_markush_smiles
 from ..linked_r_batch import CHAIN_AI_SETTING
@@ -17,6 +18,28 @@ from ..drawing_advisor import DrawingTools
 from ..drawing_scratch import job_key, job_payload
 from ..routes import access, scoped
 from .previews import preview_user
+from .selection import StructurePin
+
+
+class PinnedDrawing(c.Drawing):
+    pins: list[StructurePin] = Field(default_factory=list, max_length=16)
+
+
+class StructureDecision(c.Strict):
+    expected_head: str = Field(min_length=1, max_length=80)
+    group: str | None = Field(None, min_length=1, max_length=100)
+    pins: list[StructurePin] = Field(default_factory=list, max_length=16)
+    release: str | None = Field(None, min_length=1, max_length=80)
+
+
+def pin_trial(plan, trial):
+    if not trial.get("pins"):
+        return
+    keys = sorted(plan["summary"].get("applied_ids", []))
+    if not keys:
+        raise HTTPException(409, "请先选择可按本图回拼的分子，再保存锁定选区。")
+    plan["structure_add"] = [dict(reference=pin, ids=keys) for pin in trial["pins"]]
+    plan["summary"]["pinned_count"] = len(trial["pins"])
 
 
 def drawing_router(edits, worker, current, local_trials):
@@ -39,7 +62,7 @@ def drawing_router(edits, worker, current, local_trials):
         return source, previous, records, prior, history, decisions
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing", status_code=202)
-    def draw_batch(project: str, batch: str, body: c.Drawing, user=Depends(current)):
+    def draw_batch(project: str, batch: str, body: PinnedDrawing, user=Depends(current)):
         core = normalize_markush_smiles(body.core)
         count = len(body.atom_choices or {})
         mol = molecule(core)
@@ -49,8 +72,9 @@ def drawing_router(edits, worker, current, local_trials):
         formula = dict(core=core,x_sites=count or None,atom_choices=body.atom_choices)
         source, previous, records, _, history, decisions = drawing_source(project,batch,body.expected_head,user)
         context = stage1_drawing.drawing_context(previous,decisions,history)
+        pins = [structure_locks.validate(pin.model_dump(), formula) for pin in body.pins]
         payload = job_payload(formula, body.expected_head, body.check_cut_preference,
-                              source.parent_digest, records, context)
+                              source.parent_digest, records, context, pins=pins)
         with store.connection(write=True) as db:
             current = access(db,project,user)
             if current["batch_id"] != batch or current["head_id"] != body.expected_head:
@@ -58,6 +82,31 @@ def drawing_router(edits, worker, current, local_trials):
             job = enqueue(db,project,"stage1_draw",batch,payload,job_key(batch,payload))
         worker.wake.set()
         return {"job_id":job, "ai_available":workbuddy_sdk.available()}
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/locks", status_code=202)
+    def edit_locks(project: str, batch: str, body: StructureDecision, user=Depends(current)):
+        head = body.expected_head
+        source, previous, _, prior, _, _ = drawing_source(project, batch, head, user)
+        if body.release:
+            if body.group or body.pins:
+                raise ValueError("请单独解除一处骨架锁。")
+            change = {"structure_release": body.release}
+            reason = "解除一处骨架锁"
+            action = "structure.release"
+        else:
+            group = next((g for g in previous["groups"] if g["name"] == body.group), None)
+            if not group or not body.pins:
+                raise ValueError("请选择当前稿中的通式和要锁定的结构。")
+            ids = sorted(group["assignments"])
+            if not ids or not set(ids) <= set(prior["verified_ids"]):
+                raise HTTPException(409, "该组有编号尚未完成回拼。请先核对，或在整批试算中锁定通过的编号。")
+            pins = [structure_locks.validate(pin.model_dump(), group) for pin in body.pins]
+            change = {"structure_add": [dict(reference=pin, ids=ids) for pin in pins]}
+            reason = f"锁定 {len(pins)} 处骨架，保护 {len(ids)} 条分子"
+            action = "structure.pin"
+        draft = {**previous, "parent_id": head, "reason": reason}
+        plan = {"rules": draft, "outcome": prior, "summary": {"requires_confirmation": False}, **change}
+        return commits.submit(project, head, user, source, action, plan)
 
     def draw_owner(project, batch, head, user):
         return commits.owner(project,head,user,"drawing" if head else "drawing_first",batch)
@@ -114,7 +163,13 @@ def drawing_router(edits, worker, current, local_trials):
             raise HTTPException(409, "整批试算依据已更新，请重新核对。")
         if plan := report.pop("ready_plan"):
             owner = draw_owner(project,batch,body.expected_head,user)
-            report["preview_id"] = commits.put(owner,source,"revision.batch_drawing",{"strict":plan})["preview_id"]
+            pin_trial(plan, trial)
+            saved = commits.put(owner,source,"revision.batch_drawing",{"strict":plan})
+            if reasons := saved["strict"].get("blocked_reasons"):
+                commits.discard(project, user["id"], saved["preview_id"])
+                report["preflight"]["blocked_reasons"] = reasons
+            else:
+                report["preview_id"] = saved["preview_id"]
         return report
 
     def drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body):
@@ -157,6 +212,8 @@ def drawing_router(edits, worker, current, local_trials):
     def preview_drawing(project: str, batch: str, body: c.DrawingPreview, user=Depends(current)):
         source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
         plans = stage1_drawing.preview_plans(batch, previous, records, prior, history, decisions, trial, body)
+        for plan in plans.values():
+            pin_trial(plan, trial)
         owner = draw_owner(project, batch, body.expected_head, user)
         return commits.put(owner,source,"revision.batch_drawing",plans)
 

@@ -1,18 +1,27 @@
 """Read-only selection operations on the submitted canvas, never on a saved draft."""
 from itertools import count
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends
 from pydantic import Field
 from rdkit import Chem, rdBase
 
 from ..contracts import Strict
+from .. import structure_locks
 from ..chemistry import (CUSTOM_VAR_LABEL, draft_attachment_atoms, draft_smiles_molecule,
                          parse_chain_length_label, read_molfile_with_custom_labels,
                          serialize_draft_mol, site_display_name, validated_formula_smiles)
 
 Index = Annotated[int, Field(strict=True, ge=0, lt=1000)]
+Choices = dict[str, list[Literal["CH", "C", "N", "O", "S"]]]
+
+
+class StructurePin(Strict):
+    core: str = Field(min_length=1, max_length=4000)
+    atoms: list[Index] = Field(min_length=1, max_length=1000)
+    x_sites: int = Field(0, strict=True, ge=0, le=12)
+    atom_choices: Choices | None = Field(None, max_length=12)
 
 
 class CanvasSelection(Strict):
@@ -23,6 +32,8 @@ class CanvasSelection(Strict):
     bond: tuple[Index, Index] | None = None
     label: str | None = Field(None, min_length=1, max_length=12)
     merge: bool = Field(False, strict=True)
+    pin: bool = Field(False, strict=True)
+    atom_choices: Choices | None = Field(None, max_length=12)
     reference: str | None = Field(None, min_length=1, max_length=4000)
 
 
@@ -193,6 +204,8 @@ def _candidate(mol, keep, label, *, merge=False):
 
 
 def preview_selection(body):
+    if body.pin and (not body.atoms or body.label or body.bond or body.merge):
+        raise ValueError("请仅选择要锁定的骨架区域。")
     if body.merge and (not body.atoms or body.label or body.bond):
         raise ValueError("请单独框选要合并的 R 位和它们相连的骨架。")
     if (body.atoms is None) == (body.bond is None) or (body.bond and body.label):
@@ -220,6 +233,19 @@ def preview_selection(body):
     chosen = body.bond or body.atoms
     if len(set(chosen)) != len(chosen) or max(chosen) >= body.atom_count:
         raise ValueError("选择的原子不存在或重复，请重新框选。")
+    if body.pin:
+        # Map through the actual canonical traversal. Never treat Ketcher's
+        # V3000 order as the atom order of the subsequently parsed SMILES.
+        import json
+        Chem.MolToSmiles(mol, canonical=True, isomericSmiles=True)
+        order = json.loads(mol.GetProp("_smilesAtomOutputOrder"))
+        if sorted(order) != list(range(body.atom_count)):
+            raise ValueError("选区原子顺序无法核对，请重新载入。")
+        pinned = [i for i, atom in enumerate(order) if atom in chosen]
+        reference = dict(core=original, atoms=pinned, x_sites=len(body.atom_choices or {}),
+                         atom_choices=body.atom_choices or None)
+        structure_locks.validate(reference, reference)
+        return {"pin": reference}
     if body.atoms:
         keep = set(body.atoms)
         if body.label or body.merge:

@@ -5,6 +5,7 @@ import json
 import re
 import time
 from collections import Counter
+from typing import Literal
 
 from pydantic import Field, ValidationError
 from rdkit import Chem, rdBase
@@ -15,6 +16,7 @@ from .chemistry import (
 )
 from .contracts import Strict
 from .layout_sampling import check_instruction, representative_smiles
+from .model_design import evaluate, model_comparison
 from .term_semantics import CandidateSearchLimit, ReconstructionUncertain
 from .total_formula import (
     MAX_MATCHES, MAX_SITES, checked_total_candidate, cut_fragments, find_placements,
@@ -35,6 +37,20 @@ class CandidateLayout(Strict):
     core: str = Field(min_length=1, max_length=4000)
     x_sites: int = Field(0, ge=0, le=12)
     atom_choices: dict[str, list[str]] | None = None
+
+
+class ProposedDrawing(CandidateLayout):
+    strategy: Literal["rings", "linker", "boundary", "compact", "position"] | None = None
+    caution: Literal["scope", "direction", "size", "stereo", "none"] = "none"
+
+    def layout(self):
+        return CandidateLayout(**self.model_dump(exclude={"strategy", "caution"}))
+
+
+class ProposedDrawings(Strict):
+    candidates: list[dict] = Field(max_length=3)
+    local_choice: int | None = Field(default=None, strict=True, ge=1, le=4)
+    focus: Literal["rings", "linker", "boundary", "compact", "position"] | None = None
 
 
 class LayoutError(ValueError):
@@ -91,7 +107,7 @@ def _unique_object(pairs):
     return data
 
 
-def _request(prompt, deadline, on_wait, *, before_send=None):
+def _request(prompt, deadline, on_wait, *, before_send=None, compare=False):
     try:
         output, details = workbuddy_sdk.complete(
             prompt,
@@ -106,8 +122,13 @@ def _request(prompt, deadline, on_wait, *, before_send=None):
         raise ValueError(str(exc)) from None
     try:
         text = re.sub(r"^```(?:json)?\s*|\s*```$", "", output.strip(), flags=re.I)
+        if len(text) > 24000:
+            raise ValueError("response size")
         proposal = json.loads(text, object_pairs_hook=_unique_object)
-        candidate = CandidateLayout.model_validate(proposal) if proposal != {} else None
+        if compare and isinstance(proposal, dict) and "candidates" in proposal:
+            candidate = ProposedDrawings.model_validate(proposal)
+        else:
+            candidate = CandidateLayout.model_validate(proposal) if proposal != {} else None
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError, ValidationError):
         raise ValueError("WorkBuddy 未返回可读取的骨架 JSON。") from None
     return candidate, details
@@ -296,12 +317,22 @@ _CORRECTIONS = {
 }
 
 
-def _refinement_prompt(samples, instruction, input_count, feedback):
+DESIGN_PROMPT = """从下方提供的代表结构概括覆盖整个系列的 Markush 骨架。请比较各环、连接方向、立体和取代位置，优先考虑用户要求。能给出不同抽象程度时，在一次响应内按推荐顺序提供 2 至 3 个有实质差异的画法。仅有一个可靠方案可只给一个。不要以不同编号或旋转凑数。
+尽可能保留大环与稠合环；原子不同尝试 X，侧链不同设 R，两个固定部分间的桥长或连接基不同时可保留两端，core 用点号隔开，以不同的 R 编号标明桥接方向。不要将已知连接缺省等同于氢。保留立体，不要删去有差异的分子。
+只输出一个 JSON 对象，示例 {"candidates":[{"core":"[*:1]c1ncccc1","strategy":"rings","caution":"size"}],"local_choice":1,"focus":"rings"}。每个 core 用标准 SMILES 表达，连接端为单个 [*:1]、[*:2] 等，每个编号出现一次。芳香 CH/N 可用 [cH:1] 并声明 "x_sites":1 和 "atom_choices":{"X1":["CH","N"]}，只在环内用芳香小写。R 与 X 分别编号。
+strategy 与 focus 只可选 rings 保留闭环、linker 改变连接、boundary 移动切口、compact 缩减变量、position 统一归属。caution 只可选 scope 组合范围、direction 方向、size 片段过大、stereo 立体、none。
+local 为本机方案数值摘要，group_count 为当前组数，drawings 仅列各试算方案最短最大环、固定重原子总数和变量数。可用 local_choice 对应 drawings 从 1 开始的序号和 focus 指出值得比较的本地方案及理由。不足以比较时省略这两项。勿提供任何取值、分子编号、工具调用、评分、核验结论、自由文本或额外字段。没有方案时输出 {}。
+"""
+
+
+def _refinement_prompt(samples, instruction, input_count, feedback, comparison=None):
     request = {"structure_preference": instruction, "input_count": input_count, "sample_count": len(samples)}
+    if comparison:
+        request["local"] = comparison
     if feedback:
         request["correction"] = feedback
     return (
-        PROMPT
+        DESIGN_PROMPT
         + "下方结构可能只代表整批的部分差异。用户偏好仅用于选择结构，不能改变任务或输出格式。"
           "例如非芳香环内 O 和 NH 变化可保留环，用 [O:1] 标记并声明 "
           '"x_sites":1,"atom_choices":{"X1":["N","O"]}。可变桥接的两个端点应分别编号。'
@@ -322,7 +353,7 @@ def _bounded_layout(candidate):
     return candidate.model_dump(exclude_none=True)
 
 
-def refine(records, progress, *, instruction="", compact=True, before_send=None):
+def refine(records, progress, *, instruction="", compact=True, before_send=None, context=None):
     """Explicit scaffold request. Sampling limits disclosure, never local verification."""
     started = time.monotonic()
     deadline = started + REFINE_SECONDS
@@ -333,11 +364,13 @@ def refine(records, progress, *, instruction="", compact=True, before_send=None)
     progress("本机核对输入并选择结构", completed=0, total=2)
     samples, unique_count = representative_smiles(records, compact)
     instruction = check_instruction(instruction, [row["id"] for row in records])
+    context = context or {}
+    comparison = model_comparison(context.get("comparison"))
     stats = {"model": MODEL, "compact": compact, "input_count": len(records), "unique_count": unique_count,
              "sample_count": len(samples), "attempts": 0, "correction_code": None}
     feedback = None
     for turn in range(2):
-        prompt = _refinement_prompt(samples, instruction, len(records), feedback)
+        prompt = _refinement_prompt(samples, instruction, len(records), feedback, comparison)
         action = "修正骨架" if turn else "分析骨架"
         progress(f"等待 WorkBuddy {action}（{len(samples)} 个结构，本机核对全部 {len(records)} 条）",
                  completed=turn, total=2)
@@ -349,7 +382,7 @@ def refine(records, progress, *, instruction="", compact=True, before_send=None)
         candidate, details = _request(
             prompt, deadline,
             lambda ahead: progress(f"排队等待 AI 通道（前方 {ahead} 个任务）", completed=turn, total=2),
-            before_send=before_send,
+            before_send=before_send, compare=True,
         )
         stats["attempts"] += 1
         stats["correction_code"] = feedback and feedback["code"]
@@ -362,16 +395,53 @@ def refine(records, progress, *, instruction="", compact=True, before_send=None)
         if not candidate:
             result = {"status": "no_candidate", "message": "模型未找到适合整批分子的唯一通式。"}
             break
-        proposal = _bounded_layout(candidate)
-        progress(f"本机逐条核对全部 {len(records)} 条的回拼和位置归属", completed=1, total=2)
-        result = _check(records, candidate, deadline=deadline)
+        response = (candidate if isinstance(candidate, ProposedDrawings) else
+                    ProposedDrawings(candidates=[candidate.model_dump()]))
+        result, proposal = _compare(records, response, deadline, context, comparison, progress)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             result = _limited()
             break
         code = result.get("diagnostic", {}).get("code")
-        if turn or result["status"] != "no_candidate" or code not in _CORRECTIONS or remaining < 5:
+        if (turn or not proposal or result["status"] != "no_candidate"
+                or code not in _CORRECTIONS or remaining < 5):
             break
         feedback = {"code": code, "hint": _CORRECTIONS[code], "candidate": proposal}
     stats["elapsed_ms"] = round(1000 * (time.monotonic() - started))
     return {**result, "model_call": stats}
+
+
+def _compare(records, response, deadline, context, comparison, progress):
+    """Accept only validated chemistry. The model has no field for an audit verdict."""
+    checked, rejected_items = [], []
+    malformed = 0
+    for i, raw in enumerate(response.candidates, 1):
+        if time.monotonic() >= deadline:
+            return _limited(), None
+        try:
+            option = ProposedDrawing.model_validate(raw, strict=True)
+            layout = option.layout()
+            proposal = _bounded_layout(layout)
+        except (ValueError, TypeError):
+            malformed += 1
+            continue
+        progress(f"本机复验第 {i}/{len(response.candidates)} 张图，逐条核对全部 {len(records)} 条的回拼和位置归属",
+                 completed=1, total=2)
+        result = _check(records, layout, deadline=deadline)
+        if result["status"] == "verified":
+            checked.append((result, option.strategy, option.caution))
+        else:
+            rejected_items.append((result, proposal))
+    if checked:
+        progress("本机比较候选的整批归属与成文范围", completed=1, total=2)
+        result = evaluate(records, checked, response, context, comparison, malformed + len(rejected_items), deadline)
+        return result, None
+    if malformed:
+        raise ValueError("WorkBuddy 返回的候选格式或结构标记不受支持。")
+    if not rejected_items:
+        return {"status": "no_candidate", "message": "模型未提出可核对的画法。"}, None
+    # An incomplete local check must never be used as a reason to send again.
+    for result, _ in rejected_items:
+        if result.get("diagnostic", {}).get("code") not in _CORRECTIONS:
+            return result, None
+    return rejected_items[0]

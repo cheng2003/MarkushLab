@@ -52,6 +52,21 @@ def test_partial_decomposition_does_not_discard_other_members():
     assert next(c for c in result if c.get("separate_reason"))["input_ids"] == ["A"]
 
 
+def test_second_common_ring_not_hidden_inside_a_large_r_to_avoid_one_extra_structure():
+    cores = [f"{alkyl}c1ccc({halogen})c(-c2ccccn2)c1" for alkyl in ("C", "CC")
+             for halogen in ("F", "Cl", "Br") if (alkyl, halogen) != ("CC", "Br")]
+    rows = import_csv(("id,SMILES\n"+"".join(f"{i},{s}\n" for i,s in enumerate(cores))).encode())
+    chosen = propose_total_formula(rows)
+    summary = chosen["summary"]
+    assert summary["verified"] == 5 and summary["extra"] == 1 and not summary["clean"]
+    assert summary["validation"] == "expanded" and "多出 1" in summary["reason"]
+    assert molecule(chosen["group"]["core"]).GetRingInfo().NumRings() == 2
+    assert chosen["designs"][0]["summary"]["clean"]
+    limited = propose_total_formula(rows, limits=True)
+    assert limited["summary"]["clean"] and not limited["summary"]["extra"]
+    assert molecule(limited["group"]["core"]).GetRingInfo().NumRings() == 2
+
+
 def test_rank_whole_ring_above_expanded_alternative_and_keep_it_in_deep_search():
     records = import_csv(macro_series())
     result = propose_total_formula(records)
