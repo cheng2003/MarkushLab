@@ -23,7 +23,7 @@ from .local_symmetry import equivalent_local_terms
 from .partial_evidence import read_partial_evidence
 from .stage1_mutations import combo_key
 
-MAX_ALIGNMENTS = 128
+MAX_ALIGNMENTS = 1024
 
 
 def _term_on(item):
@@ -46,7 +46,9 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None):
     params = Chem.SubstructMatchParameters()
     params.uniquify = False
     params.useChirality = True
-    params.maxMatches = MAX_ALIGNMENTS + 1
+    # Bound the total index storage even for unusually large, symmetric inputs.
+    limit = min(MAX_ALIGNMENTS, max(128, 65536 // max(1, query.GetNumAtoms())))
+    params.maxMatches = limit + 1
     if parent is not None:
         # The parent location is already known. Identical motifs elsewhere in the
         # input must not appear as alternative positions for its children.
@@ -63,7 +65,7 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None):
         query = editable.GetMol()
         params.setExtraFinalCheck(lambda _, match: match[port] == anchor and set(match) == allowed)
     matches = source.GetSubstructMatches(query, params)
-    if len(matches) > MAX_ALIGNMENTS:
+    if len(matches) > limit:
         return {}, "limit"
     if not matches:
         return {}, "unavailable"
@@ -73,7 +75,24 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None):
     projections = {}
     joint_views = []
     core_locations = []
+    # For a complete isomorphism the term of each source atom determines all
+    # its incident bond labels and boundaries. Permutations within a CF3 group,
+    # for example, then need only one projection. Never discard a different
+    # term assignment, a hydrogen anchor, a direct bond or a partial embedding.
+    collapse = (len(matches) > 1 and not hydrogen_anchors and parent is None
+                and source.GetNumAtoms() == query.GetNumAtoms()
+                and source.GetNumBonds() == query.GetNumBonds()
+                and not any(b.HasProp(DIRECT_ASSIGNMENT_TERMS) for b in query.GetBonds()))
+    projected = set()
     for match in matches:
+        if collapse:
+            owner = [None] * len(match)
+            for index, source_index in enumerate(match):
+                owner[source_index] = atom_terms[index]
+            signature = tuple(owner)
+            if signature in projected:
+                continue
+            projected.add(signature)
         atoms, bonds, attachments = {}, {}, {}
         for index, term in enumerate(atom_terms):
             if term is not None:
@@ -108,7 +127,7 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None):
             and source.GetNumAtoms() == query.GetNumAtoms()
             and source.GetNumBonds() == query.GetNumBonds()):
         try:
-            equivalent_terms.update(equivalent_local_terms(source, joint_views, core_locations, MAX_ALIGNMENTS))
+            equivalent_terms.update(equivalent_local_terms(source, joint_views, core_locations, limit))
         except (ValueError, RuntimeError, IndexError):
             # An unproved equivalence remains ambiguous.
             pass
