@@ -1,11 +1,45 @@
-import React, { useState } from 'react'
+import React, { useCallback, useRef, useState } from 'react'
+import { api } from './api'
 
 const toolLabels = {inspect:'检查切口与示教', compare:'比较归属差异', trial:'重新试算整批',
   finish:'推荐已核验方案', abstain:'交给人工', request:'请求未完成'}
 
 export function preselected(report) {
   const id = Object.hasOwn(report,'preselected') ? report.preselected : report.selected
-  return report.trials.find(t=>t.trial===id)
+  return report.trials.find(t=>t.passed && t.trial===id)
+}
+
+// A preview and its selection expire together. Each caller still owns the
+// scope of the request, what may be filled in and when the draft is saved.
+export function useCutComparison({path, body, instruction, onBusy, onError}) {
+  const [preview, setPreview] = useState(null)
+  const request = useRef(0)
+  const clear = useCallback(()=>{
+    request.current++
+    setPreview(null)
+  },[])
+  function chooseTrial(trial) {
+    setPreview(current=>trial.passed && current?.comparison.trials.includes(trial)
+      ? {...current, trial} : current)
+  }
+  async function compare(mode, include) {
+    clear()
+    const id = request.current
+    onError('')
+    onBusy(true,mode)
+    try {
+      const comparison = await api(path+'/compare',{method:'POST',body:{
+        ...body, instruction:instruction.trim(), use_model:mode!=='local',
+        model_mode:mode==='single'?'single':'multi', include_structures:mode!=='local' && include,
+      }})
+      if (request.current===id) setPreview({comparison,trial:preselected(comparison)})
+    } catch (error) {
+      if (request.current===id) onError(error.message)
+    } finally {
+      onBusy(false)
+    }
+  }
+  return {comparison:preview?.comparison, trial:preview?.trial, chooseTrial, compare, clear}
 }
 
 export default function ComparisonControls({title='比较其他切法',children,available,busy,held=[],onClear,onCompare,comparison,selectedTrial,chooseTrial}) {

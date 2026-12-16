@@ -2,7 +2,7 @@ import React, { useEffect, useId, useState } from 'react'
 import { Pencil } from 'lucide-react'
 import { api } from './api'
 import { Busy, Field, Modal, Mol } from './common'
-import ComparisonControls, {preselected} from './CutComparison'
+import ComparisonControls, {useCutComparison} from './CutComparison'
 
 export const linkedRValue = /^(R[1-9][0-9]*)=(.+)$/
 const portPattern = /\[(?:\d+)?\*:(\d+)\]/g
@@ -200,22 +200,14 @@ export function linkedROptions(group) {
 }
 
 function PositionComparison({path, name, assignments, instruction, available, labels, busy, onBusy, onApply}) {
-  const [comparison,setComparison]=useState(null)
-  const [trial,setTrial]=useState(null)
   const [error,setError]=useState('')
-  async function compare(mode,include) {
-    onBusy(true); setComparison(null); setTrial(null); setError('')
-    try {
-      const result=await compareCuts(path,name,assignments,[],mode,instruction,include)
-      setComparison(result)
-      setTrial(preselected(result))
-    } catch (err) {setError(err.message)}
-    finally {onBusy(false)}
-  }
+  const {comparison,trial,chooseTrial,compare}=useCutComparison({
+    path,body:{group:name,assignments,excluded_ids:[]},instruction,onBusy,onError:setError,
+  })
   const proposal=trial?.proposal
   return <>
     <ComparisonControls {...{available,busy,comparison}} onCompare={compare}
-      selectedTrial={trial?.trial} chooseTrial={setTrial}/>
+      selectedTrial={trial?.trial} chooseTrial={chooseTrial}/>
     {error&&<p className="field-error" role="alert">{error}</p>}
     {proposal&&<div className="linked-r-batch-report">
       <LinkedRepairPreview preview={proposal.repair_preview}/>
@@ -226,12 +218,6 @@ function PositionComparison({path, name, assignments, instruction, available, la
       </button>
     </div>}
   </>
-}
-
-function compareCuts(path,name,assignments,held,mode,instruction,include) {
-  return api(path+'/compare',{method:'POST',body:{group:name,assignments,excluded_ids:held,
-    use_model:mode!=='local',model_mode:mode==='single'?'single':'multi',include_structures:include,
-    instruction:instruction.trim()}})
 }
 
 function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply, onReplaceAll, onReset, onBusy}) {
@@ -707,8 +693,6 @@ function LinkedRepairPreview({preview}) {
 
 function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onBusy, onRetain, graph=false,
                            staged, setStaged, held, setHeld}) {
-  const [comparison,setComparison]=useState(null)
-  const [selectedTrial,setSelectedTrial]=useState(null)
   const [catalog,setCatalog]=useState(null)
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
@@ -716,8 +700,18 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
   const [activeGroup,setActiveGroup]=useState(null)
   const [instruction,setInstruction]=useState('')
   const [includeRepairStructures,setIncludeRepairStructures]=useState(false)
-  const [proposal,setProposal]=useState(null)
+  const [advice,setAdvice]=useState(null)
   const [reuse,setReuse]=useState(null)
+  const {comparison,trial,chooseTrial,compare,clear}=useCutComparison({
+    path,body:{group:name,assignments,excluded_ids:held},instruction,onError:setError,
+    onBusy:active=>{
+      setBusy(active)
+      onBusy(active)
+      if (active) {setAdvice(null);setReuse(null);setMessage('')}
+    },
+  })
+  // Only the separate classification workflow can keep unfilled classes.
+  const proposal=comparison ? trial?.proposal : advice
   const stagedIds=Object.keys(staged)
   const effectiveAssignments=React.useMemo(()=>({
     ...assignments, ...Object.fromEntries(Object.entries(staged).map(([id,entry])=>[id,entry.parts])),
@@ -726,12 +720,12 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
     let active=true
     setCatalog(null)
     setReuse(null)
-    setComparison(null); setSelectedTrial(null)
+    clear()
     api(path,{method:'POST',body:{group:name,assignments:effectiveAssignments}})
       .then(result=>{if (active) setCatalog(result)})
       .catch(err=>{if (active) setError(err.message)})
     return ()=>{active=false}
-  },[path,name,effectiveAssignments])
+  },[path,name,effectiveAssignments,clear])
 
   async function confirm(group, cut) {
     clearComparison()
@@ -747,7 +741,6 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
         return next
       })
       if (Object.keys(result.assignments).length) onApply(result.assignments)
-      setProposal(null)
       if (!Object.keys(partial).length)
         setMessage(`本组 ${Object.keys(result.assignments).length} / ${group.ids.length} 条通过回拼校验。`)
     } catch (err) { setError(err.message) }
@@ -760,7 +753,7 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
   }
 
   function clearComparison() {
-    setComparison(null); setSelectedTrial(null); setProposal(null); setReuse(null)
+    clear(); setAdvice(null); setReuse(null)
   }
 
   function holdForReview(ids) {
@@ -769,25 +762,9 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
     setMessage(ids.length ? '这类已留给人工。可以按剩余编号重新比较。' : '')
   }
 
-  function chooseTrial(trial) {
-    setSelectedTrial(trial?.trial || null)
-    setProposal(trial?.proposal || null)
-    setReuse(null)
-  }
-
-  async function compare(mode,include) {
-    setBusy(true);onBusy(true);clearComparison();setError('');setMessage('')
-    try {
-      const report=await compareCuts(path,name,assignments,held,mode,instruction,include)
-      setComparison(report)
-      chooseTrial(preselected(report))
-    } catch (err) { setError(err.message) }
-    finally { setBusy(false);onBusy(false) }
-  }
-
   async function suggest(exceptions=false) {
     clearComparison()
-    setBusy(true);onBusy(true);setError('');setMessage('');setProposal(null)
+    setBusy(true);onBusy(true);setError('');setMessage('')
     try {
       const includeStructures=exceptions&&includeRepairStructures
       if (exceptions) setIncludeRepairStructures(false)
@@ -803,7 +780,7 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
           ids:item.ids, examples:[item],
         }))
       }
-      if (result.classes.length||result.repair_preview) setProposal(result)
+      if (result.classes.length||result.repair_preview) setAdvice(result)
       else setMessage(result.skipped_groups||result.skipped_families
         ? '部分候选超出模型输入上限，本次没有通过校验的建议。可在下方核对待处理分组。'
         : '这批片段没有生成通过校验的建议。可在下方核对待处理分组。')
@@ -825,8 +802,7 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
   function applyReuse() {
     const count = onApply(reuse.result.assignments,
       reuse.source==='advice'?Object.keys(reuse.result.assignments||{}):[])
-    setReuse(null)
-    setProposal(null)
+    clearComparison()
     if (count) setMessage(`已填写 ${count} 条通过回拼的取值，保存后更新草稿。`)
   }
 
@@ -868,13 +844,12 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
     const proposed = Object.fromEntries(selected.flatMap(item=>item.ids.map(id=>[id,proposal.assignments[id]])))
     const repairIds=selected.flatMap(item=>item.ids).filter(id=>Object.hasOwn(proposal.assignments||{},id))
     const count = onApply(proposed,repairIds)
-    setComparison(null); setSelectedTrial(null)
     setMessage(`已填写 ${count} 条通过回拼的取值，保存后更新草稿。`)
     if (comparison) {
-      setProposal(null)
+      clearComparison()
       return
     }
-    setProposal(current=>{
+    setAdvice(current=>{
       const left = current.classes.filter(item=>!selected.includes(item))
       return left.length ? {...current, classes:left,
         recommendations:current.recommendations.filter(item=>!Object.hasOwn(proposed,item.ids[0]))} : null
@@ -944,7 +919,8 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
           </button>
         </div>}
       </div>
-      {canCompare&&<ComparisonControls {...{held,comparison,selectedTrial,chooseTrial}}
+      {canCompare&&<ComparisonControls {...{held,comparison}} selectedTrial={trial?.trial}
+        chooseTrial={option=>{chooseTrial(option);setReuse(null)}}
         busy={busy||saving} available={catalog.ai_available} onCompare={compare} onClear={()=>holdForReview([])}/>}
       {proposal&&<div className="linked-r-batch-report">
         <p role="status">建议 {remaining} 条，归为 {classes.length} 类。
