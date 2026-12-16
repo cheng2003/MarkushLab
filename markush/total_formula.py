@@ -18,7 +18,7 @@ from .chemistry import (
 MAX_SITES = 12
 MAX_MATCHES = 256
 MAX_TEMPLATES = 32
-ALIGNMENT_VERSION = 8
+ALIGNMENT_VERSION = 9
 SINGLE = Chem.BondType.SINGLE
 BOND_TYPES = {str(kind): kind for kind in (SINGLE, Chem.BondType.DOUBLE, Chem.BondType.TRIPLE)}
 

@@ -38,6 +38,43 @@ def shape(candidate):
             -metrics["fixed_parts"], -metrics["r_sites"] - atom_variable_count(group))
 
 
+def prefer_shared_ring(audited, distinct):
+    """Don't hide a second common ring in a large R just to eliminate a small expansion.
+
+    This is a presentation preference only. The expanded option still requires
+    explicit review. The exact-scope alternative remains available alongside it.
+    """
+    if not audited or not audited[0][2]["summary"]["clean"]:
+        return
+
+    def cyclic_atoms(candidate):
+        return sum(atom.IsInRing() and atom.GetAtomicNum() > 0
+                   for atom in molecule(candidate["group"]["core"]).GetAtoms())
+
+    _, current, preferred = audited[0]
+    base = preferred["summary"]
+    if base["max_fragment"] < 3:
+        return
+    rings = cyclic_atoms(current)
+    for index, (_, candidate, option) in enumerate(audited[1:], 1):
+        s = option["summary"]
+        # At most one extra per four distinct inputs. Duplicate rows must
+        # never inflate this allowance, and partial counts cannot qualify.
+        if (s["validation"] == "expanded" and s["complete"] and 0 < 4*s["extra"] <= distinct
+                and not s["flagged_ids"] and not s["stereo_warnings"]
+                and consistent_reference(candidate["alignment"])
+                and s["largest_ring"] >= base["largest_ring"] and cyclic_atoms(candidate) >= rings + 3
+                and sum(s["fixed_atoms"]) > sum(base["fixed_atoms"])
+                and s["max_fragment"] < base["max_fragment"]):
+            s["reason"] = (f"保留更多共同环系，缩小取代基。自由组合会多出 {s['extra']} 种结构，"
+                           "请核对组合限定，或比较范围更窄的方案。")
+            # Expanded drawings display risks instead of the green verdict.
+            s["risks"] = ["保留更多共同环系，缩小取代基。", *s["risks"],
+                          "请核对组合限定，或比较范围更窄的方案。"]
+            audited.insert(0, audited.pop(index))
+            return
+
+
 def check_ownership(records, group, alignment):
     """A fixed reference orientation must not hide a second valid row assignment."""
     from .assignment_trace import input_assignment_trace
@@ -258,6 +295,7 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
                 -stats["extra"] if stats["complete"] else 0, *geometry[4:])
         audited.append((rank, {**cand, "kind": kind}, option))
     audited.sort(key=lambda x: x[0], reverse=True)
+    prefer_shared_ring(audited, len({r["key"] for r in records}))
     if audited:
         _, best, winner = audited[0]
         best["summary"] = winner["summary"]
