@@ -4,7 +4,7 @@ from time import monotonic
 from .stage1_changes import Stage1Conflict
 
 from .chain_advisor import MAX_TRIALS
-from .cut_preferences import needs_separate_choices
+from .cut_preferences import needs_separate_choices, site_instruction
 from .contracts import DrawingComparison, DrawingPreview
 from .stage1_drawing import trial_plan
 from .drawing_rules import shared_questions
@@ -40,9 +40,9 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     questions, comparisons = [], []
     attempts = 0
     follow_up = None
-    renamed = any(k != v for k,v in trial.get("site_labels", {}).items())
     instruction = body.instruction.strip()
-    scoped = needs_separate_choices(instruction)
+    resolved = site_instruction(instruction, trial.get("site_labels", {}))
+    scoped = needs_separate_choices(resolved if resolved is not None else instruction)
     base = dict(expected_head=body.expected_head, job_id=body.job_id, excluded_ids=trial["excluded_ids"])
     for family in trial["families"]:
         ids = [k for k in family["ids"] if k not in held]
@@ -74,7 +74,9 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
             selections.extend(picks)
             continue
         passed = [t for t in report["trials"] if t["passed"]]
-        if scoped:
+        if resolved is None:
+            item["reason"] = "指令中的位点名无法与图上标注一一对应，请核对。"
+        elif scoped:
             item["reason"] = "偏好包含条件、例外或否定，请分情况核对归属。"
         elif report["local_preview"] and instruction:
             item["reason"] = "有符合偏好的方案，但范围外扩或尚未核完，请确认。"
@@ -85,7 +87,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         # reasoning. Never upload complete structures or resolve a proven conflict.
         undecided = any("preference_match" not in t for t in passed)
         taught = any(o["suggested_ids"] for o in options)
-        if (not scoped and not renamed and not follow_up and not report["skipped"] and len(passed)>1
+        if (not scoped and resolved is not None and not follow_up and not report["skipped"] and len(passed)>1
                 and ((instruction and undecided) or (not instruction and taught))):
             follow_up = focus
 

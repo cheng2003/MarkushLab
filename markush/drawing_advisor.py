@@ -118,7 +118,8 @@ def combined_interpretation(tools, report, began):
     from .cut_preferences import verify_interpretation
 
     trial, request = tools.drawing, tools.body
-    conditions = report["interpretation"]["conditions"]
+    displayed = report["interpretation"]["conditions"]
+    conditions = {key: displayed[name] for key, name in trial["site_labels"].items() if name in displayed}
     focus = report["trials"][report["interpretation"]["trial"]-1]
     if (not request.family or request.lock or report["skipped"] or not report["screening_complete"]
             or not all(t["passed"] for t in report["trials"])

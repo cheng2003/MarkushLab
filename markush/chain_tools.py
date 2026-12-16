@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 
 from .chemistry import direct_bond_type, molecule, split_linked_r_values
-from .cut_preferences import check_preference
+from .cut_preferences import check_preference, site_names
 from .linked_r_batch import (chain_split_plan, linked_r_chain, linked_r_graph, position_choices,
                              verify_chain_families)
 from .linked_r_graph import graph_split_plan
@@ -298,6 +298,7 @@ class CutTools(CutEvidence):
         families = positions or _families(self.pending)
         self.skipped = max(0, len(families) - MAX_FAMILIES)
         self.members, self.labels = {}, {}
+        displayed = site_names(self.group["core"])
         for i, (key, members) in enumerate(families[:MAX_FAMILIES], 1):
             code = f"P{i}"
             self.members[code] = [dict(m,code=code) for _,m in members]
@@ -306,7 +307,7 @@ class CutTools(CutEvidence):
                 reason = "按相同位置重新核对每条分子，逐条确认切口后再计算整批。"
             else:
                 sites, signature = key
-                label, reason = describe_cut(sites, signature)
+                label, reason = describe_cut([displayed.get(k,k) for k in sites], signature)
             self.labels[code] = dict(label=label, reason=reason, families=[code])
 
     def matching_untried(self, instruction, active, expired):

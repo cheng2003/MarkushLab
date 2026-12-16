@@ -8,7 +8,7 @@ from .chemistry import ASSIGNMENT_TERM, is_atom_variable, rebuild_molecule
 
 
 # Context matters. Neutral amines exclude acyl, sulfonyl, imine and aromatic nitrogen.
-_ANCHORS = {
+ANCHORS = {
     "胺氮": "[N;X3;+0;!$([N]-[C,S,P]=[O,S,N]);!$([N]-[N,O,S,P]);!$([N]-[!#6;!#1])]",
     "酰胺氮": "[NX3;+0]-[CX3](=[OX1])",
     "磺酰胺氮": "[NX3;+0]-[SX4](=[OX1])(=[OX1])",
@@ -17,11 +17,11 @@ _ANCHORS = {
     "饱和碳": "[C;X4;+0]",
     "氧": "[#8]", "氮": "[#7]", "碳": "[#6]", "硫": "[#16]",
 }
-QUERIES = {name:Chem.MolFromSmarts(pattern) for name,pattern in _ANCHORS.items()}
-ATOM = "(" + "|".join(_ANCHORS) + ")"
+QUERIES = {name:Chem.MolFromSmarts(pattern) for name,pattern in ANCHORS.items()}
+ATOM = "(" + "|".join(ANCHORS) + ")"
 BEGINS = re.compile(r"(R[1-9]\d*)(?:从|以)(母核外侧的|靠母核的|末端的|远端的)?" + ATOM + r"(?:原子)?(?:开始|起)")
 ENDS = re.compile(r"(?:直?到|截至)(?:紧挨|紧邻)?" + ATOM + r"(?:前的|之前的|相邻的|的)" + ATOM + r"(?:原子)?(?:为止)?")
-REST = re.compile(r"(?:("+"|".join(_ANCHORS)+r")及)?(?:剩余|其余|余下)(?:部分|片段)?(?:归|归入|给|留给)(R[1-9]\d*)")
+REST = re.compile(r"(?:("+"|".join(ANCHORS)+r")及)?(?:剩余|其余|余下)(?:部分|片段)?(?:归|归入|给|留给)(R[1-9]\d*)")
 SPECIAL = ("直链亚烷基", "单个杂原子")
 
 
@@ -76,7 +76,7 @@ def _region(clause, sites):
     if site not in sites:
         return None
     if contains:
-        if phrase in _ANCHORS:
+        if phrase in ANCHORS:
             return site, Region("contains", head=phrase)
         if (match := _RING.fullmatch(phrase)) and site == sites[-1]:
             return site, Region("contains_ring", head=match[1])
