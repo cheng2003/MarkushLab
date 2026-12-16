@@ -1,3 +1,4 @@
+from stage1_test_actions import confirm_change, core_edit, restore_revision
 import io
 import json
 import re
@@ -53,10 +54,11 @@ def import_batch(client, project, filename):
     return batch["batch_id"], wait_job(client, project, batch["job_id"])["candidates"]
 
 
-def save_rules(client, project, batch, groups, parent=None):
-    revision = good(client.post(project + "/revisions", json={
+def save_rules(client, project, batch, groups, parent=None, *, confirm=False):
+    response = client.post(project + "/revisions", json={
         "stage": 1, "batch_id": batch, "title": "合成 CSV 基础稿", "groups": groups, "parent_id": parent,
-    }))
+    })
+    revision = good(confirm_change(client, response) if confirm else response)
     return revision["revision_id"], wait_job(client, project, revision["job_id"])
 
 
@@ -433,6 +435,10 @@ def test_upload_and_calculate_stage1_csv(project_client, monkeypatch, filename, 
     if filename.startswith("09"):
         assert set(result["verified_ids"]) == {"0001", "0002", "组-03"}
     if filename.startswith("11"):
+        scope = result["draft_scope"]
+        assert scope["complete"] and not scope["work_limited"]
+        assert scope["extra_count"] > len(scope["extra_examples"]) == 3
+        assert all(s["checked_combinations"] == s["candidate_combinations"] for s in scope["claim_checks"])
         assert {frozenset(g["assignments"]) for g in groups} == {
             frozenset(f"P-{ring}-{a}{b}" for a in range(1, 5) for b in range(1, 6))
             for ring in range(1, 7)
@@ -440,7 +446,7 @@ def test_upload_and_calculate_stage1_csv(project_client, monkeypatch, filename, 
 
     confirmation = client.post(f"{project}/revisions/{revision}/review", json={})
     expected = {"01_correlated_sites.csv": "expanded", "07_alkene_geometry.csv": "expanded",
-                "11_panel_120.csv": "partial"}.get(filename, "needs_correction" if pending else "verified")
+                "11_panel_120.csv": "expanded"}.get(filename, "needs_correction" if pending else "verified")
     assert result["validation"]["status"] == expected
     assert confirmation.status_code == (200 if expected == "verified" else 409)
 
@@ -486,7 +492,7 @@ def test_correlated_csv_detects_equal_count_scope_error_and_exports_word(project
     changed = {**group, "combinations": [
         group["assignments"]["R-01"], group["assignments"]["R-03"], ["Cl[*:1]", "CCO[*:2]"],
     ]}
-    revision, after = save_rules(client, project, batch, [changed], parent=baseline)
+    revision, after = save_rules(client, project, batch, [changed], parent=baseline, confirm=True)
     assert coverage["generated_count"] == after["generated_count"] == 3
     assert after["missing_ids"] == ["R-02"]
     extra, = after["extras"]
@@ -543,7 +549,7 @@ def test_added_and_linked_r_sites_can_be_saved_without_claiming_coverage(project
     # Linking R6 onto R3 immediately auto-splits and rewrites the claim draft with both R3 and R6.
     molfile = client.get("/api/structure/molfile", params={"smiles": "CC** |$;;_R3;_R6$|"})
     assert molfile.status_code == 200
-    linked = good(client.post(f"{project}/revisions/{added['revision_id']}/core", json={
+    linked = good(core_edit(client, f"{project}/revisions/{added['revision_id']}/core", json={
         "group": "series", "format": "molfile", "replacement": molfile.text}))
     result = wait_job(client, project, linked["job_id"])
     assert result["exact"]
@@ -574,7 +580,7 @@ def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_
     first = [f"R3=[*:3]C[*:{join}]", f"R6=C[*:{join}]"]
     second = [f"R3=[*:3]O[*:{join}]", f"R6=CC[*:{join}]"]
     group["assignments"] = {"A": first, "B": second}
-    version, result = save_rules(client, project, batch, [group], parent=draft)
+    version, result = save_rules(client, project, batch, [group], parent=draft, confirm=True)
     assert result["exact"] and result["verified_ids"] == ["A", "B"]
     path = f"{project}/revisions/{version}"
     preview = good(client.get(path))["stage1_draft"]
@@ -620,7 +626,7 @@ def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_
         assert failed.status_code == 409 and "通式图" in failed.json()["detail"]
 
     group["combinations"] = [first, second, [first[0], second[1]]]
-    _, result = save_rules(client, project, batch, [group], parent=version)
+    _, result = save_rules(client, project, batch, [group], parent=version, confirm=True)
     assert not result["exact"] and len(result["extras"]) == 1 and not result["missing_ids"]
 
 
@@ -878,7 +884,7 @@ def test_csv_double_bond_attachment_reports_wrong_bond_by_id(project_client):
     assert baseline["exact"]
 
     bad = {**group, "assignments": {**group["assignments"], "D-01": ["O[*:1]"]}}
-    _, outcome = save_rules(client, project, batch, [bad], parent=revision)
+    _, outcome = save_rules(client, project, batch, [bad], parent=revision, confirm=True)
     assert not outcome["exact"]
     assert outcome["missing_ids"] == ["D-01"]
     assert any(item.get("id") == "D-01" and "R1" in item["reason"] for item in outcome["issues"])
@@ -940,9 +946,9 @@ def test_draft_scope_checks_emitted_values_independently_of_listed_combinations(
     group = current["groups"][0]
     group["assignments"]["C"] = combinations["C"]
     group["combinations"] = [combinations["A"], combinations["B"]]
-    changed = good(client.post(project + "/revisions", json={
+    changed = good(confirm_change(client, client.post(project + "/revisions", json={
         **current, "parent_id": revision, "write_combination_limits": True,
-    }))
+    })))
     updated = wait_job(client, project, changed["job_id"])
     strict = updated["draft_scope"]
     assert strict["complete"] and strict["limited_groups"] == ["式 I"]
@@ -992,9 +998,10 @@ def test_input_trace_retains_duplicate_rows_and_checks_listed_coverage_separatel
 
     rules["groups"][0]["assignments"]["A"] = ["F[*:1]"]
     edited = base
-    for _ in range(2):
+    for step in range(2):
         rules["parent_id"] = edited["revision_id"]
-        edited = good(client.post(project + "/revisions", json=rules))
+        response = client.post(project + "/revisions", json=rules)
+        edited = good(confirm_change(client, response) if step == 0 else response)
         wait_job(client, project, edited["job_id"])
     trace = good(client.get(f"{project}/revisions/{edited['revision_id']}/input-traces/2"))
     assert trace["status"] == "rebuild_mismatch"
@@ -1274,7 +1281,7 @@ def test_total_formula_element_changes_round_trip_through_api_word_and_drawing(p
     core_path = f"{project}/revisions/{version}/core"
     assert client.post(core_path+"?total_job=old-job", json=change).status_code == 409
     assert good(client.get(project))["project"]["head_id"] == version
-    saved = good(client.post(core_path+"?total_job="+job, json=change))
+    saved = good(core_edit(client, core_path+"?total_job="+job, json=change))
     updated = wait_job(client, project, saved["job_id"])
     assert sorted(updated["missing_ids"]) == ["A", "B"] and len(updated["extras"]) == 2
     rules = good(client.get(f"{project}/revisions/{saved['revision_id']}"))["revision"]["data"]
@@ -1401,19 +1408,19 @@ def test_restore_historical_revision_creates_new_head_and_rejects_current(projec
     assert first_result["exact"]
 
     # Current head cannot be restored onto itself.
-    same = client.post(f"{project}/revisions/{first_rev}/restore")
+    same = restore_revision(client, f"{project}/revisions/{first_rev}/restore")
     assert same.status_code == 409
 
     # Edit the formula core to create a second revision with a different core.
     edited_core = group["core"].replace("[*:2]", "C")
-    edited = good(client.post(f"{project}/revisions/{first_rev}/core",
+    edited = good(core_edit(client, f"{project}/revisions/{first_rev}/core",
                               json={"group": group["name"], "replacement": edited_core}))
     wait_job(client, project, edited["job_id"])
     second_rev = edited["revision_id"]
     assert good(client.get(project))["project"]["head_id"] == second_rev
 
     # Restore the first revision -> creates a third head revision preserving history.
-    restored = good(client.post(f"{project}/revisions/{first_rev}/restore"))
+    restored = good(restore_revision(client, f"{project}/revisions/{first_rev}/restore"))
     restored_result = wait_job(client, project, restored["job_id"])
     third_rev = restored["revision_id"]
     assert third_rev not in {first_rev, second_rev}

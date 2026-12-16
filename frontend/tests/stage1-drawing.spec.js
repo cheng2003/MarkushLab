@@ -1,0 +1,362 @@
+import { expect, test } from '@playwright/test'
+
+const headers = {'X-Markush-Request':'1'}
+const button = (scope,name) => scope.getByRole('button',{name,exact:true})
+const chain = 'N#Cc1cc(Cl)cc([*:17][*:26][*:32])c1'
+const chainRows = ['A,N#Cc1cc(Cl)cc(CO)c1','B,N#Cc1cc(Cl)cc(CN)c1']
+
+test('首绘本机比较按当前偏好核对原子，切换偏好不复用旧选择', async ({page})=>{
+  const {head,modal,open,run} = await batch(page,'本机核对偏好',chainRows)
+  await open(chain)
+  await run()
+  await modal.getByText('比较整批切法',{exact:true}).click()
+  const instruction = modal.getByLabel('希望如何拆分')
+  const results = modal.getByRole('region',{name:'切法比较结果'})
+  const selection = results.locator('button[aria-pressed=true]')
+  const local = async text=>{
+    await instruction.fill(text)
+    await expect(results).toHaveCount(0)
+    const request = page.waitForRequest(r=>r.url().endsWith('/drawing/compare'))
+    await button(modal,'本机比较').click()
+    expect((await request).postDataJSON()).toMatchObject({instruction:text,use_model:false,include_structures:false})
+    await expect(results).toBeVisible()
+  }
+  await local('R17为亚甲基，R26为单键直连')
+  await expect(selection).toContainText('原子归属符合所填偏好')
+  const first = await selection.locator('b').innerText()
+  await local('R17为单键直连，R26为亚甲基')
+  await expect(selection).toContainText('原子归属符合所填偏好')
+  expect(await selection.locator('b').innerText()).not.toBe(first)
+  await expect(results).toContainText('复用 4 次本机核验')
+  await local('不要求中间为羰基')
+  await expect(results).toContainText('未能完整核对')
+  await expect(selection).toHaveCount(0)
+  expect(await head()).toBeNull()
+})
+
+test('首绘本机比较仅预览，填入后预检保存，调整后比较失效', async ({page})=>{
+  const {head,modal,results,open,run,preview,apply} = await batch(page,'首绘比较流程',chainRows)
+  await open(chain)
+  const {result} = await run()
+  const comparison = modal.getByRole('region',{name:'切法比较结果'})
+  const compare = button(modal,'本机比较')
+  const requests = []
+  await page.route('**/drawing/compare',async route=>{
+    requests.push(route.request().postDataJSON())
+    await route.continue()
+  })
+  await modal.getByText('比较整批切法',{exact:true}).click()
+  await compare.click()
+  await expect(comparison).toBeVisible()
+  await expect(comparison).toContainText('多种切法的本机核对结果相同')
+  await expect(comparison.locator('button[aria-pressed=true]')).toHaveCount(0)
+  const fragments=results.getByRole('region',{name:'同一分子的归属对比'})
+  await expect(fragments.getByRole('button')).toHaveCount(result.families[0].options.length)
+  await fragments.getByLabel('对照编号').selectOption('B')
+  await expect(fragments.getByRole('img',{name:'对比分子 B'})).toBeVisible()
+  await expect(button(modal,'预检整批改动')).toBeDisabled()
+  expect(requests[0]).toMatchObject({use_model:false,include_structures:false})
+  expect(await head()).toBeNull()
+  const trial = comparison.getByRole('button',{name:/方案 2/})
+  await trial.click()
+  await expect(trial).toHaveAttribute('aria-pressed','true')
+  await expect(button(fragments,'查看方案 2 的归属')).toHaveAttribute('aria-pressed','true')
+  expect(await head()).toBeNull()
+  await modal.getByRole('button',{name:/填入方案 2 的 .* 条选择/}).click()
+  await expect(comparison).toHaveCount(0)
+  const plan = await preview()
+  expect(plan.request.selections.length).toBeGreaterThan(0)
+  const saved = await apply(plan)
+  expect(saved.job.result.verified_ids.sort()).toEqual(['A','B'])
+  expect(saved.revision.data.groups[0].assignments).toEqual(result.families[0].options[1].assignments)
+})
+
+test('首绘排除与逐条选择均使旧比较失效', async ({page})=>{
+  const {head,modal,results,open,run} = await batch(page,'首绘比较失效',chainRows)
+  await open(chain)
+  await run()
+  const comparison = modal.getByRole('region',{name:'切法比较结果'})
+  await modal.getByText('比较整批切法',{exact:true}).click()
+  await button(modal,'本机比较').click()
+  await expect(comparison).toBeVisible()
+  await results.getByText(/^逐行排除例外/).click()
+  const excluded = results.getByRole('checkbox',{name:'排除 B'})
+  await excluded.check()
+  await expect(comparison).toHaveCount(0)
+  await excluded.uncheck()
+  await modal.getByText('比较整批切法',{exact:true}).click()
+  await button(modal,'本机比较').click()
+  await expect(comparison).toBeVisible()
+  await results.getByLabel('查看本类分子').selectOption('B')
+  await results.getByLabel('单独调整 B').selectOption({label:'切法 1'})
+  await expect(comparison).toHaveCount(0)
+  expect(await head()).toBeNull()
+})
+
+async function batch(page,title,rows) {
+  if (test.info().repeatEachIndex) title += ' · 复验 '+test.info().repeatEachIndex
+  await page.goto('/')
+  await page.getByLabel('账号',{exact:true}).fill('browser-test')
+  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
+  await button(page,'登录').click()
+  await button(page,'新建项目').last().click()
+  await page.getByLabel('项目名称',{exact:true}).fill(title)
+  await button(page,'创建项目').click()
+  await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible()
+  const project = await page.getByRole('option',{name:title,exact:true}).getAttribute('data-project')
+  const root = '/api/projects/'+project
+  const uploaded = await page.request.post(root+'/imports?auto_draft=false',{headers,multipart:{file:{
+    name:'batch-drawing.csv',mimeType:'text/csv',buffer:Buffer.from(['id,SMILES',...rows].join('\n')),
+  }}})
+  expect(uploaded.ok()).toBeTruthy()
+  const {batch_id} = await uploaded.json()
+  const path = root+'/batches/'+batch_id+'/drawing'
+  const head = async ()=>(await (await page.request.get(root)).json()).project.head_id
+  const modal = page.getByRole('dialog',{name:'画通式拆整批'})
+  const confirm = page.getByRole('dialog',{name:'确认整批拆分'})
+  const results = modal.getByRole('region',{name:'整批试算结果'})
+  const input = modal.getByLabel('整批通式 SMILES')
+  async function open(core) {
+    await page.reload()
+    await button(page,'画通式拆整批').click()
+    await input.fill(core)
+  }
+  async function post(control,suffix) {
+    const submitted = page.waitForResponse(r=>r.url().endsWith(path+suffix)&&r.request().method()==='POST')
+    await control.click()
+    const response = await submitted
+    expect(response.ok()).toBeTruthy()
+    return {request:response.request().postDataJSON(),response:await response.json()}
+  }
+  async function run() {
+    const {request,response} = await post(button(modal,'试算整批'),'')
+    await expect(results).toBeVisible({timeout:20000})
+    const job = await (await page.request.get(root+'/jobs/'+response.job_id)).json()
+    expect(job.status).toBe('done')
+    return {request,result:job.result}
+  }
+  async function preview() {
+    const before = await head()
+    const plan = await post(button(modal,'预检整批改动'),'/preview')
+    await expect(confirm).toBeVisible()
+    expect(await head()).toBe(before)
+    expect(plan.request.expected_head).toBe(before)
+    return plan
+  }
+  async function apply(plan) {
+    const {request,response} = await post(button(confirm,'确认保存新版本'),'/apply')
+    expect(request).toMatchObject({
+      preview_id:plan.response.preview_id, expected_head:plan.request.expected_head, confirmed:true,
+    })
+    await expect(modal).toHaveCount(0)
+    expect(await head()).toBe(response.revision_id)
+    let detail
+    await expect.poll(async()=>{
+      detail = await (await page.request.get(root+'/revisions/'+response.revision_id)).json()
+      return detail.job?.status
+    }).toBe('done')
+    return detail
+  }
+  return {head,modal,confirm,results,input,open,run,preview,apply}
+}
+
+test('未建稿可从画布试算整批，取消预检后能修改例外并重新确认', async ({page})=>{
+  const {head,modal,confirm,results,open,run,preview,apply} = await batch(page,'画通式 · 自动匹配',[
+    'A,N#Cc1ccc(F)cc1','B,N#Cc1ccc(Cl)cc1','C,N#Cc1ccc(Br)cc1','D,CCO',
+  ])
+  await open('N#Cc1ccc([*:12])cc1')
+  await button(modal,'打开画布').click()
+  const editor = page.getByRole('dialog',{name:'绘制整批通式'})
+  const use = button(editor,'使用此通式')
+  await expect(use).toBeEnabled({timeout:30000})
+  await use.click()
+  await expect(editor).toHaveCount(0)
+  const {request,result} = await run()
+  expect(request.expected_head).toBeNull()
+  expect(result.auto_ids.slice().sort()).toEqual(['A','B','C'])
+  expect(result.pending.map(row=>row.id)).toEqual(['D'])
+  await results.getByText(/^自动匹配的编号/).click()
+  await results.getByLabel('查看自动匹配结果').selectOption('B')
+  await expect(results.getByRole('img',{name:'分子 B'})).toBeVisible()
+  await results.getByText(/^逐行排除例外/).click()
+  const omitted = results.getByRole('checkbox',{name:'排除 B'})
+  await omitted.check()
+  const first = await preview()
+  expect(first.request).toMatchObject({selections:[],excluded_ids:['B'],lock:false})
+  await expect(confirm).toContainText('回拼一致 0 → 2 / 4')
+  await button(confirm,'返回选择').click()
+  expect(await head()).toBeNull()
+  await omitted.uncheck()
+  const second = await preview()
+  expect(second.request.excluded_ids).toEqual([])
+  expect(second.response.preview_id).not.toBe(first.response.preview_id)
+  const detail = await apply(second)
+  expect(detail.job.result.verified_ids.slice().sort()).toEqual(['A','B','C'])
+  expect(detail.job.result.unassigned_ids).toEqual(['D'])
+})
+
+test('短链只提示同批参照，排除参照后不勾选歧义归属', async ({page})=>{
+  const {results,open,run,preview,apply} = await batch(page,'画通式 · 排除同批参照',[
+    chainRows[0],'B,N#Cc1cc(Cl)cc(CNO)c1','C,N#Cc1cc(Cl)cc(CCC)c1',
+  ])
+  await open(chain)
+  const {result} = await run()
+  expect(result.auto_ids.sort()).toEqual(['B','C'])
+  expect(result.families[0].ids).toEqual(['A'])
+  const hint = results.getByText('同批参照 1 条，仍需确认')
+  await expect(hint).toBeVisible()
+  await results.getByText(/^自动匹配的编号/).click()
+  await results.getByText(/^逐行排除例外/).first().click()
+  await results.getByRole('checkbox',{name:'排除 B'}).check()
+  await expect(hint).toHaveCount(0)
+  const plan = await preview()
+  expect(plan.request).toMatchObject({selections:[],excluded_ids:['B']})
+  const saved = await apply(plan)
+  expect(saved.job.result.verified_ids).toEqual(['C'])
+  await open(chain)
+  const repeated = await run()
+  expect(repeated.result.families[0].options).toHaveLength(4)
+  await expect(hint).toHaveCount(0)
+})
+
+test('串联变量按类核对，除外编号不随同类锁定，重开仍保留例外', async ({page})=>{
+  const {modal,results,open,run,preview,apply} = await batch(page,'画通式 · 按类锁定',chainRows)
+  await open(chain)
+  const {result} = await run()
+  expect(result.families).toHaveLength(1)
+  const family = result.families[0]
+  expect(family.options).toHaveLength(4)
+  await expect(button(modal,'预检整批改动')).toBeDisabled()
+  await results.getByLabel('查看本类分子').selectOption('B')
+  await expect(results.getByRole('img',{name:'分子 B'})).toBeVisible()
+  await expect(results.getByRole('img',{name:/取值图/}).first()).toBeVisible()
+  await button(results,'采用切法 1（2 条）').click()
+  await results.getByText(/^逐行排除例外/).click()
+  await results.getByRole('checkbox',{name:'排除 B'}).check()
+  await modal.getByRole('checkbox',{name:'锁定本次选择的 1 条归属'}).check()
+  const plan = await preview()
+  expect(plan.request).toMatchObject({
+    excluded_ids:['B'],lock:true,selections:[{family:family.key,option:family.options[0].key,ids:['A']}],
+  })
+  const saved = await apply(plan)
+  expect(saved.assignment_decisions).toMatchObject([{id:'A',kind:'lock'}])
+  expect(saved.job.result.unassigned_ids).toEqual(['B'])
+  await open('')
+  await modal.getByLabel('沿用本稿通式').selectOption('0')
+  const next = await run()
+  expect(next.request.core).toBe(saved.revision.data.groups[0].core)
+  expect(next.request.expected_head).toBe(saved.revision.id)
+  expect(next.result.protected_ids).toContain('A')
+  expect(next.result.excluded_ids).toContain('B')
+  await results.getByText(/^逐行排除例外/).click()
+  await expect(results.getByRole('checkbox',{name:'排除 B'})).toBeChecked()
+})
+
+test('同类可保留两种人工切法，再次试算按编号复用，撤回其中一条不影响其他分子', async ({page})=>{
+  const {results,open,run,preview,apply} = await batch(page,'画通式 · 跨版本示教',chainRows)
+  await open(chain)
+  await run()
+  await button(results,'采用切法 1（2 条）').click()
+  await results.getByLabel('查看本类分子').selectOption('B')
+  await results.getByLabel('单独调整 B').selectOption({label:'切法 2'})
+  const first = await preview()
+  expect(first.request.selections.map(item=>item.ids)).toEqual([['A'],['B']])
+  const original = await apply(first)
+  expect(original.job.result.verified_ids.slice().sort()).toEqual(['A','B'])
+
+  await open(chain)
+  const next = await run()
+  expect(next.result.undoable_ids.slice().sort()).toEqual(['A','B'])
+  await expect(results.getByLabel('单独调整 A')).toHaveValue(first.request.selections[0].option)
+  await results.getByLabel('查看本类分子').selectOption('B')
+  await expect(results.getByLabel('单独调整 B')).toHaveValue(first.request.selections[1].option)
+  await results.getByText(/^撤回上次示教并恢复原归属/).click()
+  await results.getByRole('checkbox',{name:'撤回 B'}).check()
+  const second = await preview()
+  expect(second.request).toMatchObject({selections:[first.request.selections[0]],undo_ids:['B'],excluded_ids:[]})
+  const afterUndo = await apply(second)
+  expect(afterUndo.job.result.unassigned_ids).toEqual(['B'])
+  expect(afterUndo.revision.data.groups[0].assignments).toEqual({A:original.revision.data.groups[0].assignments.A})
+})
+
+test('填写 X 位后请求使用明示元素，修改通式后旧结果不能再预检', async ({page})=>{
+  const {head,modal,results,input,open,run} = await batch(page,'画通式 · X 位试算',[
+    'A,Fc1ccncc1','B,Fc1ccccc1',
+  ])
+  await open('Fc1cc[cH:1]cc1')
+  await modal.getByText('原子变量 X（选填）').click()
+  const atoms = modal.getByLabel('X 位取值')
+  await atoms.fill('X1=C/Z')
+  await button(modal,'试算整批').click()
+  await expect(modal.getByRole('alert')).toContainText('X1 的选项只能使用')
+  await atoms.fill('X1=C/N')
+  const {request,result} = await run()
+  expect(request.atom_choices).toEqual({X1:['C','N']})
+  expect(result.auto_ids.slice().sort()).toEqual(['A','B'])
+  await input.fill('N#Cc1ccc([*:12])cc1')
+  await expect(results).toHaveCount(0)
+  await expect(button(modal,'预检整批改动')).toHaveCount(0)
+  expect(await head()).toBeNull()
+})
+
+test('同一甲氧基取值存在两种双环定位时可以对照高亮，不能自动确定归属', async ({page})=>{
+  const {open,run,results,modal,head} = await batch(page,'画通式 · 双环定位',['A,COc1cc2cc(OC)ccc2cc1'])
+  await open('COc1cc2cc([*:4])ccc2cc1')
+  const {result} = await run()
+  expect(result.auto_ids).toEqual([])
+  expect(result.families[0].options).toHaveLength(1)
+  const image = results.getByRole('img',{name:'分子 A',exact:true})
+  await expect(image).toHaveAttribute('src',/highlight=/)
+  const first = await image.getAttribute('src')
+  await button(results,'骨架位置示例 2').click()
+  await expect(image).not.toHaveAttribute('src',first)
+  await expect(button(modal,'预检整批改动')).toBeDisabled()
+  expect(await head()).toBeNull()
+})
+
+test('双相连首绘可统一选择位置，跨类切换保留逐类决定、例外和上次示教', async ({page})=>{
+  const {modal,results,open,run,preview,apply} = await batch(page,'画通式 · 统一位置',[
+    'A,c1cccnc1Nc2ccc(-c3ccc(C)cc3)cc2',
+    'B,c1cccnc1Oc2ccc(-c3ccc(F)cc3)cc2',
+    'C,c1cccnc1Cc2ccc(-c3ccc(Cl)cc3)cc2',
+  ])
+  const core = '[*:2][*:1]c1ncccc1'
+  await open(core)
+  const {result} = await run()
+  expect(result.families).toHaveLength(3)
+  const positions = results.getByLabel('跨类按位置选择')
+  await expect(positions).toHaveValue('')
+  await expect(button(modal,'预检整批改动')).toBeDisabled()
+  await results.getByText('比较整批切法',{exact:true}).click()
+  await button(results,'本机比较').click()
+  await button(results,'查看方案 2 的归属').click()
+  await button(results,'填入方案 2 的 3 条选择').click()
+  await expect(positions).toHaveValue(result.position_choices[1].id)
+  await expect(results).toContainText('按此位置选择 3 条')
+  await positions.selectOption('before_last_unit')
+  await expect(results).toContainText('按此位置选择 3 条')
+  const first = result.families[0]
+  const afterRing = result.position_choices.find(p=>p.id==='after_first_ring')
+  const choice = first.options.findIndex(o=>o.key===afterRing.options_by_id.A)
+  await button(results,'采用切法 '+(choice+1)+'（1 条）').click()
+  const third = results.locator('details.drawing-family').filter({hasText:/^第 3 类/})
+  await third.getByText(/^第 3 类/).click()
+  await third.getByText(/^逐行排除例外/).click()
+  await third.getByRole('checkbox',{name:'排除 C'}).check()
+  await positions.selectOption('after_unit_1')
+  await expect(results).toContainText('按此位置选择 1 条')
+  const plan = await preview()
+  expect(plan.request.excluded_ids).toEqual(['C'])
+  const saved = await apply(plan)
+  const parts = saved.revision.data.groups[0].assignments
+  expect(parts.A).toEqual(first.options[choice].assignments.A)
+  expect(parts.B).toContain('R1=O([*:1])[*:3]')
+  expect(Object.keys(parts).sort()).toEqual(['A','B'])
+  await open(core)
+  await run()
+  await positions.selectOption('before_last_unit')
+  await expect(results).toContainText('按此位置选择 0 条')
+  const second = await preview()
+  expect(second.request.selections).toEqual(plan.request.selections)
+  expect(second.request.excluded_ids).toEqual(['C'])
+})

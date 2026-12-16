@@ -17,9 +17,15 @@ from .chemistry import (DIRECT_BONDS, LINKED_R_VALUE, atom_variable_count, core_
                         fragment_endpoint_order, is_atom_variable, labels, linked_r_layout, linked_r_outer_bonds, molecule,
                         split_linked_r_values, validate_linked_r_values)
 from .fragment_split import prune_group_sub_definitions, sub_definition_option_matches
+from .stage1_names import naming_issues
 from .linked_r_batch import chain_sites, linked_r_chain, linked_r_graph
-from .stage1_text import (CHOICE_INTRO, COMBINATION_LIMIT_INTRO, PAIR_CONNECTIONS, SHARED_SUFFIX,
-                          audit_formula_text, read_combination_limits)
+from .partial_evidence import read_partial_evidence
+from .stage1_clause import ApplicabilityLimit, clause_limits, inherited_restrictions, vacancy_requirements
+from .stage1_subdefinition import read_manual_definitions
+from .stage1_word import WordCheck
+from .stage1_text import (APPLICABILITY_INTRO, CHOICE_INTRO, COMBINATION_LIMIT_INTRO, PAIR_CONNECTIONS,
+                          SHARED_SUFFIX, VACANCY_RULE, audit_formula_text, read_combination_limits,
+                          read_site_terms, read_vacancy_rules, rendered_digest)
 from .upper_layering import option_values
 from .work import groups_for_claim
 
@@ -690,6 +696,18 @@ def stage1_term(position, parts, fragments, directions):
     return f"{label}{'选自' if len(names) > 1 else '为'}{options}"
 
 
+def _unknown_references(group, reference):
+    # The join numbers inside a linked fragment are local ports, not variables.
+    sites = set()
+    for combo in allowed_combinations(group):
+        for term in combo:
+            if is_atom_variable(term) or LINKED_R_VALUE.fullmatch(term):
+                sites.add(term.split("=", 1)[0])
+            else:
+                sites.update(f"R{i}" for i in fragment_sites(term))
+    return sorted(sites.difference(reference["sites"]), key=lambda name: (name[0], int(name[1:])))
+
+
 def stage1_formula_content(group, fragment_labels):
     combinations = list(dict.fromkeys(tuple(sorted(combo)) for combo in allowed_combinations(group)))
     fragments, _ = fragment_definitions(combinations, fragment_labels)
@@ -727,8 +745,8 @@ def stage1_formula_content(group, fragment_labels):
     return fragments, combinations, paragraphs
 
 
-def combination_limit_content(combinations, core, layout, fragment_labels, linked_figures):
-    """Write and read back the concrete groups allowed by an opt-in base draft."""
+def combination_limit_content(combinations, core, layout, fragment_labels, linked_figures, *, local=False):
+    """Return the written conditions and vocabulary for the separate reader."""
     if core is None or not combinations:
         raise ValueError("缺少可写入组合限定的通式或取值。")
     sites = core_site_labels(core)
@@ -778,7 +796,7 @@ def combination_limit_content(combinations, core, layout, fragment_labels, linke
         options[label][value] = part
         terms[part] = (label, value)
 
-    paragraphs = [{"text": COMBINATION_LIMIT_INTRO, "role": "intro"}]
+    paragraphs = [{"text": APPLICABILITY_INTRO if local else COMBINATION_LIMIT_INTRO, "role": "intro"}]
     for index, (_, choices) in enumerate(factor_stage1_combinations(combinations, fragments, directions), 1):
         conditions = []
         for row in choices:
@@ -787,7 +805,7 @@ def combination_limit_content(combinations, core, layout, fragment_labels, linke
             values = [terms[part][1] for part in parts]
             conditions.append(f"{label}{'选自' if len(values) > 1 else '为'}{'或'.join(values)}")
         paragraphs.append({"text": f"{index}）{'，'.join(conditions)}。", "role": "choice"})
-    return paragraphs, read_combination_limits(paragraphs, options, combinations)
+    return paragraphs, options
 
 
 def upper_definition_paragraphs(definition, labels, *, site_names=None):
@@ -1382,23 +1400,23 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
     linked_figures = set()
     sub_figure_meta = {}
     active_sub_definitions = []
-    issues = []
+    issues = [item["reason"] for item in naming_issues(rules)]
     scope_definitions = []
-    write_limits = rules.get("stage") == 1 and rules.get("write_combination_limits")
+    finite_draft = rules.get("stage") == 1 and not (inherit or generalization or upper or patent_guidance)
+    write_limits = finite_draft and rules.get("write_combination_limits")
+    restricted = inherited_restrictions(rules["claims"])
 
-    def collect_scope(claim, group, paragraphs, combinations, definitions=(), errors=(), limits=None):
-        if include_scope and not claim.get("parent"):
-            # Only count child templates actually written into the independent claim.
-            written = {p["fragment_edit"]["split_id"] for p in paragraphs
-                       if p.get("fragment_edit", {}).get("split_id")}
-            children = [item for item in definitions
-                        if item.get("source") == "manual" and item.get("id") in written]
+    def collect_scope(claim, group, paragraphs, combinations, definitions=(), errors=(), limits=None, conditions=(),
+                      applicability_review=None, children=()):
+        if include_scope:
+            # Each occurrence has its own terms, even for two claims sharing a formula.
             exact_children = len(children) == len(definitions) and all(
                 not item.get("category_max") and sub_definition_option_matches(item, option, fragment["smiles"])
                 for item in children for option in item["options"] for fragment in option["fragments"]
             )
             scope_definitions.append({
                 "claim_id": claim["id"],
+                "parent": claim.get("parent"),
                 "name": group["name"],
                 "core": group["core"],
                 "x_sites": atom_variable_count(group),
@@ -1406,6 +1424,8 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                 "terms": sorted({term for paragraph in paragraphs for term in paragraph.get("scope_terms", ())}),
                 "witness_candidates": combinations,
                 "combination_limits": limits,
+                "conditions": conditions,
+                "applicability_review": applicability_review,
                 "open_text": bool(claim.get("text")) or inherit,
                 "children": children,
                 "partial": bool(not exact_children or errors or generalization),
@@ -1420,18 +1440,54 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
 
     def append_scope_and_definitions(claim, group, core, layout, paragraphs, combinations, definitions, errors):
         limits = None
-        extra = []
-        if write_limits and not errors:
+        applicability_review = None
+        children = []
+        extra, conditions = [], []
+        if finite_draft and not errors:
             try:
-                emitted = {term for paragraph in paragraphs for term in paragraph.get("scope_terms", ())}
-                if any(part not in emitted for combo in combinations for part in combo):
+                def short_name(value, count):
+                    if count == 1:
+                        return short_substituent_name(value)
+                    if count == 2:
+                        return short_divalent_name(value)
+
+                emitted = read_site_terms(paragraphs, core, layout, fragment_labels, short_name)
+                if emitted != {part for combo in combinations for part in combo}:
                     raise ValueError("组合限定引用了正文未完整列出的取值。")
-                extra, limits = combination_limit_content(combinations, core, layout, fragment_labels, linked_figures)
+                explicit = group["name"] in restricted[claim["id"]]
+                try:
+                    whole, local = clause_limits(group, combinations, explicit=explicit, write_all=write_limits)
+                except ApplicabilityLimit as reason:
+                    # Keep the user's combinations. Only the necessary chemical
+                    # conditions can be stated until the full scope is checked.
+                    whole, local = False, []
+                    applicability_review = str(reason)
+                    anchors = vacancy_requirements(group, emitted)
+                    names = core_site_labels(core)
+                    extra = [{"text": f"当{names.get(r, f'R{r}')}不存在时，X{x}须为N。", "role":"limit"}
+                             for r, x in anchors.items() if x is not None]
+                    labels_here = "、".join(names.get(r, f"R{r}") for r in anchors)
+                    extra.append({"text": f"对于{labels_here}，{VACANCY_RULE}", "role":"limit"})
+                    read_vacancy_rules(extra, anchors, names)
+                if whole:
+                    lines, options = combination_limit_content(combinations, core, layout, fragment_labels, linked_figures)
+                    limits = read_combination_limits(lines, options, combinations)
+                    extra.extend(lines)
+                for projection in local:
+                    subset = {part for row in projection for part in row}
+                    lines, options = combination_limit_content(projection, core, layout, fragment_labels,
+                                                              linked_figures, local=subset != emitted)
+                    conditions.append(read_combination_limits(lines, options, projection, local=subset != emitted))
+                    extra.extend(lines)
+                # Keep the original whole-row limits in a review draft even if a split fails readback.
+                children = read_manual_definitions(paragraphs, definitions, core, fragment_labels,
+                                                   short_substituent_name)
             except ValueError as error:
                 errors = (*errors, str(error))
                 formula_label = references[group["name"]]["label"]
-                issues.append(f"{formula_label} · {error}")
-        collect_scope(claim, group, paragraphs, combinations, definitions, errors, limits)
+                issues.append(f"权利要求 {number} · {formula_label} · {error}")
+        collect_scope(claim, group, paragraphs, combinations, definitions, errors, limits, conditions,
+                      applicability_review, children)
         for paragraph in extra:
             paragraph["fragment_edit"] = {"group": group["name"], "read_only": True}
         append_definitions([*paragraphs, *extra], claim["id"], group["name"])
@@ -1505,7 +1561,7 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
             lead = "选自下列任一项" if formulas else "选自下列结构式所示的具体化合物"
             salt = "，或其药学上可接受的盐、立体异构体" if inherit and not claim.get("parent") else ""
             heading = f"{number}. {content['subject']}，{lead}{salt}。"
-        body.append({"kind": "text", "text": heading, "role": "claim"})
+        body.append({"kind": "text", "text": heading, "role": "claim", "claim_id":claim["id"]})
         for index, name in enumerate(formulas, 1):
             reference = references[name]
             if len(formulas) > 1 or fixed:
@@ -1513,10 +1569,20 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
             group = groups[name]
             core = molecule(group["core"])
             site_names = core_site_labels(core) if core is not None else {}
-            formula = {"kind": "formula", "group": name, "label": reference["label"],
+            formula = {"kind": "formula", "group": name, "label": reference["label"], "claim_id":claim["id"],
                        "smiles": group["core"], "x_sites": atom_variable_count(group),
                        "site_labels": {str(site): label for site, label in site_names.items()}}
             body.append(formula)
+            if unknown := _unknown_references(group, reference):
+                issues.append(f"权利要求 {number} · {reference['label']} · 限定组包含通式图未定义的变量 {'、'.join(unknown)}。")
+                continue
+            if evidence := read_partial_evidence(group):
+                issues.append(f"权利要求 {number} · {reference['label']} · {len(evidence)} 条结构的归属待核对。")
+                if group.get("combinations") is None:
+                    verified = {key: parts for key, parts in group["assignments"].items() if key not in evidence}
+                    if not verified:
+                        continue
+                    group = {**group, "assignments": verified}
             grp_gen = gen_by_group.get(name) if not claim.get("parent") else None
             site_gen = None
             if grp_gen:
@@ -1905,7 +1971,9 @@ def add_coverage_summary(doc, result):
         doc.add_paragraph("、".join(stereo_ids))
 
 
-def add_stage1_document(doc, rules, result, draw):
+def add_stage1_document(doc, revision, rules, result, draw):
+    from .stage1_validation import clean_stage1
+
     draft = stage1_draft(rules)
     content = stage1_claim_body(rules, draft)
     alignment = result.get("alignment")
@@ -1917,23 +1985,53 @@ def add_stage1_document(doc, rules, result, draw):
     ) if needs_review]
     scope = result.get("draft_scope")
     validation = result.get("validation") or {}
+    if validation.get("render_digest") and validation["render_digest"] != rendered_digest(content):
+        raise DraftRenderingError("Word 正文、结构图或适用条件与核验时不同，请重新核验后再导出。")
     if validation.get("issues"):
         review_items.append("变量归属与具体片段")
     if scope and (not scope["complete"] or scope["extra_examples"] or scope["missing_ids"]):
         review_items.append("成文范围")
-    if review_items:
+    passed = clean_stage1(result) and content["text_audit"]["ok"] and not review_items
+    bound = revision.get("reviewed_at") and revision.get("review_matches")
+    if not (passed and bound):
         paragraph = doc.add_paragraph()
         paragraph.add_run("待核对稿").bold = True
+    if review_items:
         doc.add_paragraph("、".join(review_items) + "待核对。请在 MarkushLab 查看本方案的核对详情。")
         if scope and scope["extra_examples"]:
             doc.add_paragraph("逐位列出的取值可组合出已列组合之外的结构，具体示例见工作台。")
         if validation.get("issues"):
             doc.add_paragraph(f"有 {len(validation['issues'])} 项变量或具体片段待核对，来源及取值见工作台。")
+    if bound:
+        decision = "人工已确认本次核验结果。" if passed else "人工已确认差异，核验仍有待处理项。"
+    elif revision.get("reviewed_at"):
+        decision = "原审核记录与当前核验结果未能对应，需重新确认。"
+    else:
+        decision = "尚未人工确认。"
+    program = "程序核验通过。" if passed else "程序核验尚未通过。" if validation else "尚无完整的程序核验结果。"
+    doc.add_paragraph(program + decision)
+    if not scope or not scope["complete"]:
+        doc.add_paragraph("成文范围尚未核完。")
+    for item in (scope or {}).get("claim_checks", ()):
+        if (not item["complete"] or item["extra_count"]) and "checked_combinations" in item:
+            total = item.get("candidate_combinations")
+            suffix = f" / {total}" if total is not None else ""
+            doc.add_paragraph(f"权利要求 {item['number']} 已核对 {item['checked_combinations']}{suffix} 组取值。"
+                              "取值按连接位统计，包含可能受化学条件限制的搭配。")
+        for reason in item.get("stop_notes", ()):
+            doc.add_paragraph(reason)
+        if item["extra_count"]:
+            extent = "" if item["complete"] else "至少"
+            doc.add_paragraph(f"权利要求 {item['number']} 已发现{extent} {item['extra_count']} 个额外结构。")
+        if not item["complete"] and item["review"]:
+            doc.add_paragraph(f"权利要求 {item['number']} 的成文范围待核对。{item['review'][0]}")
     if rules.get("scope") == "open":
         doc.add_paragraph("仅核算已列组合，完整范围待 IP 复核。")
     if stereo_ids := result.get("unspecified_stereo_ids"):
         doc.add_paragraph(f"{len(stereo_ids)} 条输入按原样保留未指定的立体信息。")
+    prefix = [p.text for p in doc.paragraphs]
     add_stage1_claims(doc, draft, content, draw)
+    return prefix, content
 
 
 RELATIONS = {"independent": "独立项", "subset": "母项的真子集", "equal": "与母项范围相同",
@@ -2111,7 +2209,11 @@ def draft_docx(project, revision, rules, result, refs, *, comparison=None, revie
         heading = doc.add_heading("权 利 要 求 书", 0)
         heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
         heading.paragraph_format.keep_with_next = True
-        add_stage1_document(doc, rules, result, draw)
+        check = WordCheck(draw)
+        try:
+            prefix, content = add_stage1_document(doc, revision, rules, result, check.draw)
+        except ValueError as error:
+            raise DraftRenderingError(str(error)) from error
     else:
         doc.add_heading(title[revision["stage"]], 0)
         doc.add_paragraph(project["name"])
@@ -2135,5 +2237,10 @@ def draft_docx(project, revision, rules, result, refs, *, comparison=None, revie
         tail.add_run().font.size = Pt(1)
     out = io.BytesIO()
     doc.save(out)
+    if stage1:
+        try:
+            check.verify(out.getvalue(), prefix, content["body"])
+        except ValueError as error:
+            raise DraftRenderingError(str(error)) from error
     return out.getvalue()
 

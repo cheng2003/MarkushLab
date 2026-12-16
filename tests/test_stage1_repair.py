@@ -1,4 +1,5 @@
 """Local regression tests for previewing and applying linked-R repairs."""
+from stage1_test_actions import core_edit
 
 import json
 
@@ -24,7 +25,7 @@ def _optional_bond_case(client, project, ids=("private-A", "private-B")):
         "assignments": {identifier: parts for identifier in ids},
     }])
     assert result["exact"]
-    edited = good(client.post(f"{project}/revisions/{revision}/core", json={
+    edited = good(core_edit(client, f"{project}/revisions/{revision}/core", json={
         "group": "series", "replacement": EXTENDED_CORE,
     }))
     wait_job(client, project, edited["job_id"])
@@ -159,7 +160,7 @@ def test_two_independently_ambiguous_segments_are_not_auto_completed(project_cli
     )}))["batch_id"]
     revision, _ = save_rules(client, project, batch, [{"name": "series", "core": old,
                                                        "assignments": assignments}])
-    edited = good(client.post(f"{project}/revisions/{revision}/core", json={
+    edited = good(core_edit(client, f"{project}/revisions/{revision}/core", json={
         "group": "series", "replacement": new,
     }))
     wait_job(client, project, edited["job_id"])

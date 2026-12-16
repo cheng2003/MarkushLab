@@ -7,6 +7,7 @@ from itertools import combinations_with_replacement
 from rdkit import Chem, DataStructs, rdBase
 from rdkit.Chem import rdFMCS, rdFingerprintGenerator
 
+from .term_semantics import vacant_target
 from .chemistry import (
     ATOM_VALUES, ELEMENT_VALUES, atom_variable_count, coverage, draft_attachment_atoms,
     fold_constant_substituents, is_atom_variable, labels, linked_r_layout, molecule, rebuild,
@@ -508,10 +509,7 @@ def fit_explicit_layout(rows, mols, template, deadline, alignment, atom_variants
                         ):
                             continue
                         absent = {site for site in sites if atom_choices
-                                  and mols[index].GetAtomWithIdx(order[site[0]]).GetAtomicNum() == 7
-                                  and mols[index].GetAtomWithIdx(order[site[0]]).GetIsAromatic()
-                                  and mols[index].GetAtomWithIdx(order[site[0]]).GetDegree() == 2
-                                  and mols[index].GetAtomWithIdx(order[site[0]]).GetTotalNumHs() == 0}
+                                  and vacant_target(mols[index].GetAtomWithIdx(order[site[0]]))}
                         fragments = cut_fragments(mol, order, cuts, site_labels, absent)
                         fragments += [f"X{i}={mols[index].GetAtomWithIdx(order[position]).GetSymbol()}"
                                       for i, position in enumerate(variable_positions, 1)]

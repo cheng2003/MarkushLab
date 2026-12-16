@@ -1,0 +1,232 @@
+"""Prove a pure relabeling of ordinary R sites before transferring human choices."""
+from collections import Counter, defaultdict
+from copy import deepcopy
+
+from rdkit import Chem
+
+from .chemistry import (ATOM_VARIABLE, ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count,
+                        atom_variable_positions, chain_length_sites, core_site_labels,
+                        draft_attachment_atoms, labels, molecule, rebuild, validate_core_components)
+from .contracts import SubDefinition
+from .fragment_split import (_site_fragments_in_group, named_sub_definition, sub_definition_sources,
+                             sub_definition_status, sub_variable_name)
+from .stage1_mutations import combo_key, term_key
+from .term_semantics import absent_site
+
+
+def _marked_graphs(group):
+    """Each signature marks exactly one R position. Preserve real X atom maps and stereo."""
+    mol = molecule(group["core"])
+    if mol is None or mol.GetStereoGroups() or chain_length_sites(mol):
+        return None
+    validate_core_components(mol)
+    atom_variable_positions(mol, atom_variable_count(group), atom_choices=group.get("atom_choices"))
+    labels(mol, core=True)  # Exclude connected R variables and non-terminal ports.
+    sites = draft_attachment_atoms(mol)
+    for atom in sites.values():
+        atom.SetAtomMapNum(0)
+    plain = Chem.MolToSmiles(mol, isomericSmiles=True)
+    marked = {}
+    for number, atom in sites.items():
+        atom.SetAtomMapNum(1)
+        key = Chem.MolToSmiles(mol, isomericSmiles=True)
+        atom.SetAtomMapNum(0)
+        if key in marked:
+            return None  # Symmetry permits multiple destinations, even with a familiar label.
+        marked[key] = number
+    return plain, marked
+
+
+def site_map(before, after):
+    """Return old -> new port numbers only for a unique, stereo-preserving correspondence."""
+    if (atom_variable_count(before) != atom_variable_count(after)
+            or before.get("atom_choices") != after.get("atom_choices")):
+        return None
+    try:
+        left, right = _marked_graphs(before), _marked_graphs(after)
+        if not left or not right or left[0] != right[0] or left[1].keys() != right[1].keys():
+            return None
+        mapping = {old: right[1][key] for key, old in left[1].items()}
+        # Finally prove the entire numbered graph, including stereocentres
+        # involving more than one attachment, under this single permutation.
+        relabeled = molecule(before["core"])
+        for number, atom in draft_attachment_atoms(relabeled).items():
+            atom.SetAtomMapNum(mapping[number])
+        if Chem.MolToSmiles(relabeled) != Chem.MolToSmiles(molecule(after["core"])):
+            return None
+        return mapping
+    except (ValueError, RuntimeError, OverflowError):
+        return None
+
+
+def remap_terms(parts, mapping):
+    """Translate the external dummy atoms simultaneously. Never rewrite X or internal chain ports."""
+    if (not isinstance(mapping, dict) or any(type(k) is not int or k < 1 for pair in mapping.items() for k in pair)
+            or len(set(mapping.values())) != len(mapping)):
+        return None
+    result, used, x_sites = [], set(), set()
+    try:
+        for part in parts:
+            if match := ATOM_VARIABLE.fullmatch(part):
+                if match[1].startswith("0") or match[1] in x_sites or match[2] not in ELEMENT_VALUES:
+                    return None
+                x_sites.add(match[1])
+                result.append(part)
+                continue
+            if LINKED_R_VALUE.fullmatch(part):
+                return None
+            if vacant := absent_site(part):
+                if vacant not in mapping or vacant in used:
+                    return None
+                used.add(vacant)
+                result.append(f"[*:{mapping[vacant]}]")
+                continue
+            mol = molecule(part)
+            if mol is None or len(Chem.GetMolFrags(mol)) != 1 or mol.GetStereoGroups():
+                return None
+            labels(mol)
+            ports = draft_attachment_atoms(mol)
+            if not ports or used.intersection(ports) or not ports.keys() <= mapping.keys():
+                return None
+            used.update(ports)
+            for number, atom in ports.items():
+                atom.SetAtomMapNum(mapping[number])
+            result.append(Chem.MolToSmiles(mol, isomericSmiles=True)
+                          if any(mapping[n] != n for n in ports) else part)
+    except (ValueError, RuntimeError, OverflowError):
+        return None
+    return result
+
+
+def _same_products(before, after, mapping):
+    """Check each row and each explicit combination without adding any new observations."""
+    def product(group, values):
+        return rebuild(group["core"], values, x_sites=atom_variable_count(group),
+                       atom_choices=group.get("atom_choices"))
+
+    if before["assignments"].keys() != after["assignments"].keys():
+        return False
+    for identifier, old in before["assignments"].items():
+        new = after["assignments"][identifier]
+        expected = remap_terms(old, mapping)
+        if (expected is None or combo_key(expected) != combo_key(new)
+                or product(before, old) != product(after, new)):
+            return False
+    old_limits, new_limits = before.get("combinations"), after.get("combinations")
+    if old_limits is None or new_limits is None:
+        return old_limits is new_limits
+    # Under a proved whole-graph isomorphism, identical mapped terms for every port
+    # also establish product identity for combinations not assigned to any input.
+    remaining = Counter(combo_key(parts) for parts in new_limits)
+    for parts in old_limits:
+        expected = remap_terms(parts, mapping)
+        if expected is None:
+            return False
+        remaining[combo_key(expected)] -= 1
+    return not any(remaining.values())
+
+
+def _moved_options(old, new, original, updated, mapping):
+    """Only root fragments use external site numbers. Template and nested ports are local."""
+    options = deepcopy(old["options"])
+    candidates = defaultdict(list)
+    for text in updated:
+        candidates[term_key(text)].append(text)
+    for option in options:
+        for fragment in option["fragments"]:
+            text = fragment["smiles"]
+            if text not in original or sorted(fragment.get("input_ids", ())) != sorted(original[text]):
+                return None
+            if sub_definition_status(old, option, text) != "verified":
+                return None
+            if not old.get("parent_id"):
+                mapped = remap_terms([text], mapping)
+                if not mapped:
+                    return None
+                matches = candidates[term_key(mapped[0])]
+                if len(matches) != 1:
+                    return None
+                fragment["smiles"] = matches[0]
+            target = fragment["smiles"]
+            if target not in updated or sorted(updated[target]) != sorted(original[text]):
+                return None
+            if sub_definition_status(new, option, target) != "verified":
+                return None
+            fragment["input_ids"] = updated[target]
+    return options
+
+
+def _inherited(old, current):
+    # A direct split stores a compact definition. Posting the same definition
+    # through the complete form supplies defaults for every optional field.
+    if old == current:
+        return True
+    return len(old) == len(current) and all(SubDefinition.model_validate(a) == SubDefinition.model_validate(b)
+                                            for a, b in zip(old, current))
+
+
+def migrate_definitions(before, after, mapping):
+    """Atomically move a manual definition forest. On any uncertainty leave it untouched.
+
+    Call after assignments and group limits have been translated, before pruning.
+    The returned IDs identify proved transfers, never changes explicitly made in the form.
+    """
+    definitions = before.get("sub_definitions")
+    if (not definitions or not mapping or not any(k != v for k, v in mapping.items())
+            or before["name"] != after["name"]):
+        return set()
+    try:
+        if (not _inherited(definitions, after.get("sub_definitions", ()))
+                or site_map(before, after) != mapping or not _same_products(before, after, mapping)):
+            return set()
+        previous, migrated = {}, {}
+        offsets = Counter()
+        names = set(core_site_labels(after["core"]).values())
+        names.update(f"X{i + 1}" for i in range(atom_variable_count(after)))
+        used = set()
+        for old in definitions:
+            if (old.get("source", "manual") != "manual" or old.get("category") or old.get("category_max")
+                    or old["group"] != before["name"] or old["id"] in previous):
+                return set()
+            site = mapping[old["site"]]
+            if not 1 <= site <= 99:
+                return set()
+            parent, index = old.get("parent_id"), old.get("parent_index")
+            if parent:
+                if previous[parent]["site"] != old["site"]:
+                    return set()
+                original = sub_definition_sources(previous[parent], index)
+                updated = sub_definition_sources(migrated[parent], index)
+            else:
+                original = _site_fragments_in_group(before, old["site"])
+                updated = _site_fragments_in_group(after, site)
+            options = _moved_options(old, {**old, "site": site}, original, updated, mapping)
+            if not options:
+                return set()
+            for option in options:
+                for fragment in option["fragments"]:
+                    key = (site, parent, index, fragment["smiles"])
+                    if key in used:
+                        return set()
+                    used.add(key)
+            # Some historical definitions stored the chosen names without a
+            # separate custom_variables list. Do not turn these into defaults.
+            custom = old.get("custom_variables") or [
+                name if name != sub_variable_name(old["site"], offsets[site] + i) else None
+                for i, name in enumerate(old["variables"])
+            ]
+            candidate = named_sub_definition(
+                after["name"], site, old["scaffold"], options, offset=offsets[site],
+                definition_id=old["id"], display_mode=old.get("display_mode", "independent"),
+                custom_variables=custom, parent_id=parent, parent_index=index)
+            variables = candidate["variables"]
+            if len(set(variables)) != len(variables) or names.intersection(variables):
+                return set()
+            names.update(variables)
+            offsets[site] += len(variables)
+            previous[old["id"]] = old
+            migrated[old["id"]] = candidate
+    except (ValueError, RuntimeError, KeyError, IndexError, TypeError, OverflowError):
+        return set()
+    after["sub_definitions"] = list(migrated.values())
+    return set(migrated)

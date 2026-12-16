@@ -7,8 +7,10 @@ export async function api(path, { method = 'GET', body } = {}) {
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
     const detail = Array.isArray(data.detail) ? data.detail.map(item => item.msg).join('；') : data.detail
-    const error = new Error(detail || '请求失败，请稍后重试。')
+    const message = typeof detail === 'string' ? detail : detail?.message
+    const error = new Error(message || '请求失败，请稍后重试。')
     error.status = response.status
+    error.detail = detail
     throw error
   }
   return data

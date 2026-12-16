@@ -6,16 +6,22 @@ from .chemistry import chain_length_sites, identity, molecule, validate_chain_te
 from .export import stage1_claim_body, stage1_draft
 from .fragment_split import sub_definition_status
 from .stage1_mutations import combo_key, term_key
+from .stage1_names import naming_issues
 from .stage1_scope import audit_stage1_scope
+from .stage1_text import rendered_digest
 from .upper_layering import option_values
 
-VERSION = 3
+VERSION = 5  # Per-claim search status and distinct extra products.
+RENDER_VERSION = 4  # Recheck historical child definitions against the emitted wording.
 CHECKS = {"inputs", "variables", "reconstruction", "assignments", "fragments", "scope"}
 
 
 def current_validation(result):
     report = result.get("validation") or {}
-    return (report.get("version") == VERSION and bool(result.get("draft_scope"))
+    claims = (result.get("draft_scope") or {}).get("claim_checks") or []
+    return (report.get("version") == VERSION and report.get("render_version") == RENDER_VERSION
+            and bool(report.get("render_digest")) and bool(claims)
+            and [c.get("claim_id") for c in claims] == [r.get("claim_id") for r in result.get("claim_ranges", ())]
             and CHECKS <= (report.get("checks") or {}).keys()
             and all(key in report for key in ("status", "issues", "fragments", "rows", "equivalent_ids")))
 
@@ -33,7 +39,10 @@ def clean_stage1(result):
     return (report["status"] == "verified" and result.get("exact") is True
             and ("alignment" not in result or consistent_reference(result["alignment"]))
             and all(report["checks"].values()) and not report["issues"]
-            and scope.get("complete") is True
+            and all(item.get("complete") and not item.get("extra_count") and not item.get("review")
+                    and item.get("matched_count") == item.get("expected_count") == reference["structure_count"]
+                    for item, reference in zip(scope["claim_checks"], result["claim_ranges"], strict=True))
+            and scope.get("complete") is True and not scope.get("extra_count")
             and not any(scope.get(key) for key in ("missing_ids", "unverified_ids", "input_issue_count",
                                                     "extra_examples", "review", "work_limited", "examples_limited")))
 
@@ -95,11 +104,13 @@ def _definition_issues(group, lines):
 
 def validate_stage1(records, rules, result, independent_products):
     content = stage1_claim_body(rules, stage1_draft(rules), include_scope=True)
-    scope = audit_stage1_scope(records, rules, independent_products, content=content)
+    scope = audit_stage1_scope(records, rules, independent_products, content=content, claim_ranges=result["claim_ranges"])
     result["draft_scope"] = scope
     emitted, listed = defaultdict(set), defaultdict(set)
     written_children = defaultdict(set)
     for definition in content["scope_definitions"]:
+        if definition["parent"]:
+            continue
         emitted[definition["name"]].update(term_key(t) for t in definition["terms"])
         for child in definition.get("children", ()):
             for option in child["options"]:
@@ -111,7 +122,9 @@ def validate_stage1(records, rules, result, independent_products):
     allowed = {name: {combo_key(c) for c in g["combinations"]}
                for name, g in groups.items() if g.get("combinations") is not None}
     lines = {r["id"]: r.get("line") for r in records if not r["problems"]}
-    issues = [item for group in groups.values() for item in _definition_issues(group, lines)]
+    name_issues = naming_issues(rules)
+    issues = list(name_issues)
+    issues.extend(item for group in groups.values() for item in _definition_issues(group, lines))
     invalid_sources = {(item["group"], item["id"]) for item in issues}
     fragments = {}
     rows = []
@@ -205,11 +218,12 @@ def validate_stage1(records, rules, result, independent_products):
     text_ok = content["text_audit"]["ok"]
     checks = {
         "inputs": not (result["pending"] or result["unassigned_ids"]) and len(rows) == len(records),
-        "variables": not any(i["code"] in ("missing_sites", "chain_domain", "invalid_sub_definition") for i in issues),
+        "variables": not name_issues and not any(
+            i["code"] in ("missing_sites", "chain_domain", "invalid_sub_definition") for i in issues),
         "reconstruction": len(result["verified_ids"]) == len(records) and not result["issues"],
         "assignments": not any(i["code"].startswith("mapping_") or i["code"] == "assignment_not_allowed" for i in issues),
         "fragments": text_ok and all(item["emitted"] for item in fragments.values()),
-        "scope": scope["complete"] and not (scope["missing_ids"] or scope["extra_examples"] or scope["input_issue_count"]),
+        "scope": scope["complete"] and not (scope["missing_ids"] or scope["extra_count"] or scope["input_issue_count"]),
     }
     if "alignment" in result:
         checks["reference"] = consistent_reference(result["alignment"])
@@ -219,13 +233,15 @@ def validate_stage1(records, rules, result, independent_products):
         status = "needs_correction"
     elif not scope["complete"] or result["truncated"]:
         status = "partial"
-    elif scope["extra_examples"] or result["extras"]:
+    elif scope["extra_count"] or result["extras"]:
         status = "expanded"
     elif result["exact"] and all(checks.values()):
         status = "verified"
     else:
         status = "needs_correction"
-    result["validation"] = {"version": VERSION, "status": status, "checks": checks, "issues": issues,
+    result["validation"] = {"version": VERSION, "render_version": RENDER_VERSION,
+                            "render_digest": rendered_digest(content),
+                            "status": status, "checks": checks, "issues": issues,
                             "fragments": list(fragments.values()), "equivalent_ids": equivalent_ids, "rows": rows}
 
 

@@ -9,6 +9,8 @@ from functools import lru_cache
 from itertools import combinations, count, product
 from math import atan2, cos, hypot, pi, prod, sin
 
+from .term_semantics import absent_site, remove_vacant
+
 from rdkit import Chem, rdBase
 from rdkit.Chem import rdCoordGen, rdDepictor
 from rdkit.Chem import rdFMCS, rdRGroupDecomposition as rgd
@@ -613,7 +615,7 @@ def validate_draft_structure(original, replacement, *, core=False, x_sites=0, at
     for site, atom in sites.items():
         if site not in updated_sites:
             continue
-        if atom.GetDegree() == 1 and atom.GetBonds()[0].GetBondType() not in {
+        if not core and atom.GetDegree() == 1 and atom.GetBonds()[0].GetBondType() not in {
                 bond.GetBondType() for bond in updated_sites[site].GetBonds()}:
             raise ValueError(f"请保留 {site_display_name(atom)} 原有连接端点的键型。")
     edited = serialize_draft_mol(after) if core else Chem.MolToSmiles(after)
@@ -827,28 +829,13 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
         linked_fragments = validate_linked_r_values(layout, values, linked_r_outer_bonds(core, layout))
         internal_ports.update(entry["port"] for ports in layout.values() for entry in ports if entry["atom_index"] is None)
         core = cut_linked_r_sites(core, layout)
-    vacant = []
-    connected = []
+    vacant, connected = [], []
     for text in fragments:
-        if re.fullmatch(r"\[\*:[1-9]\d*\]", text):
-            number = int(text[3:-1])
-            endpoints = [atom for atom in core.GetAtoms() if atom.GetAtomicNum() == 0
-                         and atom.GetAtomMapNum() == number]
-            if not atom_choices or len(endpoints) != 1 or endpoints[0].GetDegree() != 1:
-                raise ValueError(f"R{number} 的缺省连接未定义。")
-            neighbor = endpoints[0].GetNeighbors()[0]
-            if neighbor.GetAtomicNum() != 7 or not neighbor.GetIsAromatic():
-                raise ValueError(f"R{number} 仅可在已定义的芳香氮位置不存在。")
-            vacant.append(endpoints[0].GetIdx())
+        if number := absent_site(text):
+            vacant.append(number)
         else:
             connected.append(text)
-    if len(vacant) != len(set(vacant)):
-        raise ValueError("同一 R 位重复声明不存在。")
-    if vacant:
-        edited = Chem.RWMol(core)
-        for index in sorted(vacant, reverse=True):
-            edited.RemoveAtom(index)
-        core = edited.GetMol()
+    core = remove_vacant(core, vacant, atom_choices)
     fragments = connected
     required = labels(core, core=True)
     if any(count != 1 for count in required.values()):
@@ -1091,14 +1078,16 @@ def _instantiate_chain_sites(core, chain_choices, layout):
 
 
 def decompose_chain_length_core(records, core_text, *, name="系列", selected_ids=None,
-                                x_sites=0, atom_choices=None, max_trials=64):
-    """Decompose records against a core containing C<min>-C<max> chain-length variables."""
+                                x_sites=0, atom_choices=None, max_trials=64, collect_choices=False):
+    """Keep every verified allocation until the length search proves uniqueness."""
+    from .stage1_mutations import combo_key
+
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:
         raise ValueError("无法解析候选骨架 SMILES。")
     chain_sites = chain_length_sites(core)
     if not chain_sites:
-        return decompose(records, core_text, name=name, selected_ids=selected_ids)
+        return decompose(records, core_text, name=name, selected_ids=selected_ids, collect_choices=collect_choices)
     layout = linked_r_layout(core)
     if any(site not in {f"R{num}" for num in chain_sites} for site in layout):
         raise ValueError("可变碳链暂不支持与其他相连 R 位同时自动拆分，请先分别核对。")
@@ -1106,60 +1095,79 @@ def decompose_chain_length_core(records, core_text, *, name="系列", selected_i
     rows = [row for row in records if not row["problems"] and (selected_ids is None or row["id"] in selected_ids)]
     site_items = sorted(chain_sites.items())
     ranges = [range(low, high + 1) for _, (low, high, _) in site_items]
-    assignments = {}
-    remaining = {row["id"]: row for row in rows}
+    keys = {row["id"]: row["key"] for row in rows}
+    by_product = defaultdict(list)
+    for identifier, key in keys.items():
+        by_product[key].append(identifier)
+    found = defaultdict(dict)
+    uncertain, incomplete = set(), set()
+
+    def accept(identifier, parts):
+        try:
+            if rebuild(canonical_core, parts, x_sites=x_sites, atom_choices=atom_choices) != keys[identifier]:
+                return
+        except (ValueError, RuntimeError):
+            return
+        found[identifier][combo_key(parts)] = parts
+
     trials = 0
     for lengths in product(*ranges):
-        if not remaining or trials >= max_trials:
+        if not rows or trials >= max_trials:
             break
         trials += 1
         choices = {site: (length, degree) for (site, (_, _, degree)), length in zip(site_items, lengths)}
         concrete, chain_parts = _instantiate_chain_sites(core, choices, layout)
         if concrete is None:
             continue
-        has_other_r = any(a.GetAtomicNum() == 0 for a in concrete.GetAtoms())
-        if not has_other_r:
-            concrete_key = identity(concrete)
-            for identifier, row in list(remaining.items()):
-                if row["key"] != concrete_key:
-                    continue
-                try:
-                    if rebuild(canonical_core, chain_parts, x_sites=x_sites, atom_choices=atom_choices) == row["key"]:
-                        assignments[identifier] = list(chain_parts)
-                        del remaining[identifier]
-                except ValueError:
-                    continue
-        else:
-            concrete_smiles = serialize_draft_mol(concrete)
-            try:
-                split = decompose(list(remaining.values()), concrete_smiles, name=name)
-            except (ValueError, RuntimeError):
-                continue
-            for part_group in split["groups"]:
-                for identifier, other_parts in part_group["assignments"].items():
-                    if identifier not in remaining:
-                        continue
-                    candidate = [*chain_parts, *other_parts]
-                    try:
-                        if rebuild(canonical_core, candidate, x_sites=x_sites, atom_choices=atom_choices) == remaining[identifier]["key"]:
-                            assignments[identifier] = candidate
-                            del remaining[identifier]
-                    except ValueError:
-                        continue
+        if not any(a.GetAtomicNum() == 0 for a in concrete.GetAtoms()):
+            for identifier in by_product.get(identity(concrete), ()):
+                accept(identifier, list(chain_parts))
+            continue
+        # A regular substituent may absorb part of a variable carbon chain.
+        # Even for a single length site, a first match is not sufficient.
+        try:
+            split = decompose(rows, serialize_draft_mol(concrete), name=name, collect_choices=True)
+        except (ValueError, RuntimeError):
+            incomplete.update(keys)
+            break
+        for part_group in split["groups"]:
+            for identifier, other_parts in part_group["assignments"].items():
+                accept(identifier, [*chain_parts, *other_parts])
+        for item in split["pending"]:
+            identifier = item["id"]
+            if item.get("candidates_truncated") or "上限" in item["reason"]:
+                incomplete.add(identifier)
+            if item.get("candidate_groups") or item.get("atoms"):
+                uncertain.add(identifier)
+                for other_parts in item.get("candidate_groups", ()):
+                    accept(identifier, [*chain_parts, *other_parts])
     limited = trials < prod(len(lengths) for lengths in ranges)
-    pending = [{"id": identifier, "code": "search_limited" if limited else "template_mismatch",
-                "reason": "碳链组合搜索达到上限，尚不能判断是否匹配。" if limited else "结构不符合指定骨架或碳链长度范围。"}
-               for identifier in remaining]
+    assignments, pending = {}, []
+    for identifier in keys:
+        options = found[identifier]
+        if limited or identifier in incomplete:
+            pending.append({"id":identifier, "code":"search_limited", "candidates_truncated":True,
+                            "reason":"碳链组合搜索未完成或达到上限，尚不能判断唯一归属。"})
+        elif len(options) == 1 and identifier not in uncertain:
+            assignments[identifier] = next(iter(options.values()))
+        elif options or identifier in uncertain:
+            pending.append({"id":identifier, "code":"ambiguous_chain_length",
+                            "reason":"碳链与取代位存在多种归属，请核对各位的长度及取值。",
+                            "candidate_groups":[options[k] for k in sorted(options)]})
+        else:
+            pending.append({"id":identifier, "code":"template_mismatch",
+                            "reason":"结构不符合指定骨架或碳链长度范围。"})
     groups = [{"name": name, "core": canonical_core, "assignments": assignments, "combinations": None}] if assignments else []
     return {"groups": groups, "pending": pending}
 
 
-def decompose(records, core_text, name="系列", selected_ids=None):
+def decompose(records, core_text, name="系列", selected_ids=None, *, collect_choices=False):
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:
         raise ValueError("无法解析候选骨架 SMILES。请检查括号配对与键型，R 位可写作 [*:1]、[R1]、R1 或 *。")
     if chain_length_sites(core):
-        return decompose_chain_length_core(records, serialize_draft_mol(core), name=name, selected_ids=selected_ids)
+        return decompose_chain_length_core(records, serialize_draft_mol(core), name=name, selected_ids=selected_ids,
+                                           collect_choices=collect_choices)
     if linked_r_layout(core):
         from .linked_r_batch import UnsupportedLinkedTopology, linked_r_graph
         from .linked_r_graph import decompose_linked_graph
@@ -1176,7 +1184,7 @@ def decompose(records, core_text, name="系列", selected_ids=None):
                 {"id": row["id"], "reason": str(error), "core": serialize_draft_mol(core)}
                 for row in records if not row["problems"] and (selected_ids is None or row["id"] in selected_ids)
             ]}
-        return decompose_linked_graph(records, core, graph, name, selected_ids)
+        return decompose_linked_graph(records, core, graph, name, selected_ids, collect_choices=collect_choices)
     explicit = labels(core, core=True)
     if any(count != 1 for count in explicit.values()):
         raise ValueError("同一 R 位不可重复。")
@@ -1221,9 +1229,18 @@ def decompose(records, core_text, name="系列", selected_ids=None):
             if not matches:
                 pending.append({"id": row["id"], "reason": "结构外接键与已定义 R 位不一致。"})
                 continue
-            if len(orders) >= 128 or len(distinct) > 1:
-                pending.append({"id": row["id"], "reason": "同一骨架可产生不同 R 位归属，请手动确认。",
-                                "atoms": [list(order) for order in matches[:2]]})
+            choices = []
+            repeated = len(set(site_indexes)) != len(site_indexes)
+            if collect_choices and len(orders) < 128 and (len(distinct) > 1 or repeated):
+                from .stage1_candidates import aligned_terms
+                choices = aligned_terms(core, mol, matches, site_indexes)
+            if len(orders) >= 128 or len(distinct) > 1 or (collect_choices and repeated and len(choices) != 1):
+                reason = ("骨架对齐达到搜索上限，尚未完成归属核对。" if len(orders) >= 128 else
+                          "同一骨架可产生不同 R 位归属，请手动确认。")
+                examples = list(dict.fromkeys(tuple(sorted(m)) for m in matches))
+                pending.append({"id": row["id"], "reason": reason, "atoms": [list(order) for order in matches[:2]],
+                                **({"alignments":examples[:4]} if collect_choices and len(examples)>1 else {}),
+                                **({"candidate_groups":choices} if choices else {})})
                 continue
         if engine.Add(mol) < 0:
             pending.append({"id": row["id"], "reason": "无法匹配候选骨架或已标注 R 位。"})

@@ -1,0 +1,148 @@
+"""Check explicit preferences against actual atom assignments in a proposed cut."""
+from collections import Counter
+import re
+
+from rdkit import Chem
+
+from .chemistry import (ASSIGNMENT_TERM, direct_bond_type, is_atom_variable, molecule,
+                        rebuild_molecule, split_linked_r_values)
+from .linked_r_batch import chain_sites, linked_r_chain
+
+
+# Match on the reassembled molecule so a group split between two sites is still
+# visible. Atoms after the specified length establish context, not ownership.
+_GROUPS = {
+    "羰基": ("[CX3](=[OX1])", 2),
+    "酯基中的羰基": ("[CX3](=[OX1])(-[OX2]-[#6])-[#6]", 2),
+    "酰胺中的羰基": ("[CX3](=[OX1])-[NX3]", 2),
+    "亚甲基": ("[CH2;X4]", 1),
+    "亚乙基": ("[CH2;X4]-[CH2;X4]", 2),
+    "甲基": ("[CH3;X4]", 1),
+    "乙基": ("[CH2;X4]-[CH3;X4]", 2),
+    "甲氧基": ("[OX2;H0]-[CH3;X4]", 2),
+    "乙氧基": ("[OX2;H0]-[CH2;X4]-[CH3;X4]", 3),
+    "羟基": ("[OX2;H1]", 1),
+    "氨基": ("[NX3;H2]", 1),
+    "氨基氮": ("[NX3;H1,H2]", 1),
+    "醚氧": ("[OX2;H0](-[#6;!$(C=O)])-[#6;!$(C=O)]", 1),
+    "连接氧": ("[OX2;H0]", 1),
+    "氧": ("[#8]", 1),
+    "氮": ("[#7]", 1),
+    "氢": ("[1#1,0#1]", 1),
+    "卤素": ("[F,Cl,Br,I]", 1),
+    "卤原子": ("[F,Cl,Br,I]", 1),
+    "苯基": ("[cH0]1[cH][cH][cH][cH][cH]1", 6),
+    **{name: (symbol, 1) for name, symbol in zip("氟氯溴碘", ("F", "Cl", "Br", "I"))},
+}
+_QUERIES = {name: (Chem.MolFromSmarts(smarts), n) for name, (smarts, n) in _GROUPS.items()}
+_GROUP = "(" + "|".join([*_GROUPS, "单键直连"]) + ")"
+_PLACE = (r"(R[1-9]\d*|第[一二三四五六七八九1-9][段位]|靠近?母核|贴近母核|最?内侧|近端|"
+          r"中间段?|最?外侧|远端|最?末端|末位|最后一?[段位]?)")
+_ASSIGN = re.compile(_PLACE + r"(?:变量)?(?:必须)?((?:只|仅)?(?:保留|留|放|填)|是|为|=)" + _GROUP)
+_PLACE_GROUP = re.compile(r"(?:只把|把)?" + _GROUP + r"(?:给|归|留给|在|放在)" + _PLACE)
+_ISOLATE = re.compile(_GROUP + r"(?:必须)?(?:单列|单独(?:列出|一段|一位|成段|成一段))")
+_ALL = re.compile(r"(?:整批|所有编号|所有类别|全部编号|每条分子)(?:均|都)?[，,：:]?")
+
+
+def _site(place, sites):
+    if place.startswith("R"):
+        return place if place in sites else None
+    if place.startswith("第"):
+        index = "一二三四五六七八九".find(place[1])
+        if index == -1:
+            index = int(place[1])-1
+        return sites[index] if index < len(sites) else None
+    if place.startswith("中间"):
+        return sites[1] if len(sites) == 3 else None
+    if place.endswith(("母核", "内侧", "近端")):
+        return sites[0]
+    return sites[-1]
+
+
+def _requirements(text, sites):
+    # Require complete positive clauses. A negation, condition or example can
+    # qualify later clauses and must not be silently discarded.
+    result = []
+    for clause in re.split(r"[,，。；;、]", text):
+        if not clause:
+            continue
+        clause = clause.removeprefix("请")
+        if match := _ISOLATE.fullmatch(clause):
+            result.append((None, match[1], True, clause))
+            continue
+        if match := _ASSIGN.fullmatch(clause):
+            place, verb, group = match.groups()
+            exact = verb.startswith(("只", "仅", "是", "为", "="))
+        elif match := _PLACE_GROUP.fullmatch(clause):
+            group, place = match.groups()
+            exact = False
+        else:
+            return []
+        site = _site(place, sites)
+        if not site:
+            return []
+        result.append((site, group, exact, clause))
+    return result
+
+
+def _row_checks(core, parts, sites, requirements):
+    mol = rebuild_molecule(core, parts, trace=True, x_sites=sum(map(is_atom_variable, parts)))
+    owned = {site: set() for site in sites}
+    for atom in mol.GetAtoms():
+        if not atom.HasProp(ASSIGNMENT_TERM):
+            continue
+        site = atom.GetProp(ASSIGNMENT_TERM).partition("=")[0]
+        if site in owned:
+            owned[site].add(atom.GetIdx())
+    chain = set().union(*owned.values())
+    for site, group, exact, _ in requirements:
+        targets = (owned[site],) if site else owned.values()
+        if group == "单键直连":
+            values, _ = split_linked_r_values(parts)
+            yield any(direct_bond_type(molecule(values[s])) == Chem.BondType.SINGLE
+                      for s in ([site] if site else sites))
+            continue
+        query, size = _QUERIES[group]
+        matches = [set(m[:size]) for m in mol.GetSubstructMatches(query) if chain.issuperset(m[:size])]
+        if not matches and not site:
+            # An unqualified demand to isolate a group may concern another
+            # molecule or a different substituent on this scaffold.
+            yield None
+        else:
+            yield any((m == target if exact else m <= target) for m in matches for target in targets)
+
+
+def check_preference(instruction, core, proposal):
+    """Return (match, reason). An inconclusive check is never positive evidence."""
+    text = re.sub(r"\s+", "", instruction).removeprefix("请")
+    if not text or not core or not proposal["assignments"]:
+        return None, ""
+    scope = _ALL.match(text)
+    if scope:
+        text = text[scope.end():]
+    elif len(proposal["classes"]) != 1:
+        return None, ""
+    try:
+        edges = linked_r_chain(molecule(core))
+        if not edges:
+            return None, ""  # forks, cycles and multiple chains have no single outer end
+        sites = chain_sites(edges)
+        requirements = _requirements(text, sites)
+        if not requirements:
+            return None, ""
+        counts = [0] * len(requirements)
+        unknown = False
+        # Repeated whole assignments have identical atom provenance, even if
+        # hundreds of different identifiers share the same chosen fragments.
+        for parts, n in Counter(map(tuple, proposal["assignments"].values())).items():
+            for i, ok in enumerate(_row_checks(core, parts, sites, requirements)):
+                if ok is False:
+                    counts[i] += n
+                elif ok is None:
+                    unknown = True
+    except (ValueError, RuntimeError):
+        return None, ""
+    reason = "，".join(f"{count} 条不符合「{rule[3]}」" for count, rule in zip(counts, requirements) if count)
+    if reason:
+        return False, reason
+    return (None if unknown else True), ""

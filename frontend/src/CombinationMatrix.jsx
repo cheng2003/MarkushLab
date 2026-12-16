@@ -66,7 +66,7 @@ export function matrixData(groups, records, scope) {
   // Scope witnesses are complete structures. Match their actual fragments to
   // observed values before assigning a matrix position.
   const unplaced = []
-  for (const example of scope.extra_examples || []) {
+  for (const example of scope.matrix_examples ?? scope.extra_examples ?? []) {
     if (example.group !== group.name || !example.smiles) continue
     if (!Array.isArray(example.fragments)) { unplaced.push(example); continue }
     const mapped = new Map(example.fragments.map(p=>[singlePort(p),p]))
@@ -138,9 +138,10 @@ export default function CombinationMatrix({data, scope, onLocate, limitsEnabled,
       </div>
       <Mol smiles={original?.key || witness?.smiles} compact monochrome alt="所选组合结构"/>
     </div>}
-    {scope.examples_limited && <p className="cm-note">额外结构仅列出部分示例。空白位置仍待核定。</p>}
+    {scope.examples_limited && (!scope.matrix_examples || !scope.complete) &&
+      <p className="cm-note">额外结构仅列出部分示例。空白位置仍待核定。</p>}
     {onToggleLimits && !limitsEnabled && canLimit && <div className="cm-limit">
-      <button type="button" disabled={limitsBusy} onClick={()=>onToggleLimits(true)}>预览关联限定</button>
+      <button type="button" disabled={limitsBusy} onClick={()=>onToggleLimits(true)}>预览按已列组合收窄范围</button>
     </div>}
   </section>
 }

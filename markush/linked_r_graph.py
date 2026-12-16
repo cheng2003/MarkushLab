@@ -315,18 +315,27 @@ def graph_split_plan(group, records, graph, *, review_cut=None):
                                for (original, cuts, reason, locations, more), ids in pending.items()]}
 
 
-def decompose_linked_graph(records, core, graph, name, selected_ids):
+def decompose_linked_graph(records, core, graph, name, selected_ids, *, collect_choices=False):
     """Find the original attached fragment on the scaffold before splitting it."""
     scaffold = cut_linked_r_sites(core, linked_r_layout(core))
-    base = decompose(records, serialize_draft_mol(scaffold), name=name, selected_ids=selected_ids)
+    base = decompose(records, serialize_draft_mol(scaffold), name=name, selected_ids=selected_ids,
+                     collect_choices=collect_choices)
     canonical = serialize_draft_mol(core)
     initial = {identifier: parts for group in base["groups"] for identifier, parts in group["assignments"].items()}
     group = {"name": name, "core": canonical, "assignments": initial, "combinations": None}
     plan = (graph_split_plan(group, records, graph) if graph is not None
-            else chain_split_plan(group, records, linked_r_chain(core)))
-    pending = [*base["pending"], *({"id": identifier, "reason": row["reason"],
-                                   "core": canonical, "fragments": initial[identifier]}
-                                  for row in plan["pending_groups"] for identifier in row["ids"])]
+            else chain_split_plan(group, records, linked_r_chain(core), independent=collect_choices))
+    # A split on the truncated scaffold is not itself a complete drawing choice.
+    pending = [{k:v for k,v in item.items() if k != "candidate_groups"} for item in base["pending"]]
+    for row in plan["pending_groups"]:
+        for identifier in row["ids"]:
+            item = {"id": identifier, "reason": row["reason"], "core": canonical, "fragments": initial[identifier]}
+            if collect_choices and row["original"] and not row.get("more_segments"):
+                from .stage1_candidates import MAX_ROW_CHOICES, linked_terms
+                item["candidate_groups"] = linked_terms(row, initial[identifier])
+                if sum(len(row.get(k, ())) for k in ("cuts","optional_bond_cuts","ring_hydrogen_cuts")) > MAX_ROW_CHOICES:
+                    item["candidates_truncated"] = True
+            pending.append(item)
     group["assignments"] = plan["assignments"]
     return {"groups": [group] if plan["assignments"] else [], "pending": pending}
 

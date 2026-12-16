@@ -679,7 +679,12 @@ class EditableFigures:
         if not self.files:
             raise ValueError("当前草稿没有可嵌入的结构图。")
         with _EMBED_LOCK:
-            return self._embed(template)
+            try:
+                return self._embed(template)
+            except ValueError:
+                raise
+            except Exception as exc:
+                raise ValueError("无法生成或核对 Word 中的 ChemDraw 结构图。") from exc
 
     def _embed(self, template):
         try:
@@ -691,6 +696,7 @@ class EditableFigures:
         doc_root = LET.fromstring(entries["word/document.xml"])
         rels_root = LET.fromstring(entries["word/_rels/document.xml.rels"])
         ct_root = LET.fromstring(entries["[Content_Types].xml"])
+        audit = _EmbeddingAudit(doc_root)
 
         existing_exts = {
             el.get("Extension", "").casefold()
@@ -718,17 +724,15 @@ class EditableFigures:
                 idx += 1
             return f"{prefix}{idx}{suffix}"
 
-        for index, (marker, data, width_in, height_in) in enumerate(self.files, 1):
-            cdx_bytes = cdxml_to_cdx(data)
-            ole_bytes = pack_chemdraw_ole(cdx_bytes)
+        for index, (marker, data, _, _) in enumerate(self.files, 1):
             preview_info = self._previews.get(marker)
             if preview_info is None:
-                from PIL import Image
-                blank = io.BytesIO()
-                Image.new("RGB", (max(1, int(round(width_in * 96))), max(1, int(round(height_in * 96)))), "white").save(blank, format="PNG")
-                preview_png, width_pt, height_pt, description = blank.getvalue(), width_in * 72.0, height_in * 72.0, ""
-            else:
-                preview_png, width_pt, height_pt, description = preview_info
+                raise ValueError("Word 模板缺少结构图预览。")
+            preview_png, width_pt, height_pt, description = preview_info
+            cdx_bytes = cdxml_to_cdx(data)
+            ole_bytes = pack_chemdraw_ole(cdx_bytes)
+            if cdx_bytes not in ole_bytes:
+                raise ValueError("ChemDraw 对象未保留对应的结构图数据。")
 
             img_target = unique_path("media/chemdrawPreview", ".png")
             ole_target = unique_path("embeddings/oleObject", ".bin")
@@ -737,6 +741,10 @@ class EditableFigures:
 
             img_rid = next_rid()
             ole_rid = next_rid()
+            shape_id, object_id = f"_x0000_i{1024 + index}", f"_{1000000000 + index}"
+            audit.figures[ole_rid] = (marker, shape_id, object_id, img_rid, description)
+            audit.parts[img_rid] = (IMAGE_REL_TYPE, img_target, preview_png)
+            audit.parts[ole_rid] = (OLE_REL_TYPE, ole_target, ole_bytes)
             LET.SubElement(rels_root, f"{{{REL_NS}}}Relationship", {
                 "Id": img_rid, "Type": IMAGE_REL_TYPE, "Target": img_target,
             })
@@ -745,8 +753,8 @@ class EditableFigures:
             })
 
             run = _build_ole_run(
-                f"_x0000_i{1024 + index}",
-                f"_{1000000000 + index}",
+                shape_id,
+                object_id,
                 img_rid,
                 ole_rid,
                 width_pt,
@@ -766,35 +774,96 @@ class EditableFigures:
             for name, content in entries.items():
                 target.writestr(name, content)
         result = out.getvalue()
-        verify_word(result, len(self.files))
+        verify_word(result, len(self.files), _audit=audit)
         return result
 
     marker_prefix = "__MARKUSH_EDITABLE_FIGURE_"
 
 
-def verify_word(data, figure_count):
+class _EmbeddingAudit:
+    """Compare the saved package with the template and the original in-memory assets."""
+
+    def __init__(self, template):
+        self.paragraphs = self._paragraphs(template, {})
+        self.figures = {}
+        self.parts = {}
+
+    @staticmethod
+    def _paragraphs(root, markers):
+        # XML order includes table cells, even when figures were drawn out of order.
+        w = f"{{{W_NS}}}"
+        tokens = {w + "tab": "\t", w + "br": "\n", w + "cr": "\n", w + "drawing": "\0", w + "pict": "\0"}
+
+        def read(node):
+            if node.tag == w + "t":
+                return node.text or ""
+            return markers.get(node, tokens.get(node.tag, ""))
+
+        return ["".join(map(read, paragraph.iter())) for paragraph in root.iter(w + "p")]
+
+    def check(self, archive, root, relationships):
+        w, v, o, rid = f"{{{W_NS}}}", f"{{{V_NS}}}", f"{{{O_NS}}}", f"{{{R_NS}}}id"
+        rels = {rel.get("Id"): rel for rel in relationships}
+        names = archive.namelist()
+        if len(rels) != len(relationships) or len(set(names)) != len(names):
+            raise ValueError("Word 结构图存在重复的文件或关系。")
+        for key, (kind, target, content) in self.parts.items():
+            rel = rels.get(key)
+            if (rel is None or rel.tag != f"{{{REL_NS}}}Relationship" or rel.get("Type") != kind
+                    or rel.get("TargetMode", "Internal") != "Internal" or rel.get("Target") != target):
+                raise ValueError("Word 结构图的文件关系与原图不一致。")
+            if kind == IMAGE_REL_TYPE and archive.read("word/" + target) != content:
+                raise ValueError("Word 结构图的预览图片与原图不一致。")
+
+        if any(len(root.findall(".//" + tag)) != len(self.figures)
+               for tag in (w + "object", v + "shape", v + "imagedata")):
+            raise ValueError("Word 结构图数量与模板不一致。")
+        markers = {}
+        for obj in root.iter(w + "object"):
+            shape = obj.find(v + "shape")
+            image = obj.find(v + "shape/" + v + "imagedata")
+            ole = obj.find(o + "OLEObject")
+            if shape is None or image is None or ole is None or ole.get(rid) not in self.figures:
+                raise ValueError("Word 结构图缺少预览图或嵌入对象。")
+            marker, shape_id, object_id, img_rid, description = self.figures[ole.get(rid)]
+            if (shape.get("id") != shape_id or ole.get("ShapeID") != shape_id or ole.get("ObjectID") != object_id
+                    or ole.get("DrawAspect") != "Content" or image.get(rid) != img_rid
+                    or shape.get("alt", "") != description):
+                raise ValueError("Word 结构图的描述、预览图或嵌入对象不匹配。")
+            markers[obj] = marker
+        if self._paragraphs(root, markers) != self.paragraphs:
+            raise ValueError("Word 封装后的正文或结构图位置与模板不一致。")
+
+
+def verify_word(data, figure_count, *, _audit=None):
     message = "导出的 Word 缺少可编辑 ChemDraw 对象。"
     document_classes = {document.casefold() for _, document in CHEMDRAW_PROGRAM_IDS}
     cdx_prefix = CDX_HEADER + struct.pack("<H", CDX_OBJ_DOCUMENT)
     try:
         with ZipFile(io.BytesIO(data)) as archive:
             body = archive.read("word/document.xml")
-            objects = ET.fromstring(body).findall(".//{urn:schemas-microsoft-com:office:office}OLEObject")
-            relationship_ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+            root = ET.fromstring(body)
+            objects = root.findall(f".//{{{O_NS}}}OLEObject")
+            relationships = ET.fromstring(archive.read("word/_rels/document.xml.rels"))
+            rid = f"{{{R_NS}}}id"
             relations = {item.get("Id"): item.get("Target", "")
-                         for item in ET.fromstring(archive.read("word/_rels/document.xml.rels"))
+                         for item in relationships
                          if item.get("Type", "").endswith("/oleObject") and item.get("TargetMode") != "External"}
-            targets = [relations.get(item.get(relationship_ns + "id"), "") for item in objects]
+            targets = [relations.get(item.get(rid), "") for item in objects]
             if (len(objects) != figure_count or len(set(targets)) != figure_count
                     or any(item.get("ProgID", "").casefold() not in document_classes or item.get("Type") != "Embed"
                            for item in objects)
                     or EditableFigures.marker_prefix.encode() in body):
                 raise ValueError(message)
-            for target in targets:
+            for obj, target in zip(objects, targets, strict=True):
                 if not target.startswith("embeddings/"):
                     raise ValueError(message)
                 content = archive.read("word/" + target)
                 if not content.startswith(bytes.fromhex("d0cf11e0a1b11ae1")) or cdx_prefix not in content:
                     raise ValueError(message)
+                if _audit is not None and content != _audit.parts[obj.get(rid)][2]:
+                    raise ValueError("Word 中的 ChemDraw 对象内容与原图不一致。")
+            if _audit is not None:
+                _audit.check(archive, root, relationships)
     except (BadZipFile, ET.ParseError, KeyError) as exc:
         raise ValueError(message) from exc

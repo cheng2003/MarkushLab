@@ -18,7 +18,7 @@
 }
 .scheme-decision p, .repair-coverage p { margin: 3px 0 0; }
 .repair-coverage details { margin-top: 6px; }
-.repair-coverage summary, .draft-preview .matrix-section > summary {
+.repair-coverage summary {
   cursor: pointer;
   font-weight: 600;
 }
@@ -29,7 +29,6 @@
 }
 .repair-coverage .text-button { margin-right: 10px; font-variant-numeric: tabular-nums; }
 .repair-coverage small { display: block; color: #4b635e; }
-.draft-preview .matrix-section { margin-block: 10px; }
 .limit-paragraphs {
   max-height: 40vh;
   overflow: auto;
@@ -39,3 +38,86 @@
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
+
+.draft-document .draft-document-head { align-items: center; padding: 10px 16px; gap: 6px 16px; }
+.draft-document .draft-document-head .title-actions { margin-left: auto; }
+@media (max-width: 1280px) {
+  .draft-document .draft-document-head .draft-tools { order: 3; flex: 1 0 100%; margin-right: 0; }
+}
+.draft-tools, .draft-review-row, .draft-review-row > div, .draft-check-counts,
+.finding-summary, .finding-summary > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.draft-tools { margin-right: auto; gap: 3px; }
+.review-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: transparent;
+  color: var(--brand);
+  border: none;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 550;
+  padding: 6px 8px;
+}
+.review-toggle.attention { color: #904c0a; }
+.review-toggle.passed { color: #08604d; font-weight: 650; }
+.review-toggle:hover, .review-toggle[aria-expanded=true] { background: #e5eeeb; }
+.review-toggle[aria-expanded=true] svg, .finding-summary [aria-expanded=true] svg, .draft-review-more [aria-expanded=true] svg { transform: rotate(180deg); }
+.draft-inspector { display: grid; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line); background: #fff; font-size: 13px; overflow-wrap: anywhere; }
+.draft-inspector .chip.warn { background: #fff4e0; color: #894400; }
+.draft-inspector .scope-details { padding: 0; border: 0; }
+.scope-details > summary { margin-bottom: 10px; }
+.scope-details .scope-ids { max-height: 72px; overflow: auto; overflow-wrap: anywhere; }
+.draft-review-row { padding: 8px 16px; justify-content: space-between; background: #fff9ed; border-bottom: 1px solid #e9ddc5; font-size: 13px; }
+.draft-review-row strong { color: #784309; }
+.draft-review-row span, .finding-summary small { color: #52676b; }
+.draft-review-more { padding: 6px 16px; background: #fffdf7; border-bottom: 1px solid #e9ddc5; font-size: 13px; }
+.draft-review-more .text-button { display: inline-flex; align-items: center; gap: 4px; }
+.finding-group + .finding-group { border-top: 1px solid var(--line); }
+.finding-summary { padding: 12px 16px; font-size: 14px; }
+.finding-summary > div { flex: 1 1 240px; overflow-wrap: anywhere; }
+.finding-summary span { font-weight: 650; color: #904c0a; font-size: 13px; }
+.finding-summary .text-button { display: inline-flex; align-items: center; gap: 4px; }
+.finding-members { background: var(--soft); border-top: 1px solid var(--line); }
+
+.review-cores { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(310px,100%),1fr)); gap: 16px; }
+.review-cores .mol { height: clamp(190px,35vh,360px); margin-top: 6px; }
+
+.core-blocked, .core-migration, .assignment-decision {
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  color: var(--brand-dark);
+}
+.core-blocked {
+  padding: 8px 10px;
+  background: #fff3e6;
+  color: #853b08;
+  border-left: 3px solid #c76d27;
+}
+.assignment-decision {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 7px;
+  margin: 8px 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--soft);
+}
+.assignment-decision .button { justify-self: start; max-width: 100%; white-space: normal; }
+.assignment-decision-rows { max-height: 230px; overflow: auto; }
+.assignment-decision-rows > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.assignment-decision-rows .text-button { min-width: 0; padding: 3px; }
+.assignment-values { width: 100%; font-family: Consolas, monospace; color: var(--ink); }

@@ -1,3 +1,4 @@
+from stage1_test_actions import core_edit
 import io
 
 import pytest
@@ -98,7 +99,7 @@ def test_replace_core_can_drop_x_sites_and_redecompose(tmp_path):
         assert wait_job(client, project, saved["job_id"])["exact"]
 
         # Replacing with a plain formula (no X1) drops X metadata and re-decomposes cleanly.
-        edited = good(client.post(f"{project}/revisions/{saved['revision_id']}/core", json={
+        edited = good(core_edit(client, f"{project}/revisions/{saved['revision_id']}/core", json={
             "group": "式 I", "replacement": "[*:1]c1ccccc1",
         }))
         outcome = wait_job(client, project, edited["job_id"])

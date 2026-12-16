@@ -1,11 +1,17 @@
+import json
 import re
+from hashlib import sha256
 from itertools import product
 
-from .chemistry import ELEMENT_VALUES, fragment_endpoint_order, labels, molecule
+from .chemistry import (ATOM_VARIABLE, DIRECT_BONDS, ELEMENT_VALUES, LINKED_R_VALUE, core_site_labels,
+                        direct_bond_type, fragment_endpoint_order, labels, linked_r_outer_bonds, molecule)
+from .term_semantics import absent_site
 
 
 CHOICE_INTRO = "其中，各变量满足以下任一组限定。组内各项同时满足。"
 COMBINATION_LIMIT_INTRO = "本式各变量的取值须符合下列任一组限定。每组内各项同时满足。"
+APPLICABILITY_INTRO = "下列变量的取值须符合以下任一组条件。每组内各项同时满足，其他变量按本式原有定义取值。"
+VACANCY_RULE = "仅当对应的连接原子为不带电且不带氢的芳香氮，且取值组合保持环系芳香性和原子价态时，该位置才可不存在。"
 SHARED_SUFFIX = "，并满足下列任一项。"
 PAIR_CONNECTIONS = "二价基团结构式的左、右波浪线端分别连接正文依次列明的两个 R 位。"
 
@@ -16,6 +22,29 @@ BRIDGE_TERM = re.compile(r"(R[1-9]\d*(?:、R[1-9]\d*)+)由(.+)共同连接")
 DIRECTED_BRIDGE_TERM = re.compile(r"(R[1-9]\d*(?:、R[1-9]\d*)+)由(.+)共同连接（图中波浪线端自左至右依次连接 (R[1-9]\d*(?:、R[1-9]\d*)+)）")
 CHOICE = re.compile(r"([1-9]\d*)）(.+)")
 SUBCHOICE = re.compile(r"（([1-9]\d*)）(.+)")
+
+
+def rendered_digest(content):
+    """Bind the checked claim sequence and the actual figure identities to an export."""
+    data = [content["body"], content["fragments"]]
+    return sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def read_vacancy_rules(paragraphs, anchors, names):
+    """Check the direction of each implication. N alone never implies vacancy."""
+    expected = {names.get(site, f"R{site}"):x for site, x in anchors.items()}
+    if not paragraphs or not paragraphs[-1]["text"].endswith(VACANCY_RULE):
+        raise ValueError("正文缺少芳香氮位点的缺省条件。")
+    lead = paragraphs[-1]["text"].removesuffix(VACANCY_RULE)
+    if lead != "对于" + "、".join(expected) + "，":
+        raise ValueError("正文缺省条件引用的位置与通式不一致。")
+    remaining = {label:x for label,x in expected.items() if x is not None}
+    for item in paragraphs[:-1]:
+        match = re.fullmatch(r"当(.+)不存在时，X([1-9]\d*)须为N。", item["text"])
+        if not match or remaining.pop(match[1], None) != int(match[2]):
+            raise ValueError("缺省位置与相邻的原子变量不一致。")
+    if remaining:
+        raise ValueError("正文遗漏了缺省位置相邻的原子变量。")
 
 
 def claim_text_rows(paragraphs):
@@ -131,9 +160,9 @@ def audit_formula_text(sites, fragments, combinations, paragraphs, figures):
     return matched
 
 
-def read_combination_limits(paragraphs, values_by_site, combinations):
+def read_combination_limits(paragraphs, values_by_site, combinations, *, local=False):
     """Read the emitted OR of AND conditions and check its whole combinations."""
-    if not paragraphs or paragraphs[0]["text"] != COMBINATION_LIMIT_INTRO:
+    if not paragraphs or paragraphs[0]["text"] != (APPLICABILITY_INTRO if local else COMBINATION_LIMIT_INTRO):
         raise ValueError("正文缺少组合限定的适用条件。")
     lookups = {label + verb: (label, options) for label, options in values_by_site.items()
                for verb in ("为", "选自")}
@@ -166,3 +195,111 @@ def read_combination_limits(paragraphs, values_by_site, combinations):
     if remaining:
         raise ValueError(f"组合限定遗漏 {len(remaining)} 组允许的取值。")
     return matched
+
+
+def read_site_terms(paragraphs, core, layout, figures, short_name):
+    """Resolve visible finite site sentences independently of the combination prose.
+
+    Scope metadata supplies the candidate vocabulary, never evidence of what
+    the sentence actually says. Manual templates have separate child checks.
+    """
+    names = core_site_labels(core)
+    outer = linked_r_outer_bonds(core, layout)
+    seen = set()
+
+    def site(number):
+        return names.get(number, f"R{number}")
+
+    def resolve(part):
+        if atom := ATOM_VARIABLE.fullmatch(part):
+            return "X" + atom[1], atom[2], ()
+        if vacant := absent_site(part):
+            return site(vacant), "不存在", ()
+        link = LINKED_R_VALUE.fullmatch(part)
+        value = link[2] if link else part
+        fragment = molecule(value)
+        if fragment is None:
+            raise ValueError("正文引用了无法解读的取值。")
+        ports = labels(fragment)
+        if link:
+            number = int(link[1][1:])
+            external = [p for p in ports if p in outer]
+            occupied = sorted([number, *external])
+        else:
+            occupied = sorted(ports)
+        if not occupied:
+            raise ValueError("正文有取值缺少连接位置。")
+        direction = ()
+        if len(occupied) == 1:
+            label = site(occupied[0])
+        else:
+            if not link:
+                occupied = fragment_endpoint_order(value)
+                direction = tuple(map(site, occupied))
+            label = "连接" + "、".join(map(site, occupied)) + "的基团"
+        if len(occupied) == 1:
+            if fragment.GetNumAtoms() == 2 and any(a.GetAtomicNum() == 1 and not a.GetIsotope()
+                                                   for a in fragment.GetAtoms()):
+                return label, "H", ()
+            if link and (bond := direct_bond_type(fragment)) is not None:
+                return label, DIRECT_BONDS[bond], ()
+            if simple := short_name(value, len(layout[link[1]]) if link else 1):
+                return label, simple, ()
+        if link:
+            connections = layout[link[1]]
+            multiple = sum(p["atom_index"] is not None for p in connections) > 1
+            targets = {}
+            for p in connections:
+                target = p["target"]
+                if multiple and p["atom_index"] is not None:
+                    target = f"骨架端点 {p['port']}"
+                elif target.startswith("R") and target[1:].isdigit():
+                    target = site(int(target[1:]))
+                targets[p["port"]] = target
+            targets.update({port:site(port) for port in external})
+            direction = tuple(targets.get(port) for port in fragment_endpoint_order(value))
+            if None in direction:
+                raise ValueError("片段图存在未定义的波浪线端点。")
+        if value not in figures:
+            raise ValueError(f"{label} 的取值缺少对应结构图。")
+        return label, figures[value], direction
+
+    for paragraph in paragraphs:
+        terms = paragraph.get("scope_terms")
+        if not terms:
+            continue
+        text = paragraph["text"]
+        start = re.match(r"在(?:另)?一些实施方案中，", text)
+        if not start or not text.endswith("。"):
+            raise ValueError("逐位限定的适用范围或标点不完整。")
+        text = text[start.end():-1]
+        lookup = {}
+        positions, directions = set(), set()
+        for part in terms:
+            label, value, order = resolve(part)
+            positions.add(label)
+            lookup.setdefault(value, []).append(part)
+            if order:
+                directions.add(order)
+        if len(positions) != 1 or len(directions) > 1:
+            raise ValueError("同一句中混用了不同位点或连接方向。")
+        label, = positions
+        if directions:
+            order, = directions
+            suffix = ("（波浪线端连接" if len(order) == 1 else "（图中波浪线端自左至右依次连接") + "、".join(order) + "）"
+            if not text.endswith(suffix):
+                raise ValueError(f"{label} 的图示端点顺序与正文不一致。")
+            text = text.removesuffix(suffix)
+        if text == label + "不存在":
+            alternatives = ["不存在"]
+        else:
+            name = re.escape(label)
+            match = re.fullmatch(rf"(?:{name}(?:为|选自)|上述含.+的{name}基团具体选自)(.+)", text)
+            if not match:
+                raise ValueError(f"{label} 的变量名或取值写法与通式不一致。")
+            alternatives = re.split("[、或]", match[1])
+        if set(alternatives) != lookup.keys() or len(alternatives) != len(lookup):
+            raise ValueError(f"{label} 的逐位正文与实际取值不一致。")
+        for value in alternatives:
+            seen.update(lookup[value])
+    return seen

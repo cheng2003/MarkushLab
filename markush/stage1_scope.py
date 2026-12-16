@@ -1,8 +1,12 @@
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from hashlib import sha256
 from itertools import product
 
-from .chemistry import ATOM_VARIABLE, LINKED_R_VALUE, labels, linked_r_layout, linked_r_outer_bonds, molecule, rebuild
+from .scope_combinations import CombinationSpace
+from .stage1_clause import has_all_slots, scope_slots
+from .chemistry import molecule, rebuild
 from .export import stage1_claim_body, stage1_draft
 from .fragment_split import rejoin_template
 from .upper_layering import canonical, option_values
@@ -10,34 +14,13 @@ from .upper_layering import canonical, option_values
 MAX_SCOPE_COMBINATIONS = 2400
 MAX_SCOPE_EXAMPLES = 3
 SCOPE_SECONDS = 5
-
-
-def _scope_slots(definition, additional=()):
-    core = molecule(definition["core"])
-    if core is None:
-        raise ValueError("通式骨架无法解析。")
-    layout = linked_r_layout(core)
-    outer = linked_r_outer_bonds(core, layout)
-    required = {*layout, *(f"R{number}" for number in outer),
-                *(f"X{number}" for number in range(1, definition["x_sites"] + 1))}
-    options = {}
-    for term in (*definition["terms"], *additional):
-        if atom := ATOM_VARIABLE.fullmatch(term):
-            slots = {f"X{atom[1]}"}
-        else:
-            linked = LINKED_R_VALUE.fullmatch(term)
-            fragment = molecule(linked[2] if linked else term)
-            if fragment is None:
-                raise ValueError("成文取代基无法解析。")
-            ports = labels(fragment)
-            slots = ({linked[1], *(f"R{port}" for port in ports if port in outer)} if linked
-                     else {f"R{port}" for port in ports})
-        if not slots or not slots <= required:
-            raise ValueError("成文取值与通式连接位不一致。")
-        options[term] = frozenset(slots)
-    if set().union(*options.values()) != required:
-        raise ValueError("成文未列齐通式的所有取值位置。")
-    return frozenset(required), options
+LARGE_DOMAIN_PROBES = 16
+MAX_MATRIX_CELLS = 36
+STOP_MESSAGES = {
+    "sample": "取值组合较多，已抽查已列组合附近的搭配，其余组合尚未核对。",
+    "budget": "本次已达到组合核算上限，仍有取值未核对。",
+    "timeout": "本次已达到核算时限，仍有取值未核对。",
+}
 
 
 def _independent_children(definition, stop):
@@ -69,144 +52,258 @@ def _independent_children(definition, stop):
             yield canonical(fragment)
 
 
-def _compatible_combinations(required, options, stop):
-    by_slot = defaultdict(list)
-    for term, slots in options.items():
-        for slot in slots:
-            by_slot[slot].append((term, slots))
+@dataclass
+class _Domain:
+    definition: dict
+    required: frozenset
+    options: dict
+    info: dict
+    conditions: list
+    seen: set = field(default_factory=set)
+    seed: tuple | None = None
+    expanded: bool = False
 
-    def visit(unused, chosen):
-        if stop():
-            return
-        if not unused:
-            yield tuple(sorted(chosen))
-            return
-        first = min(unused, key=lambda slot: (len(by_slot[slot]), slot))
-        for term, slots in by_slot[first]:
-            if stop():
-                break
-            if slots <= unused:
-                yield from visit(unused - slots, (*chosen, term))
+    def excluded(self, parts):
+        return any(tuple(t for t in parts if t in domain) not in allowed for domain,allowed in self.conditions)
 
-    return visit(required, ())
+    def mark(self, reason):
+        if reason not in self.info["stop_reasons"]:
+            self.info["stop_reasons"].append(reason)
+
+    def add_count(self, count):
+        previous = self.info["candidate_combinations"]
+        # Avoid silently rounding very large integers in the browser.
+        self.info["candidate_combinations"] = (
+            previous+count if previous is not None and count is not None and previous+count<2**53 else None)
 
 
-def _has_all_slots(parts, required, options):
-    unused = required
-    for term in parts:
-        slots = options.get(term)
-        if slots is None or not slots <= unused:
+class _Audit:
+    def __init__(self, targets, limit, matrix):
+        self.targets, self.limit = targets, limit
+        self.products = defaultdict(set)
+        self.extras = defaultdict(set)
+        self.examples = {}
+        self.matrix = [] if matrix else None
+        self.checked = self.child_attempts = 0
+        self.deadline = time.monotonic()+SCOPE_SECONDS
+
+    def expired(self):
+        return time.monotonic()>=self.deadline
+
+    def unavailable(self, domain):
+        # Check only when a *new* tuple needs work. Finishing exactly at the
+        # budget must not invalidate a completed claim.
+        if self.checked+self.child_attempts>=self.limit:
+            domain.mark("budget")
+        elif self.expired():
+            domain.mark("timeout")
+        else:
             return False
-        unused = unused - slots
-    return not unused
+        return True
+
+    def check(self, domain, parts, *, witness=False):
+        if parts in domain.seen:
+            return True
+        if self.unavailable(domain):
+            return False
+        domain.seen.add(parts)
+        d, info = domain.definition,domain.info
+        claim = d["claim_id"]
+        self.checked += 1
+        info["checked_combinations"] += 1
+        excluded = domain.excluded(parts)
+        if excluded and witness:
+            info["review"].append("正文的适用条件排除了该条款中已列的组合。")
+        try:
+            key = rebuild(d["core"],parts,x_sites=d["x_sites"],atom_choices=d["atom_choices"])
+        except (ValueError,RuntimeError):
+            if witness:
+                info["review"].append("正文列出一组无法按通式回拼的取值。")
+            return True
+        if excluded:
+            info["review"].append("正文的缺省条件排除了可以回拼的取值，请核对限制。")
+            return True
+        if witness and domain.seed is None:
+            domain.seed = parts
+        self.products[claim].add(key)
+        if not d["partial"] and claim in self.targets and key not in self.targets[claim]:
+            domain.expanded = True
+            self.extras[claim].add(key)
+            item = dict(smiles=key,claim_id=claim,group=d["name"],fragments=parts)
+            # A repeated structure can have multiple claim occurrences. Report
+            # its identity once, without allocating an example for every product.
+            if key not in self.examples and len(self.examples)<MAX_SCOPE_EXAMPLES:
+                self.examples[key] = {**item,"claim_ids":[]}
+            if key in self.examples and claim not in self.examples[key]["claim_ids"]:
+                self.examples[key]["claim_ids"].append(claim)
+            if self.matrix is not None and len(self.matrix)<MAX_MATRIX_CELLS:
+                self.matrix.append(item)
+        return True
+
+    def witnesses(self, domain):
+        d, info = domain.definition, domain.info
+        limits = d["combination_limits"]
+        candidates = d["witness_candidates"] if limits is None else limits
+        if limits is not None:
+            domain.add_count(len({tuple(sorted(row)) for row in limits}))
+        for row in candidates:
+            parts = tuple(sorted(row))
+            if not has_all_slots(parts,domain.required,domain.options):
+                info["review"].append("正文已列取值缺少连接位或引用的片段。")
+            elif not self.check(domain,parts,witness=True):
+                break
+
+    def remaining(self, domain):
+        """Yield only novel combinations. Finite small domains run to completion."""
+        d, info = domain.definition, domain.info
+        if d["combination_limits"] is not None:
+            return
+        if d["partial"] or info["stop_reasons"]:
+            domain.add_count(None)
+            return
+
+        def child_stop():
+            if self.unavailable(domain):
+                return True
+            self.child_attempts += 1
+            return False
+
+        try:
+            additional = sorted(set(_independent_children(d,child_stop)))
+            if additional:
+                domain.required,domain.options = scope_slots(d,additional)
+        except ValueError as error:
+            info["review"].append(str(error))
+            domain.add_count(None)
+            return
+        if info["stop_reasons"]:
+            domain.add_count(None)
+            return
+        space = CombinationSpace(domain.required,domain.options)
+        count = space.count(self.expired)
+        domain.add_count(count)
+        if count==len(domain.seen):
+            return
+        large = count is not None and count>self.limit
+        probes = 0
+        # On an oversized domain, a lexicographic prefix can consist entirely
+        # of impossible X/R combinations. Probe neighbours of a real witness
+        # first. Skipped combinations are never certified as checked.
+        if large and domain.seed:
+            for parts in space.neighbours(domain.seed):
+                if self.expired() or probes>=LARGE_DOMAIN_PROBES:
+                    break
+                if parts not in domain.seen and not domain.excluded(parts):
+                    yield parts
+                    probes += 1
+        for parts in space.combinations(self.expired):
+            if parts in domain.seen:
+                continue
+            if large and domain.expanded and probes>=LARGE_DOMAIN_PROBES:
+                domain.mark("sample")
+                return
+            yield parts
+            probes += 1
+        if count!=len(domain.seen) and self.expired():
+            domain.mark("timeout")
+        elif count is not None and count!=len(domain.seen):
+            info["review"].append("候选取值数与实际核对组数不一致。")
 
 
-def audit_stage1_scope(records, rules, listed_structures, *, limit=MAX_SCOPE_COMBINATIONS, content=None):
-    """Check molecules against the values used to render the independent claims."""
+def audit_stage1_scope(records, rules, listed_structures, *, limit=MAX_SCOPE_COMBINATIONS, content=None,
+                       claim_ranges=None):
+    """Check each clause independently. Only independent clauses cover the input batch."""
     if content is None:
-        content = stage1_claim_body(rules, stage1_draft(rules), include_scope=True)
-    expected = {row["id"]: row["key"] for row in records if not row["problems"]}
-    listed = set(listed_structures)
-    covered, new_keys = set(), set()
-    examples, review, prepared = [], [], []
-    checked = 0
-    work_limited = False
-    examples_limited = False
-    deadline = time.monotonic() + SCOPE_SECONDS
+        content = stage1_claim_body(rules,stage1_draft(rules),include_scope=True)
+    expected = {row["id"]:row["key"] for row in records if not row["problems"]}
+    ranges = {item["claim_id"]:item for item in claim_ranges or ()}
+    independent = [c["id"] for c in rules["claims"] if not c.get("parent")]
+    targets = {key:set(item["structures"]) for key,item in ranges.items()}
+    if not ranges and len(independent)==1:
+        targets[independent[0]] = set(listed_structures)
+    checks = {}
+    for number,claim in enumerate(rules["claims"],1):
+        key = claim["id"]
+        checks[key] = dict(claim_id=key,number=number,parent=claim.get("parent"),checked_combinations=0,
+                           candidate_combinations=0,stop_reasons=[],limited_groups=[],conditional_groups=[],review=[])
+        if key not in targets or (ranges and ranges[key].get("listing_truncated")):
+            checks[key]["review"].append("条款的结构清单尚未核全。")
+        if claim.get("text"):
+            checks[key]["review"].append("存在自由文字限定，需要核对其完整范围。")
+    review,prepared = [],[]
     if not content["text_audit"]["ok"]:
         review.append("成文有限片段或图示引用存在待核对项。")
-    if rules["scope"] != "finite":
+    if rules["scope"]!="finite":
         review.append("当前为部分核算，需确认完整范围。")
-    child_attempts = 0
-
-    def child_stop():
-        nonlocal child_attempts, work_limited
-        if checked + child_attempts >= limit or time.monotonic() >= deadline:
-            work_limited = True
-            return True
-        child_attempts += 1
-        return False
-
-    for definition in content["scope_definitions"]:
-        if definition["open_text"]:
-            review.append("存在自由文字限定，需要核对其完整范围。")
+    for d in sorted(content["scope_definitions"],key=lambda d:bool(d["parent"])):
+        info = checks[d["claim_id"]]
+        if d["open_text"]:
+            info["candidate_combinations"] = None
+            info["review"].append("存在自由文字限定，需要核对其完整范围。")
             continue
         try:
-            required, options = _scope_slots(definition)
+            required,options = scope_slots(d)
         except ValueError as error:
-            review.append(str(error))
+            info["candidate_combinations"] = None
+            info["review"].append(str(error))
             continue
-        if definition["partial"]:
-            review.append("存在未能完整核算的子定义或连接，已列具体取值可单独核对。")
-        prepared.append((definition, required, options, set()))
+        if d["partial"]:
+            info["review"].append("存在未能完整核算的子定义或连接，已列具体取值可单独核对。")
+        if d["combination_limits"] is not None:
+            info["limited_groups"].append(d["name"])
+        conditions = [({t for row in rows for t in row},set(rows)) for rows in d["conditions"]]
+        if d.get("applicability_review"):
+            info["review"].append(d["applicability_review"])
+        if conditions or d.get("applicability_review"):
+            info["conditional_groups"].append(d["name"])
+        prepared.append(_Domain(d,required,options,info,conditions))
 
-    def stop():
-        nonlocal work_limited
-        if checked + child_attempts >= limit or time.monotonic() >= deadline:
-            work_limited = True
-        return work_limited
+    matrix = (len(prepared)==1 and len(checks)==1 and len(prepared[0].required)==2
+              and not prepared[0].definition["x_sites"] and not prepared[0].definition.get("children"))
+    # Absence from a truncated list does not prove a structure is extra.
+    comparable = {k:v for k,v in targets.items() if not ranges.get(k, {}).get("listing_truncated")}
+    audit = _Audit(comparable,limit,matrix)
+    for domain in prepared:
+        audit.witnesses(domain)
+    # Prioritize all listed rows, then give each domain a turn before spending
+    # the shared budget on further cross-products of an earlier claim.
+    active = deque((d,audit.remaining(d)) for d in prepared)
+    while active:
+        domain,iterator = active.popleft()
+        parts = next(iterator,None)
+        if parts is not None and audit.check(domain,parts):
+            active.append((domain,iterator))
 
-    def check(definition, parts, seen):
-        nonlocal checked
-        if parts in seen or stop():
-            return
-        seen.add(parts)
-        checked += 1
-        try:
-            key = rebuild(definition["core"], parts, x_sites=definition["x_sites"],
-                          atom_choices=definition["atom_choices"])
-        except ValueError:
-            if definition["combination_limits"] is not None:
-                review.append("正文列出一组无法按通式回拼的关联取值。")
-            return
-        covered.add(key)
-        if not definition["partial"] and key not in listed and key not in new_keys:
-            new_keys.add(key)
-            examples.append({"smiles": key, "claim_id": definition["claim_id"], "group": definition["name"],
-                             "fragments": parts})
-
-    # Try listed combinations first, checking each against the emitted values.
-    # This finds witnesses even when the full cross-product is very large.
-    for definition, required, options, seen in prepared:
-        limits = definition["combination_limits"]
-        candidates = definition["witness_candidates"] if limits is None else limits
-        for parts in candidates:
-            if work_limited:
-                break
-            parts = tuple(sorted(parts))
-            if _has_all_slots(parts, required, options):
-                check(definition, parts, seen)
-            elif limits is not None:
-                review.append("正文有一组关联取值缺少连接位或引用的片段。")
-    for definition, required, options, seen in prepared:
-        if definition["partial"] or definition["combination_limits"] is not None:
-            continue
-        try:
-            additional = sorted(set(_independent_children(definition, child_stop)))
-            if additional:
-                required, options = _scope_slots(definition, additional)
-        except ValueError as error:
-            review.append(str(error))
-        for parts in _compatible_combinations(required, options, stop):
-            if work_limited or len(examples) >= MAX_SCOPE_EXAMPLES:
-                examples_limited = not work_limited
-                break
-            check(definition, parts, seen)
-    complete = bool(prepared) and not (review or work_limited or examples_limited)
-    covered_ids = [identifier for identifier, key in expected.items() if key in covered]
-    remaining_ids = [identifier for identifier, key in expected.items() if key not in covered]
+    globally_valid = not review
+    extra_keys = set()
+    for key,info in checks.items():
+        actual, target = audit.products[key],targets.get(key,set())
+        if not info["checked_combinations"]:
+            info["review"].append("没有可核对的正文组合。")
+        finished = globally_valid and not info["stop_reasons"]
+        if finished and not info["review"] and target-actual:
+            info["review"].append(f"正文漏列 {len(target-actual)} 个已限定结构。")
+        info["review"] = list(dict.fromkeys(info["review"]))
+        extras = audit.extras[key]
+        extra_keys.update(extras)
+        info.update(complete=finished and not info["review"],expected_count=len(target),
+                    matched_count=len(target & actual),extra_count=len(extras),
+                    stop_notes=[STOP_MESSAGES[r] for r in info["stop_reasons"]],
+                    extra_digest=sha256("\n".join(sorted(extras)).encode()).hexdigest() if extras else None)
+        review.extend(f"权利要求 {info['number']} · {item}" for item in info["review"])
+    complete = bool(prepared) and all(c["complete"] for c in checks.values())
+    covered = set().union(*(audit.products[key] for key in independent))
+    remaining_ids = [identifier for identifier,key in expected.items() if key not in covered]
+    reasons = sorted({r for c in checks.values() for r in c["stop_reasons"]})
     return {
-        "complete": complete,
-        "covered_ids": covered_ids,
-        "missing_ids": remaining_ids if complete else [],
-        "unverified_ids": remaining_ids if not complete else [],
-        "input_issue_count": len(records) - len(expected),
-        "extra_examples": examples[:MAX_SCOPE_EXAMPLES],
-        "limited_groups": list(dict.fromkeys(definition["name"] for definition, *_ in prepared
-                                             if definition["combination_limits"] is not None)),
-        "checked_combinations": checked,
-        "child_combinations": child_attempts,
-        "work_limited": work_limited,
-        "examples_limited": examples_limited,
-        "review": list(dict.fromkeys(review)),
+        "complete":complete, "claim_checks":list(checks.values()),
+        "covered_ids":[identifier for identifier,key in expected.items() if key in covered],
+        "missing_ids":remaining_ids if complete else [], "unverified_ids":remaining_ids if not complete else [],
+        "input_issue_count":len(records)-len(expected),
+        "extra_examples":list(audit.examples.values()), "extra_count":len(extra_keys),
+        "matrix_examples":audit.matrix,
+        "limited_groups":list(dict.fromkeys(name for key in independent for name in checks[key]["limited_groups"])),
+        "checked_combinations":audit.checked, "child_combinations":audit.child_attempts,
+        "work_limited":bool(reasons), "stop_reasons":reasons,
+        "examples_limited":len(extra_keys)>len(audit.examples), "review":list(dict.fromkeys(review)),
     }

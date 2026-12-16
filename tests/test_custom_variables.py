@@ -1,3 +1,4 @@
+from stage1_test_actions import core_edit
 import io
 import json
 import re
@@ -201,7 +202,7 @@ def test_custom_variable_end_to_end_draft_and_word_export(tmp_path):
 
 
 def test_linked_custom_variable_auto_splits_and_rewrites_hzx_style(tmp_path):
-    """Attaching a custom variable Z directly to Y1 (Y1—Z) auto-splits and writes Y1 & Z paragraphs."""
+    """Choosing one split position for Y1—Z rewrites both variable paragraphs."""
     app = create_app(tmp_path)
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("editor", PASSWORD)
@@ -236,9 +237,10 @@ def test_linked_custom_variable_auto_splits_and_rewrites_hzx_style(tmp_path):
         rev = saved["revision_id"]
 
         # Attach custom variable Z onto Y1 ([X]c1ncc([Y1][Z])cc1) via SMILES edit.
-        edit_data = good(client.post(
+        edit_data = good(core_edit(client,
             f"{project}/revisions/{rev}/core",
-            json={"group": groups[0]["name"], "replacement": "[X]c1ncc([Y1][Z])cc1", "format": "smiles"},
+            json={"group": groups[0]["name"], "replacement": "[X]c1ncc([Y1][Z])cc1", "format": "smiles",
+                  "position_strategy": "after_unit_1"},
         ))
         assert wait_job(client, project, edit_data["job_id"])["exact"]
         rev2 = edit_data["revision_id"]
@@ -326,7 +328,7 @@ def test_chain_length_variable_decompose_rebuild_and_word_export(tmp_path):
             mol_resp.text,
             flags=re.M,
         )
-        edited = good(client.post(
+        edited = good(core_edit(client,
             f"{project}/revisions/{rev}/core",
             json={"group": groups[0]["name"], "replacement": mol_c1_c6, "format": "molfile"},
         ))

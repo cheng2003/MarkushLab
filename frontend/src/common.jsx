@@ -63,6 +63,8 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
   useEffect(() => {
     const close = event => {
       if (event.key !== 'Escape') return
+      // Let the native decision dialog handle Escape without closing the editor below it.
+      if (document.querySelector('dialog.core-decision[open]')) return
       // The drawing editor defers key handling and may be unmounted by onClose.
       if (captureEscape) {
         event.preventDefault()

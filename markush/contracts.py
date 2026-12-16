@@ -36,6 +36,33 @@ class Candidate(Strict):
     input_ids: list[str] | None = Field(None, min_length=1, max_length=1000)
 
 
+class Drawing(Strict):
+    expected_head: str | None
+    core: str = Field(min_length=1, max_length=4000)
+    atom_choices: dict[str, list[Literal["CH", "C", "N", "O", "S"]]] | None = Field(None, max_length=12)
+
+
+class DrawingChoice(Strict):
+    family: str = Field(min_length=1, max_length=80)
+    option: str = Field(min_length=1, max_length=80)
+    ids: list[str] = Field(min_length=1, max_length=1000)
+
+
+class DrawingPreview(Strict):
+    expected_head: str | None
+    job_id: str = Field(min_length=1, max_length=80)
+    selections: list[DrawingChoice] = Field(default_factory=list, max_length=1000)
+    excluded_ids: list[str] = Field(default_factory=list, max_length=1000)
+    undo_ids: list[str] = Field(default_factory=list, max_length=1000)
+    lock: bool = Field(False, strict=True)
+
+
+class DrawingApply(Strict):
+    expected_head: str | None
+    preview_id: str = Field(min_length=1, max_length=80)
+    confirmed: bool = Field(strict=True)
+
+
 class SubDefinitionFragment(Strict):
     smiles: str = Field(min_length=1, max_length=4000)
     input_ids: list[str] = Field(default_factory=list, max_length=1000)
@@ -85,6 +112,13 @@ class PartialEvidence(Strict):
     candidate_groups: list[EvidenceTerms] = Field(default_factory=list, max_length=8)
     reason: str = Field(min_length=1, max_length=600)
     candidates_truncated: bool = False
+    origin_core: str | None = Field(None, min_length=1, max_length=4000)
+    origin_guard: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
+
+
+class AssignmentDecision(Strict):
+    action: Literal["lock", "reject_history", "clear"]
+    lines: list[Annotated[int, Field(strict=True, ge=1)]] = Field(min_length=1, max_length=1000)
 
 
 class Group(Strict):
@@ -162,9 +196,17 @@ class MolfileToSmiles(Strict):
 
 
 class CoreEdit(Strict):
+    retry_saved: bool = Field(False, strict=True)
+    position_strategy: Literal["after_unit_1", "after_first_ring", "before_last_unit", "two_unit_exact"] | None = None
     group: str = Field(min_length=1, max_length=100)
     replacement: str = Field(min_length=1, max_length=100000)
     format: Literal["smiles", "molfile"] = "smiles"
+
+
+class CoreApply(Strict):
+    preview_id: str = Field(min_length=1, max_length=80)
+    choice: Literal["strict", "alternative", "include_unassigned"]
+    confirmed: bool = Field(False, strict=True)
 
 
 class LinkedRSplit(Strict):
@@ -182,6 +224,24 @@ class LinkedRSplit(Strict):
     assignments: dict[str, list[str]] | None = Field(None, max_length=1000)
     remerge: bool = False
     summary_only: bool = False
+
+
+class ComparisonSettings(Strict):
+    instruction: str = Field("", max_length=300)
+    use_model: bool = Field(False, strict=True)
+    model_mode: Literal["single", "multi"] = "multi"
+    include_structures: bool = Field(False, strict=True)
+
+
+class DrawingComparison(ComparisonSettings, DrawingPreview):
+    family: str | None = Field(None, min_length=1, max_length=80)
+    held_ids: list[str] = Field(default_factory=list, max_length=1000)
+
+
+class ChainComparison(ComparisonSettings):
+    group: str = Field(min_length=1, max_length=100)
+    assignments: dict[str, list[Annotated[str, Field(min_length=1, max_length=4000)]]] | None = Field(None, max_length=1000)
+    excluded_ids: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(default_factory=list, max_length=1000)
 
 
 class LinkedRRepairSave(Strict):
@@ -393,6 +453,7 @@ class PublishGuidance(Strict):
 
 
 class Review(Strict):
+    expected_result_digest: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
     note: str = Field("", max_length=1800)
     acknowledge_differences: bool = False
 

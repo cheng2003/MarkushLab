@@ -7,6 +7,7 @@ from docx import Document
 from fastapi.testclient import TestClient
 from rdkit import Chem
 
+from stage1_test_actions import confirm_change
 from markush import review
 from markush.app import create_app
 from markush.chemistry import molecule, substituent_variable_label
@@ -347,14 +348,14 @@ def test_core_r_removal_acknowledged_review_and_linked_r_upper_layering(tmp_path
 
         # 2) Linked R-site (R1-R6) + independent R3 still allows upper layering on R3,
         #    and partial Stage 1 draft can be confirmed with acknowledge_differences=True
-        linked_saved = good(client.post(project + "/revisions", json={
+        linked_saved = good(confirm_change(client, client.post(project + "/revisions", json={
             "stage": 1, "batch_id": imported["batch_id"], "parent_id": edited["revision_id"], "title": "含相连R位",
             "groups": [{"name": "式 I", "core": "[*:6][*:1]c1ccc([*:3])cc1", "assignments": {
                 "1": ["R1=[*:1]C[*:2]", "R6=[H][*:2]", "CO[*:3]"],
                 "2": ["R1=[*:1]C[*:2]", "R6=[H][*:2]", "N#CCO[*:3]"],
                 "3": ["R1=[*:1]C[*:2]", "R6=[H][*:2]", "COC[*:3]"],
             }}],
-        }))
+        })))
         partial_cov = wait_job(client, project, linked_saved["job_id"])
         assert not partial_cov["exact"]
         rev_id = linked_saved["revision_id"]

@@ -8,7 +8,7 @@ import httpx
 from rdkit import Chem, rdBase
 
 from . import workbuddy_sdk
-from .stage1_mutations import apply_linked_edit
+from .stage1_mutations import apply_linked_edit, combo_key
 from .chemistry import (
     atom_variable_count,
     core_site_labels,
@@ -153,16 +153,25 @@ def _hydrogen_cut_pairs(fragment, connection, atom_indices):
                     yield pair
 
 
+def _isotope_hydrogen(atom):
+    return atom.GetAtomicNum() == 1 and atom.GetIsotope() != 0
+
+
 def split_fragments(fragment, connection, *, allow_hydrogen=True):
     anchors = [atom for atom in fragment.GetAtoms() if not atom.GetAtomicNum()
                and atom.GetAtomMapNum() == connection.anchor and atom.GetDegree() == 1]
     if len(anchors) != 1 or len(Chem.GetMolFrags(fragment)) != 1:
         return {}
+    # Explicit isotope labels are part of the input. A bond to D or T is
+    # an ordinary candidate, distinct from adding an implicit terminal H.
+    eligible = {atom.GetIdx() for atom in fragment.GetAtoms()
+                if atom.GetAtomicNum() > 1 or _isotope_hydrogen(atom)}
     tagged = [(fragment, bond.GetIdx()) for bond in fragment.GetBonds()
               if not bond.IsInRing() and str(bond.GetBondType()) == connection.bond_type
-              and bond.GetBeginAtom().GetAtomicNum() > 1 and bond.GetEndAtom().GetAtomicNum() > 1]
+              and bond.GetBeginAtomIdx() in eligible and bond.GetEndAtomIdx() in eligible]
     root = anchors[0].GetNeighbors()[0]
-    if allow_hydrogen and fragment.GetNumHeavyAtoms() == 1 and connection.bond_type == "SINGLE" and root.GetTotalNumHs():
+    if (not tagged and allow_hydrogen and fragment.GetNumHeavyAtoms() == 1
+            and connection.bond_type == "SINGLE" and root.GetTotalNumHs()):
         # A one-atom substituent can keep that atom and place H at the new variable.
         explicit = Chem.AddHs(fragment, onlyOnAtoms=[root.GetIdx()])
         for bond in explicit.GetAtomWithIdx(root.GetIdx()).GetBonds():
@@ -265,23 +274,22 @@ def segment_fragment_units(fragment, connection):
     root = anchor.GetNeighbors()[0]
     root_idx = root.GetIdx()
 
-    # Single-heavy-atom fragment with optional H cut.
+    # Never let the position strategy replace an explicit isotope with an
+    # ordinary H or decide between two distinct labeled hydrogens.
     if fragment.GetNumHeavyAtoms() == 1:
-        if connection.bond_type == "SINGLE" and root.GetTotalNumHs():
-            explicit = Chem.AddHs(fragment, onlyOnAtoms=[root_idx])
-            for bond in explicit.GetAtomWithIdx(root_idx).GetBonds():
-                if bond.GetOtherAtomIdx(root_idx) >= fragment.GetNumAtoms():
-                    pair = _cut_bond_pair(explicit, bond.GetIdx(), connection)
-                    if pair is not None:
-                        return {
-                            "unit_count": 2,
-                            "unit_kinds": ["atom", "hydrogen"],
-                            "cuts": [{
-                                "index": 1, "near": pair[0], "far": pair[1],
-                                "left_kind": "atom", "right_kind": "hydrogen",
-                                "after_ring": False, "before_ring": False, "is_hydrogen": True,
-                            }],
-                        }
+        options = split_fragments(fragment, connection)
+        pairs = [(near, far) for near, distal in options.items() for far in distal]
+        if len(pairs) == 1:
+            near, far = pairs[0]
+            return {
+                "unit_count": 2,
+                "unit_kinds": ["atom", "hydrogen"],
+                "cuts": [{
+                    "index": 1, "near": near, "far": far,
+                    "left_kind": "atom", "right_kind": "hydrogen",
+                    "after_ring": False, "before_ring": False, "is_hydrogen": True,
+                }],
+            }
         return {"unit_count": 1, "unit_kinds": ["atom"], "cuts": []}
 
     systems = ring_atom_systems(fragment)
@@ -459,9 +467,13 @@ def _prepare_unsplit_context(group, records):
     }
 
 
-def _verify_cut_assignment(group, ctx, identifier, ordinary, near_smiles, far_smiles):
+def _cut_terms(ctx, ordinary, near_smiles, far_smiles):
     connection = ctx["connection"]
-    parts = [*ordinary, f"{connection.near_site}={near_smiles}", f"{connection.far_site}={far_smiles}"]
+    return [*ordinary, f"{connection.near_site}={near_smiles}", f"{connection.far_site}={far_smiles}"]
+
+
+def _verify_cut_assignment(group, ctx, identifier, ordinary, near_smiles, far_smiles):
+    parts = _cut_terms(ctx, ordinary, near_smiles, far_smiles)
     if len(parts) > 100 or any(len(part) > 4000 for part in parts):
         return None, "拆分后的片段或组合超出草稿支持长度。"
     try:
@@ -521,7 +533,7 @@ def apply_review_cut(group, records, cut):
     return {"assignments": assignments, "pending_groups": _group_pending_cuts(ctx, pending, group=group)}
 
 
-def _evaluate_position_strategies(group, ctx):
+def _evaluate_position_strategies(group, ctx, *, verified_options=None):
     near_label, far_label = ctx["near_label"], ctx["far_label"]
     unit_stats = {"two_unit": 0, "multi_unit": 0, "single_unit": 0}
     has_ring_outward = False
@@ -546,8 +558,8 @@ def _evaluate_position_strategies(group, ctx):
     if unit_stats["multi_unit"] == 0 and unit_stats["two_unit"] > 0:
         candidate_specs.append((
             "two_unit_exact",
-            f"自动按两段基团对应（第 1 段归 {near_label}，第 2 段归 {far_label}）",
-            f"所有待拆分片段均由 2 个基团段组成，无需人工挑选，系统按化学键位置一一对应归入 {near_label} 和 {far_label}。",
+            f"按两段基团对应（第 1 段归 {near_label}，第 2 段归 {far_label}）",
+            f"保留靠近骨架的基团段作为 {near_label}，其余部分作为 {far_label}。请核对这个切分位置。",
         ))
     else:
         if has_ring_outward:
@@ -571,6 +583,7 @@ def _evaluate_position_strategies(group, ctx):
     strategies = []
     seen_signatures = set()
     for strat_id, title, description in candidate_specs:
+        selected = {}
         near_counts = Counter()
         far_counts = Counter()
         matched = 0
@@ -583,9 +596,16 @@ def _evaluate_position_strategies(group, ctx):
             cut = _choose_cut_for_strategy(seg, strat_id)
             if cut is None:
                 continue
-            parts, err = _verify_cut_assignment(group, ctx, identifier, ordinary, cut["near"], cut["far"])
-            if err is not None:
-                continue
+            if verified_options is None:
+                _, err = _verify_cut_assignment(group, ctx, identifier, ordinary, cut["near"], cut["far"])
+                if err is not None:
+                    continue
+            else:
+                parts = _cut_terms(ctx, ordinary, cut["near"], cut["far"])
+                option = verified_options.get((identifier, combo_key(parts)))
+                if option is None:
+                    continue
+                selected[identifier] = option
             matched += 1
             near_counts[cut["near"]] += 1
             far_counts[cut["far"]] += 1
@@ -606,6 +626,7 @@ def _evaluate_position_strategies(group, ctx):
             "title": title,
             "description": description,
             "matching": matched,
+            **({"options_by_id":selected} if verified_options is not None else {}),
             "unique_near_count": len(near_counts),
             "unique_far_count": len(far_counts),
             "sample_near": [smi for smi, _ in near_counts.most_common(5)],
@@ -620,6 +641,12 @@ def _evaluate_position_strategies(group, ctx):
         0 if item["id"] == "after_first_ring" else (1 if item["id"] == "two_unit_exact" else 2),
     ))
     return strategies, unit_stats
+
+
+def position_choices(group, records, *, verified_options=None):
+    """Options are suggestions. No ordering implies the user's preferred split."""
+    ctx = _prepare_unsplit_context(group, records)
+    return _evaluate_position_strategies(group, ctx, verified_options=verified_options)[0] if ctx["originals"] else []
 
 
 def apply_position_split(group, records, strategy_id):
@@ -1019,7 +1046,11 @@ def chain_candidates(original, edges, *, terminal_hydrogen=False, optional_bond=
         fragment = molecule(tail)
         remaining = len(edges) - len(prefix)
         minimum = 1 if optional_bond else remaining + int(not terminal_hydrogen)
-        if fragment is None or fragment.GetNumHeavyAtoms() < minimum:
+        if fragment is None:
+            continue
+        # At most one explicit hydrogen can occupy the terminal position.
+        heavy = fragment.GetNumHeavyAtoms()
+        if heavy < minimum and (heavy + 1 < minimum or not any(_isotope_hydrogen(a) for a in fragment.GetAtoms())):
             continue
         edge = edges[len(prefix)]
         options = split_fragments(fragment, edge, allow_hydrogen=terminal_hydrogen and remaining == 1)
@@ -1101,7 +1132,9 @@ def matches_before_chain_extension(current, previous, edges):
 @lru_cache(maxsize=2048)
 def _chain_value(smiles):
     part = molecule(smiles)
-    return Chem.MolToSmiles(part) if part is not None and part.GetNumHeavyAtoms() else None
+    if part is not None and (part.GetNumHeavyAtoms() or any(_isotope_hydrogen(a) for a in part.GetAtoms())):
+        return Chem.MolToSmiles(part)
+    return None
 
 
 def _chain_pattern(parts, sites):
@@ -1131,7 +1164,7 @@ def _reference_matcher(references):
     return supported
 
 
-def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=None):
+def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=None, independent=False):
     """Apply only uniquely verified cuts, or one explicitly selected cut for a review group."""
     sites = chain_sites(edges)
     valid = {item["id"]: item["key"] for item in records if not item["problems"]}
@@ -1248,16 +1281,22 @@ def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=No
 
     # Only complete, independently verified rows can supply evidence. Do not
     # combine different molecules' fragments or learn from another fallback.
-    supported = _reference_matcher(references)
+    # In a candidate catalog a peer may be excluded or withdrawn at any time.
+    # Show all viable cuts, including terminal H versus direct on a two-site tail.
+    supported = _reference_matcher(()) if independent else _reference_matcher(references)
     for identifier, tail, tail_sites, hydrogen, direct in optional_rows:
         matches = {cut: parts for cut, parts in direct.items() if supported(_chain_pattern(parts, sites))}
         h_matches = [parts for parts in hydrogen.values() if supported(_chain_pattern(parts, sites))]
         if len(matches) + len(h_matches) == 1:
             assignments[identifier] = h_matches[0] if h_matches else next(iter(matches.values()))
-        elif not matches and len(hydrogen) == 1:
+        elif not matches and len(hydrogen) == 1 and (not direct or (not independent and len(tail_sites) == 2)):
+            # With just the final edge left, keep the existing atom at its
+            # site. For a longer tail an internal single bond can instead
+            # retain the terminal group, and a unique H cut proves neither.
             assignments[identifier] = next(iter(hydrogen.values()))
         else:
             reason = ("同批结构支持多种省略位置，请核对单键或末位 H 的归属。" if matches or h_matches else
+                      "单键直连与末位取 H 都能回拼，请确认变量归属。" if hydrogen and direct else
                       "有多种可回拼的切法，请确认变量归属。" if hydrogen else
                       "候选可用单键代替相连变量，请确认对应位置。")
             flag(identifier, reason, original=tail, locations=tail_sites, cuts=hydrogen, direct=matches or direct)
@@ -1523,6 +1562,14 @@ def classify_chain_cuts(group, records, edges, instruction="", *, progress=None)
             raise ValueError("WorkBuddy 未返回可核对的类别，请重试。")
         proposals = parsed["classes"]
 
+    return verify_chain_families(group, records, edges, pending, submitted, proposals, progress=progress,
+                                 source="workbuddy" if use_model else "local",
+                                 skipped=len(families_to_check) - len(submitted))
+
+
+def verify_chain_families(group, records, edges, pending, submitted, proposals, *, source, skipped=0, progress=None,
+                          graph=None):
+    """Resolve only engine-enumerated families and verify every assignment on the original data."""
     selected = []
     for proposal in proposals[:len(submitted)]:
         if not isinstance(proposal, dict) or not isinstance(proposal.get("families"), list):
@@ -1551,8 +1598,12 @@ def classify_chain_cuts(group, records, edges, instruction="", *, progress=None)
                 if any(identifier in assignments for identifier in member["ids"]):
                     continue
                 subset = {identifier: group["assignments"][identifier] for identifier in member["ids"]}
-                verified = chain_split_plan({**group, "assignments": subset}, records, edges,
-                                            review_cut=member["cut"])["assignments"]
+                trial_group = {**group, "assignments": subset}
+                if graph is None:
+                    verified = chain_split_plan(trial_group, records, edges, review_cut=member["cut"])["assignments"]
+                else:
+                    from .linked_r_graph import graph_split_plan
+                    verified = graph_split_plan(trial_group, records, graph, review_cut=member["cut"])["assignments"]
                 checked.update(subset)
                 if progress and (len(checked) - last_reported >= interval
                                  or len(checked) == total > last_reported):
@@ -1571,9 +1622,8 @@ def classify_chain_cuts(group, records, edges, instruction="", *, progress=None)
             classes.append({"label": label, "reason": reason,
                             "ids": identifiers, "examples": examples})
     return {"classes": classes, "assignments": assignments, "recommendations": recommendations,
-            "source": "workbuddy" if use_model else "local",
-            "skipped_families": len(families_to_check) - len(submitted),
-            "remaining_groups": sum(len(row["cuts"]) > 1 for row in pending) - len(recommendations)}
+            "source": source, "skipped_families": skipped,
+            "remaining_groups": sum(not set(row["ids"]) <= assignments.keys() for row in pending)}
 
 
 def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=False, feedback=None, graph=None,
@@ -1799,11 +1849,11 @@ def update_linked_chain(group, records, before, edges, claims):
 
 
 def auto_split_linked_r(group, records):
-    """Apply one verified position rule and leave unmatched assignments for review."""
-    try:
-        connection = split_connection(molecule(group["core"]))
-    except ValueError:
+    """Share the first-drawing cut policy. Position strategies require a selection."""
+    edges = linked_r_chain(molecule(group["core"]))
+    if len(edges) != 1:
         return dict(group["assignments"])
+    connection, = edges
     far_num = int(connection.far_site[1:])
     working = {}
     for identifier, parts in group["assignments"].items():
@@ -1818,9 +1868,8 @@ def auto_split_linked_r(group, records):
         working[identifier] = cleaned
 
     working_group = {**group, "assignments": working}
-    ctx = _prepare_unsplit_context(working_group, records)
-    strategies, _ = _evaluate_position_strategies(working_group, ctx)
-    if strategies:
-        result = apply_position_split(working_group, records, strategies[0]["id"])
-        working.update(result["assignments"])
+    # Retain each unsplit fragment so that both trial positions and manual
+    # cuts remain available on the saved revision.
+    plan = chain_split_plan(working_group, records, edges)
+    working.update(plan["assignments"])
     return working

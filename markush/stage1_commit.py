@@ -1,0 +1,202 @@
+"""Short-lived edit previews and durable receipts for Stage 1.
+
+A preview belongs to a single project, parent, caller, endpoint and source.
+The database's write transaction serializes competing commits. No database
+connection or cross-project mutex is held while the caller considers a change.
+"""
+from dataclasses import dataclass
+from threading import Lock
+
+from fastapi import HTTPException
+
+from . import workbuddy_sdk
+from .linked_r_batch import CHAIN_AI_JOB, CHAIN_AI_SETTING
+from .stage1_decisions import check_plan_locks, decisions_for
+from .stage1_names import naming_issues
+from .storage import decode, digest, encode, enqueue, now, save_revision, uid
+
+
+def fingerprint(data):
+    return digest(data.encode("utf-8"))
+
+
+@dataclass(frozen=True)
+class Source:
+    parent_digest: str
+    reviewed_at: int | None
+    records_digest: str
+    coverage_digest: str
+    total_job: str | None = None
+    assisted: bool = False
+    total_digest: str | None = None
+    ai_job: str | None = None
+    ai_digest: str | None = None
+    drawing_job: str | None = None
+    drawing_digest: str | None = None
+
+    @classmethod
+    def capture(cls, row, records, coverage, *, total=None, assisted=False, ai=None):
+        return cls(parent_digest=fingerprint(row["data"]), reviewed_at=row["reviewed_at"],
+                   records_digest=fingerprint(encode(records)),
+                   coverage_digest=fingerprint(coverage["id"] + ":" + coverage["result"]),
+                   total_job=total["id"] if total else None, assisted=assisted,
+                   total_digest=fingerprint(total["result"]) if total else None,
+                   ai_job=ai["id"] if ai else None, ai_digest=fingerprint(ai["result"]) if ai else None)
+
+
+def completed_coverage(db, project, revision):
+    job = db.execute("""SELECT id,result FROM jobs
+                        WHERE project_id=? AND target=? AND kind='coverage' AND status='done'""",
+                     (project, revision)).fetchone()
+    if not job or not job["result"]:
+        raise HTTPException(409, "请等待当前草稿核算完成。")
+    return job
+
+
+@dataclass(frozen=True)
+class Preview:
+    owner: tuple
+    source: Source
+    action: str
+    expires: float
+    plans: dict
+    ai_result: dict | None
+
+
+class Stage1Commits:
+    def __init__(self, store, worker, access, scoped, editable, total_job, evidence_rows, clock):
+        self.store, self.worker = store, worker
+        self.access, self.scoped = access, scoped
+        self.editable, self.total_job, self.clock = editable, total_job, clock
+        self.evidence_rows = evidence_rows
+        self.previews = {}
+        self.lock = Lock()
+
+    @staticmethod
+    def owner(project, revision, user, endpoint, total_job=None, assisted=False):
+        return project, revision, user["id"], endpoint, encode([total_job, assisted])
+
+    def put(self, owner, source, action, plans, *, ai_result=None):
+        project, revision = owner[:2]
+        with self.store.connection() as db:
+            decisions = decisions_for(db, revision)
+            if decisions:
+                previous = decode(self.scoped(db, "revisions", project, revision)["data"])
+        for plan in plans.values():
+            if decisions:
+                check_plan_locks(previous, plan, decisions)
+            if problems := naming_issues(plan["rules"]):
+                plan["summary"].setdefault("blocked_reasons", []).extend(item["reason"] for item in problems)
+                plan["summary"]["requires_confirmation"] = True
+            blocked = plan["summary"].get("blocked_reasons")
+            if blocked and owner[3] == "changes":
+                raise HTTPException(409, " ".join(blocked))
+        token = uid()
+        instant = self.clock()
+        with self.lock:
+            for key in list(self.previews):
+                if self.previews[key].expires <= instant:
+                    del self.previews[key]
+            while len(self.previews) >= 32:
+                del self.previews[next(iter(self.previews))]
+            self.previews[token] = Preview(owner, source, action, instant + 900, plans, ai_result)
+        return {"preview_id": token, **{k: v["summary"] for k, v in plans.items()}}
+
+    def submit(self, project, revision, user, source, action, plan, *, ai_result=None):
+        owner = self.owner(project, revision, user, "changes")
+        preview = self.put(owner, source, action, {"strict": plan}, ai_result=ai_result)
+        if plan["summary"]["requires_confirmation"]:
+            raise HTTPException(409, detail={
+                **preview, "code": "stage1_confirmation_required",
+                "apply_path": f"/projects/{project}/revisions/{revision}/changes/apply",
+            })
+        return self.commit(owner, user, preview["preview_id"], "strict", False)
+
+    def _verify(self, db, project, revision, user, source, rules):
+        if source.drawing_job:
+            trial = self.scoped(db, "jobs", project, source.drawing_job)
+            if (trial["kind"] != "stage1_draw" or trial["target"] != rules["batch_id"]
+                    or trial["status"] != "done" or not trial["result"]
+                    or fingerprint(trial["payload"] + ":" + trial["result"]) != source.drawing_digest):
+                raise HTTPException(409, "整批拆分试算已更新，请重新核对。")
+        if revision is None and source.drawing_job:
+            current = self.access(db, project, user)
+            records = decode(self.scoped(db, "batches", project, rules["batch_id"])["records"])
+            if (current["head_id"] or rules["parent_id"] or current["batch_id"] != rules["batch_id"]
+                    or fingerprint(encode(records)) != source.records_digest):
+                raise HTTPException(409, "当前批次或基础稿已变化，请重新试算。")
+            return records
+        _, records = self.editable(db, project, revision, user)
+        parent = self.scoped(db, "revisions", project, revision)
+        coverage = completed_coverage(db, project, revision)
+        if (parent["reviewed_at"] != source.reviewed_at or fingerprint(parent["data"]) != source.parent_digest
+                or fingerprint(encode(records)) != source.records_digest
+                or fingerprint(coverage["id"] + ":" + coverage["result"]) != source.coverage_digest
+                or rules["parent_id"] != parent["id"] or rules["batch_id"] != parent["batch_id"]):
+            raise HTTPException(409, "草稿、核验依据或审核状态已变更，请重新核对。")
+        self.evidence_rows(db, project, rules.get("case_evidence_ids", ()), "case")
+        self.evidence_rows(db, project, rules.get("support_evidence_ids", ()), "support")
+        if source.total_job is not None:
+            latest = self.total_job(db, project, revision, source.assisted)
+            if (not latest or latest["id"] != source.total_job or latest["status"] != "done"
+                    or not latest["result"] or fingerprint(latest["result"]) != source.total_digest):
+                raise HTTPException(409, "总通式试算已更新，请重新核对。")
+        if source.ai_job is not None:
+            latest = self.scoped(db, "jobs", project, source.ai_job)
+            if (latest["status"] != "done" or latest["target"] != revision or not latest["result"]
+                    or fingerprint(latest["result"]) != source.ai_digest):
+                raise HTTPException(409, "归类建议已更新，请重新核对。")
+        return records
+
+    def commit(self, owner, user, token, choice, confirmed):
+        project, revision, actor, endpoint, source_key = owner
+        with self.lock:
+            entry = self.previews.get(token)
+        plan = entry.plans.get(choice) if entry and entry.owner == owner else None
+        if plan:
+            rule_hash = fingerprint(encode(plan["rules"]))
+            outcome_hash = fingerprint(encode(plan["outcome"]))
+            start_chain = (plan.get("auto_chain") and (self.store.root / CHAIN_AI_SETTING).is_file()
+                           and workbuddy_sdk.available())
+        with self.store.connection(write=True) as db:
+            self.access(db, project, user)
+            receipt = db.execute("""SELECT project_id,parent_id,actor,endpoint,source,choice,response
+                                    FROM stage1_change_receipts WHERE preview_id=?""", (token,)).fetchone()
+            if receipt and (tuple(receipt)[:5] == owner or
+                            (revision is None and endpoint == "drawing_first" and receipt["project_id"] == project
+                             and tuple(receipt)[2:5] == owner[2:])):
+                if receipt["choice"] != choice:
+                    raise HTTPException(409, "该次试算已保存，不能更改选择。")
+                return decode(receipt["response"])
+            if not entry or entry.owner != owner or entry.expires <= self.clock():
+                raise HTTPException(409, "试算已失效，请返回编辑并重新核对。")
+            if plan and plan["summary"].get("blocked_reasons"):
+                raise HTTPException(409, " ".join(plan["summary"]["blocked_reasons"]))
+            if (not plan or plan["summary"].get("unchanged")
+                    or (plan["summary"]["requires_confirmation"] and not confirmed)):
+                raise HTTPException(409, "请先查看变化并明确选择要保存的方案。")
+            rules = plan["rules"]
+            records = self._verify(db, project, revision, user, entry.source, rules)
+            result = save_revision(db, project, actor, rules, records, [], entry.action, outcome=plan["outcome"],
+                                   decision_change=plan.get("decision_change"), lock_proof=plan.get("lock_proof"),
+                                   teaching=plan.get("teaching"))
+            target = result["revision_id"]
+            if start_chain:
+                result["chain_ai_job_id"] = enqueue(db, project, CHAIN_AI_JOB, target,
+                                                     {"group": plan["summary"]["group"]}, CHAIN_AI_JOB + ":" + target)
+            if entry.ai_result is not None:
+                applied = {**entry.ai_result, "revision_id": target}
+                db.execute("UPDATE jobs SET result=? WHERE id=?", (encode(applied), entry.source.ai_job))
+            # A first drawing has no preceding revision. Its receipt is anchored
+            # to the created root and identified by its distinct endpoint and batch.
+            db.execute("""INSERT INTO stage1_change_receipts
+                          (preview_id,project_id,parent_id,actor,endpoint,source,choice,rule_digest,outcome_digest,
+                           confirmed,response,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       (token, project, revision or target, actor, endpoint, source_key, choice, rule_hash,
+                        outcome_hash, int(confirmed), encode(result), now()))
+        with self.lock:
+            self.previews.pop(token, None)
+        self.worker.wake.set()
+        if result.get("chain_ai_job_id"):
+            self.worker.assist_wake.set()
+        return result

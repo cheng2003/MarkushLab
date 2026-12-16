@@ -1,3 +1,4 @@
+from stage1_test_actions import confirm_change, core_edit, restore_revision
 import io
 
 from docx import Document
@@ -103,7 +104,7 @@ def test_nested_split_preserves_sources_scope_and_cascades_undo(tmp_path):
         request = {"group": "series", "split_id": parent["id"], "original": leaf, "format": "smiles"}
         invalid = client.post(path + "/fragment", json={**request, "replacement": "O=[*:2]"})
         assert invalid.status_code == 400
-        edited = good(client.post(path + "/fragment", json={**request, "replacement": "Br[*:2]"}))
+        edited = good(confirm_change(client, client.post(path + "/fragment", json={**request, "replacement": "Br[*:2]"})))
         updated = wait_job(client, project, edited["job_id"])
         assert updated["verified_ids"] == updated["draft_scope"]["covered_ids"] == ["B", "C"]
         assert updated["missing_ids"] == updated["draft_scope"]["missing_ids"] == ["A"]
@@ -124,10 +125,10 @@ def test_nested_split_preserves_sources_scope_and_cascades_undo(tmp_path):
         assert changed_trace["previous_assignment"]["sub_definitions"][-1]["values"][0]["value"] == leaf
 
         middle = changed_group["sub_definitions"][1]
-        scaffold_edit = good(client.post(edited_path + "/fragment", json={
+        scaffold_edit = good(confirm_change(client, client.post(edited_path + "/fragment", json={
             "group": "series", "split_id": middle["id"], "original": middle["figure"],
             "format": "smiles", "replacement": "[*:1]SC[*:2]",
-        }))
+        })))
         outcome = wait_job(client, project, scaffold_edit["job_id"])
         assert outcome["verified_ids"] == ["C"] and outcome["missing_ids"] == ["A", "B"]
         changed_path = f"{project}/revisions/{scaffold_edit['revision_id']}"
@@ -135,12 +136,12 @@ def test_nested_split_preserves_sources_scope_and_cascades_undo(tmp_path):
         assert len(updated_group["sub_definitions"]) == 3
         assert rebuild(core, updated_group["assignments"]["B"]) == rebuild(core, ["[*:2]c1ccc(SCCCl)cc1"])
 
-        restored = good(client.post(path + "/restore"))
+        restored = good(restore_revision(client, path + "/restore"))
         assert wait_job(client, project, restored["job_id"])["exact"]
         restored_path = f"{project}/revisions/{restored['revision_id']}"
-        removed = good(client.post(restored_path + "/fragment-split/remove", json={
+        removed = good(confirm_change(client, client.post(restored_path + "/fragment-split/remove", json={
             "group": "series", "split_id": definitions[1]["id"],
-        }))
+        })))
         assert wait_job(client, project, removed["job_id"])["exact"]
         final = good(client.get(f"{project}/revisions/{removed['revision_id']}"))
         assert len(final["stage1_draft"]["sub_definitions"]) == 1
@@ -222,12 +223,12 @@ def test_fragment_split_preview_apply_word_export_and_remove(tmp_path):
         } == {"R2a", "R2b"}
 
         # 2. Apply split -> new Stage 1 revision stays exact coverage + renders patent hierarchy
-        applied = good(client.post(f"{project}/revisions/{rev1}/fragment-split", json={
+        applied = good(confirm_change(client, client.post(f"{project}/revisions/{rev1}/fragment-split", json={
             "original": "COc1ccc([*:2])cc1F",
             "template": template_molfile,
             "format": "molfile",
             "display_mode": "independent",
-        }))
+        })))
         assert wait_job(client, project, applied["job_id"])["exact"]
         rev2 = applied["revision_id"]
 
@@ -264,10 +265,10 @@ def test_fragment_split_preview_apply_word_export_and_remove(tmp_path):
         assert [item["variables"] for item in detail3["stage1_draft"]["sub_definitions"]] == [["R2a", "R2b"], ["R2c"]]
 
         # 5. Remove the first split -> second split renumbers cleanly to R2a
-        removed = good(client.post(f"{project}/revisions/{rev3}/fragment-split/remove", json={
+        removed = good(confirm_change(client, client.post(f"{project}/revisions/{rev3}/fragment-split/remove", json={
             "split_id": split_id,
             "group": "式 I",
-        }))
+        })))
         assert wait_job(client, project, removed["job_id"])["exact"]
         detail4 = good(client.get(f"{project}/revisions/{removed['revision_id']}"))
         assert [item["variables"] for item in detail4["stage1_draft"]["sub_definitions"]] == [["R2a"]]
@@ -305,7 +306,7 @@ def test_edit_child_value_and_template_rebuilds_only_the_selected_sub_definition
 
         request = {"group": "甲", "split_id": first["id"], "original": "C[*:2]", "replacement": "N[*:2]"}
         assert client.post(path + "/fragment", json={**request, "split_id": second["id"]}).status_code == 404
-        child = good(client.post(path + "/fragment", json=request))
+        child = good(confirm_change(client, client.post(path + "/fragment", json=request)))
         coverage = wait_job(client, project, child["job_id"])
         assert coverage["missing_ids"] == ["A"] and len(coverage["extras"]) == 1
         path = project + "/revisions/" + child["revision_id"]
@@ -316,9 +317,9 @@ def test_edit_child_value_and_template_rebuilds_only_the_selected_sub_definition
         assert plain_group["assignments"] == groups[2]["assignments"]
         assert detail["stage1_draft"]["text_audit"]["ok"]
 
-        edited_template = good(client.post(path + "/fragment", json={
+        edited_template = good(confirm_change(client, client.post(path + "/fragment", json={
             "group": "甲", "split_id": first["id"], "original": first["figure"], "replacement": "N([*:1])[*:2]",
-        }))
+        })))
         coverage = wait_job(client, project, edited_template["job_id"])
         assert coverage["missing_ids"] == ["A", "B"] and len(coverage["extras"]) == 2
         newest = project + "/revisions/" + edited_template["revision_id"]
@@ -384,10 +385,10 @@ def test_hzx_146_r3_r5_multi_round_split_rewrites_clean_per_site_draft(tmp_path)
 
         # Save split revision -> verify 146/146 exact coverage + clean 7-paragraph per-site patent draft (NOT 146 rows!)
         updated_group = {**group, "assignments": working}
-        rev2_res = good(client.post(project + "/revisions", json={
+        rev2_res = good(confirm_change(client, client.post(project + "/revisions", json={
             "stage": 1, "batch_id": imported["batch_id"], "parent_id": rev1, "title": "HZX R3-R5 已拆分",
             "groups": [updated_group],
-        }))
+        })))
         outcome = wait_job(client, project, rev2_res["job_id"], timeout=60)
         assert outcome["exact"] and len(outcome["verified_ids"]) == 146
 
@@ -407,27 +408,28 @@ def test_hzx_146_r3_r5_multi_round_split_rewrites_clean_per_site_draft(tmp_path)
         assert not any("相连 R 位按下列整组取值搭配" in p.text for p in docx.paragraphs)
         assert any("R5选自" in p.text and "连接R3" in p.text for p in docx.paragraphs)
 
-        # Also test one-step core edit: saving R3->R3-R5 directly auto-splits all 146/146 and rewrites the draft immediately!
+        # Confirm a shared cut in the core editor and save all 146 in a single revision.
         orig_group = dict(total["group"])
-        rev_orig = good(client.post(project + "/revisions", json={
+        rev_orig = good(confirm_change(client, client.post(project + "/revisions", json={
             "stage": 1, "batch_id": imported["batch_id"], "parent_id": rev2_res["revision_id"], "title": "HZX 原通式",
             "groups": [orig_group],
-        }))
+        })))
         assert wait_job(client, project, rev_orig["job_id"], timeout=60)["exact"]
         new_core_smiles = orig_group["core"].replace("[*:3]", "[*:3][*:5]")
-        core_edit = good(client.post(f"{project}/revisions/{rev_orig['revision_id']}/core", json={
+        auto_edit = good(core_edit(client, f"{project}/revisions/{rev_orig['revision_id']}/core", json={
             "group": orig_group["name"], "replacement": new_core_smiles, "format": "smiles",
+            "position_strategy": "after_unit_1",
         }))
-        auto_outcome = wait_job(client, project, core_edit["job_id"], timeout=60)
+        auto_outcome = wait_job(client, project, auto_edit["job_id"], timeout=60)
         assert auto_outcome["exact"] and len(auto_outcome["verified_ids"]) == 146
-        auto_detail = good(client.get(f"{project}/revisions/{core_edit['revision_id']}"))
+        auto_detail = good(client.get(f"{project}/revisions/{auto_edit['revision_id']}"))
         assert auto_detail["stage1_draft"]["text_audit"]["ok"]
         auto_lines = [b["text"] for b in auto_detail["stage1_draft"]["body"] if b.get("role") == "limit"]
         assert len(auto_lines) == 7
         assert any(line.startswith("在一些实施方案中，R5选自") for line in auto_lines)
 
         # And remerge=True lets the user switch to a different cut later!
-        remerged = good(client.post(f"{project}/revisions/{core_edit['revision_id']}/linked-r-splits", json={
+        remerged = good(client.post(f"{project}/revisions/{auto_edit['revision_id']}/linked-r-splits", json={
             "group": orig_group["name"], "remerge": True,
         }))
         assert remerged["remaining"] == 146 and len(remerged["options"]) > 5

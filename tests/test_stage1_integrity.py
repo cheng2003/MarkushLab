@@ -1,4 +1,5 @@
 """Stage 1 must conserve per-input values even when the product set is unchanged."""
+from stage1_test_actions import confirm_change, core_edit
 import io
 
 import pytest
@@ -54,16 +55,19 @@ def test_wrong_boundary_same_product_is_not_clean(project_client):
     assert any("待核对稿" in p.text for p in doc.paragraphs)
 
 
-@pytest.mark.parametrize("truncated", [False, True])
-def test_no_clean_review_for_expanded_or_incomplete_scope(project_client, truncated):
+@pytest.mark.parametrize("more_than_three_examples", [False, True])
+def test_no_clean_review_for_expanded_scope(project_client, more_than_three_examples):
     client, project = project_client
     pairs = dict(PAIRS)
-    if truncated:
+    if more_than_three_examples:
         pairs["C"] = ["Br[*:1]", "CC[*:2]"]
     batch = upload(client, project, inputs(CORE, pairs))
     rev, result = save_rules(client, project, batch, [series(CORE, pairs)])
-    assert result["exact"] and result["draft_scope"]["complete"] != truncated
-    assert result["validation"]["status"] == ("partial" if truncated else "expanded")
+    scope = result["draft_scope"]
+    assert result["exact"] and scope["complete"] and not scope["work_limited"]
+    assert scope["examples_limited"] == more_than_three_examples
+    assert scope["extra_count"] == (6 if more_than_three_examples else 2)
+    assert result["validation"]["status"] == "expanded"
     path = f"{project}/revisions/{rev}"
     assert client.post(path + "/review", json={}).status_code == 409
     good(client.post(path + "/review", json={"acknowledge_differences": True}))
@@ -89,7 +93,7 @@ def test_manual_recut_preserves_explicit_and_dependent_limits(project_client):
     wait_job(client, project, first["job_id"])
     rules["parent_id"] = first["revision_id"]
     rules["groups"][0]["assignments"]["A"] = LONG
-    second = good(client.post(project + "/revisions", json=rules))
+    second = good(confirm_change(client, client.post(project + "/revisions", json=rules)))
     result = wait_job(client, project, second["job_id"])
     assert result["validation"]["status"] == "verified"
     data = good(client.get(project + "/revisions/" + second["revision_id"]))["revision"]["data"]
@@ -119,7 +123,7 @@ def test_renumbered_segment_survives_pending_revision_and_manual_cut(project_cli
     first = good(client.post(project + "/revisions", json=rules.model_dump()))
     assert wait_job(client, project, first["job_id"])["exact"]
     # New R1 occupies the former R3-R9 port. The cut at R8 is still undecided.
-    edited = good(client.post(f"{project}/revisions/{first['revision_id']}/core", json={
+    edited = good(core_edit(client, f"{project}/revisions/{first['revision_id']}/core", json={
         "group": "G", "replacement": core + "[*:1]",
     }))
     assert not wait_job(client, project, edited["job_id"])["exact"]
@@ -137,7 +141,7 @@ def test_renumbered_segment_survives_pending_revision_and_manual_cut(project_cli
     final = group["assignments"]["A"]
     assert set(pending) - {"CCN[*:8]"} <= set(final)
     data["parent_id"] = edited["revision_id"]
-    saved = good(client.post(project + "/revisions", json=data))
+    saved = good(confirm_change(client, client.post(project + "/revisions", json=data)))
     outcome = wait_job(client, project, saved["job_id"])
     assert outcome["exact"] and outcome["validation"]["status"] == "verified"
     path = f"{project}/revisions/{saved['revision_id']}"
@@ -159,7 +163,7 @@ def test_shared_value_has_group_scoped_sources_and_edit(project_client):
             for b in draft["body"] if b.get("text_fragments")] == [("one", ["A"]), ("two", ["B"])]
     edit = {"original": "C[*:1]", "replacement": "CC[*:1]"}
     assert client.post(path + "/fragment", json=edit).status_code in (400, 409)
-    saved = good(client.post(path + "/fragment", json={**edit, "group": "two"}))
+    saved = good(confirm_change(client, client.post(path + "/fragment", json={**edit, "group": "two"})))
     wait_job(client, project, saved["job_id"])
     changed = good(client.get(project + "/revisions/" + saved["revision_id"]))["revision"]["data"]["groups"]
     assert changed[0]["assignments"] == groups[0]["assignments"]
@@ -254,7 +258,15 @@ def test_core_extension_migrates_observed_and_narrower_claim_together(project_cl
     first = good(client.post(project + "/revisions", json=rules))
     wait_job(client, project, first["job_id"])
     route = project + "/revisions/" + first["revision_id"]
-    edited = good(client.post(route + "/core", json={"group": "G", "replacement": base + extension}))
+    edit = {"group": "G", "replacement": base + extension}
+    if extension == "[*:2]":
+        # ONC has two valid cuts. The parent and child must migrate only
+        # after the user chooses which cut was intended.
+        preview = good(client.post(route + "/core/preview", json=edit))["strict"]
+        assert preview["requires_confirmation"] and preview["lost"] == ["A"]
+        assert {"after_unit_1","before_last_unit"} <= {item["id"] for item in preview["position_choices"]}
+        edit["position_strategy"] = "after_unit_1"
+    edited = good(core_edit(client, route + "/core", json=edit))
     outcome = wait_job(client, project, edited["job_id"])
     assert outcome["exact"] and not outcome["validation"]["issues"]
     after = good(client.get(project + "/revisions/" + edited["revision_id"]))["revision"]["data"]
@@ -274,7 +286,7 @@ def test_extra_chain_limit_migrates_without_adding_an_input(project_client, exte
     original, extra = [f"O{tail}[*:1]"], [f"S{tail}[*:1]"]
     batch = upload(client, project, inputs(base, {"A": original}))
     rev, _ = save_rules(client, project, batch, [series(base, {"A": original}, [original, extra])])
-    edited = good(client.post(f"{project}/revisions/{rev}/core", json={"group": "G", "replacement": base + extension}))
+    edited = good(core_edit(client, f"{project}/revisions/{rev}/core", json={"group": "G", "replacement": base + extension}))
     result = wait_job(client, project, edited["job_id"])
     path = f"{project}/revisions/{edited['revision_id']}"
     group, = good(client.get(path))["revision"]["data"]["groups"]
@@ -375,7 +387,7 @@ def test_graph_repair_checks_the_full_batch_and_migrates_only_the_selected_limit
              "C": ["CCS[*:3]", "CN[*:8]"]}
     batch = upload(client, project, inputs(old, parts))
     rev, _ = save_rules(client, project, batch, [series(old, parts, list(parts.values()))])
-    edited = good(client.post(f"{project}/revisions/{rev}/core", json={"group": "G", "replacement": core}))
+    edited = good(core_edit(client, f"{project}/revisions/{rev}/core", json={"group": "G", "replacement": core}))
     assert wait_job(client, project, edited["job_id"])["verified_ids"] == ["A"]
     path = f"{project}/revisions/{edited['revision_id']}"
     group, = good(client.get(path))["revision"]["data"]["groups"]
