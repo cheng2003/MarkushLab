@@ -120,6 +120,9 @@ def request_candidates(client, project, model):
                               files={"file": ("test.csv", SOURCE, "text/csv")}))
     wait_job(client, project, upload["job_id"])
     head = good(client.get(project))["project"]["head_id"]
+    # Import publishes the head before its independent coverage job completes.
+    coverage = good(client.get(f"{project}/revisions/{head}"))["job"]
+    assert wait_job(client, project, coverage["id"])["exact"]
     path = f"{project}/revisions/{head}/total-formula"
     job = good(client.post(path))["job_id"]
     wait_job(client, project, job)
