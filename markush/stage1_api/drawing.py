@@ -124,6 +124,10 @@ def drawing_router(edits, worker, current, local_trials):
             raise HTTPException(409, "自动建议已关闭，请继续使用本机核对。")
         began = monotonic()
         tools = DrawingTools(batch,previous,records,prior,history,decisions,trial,body)
+        if body.propagate:
+            if body.use_model or body.interpret or body.include_structures:
+                raise HTTPException(400, "按示教复验只使用本机结构。")
+            return dict(trials=[], transfer=tools.transfer(), timing={})
         state = body.model_dump(exclude={"use_model","instruction","model_mode","include_structures","interpret"})
         if "excluded_ids" not in body.model_fields_set:
             state["excluded_ids"] = [k for k in trial["excluded_ids"] if k not in body.undo_ids]
@@ -131,7 +135,8 @@ def drawing_router(edits, worker, current, local_trials):
         if request is not None and body.use_model:
             tools.cancelled = lambda: from_thread.run(request.is_disconnected)
         report = compare_tools(tools,body,began,fixed=True,cache=local_trials,snapshot=key)
-        if body.interpret and report["model_status"]=="interpreted" and not tools.cancelled():
+        if (body.interpret and report["model_status"] == "interpreted"
+                and not report.get("combined") and not tools.cancelled()):
             from ..drawing_advisor import combined_interpretation
             report["combined"] = combined_interpretation(tools,report,began)
         return report

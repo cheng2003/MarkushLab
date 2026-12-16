@@ -137,3 +137,109 @@ def shared_questions(batch, previous, records, prior, history, decisions, trial,
                                conflict=bool(taught and not suggested),families=sorted({items[k][0] for k in active})))
             consumed.update(active)
     return shared
+
+
+def measure_options(trial, eligible, deadline, *, limit=600):
+    """Measure whole option sets or abstain. Never prove uniqueness from a shortlist."""
+    from .cut_rules import segment_facts
+
+    rows = {}
+    measured = {}
+    remaining = limit
+    for family in trial["families"]:
+        options = family["options"]
+        if family.get("alignments") or len(options) < 2:
+            continue
+        for key in family["ids"]:
+            if key not in eligible:
+                continue
+            remaining -= len(options)
+            if remaining < 0:
+                return {}
+            candidates, layout = {}, None
+            for option in options:
+                if monotonic() >= deadline:
+                    return {}
+                parts = option["assignments"][key]
+                linked, ordinary = split_linked_r_values(parts)
+                context = (set(linked), sorted(ordinary))
+                if not linked or (layout is not None and layout != context):
+                    break
+                layout = context
+                try:
+                    signature = tuple(parts)
+                    if signature not in measured:
+                        measured[signature] = segment_facts(trial["core"], parts, trial.get("atom_choices"))
+                    facts = measured[signature]
+                except (ValueError, RuntimeError):
+                    break
+                if facts.keys() != linked.keys():
+                    break
+                candidates[option["key"]] = facts
+            else:
+                rows[key] = family["key"], candidates
+    return rows
+
+
+def fact_vocabulary(rows):
+    """Only offer words witnessed in at least one option of *every* eligible row."""
+    vocabulary = None
+    for _, candidates in rows.values():
+        present = defaultdict(set)
+        for facts in candidates.values():
+            for site, values in facts.items():
+                present[site].update(v for v in values if not v.startswith(("重原子数", "碳数")))
+        if vocabulary is None:
+            vocabulary = present
+        else:
+            for site in vocabulary:
+                vocabulary[site].intersection_update(present.get(site, ()))
+    return {k:sorted(v) for k,v in sorted((vocabulary or {}).items()) if v}
+
+
+def match_options(rows, conditions):
+    """Positive conjunctions, independently applied to each complete row."""
+    matches = defaultdict(list)
+    distinctions = defaultdict(set)
+    ties = missing = 0
+    for key, (family, candidates) in rows.items():
+        valid = [option for option, facts in candidates.items()
+                 if all(site in facts and facts[site].issuperset(features)
+                        for site,features in conditions.items())]
+        if len(valid) == 1:
+            matches[family,valid[0]].append(key)
+        elif not valid:
+            missing += 1
+        else:
+            ties += 1
+            for site in candidates[valid[0]]:
+                values = [candidates[o][site] for o in valid]
+                distinctions[site].update(frozenset.union(*values) - frozenset.intersection(*values))
+    picks = [dict(family=f, option=o, ids=ids) for (f,o),ids in matches.items()]
+    feedback = dict(unique=sum(len(p["ids"]) for p in picks), ambiguous=ties, unmatched=missing,
+                    distinguish={k:sorted(v) for k,v in distinctions.items() if v})
+    return picks, feedback
+
+
+def teaching_conditions(rows, examples):
+    """A transferable boundary must distinguish every example independently, with no majority vote."""
+    if not examples or not examples.keys() <= rows.keys():
+        return {}
+    common = context = None
+    for key, selected in examples.items():
+        _, options = rows[key]
+        facts = options[selected]
+        boundaries = {(site, word) for site, values in facts.items() for word in values
+                      if word.startswith(("从", "到", "仅")) or word in ("氢", "单键直连")}
+        unique = {(site, word) for site, word in boundaries
+                  if all(word not in other[site] for code, other in options.items() if code != selected)}
+        common = unique if common is None else common & unique
+        # A single distinguishing fragment (e.g. the middle two carbons)
+        # does not establish the adjacent cuts. Preserve their roles as well.
+        context = boundaries if context is None else context & boundaries
+        if not common or {site for site, _ in context} != facts.keys():
+            return {}
+    rules = defaultdict(set)
+    for site, word in context:
+        rules[site].add(word)
+    return rules

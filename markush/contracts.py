@@ -253,6 +253,7 @@ class ComparisonSettings(Strict):
 
 
 class DrawingComparison(ComparisonSettings, DrawingPreview):
+    propagate: bool = Field(False, strict=True)
     interpret: bool = Field(False, strict=True)
     family: str | None = Field(None, min_length=1, max_length=80)
     held_ids: list[str] = Field(default_factory=list, max_length=1000)

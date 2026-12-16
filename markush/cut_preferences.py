@@ -175,6 +175,7 @@ INTERPRETABLE = (*_GROUPS, *cut_rules.SPECIAL, "单键直连")
 # Reject qualifications it cannot encode, even if a simplified rule happens
 # to fit one available cut exactly. Keep local trial inspection available.
 _QUALIFIED = re.compile(
+    r"待定|没想好|没决定|没确定|无偏好|人工(?:决定|选择|确认)|暂缓|"
     r"如果|假如|假设|若|只有|除非|否则|要是|只要|就|才|(?<!规)则|(?<!同)时|例外|除外|"
     r"除[^，。；,;]{0,40}(?:以外|之外|外)|不同情况|分情况|部分编号|个别|仅限|例如|比如|"
     r"不|并非|未确定|未决定|别把|禁止|无需|或是|或者"
@@ -190,14 +191,70 @@ _ZERO_ATOMS = re.compile(r"(?:^|(?<=[,，。；;、]))" + _PLACE +
                          r"(?:不占(?:用)?(?:任何)?原子|为零个原子|含零个原子)(?=$|[,，。；;、])")
 
 
+# A literal sequence of heavy atoms asserts connectivity. Segment features
+# cannot prove it, even when atom counts and the rebuilt molecule agree.
+_LITERAL = re.compile(r"(?:(?:Cl|Br|[BCNOFPSI])(?:H[0-9₀-₉]?)?[=()#–—-]*){2,}")
+
+
 def needs_separate_choices(instruction):
     text = _ZERO_ATOMS.sub("", re.sub(r"\s+", "", instruction))
-    return bool(_QUALIFIED.search(text) or _ENGLISH_QUALIFIER.search(instruction))
+    return bool(_QUALIFIED.search(text) or _ENGLISH_QUALIFIER.search(instruction) or _LITERAL.search(text))
+
+
+def fact_grounded(value, text):
+    """Require textual evidence for an exact fragment or a model's refinement."""
+    name = value.removeprefix("仅").removeprefix("含").removeprefix("从").removeprefix("到")
+    name = name.removesuffix("起").removesuffix("止")
+    if name in ("甲基", "乙基"):
+        text = text.replace("亚"+name, "")
+    if value == "仅碳":
+        # A reference to a carbon chain is not a one-carbon constraint.
+        return bool(re.search(r"(?:单|一(?:个|颗)?|1个|仅|只留|只取)碳(?!链|基)", text))
+    if name in text:
+        return True
+    return value == "单键直连" and bool(re.search("单键|直连|零个原子|不占", text))
+
+
+def fact_conditions(raw, vocabulary, resolved, core):
+    """The model can only conjoin measured predicates. It cannot name a row or submit chemistry."""
+    if not resolved or needs_separate_choices(resolved) or not isinstance(raw, dict) or not 1 <= len(raw) <= 12:
+        raise ValueError
+    named = set(_PORT.findall(resolved))
+    if (named and named != raw.keys()) or not raw.keys() <= vocabulary.keys():
+        raise ValueError
+    conditions = {}
+    for key, values in raw.items():
+        if (not isinstance(values, list) or not 1 <= len(values) <= 6
+                or any(not isinstance(v, str) or v not in vocabulary[key] for v in values)
+                or len(set(values)) != len(values)):
+            raise ValueError
+        if "其余" in values:
+            if len(values)!=1 or any(not words for words in conditions.values()):
+                raise ValueError
+            conditions[key] = frozenset()
+        else:
+            conditions[key] = frozenset(values)
+    if not any(conditions.values()):
+        raise ValueError
+    for match in _ZERO_ATOMS.finditer(re.sub(r"\s+", "", resolved)):
+        sites = chain_sites(linked_r_chain(molecule(core)))
+        if not sites or "单键直连" not in conditions.get(_site(match[1], sites), ()):
+            raise ValueError
+    return conditions
+
+
+def preference_veto(instruction, core, proposal, *, atom_choices=None):
+    """A known clause may veto, never certify, an otherwise unparsed instruction."""
+    for clause in dict.fromkeys([instruction, *re.split(r"[,，。；;、]", instruction)]):
+        if clause.strip() and check_preference(clause, core, proposal, atom_choices=atom_choices)[0] is False:
+            return True
+    return False
 
 
 def verify_interpretation(conditions, core, trials, original, *, atom_choices=None):
     """An interpretation is a hypothesis for a human to confirm, never a saved preference."""
     labels = site_names(core)
+    visible = original
     original = site_instruction(original, labels)
     if (original is None or needs_separate_choices(original)
             or not isinstance(conditions, dict) or not 1 <= len(conditions) <= 12):
@@ -206,8 +263,10 @@ def verify_interpretation(conditions, core, trials, original, *, atom_choices=No
     for match in _ZERO_ATOMS.finditer(re.sub(r"\s+", "", original)):
         if conditions.get(_site(match[1],sites)) != "单键直连":
             raise ValueError
-    if (not conditions.keys() <= set(sites)
-            or not set(re.findall(r"R[1-9]\d*", original)) <= conditions.keys()
+    mentioned = set(_PORT.findall(original))
+    positional = any(not place.startswith("R") for place in re.findall(_PLACE, original))
+    if (not conditions.keys() <= set(sites) or (mentioned and not positional and mentioned != conditions.keys())
+            or not mentioned <= conditions.keys()
             or any(value not in (*INTERPRETABLE, "其余") for value in conditions.values())
             or ("其余" in conditions.values() and
                 (set(conditions)!=set(sites) or conditions.get(sites[-1])!="其余"
@@ -223,6 +282,12 @@ def verify_interpretation(conditions, core, trials, original, *, atom_choices=No
                for t in trials if t["passed"]}
     supported = [n for n,ok in matches.items() if ok]
     number = supported[0] if len(supported)==1 and None not in matches.values() else None
+    if number is not None:
+        candidate = next(t for t in trials if t["trial"] == number)
+        if (candidate.get("preference_conflict")
+                or sum(t.get("preference_match") is True for t in trials)>1
+                or preference_veto(visible, core, candidate["proposal"], atom_choices=atom_choices)):
+            raise ValueError
     return dict(conditions={labels[k]:v for k,v in conditions.items()}, trial=number)
 
 
