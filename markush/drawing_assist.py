@@ -1,7 +1,7 @@
 """Read-only first-drawing coordinator. All picks still pass the normal preview and commit path."""
 from time import monotonic
 
-from fastapi import HTTPException
+from .stage1_changes import Stage1Conflict
 
 from .chain_advisor import MAX_TRIALS
 from .cut_preferences import needs_separate_choices
@@ -63,9 +63,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         request = DrawingComparison(**base, selections=selections, instruction=instruction, family=focus)
         try:
             report = compare(request)
-        except HTTPException as exc:
-            if exc.status_code != 409:
-                raise
+        except Stage1Conflict as exc:
             questions.append(dict(item, reason=str(exc.detail)))
             continue
         attempts += report["attempts"]

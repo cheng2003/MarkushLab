@@ -10,7 +10,7 @@ from .chemistry import (ATOM_VARIABLE, ELEMENT_VALUES, LINKED_R_VALUE, atom_vari
                         atom_variable_positions, chain_length_sites, core_site_labels,
                         draft_attachment_atoms, labels, linked_r_layout, molecule, rebuild, validate_core_components)
 from .contracts import SubDefinition
-from .fragment_split import (_site_fragments_in_group, named_sub_definition, sub_definition_sources,
+from .fragment_split import (site_fragments_in_group, named_sub_definition, sub_definition_sources,
                              sub_definition_status, sub_variable_name)
 from .stage1_mutations import combo_key, term_key
 from .term_semantics import absent_site
@@ -299,8 +299,8 @@ def migrate_definitions(before, after, mapping):
                 original = sub_definition_sources(previous[parent], index)
                 updated = sub_definition_sources(migrated[parent], index)
             else:
-                original = _site_fragments_in_group(before, old["site"])
-                updated = _site_fragments_in_group(after, site)
+                original = site_fragments_in_group(before, old["site"])
+                updated = site_fragments_in_group(after, site)
             options = _moved_options(old, {**old, "site": site}, original, updated, mapping)
             if not options:
                 return set()

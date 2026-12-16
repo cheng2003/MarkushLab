@@ -1,7 +1,7 @@
 """Explicit, immutable row decisions. Automatic reconstruction never creates a lock."""
 from collections import defaultdict
 
-from fastapi import HTTPException
+from .stage1_changes import Stage1Conflict
 
 from .partial_evidence import read_partial_evidence
 from .storage import decode
@@ -134,20 +134,20 @@ def inherit_decisions(db, project, revision, rules, records, outcome, change, pr
             proof = _equivalent_locks(previous, rules, decisions, restore_records=records)
         conflicts = list(_conflicts(previous, rules, outcome, decisions, proof or set()))
         if conflicts:
-            raise HTTPException(409, lock_error(conflicts))
+            raise Stage1Conflict(lock_error(conflicts))
         if restoring:
             old, new = _owners(previous["groups"]), _owners(rules["groups"])
             for decision in decisions:
                 key = decision["id"]
                 if decision["kind"] == "reject_history" and (
                         key not in old or key not in new or not _same_owner(old[key], new[key], key)):
-                    raise HTTPException(409, f"{key} 已选择不复用历史归属，请先在分子追溯中撤销该决定。")
+                    raise Stage1Conflict(f"{key} 已选择不复用历史归属，请先在分子追溯中撤销该决定。")
     if change:
         options = {o["line"]:o for o in decision_options(records, rules, outcome, decisions)}
         selected = set(change.lines)
         if len(selected) != len(change.lines) or any(
                 options.get(line, {}).get("action") != change.action for line in selected):
-            raise HTTPException(409, "所选分子或归属状态已变化，请重新核对。")
+            raise Stage1Conflict("所选分子或归属状态已变化，请重新核对。")
         decisions = [item for item in decisions if item["line"] not in selected]
         if change.action != "clear":
             decisions.extend({"id":options[line]["id"], "line":line, "kind":change.action,

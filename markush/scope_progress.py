@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 import zlib
 
-from fastapi import HTTPException
+from .stage1_changes import Stage1Conflict
 
 from .export import stage1_claim_body, stage1_draft
 from .stage1_assessments import assessment_identity
@@ -40,7 +40,7 @@ class Evidence:
     def pack(self):
         raw = encode([self.products,self.children]).encode()
         if len(raw)>MAX_BYTES:
-            raise HTTPException(409, "本稿结构数据达到续算容量上限，保留上次已核结果。")
+            raise Stage1Conflict("本稿结构数据达到续算容量上限，保留上次已核结果。")
         return zlib.compress(raw,1)
 
 
@@ -51,12 +51,12 @@ def load(db, revision, assessment):
         return Evidence()
     blob = row["evidence"]
     if digest(blob)!=row["evidence_digest"]:
-        raise HTTPException(409, "续算记录校验失败，未继续使用。")
+        raise Stage1Conflict("续算记录校验失败，未继续使用。")
     try:
         products,children = decode(zlib.decompress(blob))
         return Evidence(products,children)
     except (ValueError,TypeError,zlib.error) as exc:
-        raise HTTPException(409, "续算记录不完整，未继续使用。") from exc
+        raise Stage1Conflict("续算记录不完整，未继续使用。") from exc
 
 
 def can_resume(scope):
@@ -69,11 +69,11 @@ def advance(assessment, rules, records, evidence):
     result = assessment.result
     previous = result["draft_scope"]
     if not current_validation(result) or not can_resume(previous):
-        raise HTTPException(409, "本稿没有可继续的范围核算，请刷新核验结果。")
+        raise Stage1Conflict("本稿没有可继续的范围核算，请刷新核验结果。")
     content = stage1_claim_body(rules,stage1_draft(rules),include_scope=True)
     validation = result["validation"]
     if rendered_digest(content)!=validation["render_digest"]:
-        raise HTTPException(409, "成文内容已变化，请重新预检。")
+        raise Stage1Conflict("成文内容已变化，请重新预检。")
     before = evidence.size
     scope = audit_stage1_scope(records,rules,[],content=content,claim_ranges=result["claim_ranges"],
                                limit=SLICE_LIMIT,memo=evidence)
@@ -85,10 +85,10 @@ def advance(assessment, rules, records, evidence):
     if (behind or scope["extra_count"]<previous["extra_count"]
             or not set(previous["covered_ids"])<=set(scope["covered_ids"])):
         if scope["complete"] or not can_resume(scope):
-            raise HTTPException(409, "续算与上次核验的范围不一致，已保留原结果。")
+            raise Stage1Conflict("续算与上次核验的范围不一致，已保留原结果。")
         scope = previous
     if evidence.size==before and can_resume(scope):
-        raise HTTPException(409,"本轮没有新增可核验的组合，已保留上次结果。")
+        raise Stage1Conflict("本轮没有新增可核验的组合，已保留上次结果。")
     epoch = uid()
     scope["continuation"] = dict(generation=epoch,proofs=evidence.size,reused=evidence.hits,
                                  added=evidence.size-before,limit=MAX_PROOFS)
@@ -147,7 +147,7 @@ def inherit_decision_progress(db, project, parent, target, generation):
                             WHERE r.project_id=? AND r.id=? AND r.stage=1 AND r.reviewed_at IS NULL
                             AND j.kind='coverage' AND j.status='done'""", (project,identifier)).fetchone()
         if not row:
-            raise HTTPException(409, "归属决定对应的核验记录已变化，请刷新。")
+            raise Stage1Conflict("归属决定对应的核验记录已变化，请刷新。")
         _, _, key = assessment_identity(row, dict(id=row["job_id"], result=row["result"]), row["records"])
         rules = decode(row["data"])
         for field in ("parent_id", "reason"):
@@ -164,7 +164,7 @@ def inherit_decision_progress(db, project, parent, target, generation):
     if (not progress or before != after or new["parent_id"] != parent or old["batch_id"] != new["batch_id"]
             or old["records"] != new["records"] or progress["result"] != new["result"]
             or digest(progress["evidence"]) != progress["evidence_digest"]):
-        raise HTTPException(409, "归属决定与原稿的范围核验依据不一致，请刷新并重新核对。")
+        raise Stage1Conflict("归属决定与原稿的范围核验依据不一致，请刷新并重新核对。")
     result = decode(new["result"])
     epoch = uid()
     result["draft_scope"]["continuation"]["generation"] = epoch

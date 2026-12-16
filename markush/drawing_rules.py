@@ -2,7 +2,7 @@
 from collections import defaultdict
 from time import monotonic
 
-from fastapi import HTTPException
+from .stage1_changes import Stage1Conflict
 
 from .chemistry import molecule, split_linked_r_values
 from .contracts import DrawingPreview
@@ -144,7 +144,7 @@ def shared_questions(batch, previous, records, prior, history, decisions, trial,
                     break
                 choices.append(dict(key=side, label=label, picks=picks, after=summary["after"],
                                     scope_complete=summary["scope_complete"], extra_count=summary["extra_count"]))
-            except (HTTPException,ValueError,RuntimeError):
+            except (Stage1Conflict,ValueError,RuntimeError):
                 break
         if len(choices)==2:
             shared.append(dict(atom=name,ids=active,choices=choices,taught=taught,suggested=suggested,

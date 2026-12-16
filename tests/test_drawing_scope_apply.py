@@ -2,11 +2,11 @@
 from copy import deepcopy
 
 import pytest
-from fastapi import HTTPException
+from markush.stage1_changes import Stage1Conflict
 
 from markush import drawing_alternatives as comparison
 from markush.chemistry import molecule, split_linked_r_values
-from markush.linked_r_batch import _hydrogen_cut_pairs
+from markush.linked_r_batch import hydrogen_cut_pairs
 from markush.stage1_drawing import make_plan
 from markush.stage1_mutations import combo_key
 from markush.work import calculate
@@ -169,17 +169,17 @@ def test_an_option_name_is_never_authority_to_overwrite_a_row(guard):
     else:
         args = drawing(CORE, (ROWS[0], ROWS[0].replace("(CC)", "(CO)")))
     before = deepcopy(args)
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(Stage1Conflict) as exc:
         recut(args, "direct", **updates)
-    assert exc.value.status_code == 409
+    assert "无法安全采用该切法" in exc.value.detail
     assert before == args
 
 
 def test_chlorine_is_not_a_terminal_h_and_does_not_disable_an_unrelated_direct_cut():
     args = drawing(CORE, (ROWS[0],ROWS[1].replace("(NO)", "(NCl)")))
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(Stage1Conflict) as exc:
         recut(args, "terminal_h")
-    assert exc.value.status_code == 409
+    assert "无法安全采用该切法" in exc.value.detail
     verify_parts(recut(args, "direct")["rules"]["groups"][0]["assignments"], "direct")
 
 
@@ -187,10 +187,10 @@ def test_an_option_must_be_recomputed_even_after_an_earlier_success(monkeypatch)
     args = drawing(CORE, ROWS)
     before = deepcopy(args)
     assert len(comparison.scope_options(**args)) == 2
-    monkeypatch.setattr(comparison, "_skip_linker", lambda *a: ("[*:23]-[*:1]", "O[*:1]"))
-    with pytest.raises(HTTPException) as exc:
+    monkeypatch.setattr(comparison, "skip_linker", lambda *a: ("[*:23]-[*:1]", "O[*:1]"))
+    with pytest.raises(Stage1Conflict) as exc:
         recut(args, "direct")
-    assert exc.value.status_code == 409
+    assert "无法安全采用该切法" in exc.value.detail
     assert args == before
 
 
@@ -214,12 +214,12 @@ def test_rebuilding_the_right_molecule_with_the_wrong_site_is_rejected(monkeypat
     def inner_h(tail, edge):
         anchor, = [a for a in tail.GetAtoms() if not a.GetAtomicNum()]
         first = anchor.GetNeighbors()[0]
-        return next(_hydrogen_cut_pairs(tail, edge, [first.GetIdx()]))
+        return next(hydrogen_cut_pairs(tail, edge, [first.GetIdx()]))
 
     if option == "direct":
-        monkeypatch.setattr(comparison, "_skip_linker", comparison._terminal_h)
+        monkeypatch.setattr(comparison, "skip_linker", comparison._terminal_h)
     else:
         monkeypatch.setattr(comparison, "_terminal_h", inner_h)
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(Stage1Conflict) as exc:
         recut(args, option)
-    assert exc.value.status_code == 409
+    assert "无法安全采用该切法" in exc.value.detail

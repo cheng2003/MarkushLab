@@ -540,7 +540,7 @@ def named_sub_definition(group_name, site, scaffold, options, *, offset=0, defin
     return result
 
 
-def _site_fragments_in_group(group, site):
+def site_fragments_in_group(group, site):
     by_smiles = defaultdict(list)
     allowed = group.get("combinations")
     allowed_set = {tuple(sorted(combo)) for combo in allowed} if allowed is not None else None
@@ -680,10 +680,10 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
             (parent_index, site_frags), = matches
             site = parent["site"]
         else:
-            site_frags = _site_fragments_in_group(group, site)
+            site_frags = site_fragments_in_group(group, site)
         if original_smiles in site_frags:
             if not group_name and not parent_id and any(
-                other is not group and original_smiles in _site_fragments_in_group(other, site)
+                other is not group and original_smiles in site_fragments_in_group(other, site)
                 for other in rules["groups"]
             ):
                 raise ValueError("多个通式使用此片段，请指定要拆分的通式。")
@@ -807,7 +807,7 @@ def prune_group_sub_definitions(group):
                 continue
             present = sub_definition_sources(parent, parent_index)
         else:
-            present = _site_fragments_in_group(group, site)
+            present = site_fragments_in_group(group, site)
         updated_options = []
         for option in item["options"]:
             remaining_frags = [

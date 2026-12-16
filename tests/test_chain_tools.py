@@ -6,7 +6,7 @@ import pytest
 from rdkit import rdBase
 
 from markush import chain_advisor as advisor, chain_session, workbuddy_sdk as sdk
-from markush.chain_tools import CutTools, _composition, _description, _signature
+from markush.chain_tools import CutTools, _composition, describe_cut, cut_signature
 from markush.chemistry import rebuild
 from markush.contracts import ChainComparison
 from markush.stage1_mutations import combo_key
@@ -223,14 +223,14 @@ def test_cut_evidence_preserves_vacancy_isotopes_charge_and_multiple_bonds():
     for fragment,label in [("[*:4]","不存在"),("[H][*:4]","氢"),("[2H][*:4]","氘"),
                            ("[3H][*:4]","氚"),("[*:4]=[*:1]","双键直连")]:
         assert _composition(fragment)==label
-        assert label in _description(["R4"],[_signature(fragment)])[0]
+        assert label in describe_cut(["R4"],[cut_signature(fragment)])[0]
     assert "C≡N" in _composition("N#C[*:4]")
     assert "C=O" in _composition("O=C([*:4])[*:1]")
     assert "13C" in _composition("[13CH3][*:4]")
-    assert _signature("[NH3+][*:4]")!=_signature("N[*:4]")
+    assert cut_signature("[NH3+][*:4]")!=cut_signature("N[*:4]")
     assert "N+1" in _composition("[NH3+][*:4]")
     with pytest.raises(ValueError):
-        _signature("CN")
+        cut_signature("CN")
 
 
 def test_busy_prewarm_still_gets_one_isolated_channel(monkeypatch):
