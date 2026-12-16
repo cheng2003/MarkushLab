@@ -2,9 +2,7 @@
 from contextlib import contextmanager, ExitStack
 from time import monotonic
 
-from . import workbuddy_sdk as sdk
-
-RUNNER = sdk.SESSION_RUNNER
+from . import ai_preview, workbuddy_sdk as sdk
 
 
 class _Channel:
@@ -38,13 +36,15 @@ def comparison_channel(enabled, deadline):
     """Overlap a free channel's handshake with local checks. Queue only once if busy."""
     with ExitStack() as stack:
         channel = None
-        if enabled and RUNNER.is_file() and sdk.available() and (keys := sdk.api_keys()):
+        if enabled and sdk.available() and (keys := sdk.api_keys()):
             channel = _Channel(stack, keys)
             try:
                 channel.start(min(deadline, monotonic()+0.01))
             except sdk.WorkBuddySDKError:
                 pass
             except OSError:
+                # No message was sent. Keep the private channel for one lazy
+                # start, never fall back to a blocking one-shot subprocess.
                 stack.close()
-                channel = None
+            ai_preview.set_stage("local")
         yield channel

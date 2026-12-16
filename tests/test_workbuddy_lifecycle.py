@@ -101,6 +101,21 @@ def test_broken_blank_may_restart_but_delivered_prompt_is_never_retried(runner):
     assert len(runner) == 2
 
 
+def test_comparison_spawn_error_keeps_private_channel_and_releases_slot(runner, monkeypatch):
+    from markush.chain_session import comparison_channel
+
+    def broken(*args):
+        raise OSError()
+
+    monkeypatch.setattr(sdk, "_spawn", broken)
+    deadline = monotonic() + 2
+    with comparison_channel(True, deadline) as channel:
+        assert channel is not None and not sdk.queue_status()["active"]
+        with pytest.raises(sdk.WorkBuddySDKError):
+            channel.complete("test", deadline=deadline, timeout=1)
+    assert not sdk.queue_status()["active"] and not runner
+
+
 def task(state):
     with ai_preview.bind(state):
         sdk.complete("hang", profile="standard", timeout=10)
