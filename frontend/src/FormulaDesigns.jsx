@@ -21,6 +21,14 @@ function SearchDetails({result}) {
     {trace.network?.added>0&&<p>骨架网络另外提供 {trace.network.added} 个多环模板，其中 {trace.network.exact||0} 个通过整批回拼。不同路径可能得到相同画法。</p>}
     {trace.network?.truncated>0&&<p>另有 {trace.network.truncated} 个多环模板未进入本轮比较。</p>}
     {trace.network?.skipped_size&&<p>本批环系复杂，未额外拆解骨架网络，仍保留常规环系分析。</p>}
+    {trace.rescue?.refitted>0&&<p>按环系和键型补查共同骨架，已独立重拆 {trace.rescue.refitted} 条。结果仍需核对位置和成文范围。</p>}
+    {trace.rescue?.ambiguous&&<p>共同环系有多个可能位置，未用单次匹配决定归属。</p>}
+      {trace.rescue?.stereo_conflict>0&&<p>补查的环系与部分原分子的立体构型冲突，已排除这张画法。</p>}
+      {trace.rescue?.incompatible&&<p>补查的骨架无法匹配整批，已排除这张画法。</p>}
+      {trace.rescue?.boundary&&<p>补查的骨架需要切开环或多重键，已排除这张画法。</p>}
+    {trace.rescue?.timeout&&<p>补查共同环系达到时限，已保留其他画法。</p>}
+    {trace.rescue?.size_limit&&<p>部分结构过大，未补查共同环系，仍保留常规候选。</p>}
+    {trace.rescue?.calculation_failed&&<p>补查的环系未通过本机计算，未参与推荐。</p>}
     {limited&&<p>部分尝试未完成，仍可能有其他共同骨架。可继续深度分析，或从代表分子指定母核。已核验的方案可以单独查看。</p>}
     {rows.map(([label,ids])=><details key={label}><summary>{label} · {ids.length} 条</summary><p>{ids.join('、')}</p></details>)}
     {result.alignment?.provisional_ids?.length>0&&result.alignment.status==='consistent'&&<p>{result.alignment.message}</p>}

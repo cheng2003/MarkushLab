@@ -145,8 +145,8 @@ def _oxo_linkers(mol, keep):
     return units
 
 
-def _frame(mol, mode, main_ring, labels, exposed=()):
-    keep = _backbone(mol, main_ring)
+def _frame(mol, mode, main_ring, labels, exposed=(), *, retained=None):
+    keep = _backbone(mol, main_ring) if retained is None else set(retained[mol])
     if len(keep) < 5:
         return None
     units = _oxo_linkers(mol, keep) if mode == "linker" else {}
@@ -236,12 +236,12 @@ def _anchor_choices(mols, main_ring, deadline, limit):
     return sorted(mols, key=lambda mol: -sizes[mol]), choices
 
 
-def _columns(mols, mode, main_ring, limit, deadline, expose=False):
+def _columns(mols, mode, main_ring, limit, deadline, expose=False, *, retained=None):
     anchors = {}
     if expose and mode == "length":
         mols, anchors = _anchor_choices(mols, main_ring, deadline, limit)
     labels = {}
-    ref = _frame(mols[0], mode, main_ring, labels)
+    ref = _frame(mols[0], mode, main_ring, labels, retained=retained)
     if not ref:
         return None
     symbols = [{s} for s, _ in ref.values]
@@ -277,7 +277,7 @@ def _columns(mols, mode, main_ring, limit, deadline, expose=False):
             _tick(deadline)
             if trial >= limit:
                 raise _TrialLimit("anchor_limit")
-            frame = _frame(mol, mode, main_ring, labels, anchor)
+            frame = _frame(mol, mode, main_ring, labels, anchor, retained=retained)
             if (not frame or frame.graph.GetNumAtoms() != ref.graph.GetNumAtoms()
                     or frame.graph.GetNumBonds() != ref.graph.GetNumBonds()):
                 continue
@@ -442,7 +442,7 @@ def _validate(group, records, deadline, stats, reference_id):
         solved, pending = solve_rows(group, batch)
         if pending or solved.keys() != {r["id"] for r in batch}:
             for info in pending.values():
-                if info["code"] in ("search_limited", "calculation_failed", "ambiguous_assignment"):
+                if info["code"] in ("search_limited", "calculation_failed", "ambiguous_assignment", "stereo_conflict"):
                     _record(stats, info["code"])
             return None
         group["assignments"].update(solved)

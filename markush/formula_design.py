@@ -22,6 +22,7 @@ LABELS = {
     "variable": "按共同位置设置变量", "merged": "合并相近系列，单列其余结构",
     "ring_choice": "保留共同连接，改变末端环系",
     "network": "保留骨架网络中的共同多环结构",
+    "ring_recovery": "保留共同环系，分离变化的外接片段",
 }
 
 
@@ -224,6 +225,8 @@ def _limited(trace):
     return bool(trace.get("deadline") or trace.get("scaffold_timeout") or trace.get("truncated")
                 or trace.get("shortlist_skipped") or trace.get("merge_limited")
                 or any(trace.get("network", {}).get(k) for k in ("timeout", "truncated", "skipped_size"))
+                or any(trace.get("rescue", {}).get(k) for k in (
+                    "timeout", "size_limit", "site_limit", "match_limit", "search_limited", "calculation_failed"))
                 or any(trace.get("reference", {}).get(k) for k in ("timeout", "not_started", "match_limit"))
                 or any(trace.get("rejections", {}).get(k) for k in ("timeout", "match_limit"))
                 or any(trace.get("topology", {}).get(k)
@@ -437,6 +440,17 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
     direct = search_templates(records, progress, deadline=comparison_deadline, deep=deep, trace=trace,
                               previous=previous.get("_resume"), collect=collect)
     trace["deadline"] = monotonic() >= comparison_deadline
+    if not trace["deadline"]:
+        from .ring_recovery import recover_core
+
+        diagnostics = {}
+        recovered = recover_core(records, [c for _, c in pool.values()],
+                                 min(comparison_deadline, monotonic() + (9 if deep else 3)),
+                                 deep=deep, trace=diagnostics)
+        if recovered:
+            collect("ring_recovery", checked_total_candidate(records, *recovered))
+        if diagnostics:
+            trace["rescue"] = diagnostics
     trace["comparison_window"] = 22 if challenge else None
     cache = {"fingerprint": fingerprint, **trace.pop("_cache", {})}
     partial, levels = [], []
@@ -529,6 +543,24 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
         else:
             if limited:
                 designs.insert(0, limited)
+        # A larger intact core can lose to a smaller drawable fragment when
+        # its free combinations exceed the audit budget. Keep a separate,
+        # fully verified *paired* drawing without changing the primary claim.
+        for _, _, option in audited[1:]:
+            if (option["kind"] != "ring_recovery"
+                    or sum(option["summary"]["fixed_atoms"]) <= sum(winner["summary"]["fixed_atoms"])
+                    or option["summary"]["max_fragment"] >= winner["summary"]["max_fragment"]):
+                continue
+            try:
+                paired = observed_alternative(records, option)
+            except (ValueError, RuntimeError):
+                trace["audit_failed"] = trace.get("audit_failed", 0) + 1
+            else:
+                if paired:
+                    paired["summary"].update(title="保留共同环系，限定已列组合",
+                                             reason="保留更大的共同骨架。仅写入原分子中实际出现的搭配。")
+                    designs.insert(0, paired)
+            break
     if audited and len(groups) > 1:
         trace["whole"] = {"groups": len(groups), "rows": len(records), "kind": best["kind"]}
     if partial:
