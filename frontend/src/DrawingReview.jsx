@@ -149,6 +149,8 @@ export function TeachingAdvice({plan,onPick,anchor,context}) {
   return <section className="drawing-review" aria-label="示教复验" ref={anchor} tabIndex={-1}>
     <strong>参照 {plan.examples.join('、')} 的切法</strong>
     <p>推测规则为 {Object.entries(plan.conditions).map(([site,words])=>site+' '+brief(words)).join('，')}。请核对是否适用于其他编号。</p>
+    {plan.variable_linker&&<p className="field-error">{plan.variable_linker} 的直链亚烷基长度有变化。
+      已按其他位置独立复核切口，请确认允许链长变化。</p>}
     <details><summary>查看完整核验条件</summary>
       {Object.entries(plan.conditions).map(([site,words])=><p key={site}>{site} · {words.join('、')}</p>)}
     </details>

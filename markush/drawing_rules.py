@@ -250,6 +250,10 @@ def teaching_conditions(rows, examples):
         facts = options[selected]
         boundaries = {(site, word) for site, values in facts.items() for word in values
                       if word.startswith(("从", "到", "仅")) or word in ("氢", "单键直连")}
+        # Equal endpoint atoms alone do not prove the interior is a
+        # hydrocarbon. Preserve the whole straight linker where present.
+        boundaries.update((s,"直链亚烷基") for s,values in facts.items()
+                          if {"直链亚烷基","从亚甲基起","到亚甲基止"} <= values)
         unique = {(site, word) for site, word in boundaries
                   if all(word not in other[site] for code, other in options.items() if code != selected)}
         common = unique if common is None else common & unique
@@ -262,3 +266,35 @@ def teaching_conditions(rows, examples):
     for site, word in context:
         rules[site].add(word)
     return rules
+
+
+def teaching_picks(rows, examples, eligible, conditions, positions):
+    """A change of length needs independent evidence from the other sites.
+    The original example and the new row must both have unique anchors."""
+    links = [s for s,v in conditions.items() if "直链亚烷基" in v]
+    site = links[0] if len(links)==1 else None
+    anchors, lengths = {}, set()
+    if site:
+        others = {s:v for s,v in conditions.items() if s!=site}
+        picks, _ = match_options(rows, others)
+        anchors = {k:p["option"] for p in picks for k in p["ids"]}
+        lengths = {v for k,o in examples.items() for v in rows[k][1][o][site] if v.startswith("碳数")}
+    allow = site and examples.items() <= anchors.items()
+    rule = dict(conditions)
+    if allow:
+        rule[site] = {w for w in conditions[site] if not w.startswith("仅")}
+    picks, _ = match_options({k:r for k,r in rows.items() if k in eligible}, rule)
+    varied = False
+    for pick in picks:
+        keep = []
+        for key in pick["ids"]:
+            option = pick["option"]
+            if any(key in pos and pos[key]!=option for pos in positions):
+                continue
+            if site and not lengths.intersection(rows[key][1][option][site]):
+                if not allow or anchors.get(key)!=option:
+                    continue
+                varied = True
+            keep.append(key)
+        pick["ids"] = keep
+    return [p for p in picks if p["ids"]], rule if varied else conditions, site if varied else None

@@ -269,3 +269,21 @@ def test_outer_ring_keyword_does_not_move_the_entire_bridge_to_the_tail(project_
     assert "仅双环[1.1.1]" in model[1][0]["facts"]["R7"]
     assert data[-1]["auto"]["A"][1]=="R4=N[*:1]"
     assert report["combined"]["ids"]==["B","C"] and report["combined"]["after"]==3
+
+
+def test_link_length_requires_independent_anchors_and_an_unbroken_alkylene(project_client,model):
+    client, _, path, body, trial = drawing(project_client,("OCCN2CCCCC2","OCCCN2CCOCC2","OCCOCCN2CCCCC2"),
+                                           "[*:7][*:9][*:4]")
+    from markush.cut_rules import segment_facts
+    f = next(f for f in trial["families"] if "A" in f["ids"])
+    def matches(o):
+        parts = segment_facts(trial["core"],o["assignments"]["A"])
+        return "仅醚氧" in parts["R7"] and "仅亚乙基" in parts["R9"] and "从环氮起" in parts["R4"]
+    choice, = [o for o in f["options"] if matches(o)]
+    example = dict(ids=["A"],option=choice["key"],family=f["key"])
+    focus = next(g["key"] for g in trial["families"] if "B" in g["ids"])
+    request = dict(body,propagate=True,selections=[example],family=focus)
+    plan = good(client.post(path+"/compare",json=request))["transfer"]
+    assert plan["variable_linker"]=="R9" and plan["ids"]==["B"]
+    assert "直链亚烷基" in plan["conditions"]["R9"] and "仅亚乙基" not in plan["conditions"]["R9"]
+    assert not model[1]

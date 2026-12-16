@@ -8,7 +8,8 @@ from .chain_tools import CutEvidence, POSITION_LABELS, describe_cut, cut_signatu
 from .chemistry import split_linked_r_values
 from .contracts import DrawingChoice
 from .cut_preferences import check_preference, preference_veto
-from .drawing_rules import fact_vocabulary, match_options, measure_options, repairable_conditions, teaching_conditions
+from .drawing_rules import (fact_vocabulary, match_options, measure_options, repairable_conditions,
+                            teaching_conditions, teaching_picks)
 from .stage1_candidates import MAX_ROW_CHOICES
 from .stage1_drawing import resolve_choices, history_protection, trial_plan
 from .stage1_validation import trial_summary, verified_cut_plan
@@ -138,20 +139,14 @@ class DrawingTools(CutEvidence):
         conditions = teaching_conditions(rows, examples)
         if not conditions:
             return None
-        targets = {k:r for k,r in rows.items() if k in eligible}
-        picks, _ = match_options(targets, conditions)
-        # Multiple positional rules can agree on the example yet split the
-        # target differently. Require consensus wherever those rules apply.
-        positions = self.compatible_positions()
-        for pick in picks:
-            pick["ids"] = [k for k in pick["ids"]
-                           if all(k not in rule or rule[k] == pick["option"] for rule in positions)]
-        picks = [p for p in picks if p["ids"]]
+        picks, conditions, link = teaching_picks(rows, examples, eligible, conditions, self.compatible_positions())
         if not picks:
             return None
         proposal = self.checked_picks([DrawingChoice(**p) for p in picks], examples=examples)
         if proposal:
             labels = trial["site_labels"]
+            if link:
+                proposal["variable_linker"] = labels[link]
             proposal.update(examples=sorted(examples),
                             conditions={labels[s]:sorted(conditions[s]) for s in sorted(conditions)})
         return proposal
