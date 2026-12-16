@@ -1,0 +1,294 @@
+import { expect, test } from '@playwright/test'
+
+test.use({viewport:{width:1366,height:768}})
+const button = (root,name)=>root.getByRole('button',{name,exact:true})
+const atom = (canvas,label)=>canvas.locator('[data-testid="atom"][data-atomLabel="'+label+'"]')
+
+async function workspace(page,title,rows,options={}) {
+  await page.goto('/')
+  await page.getByLabel('账号',{exact:true}).fill('browser-test')
+  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
+  await button(page,'登录').click()
+  await button(page,'新建项目').last().click()
+  await page.getByLabel('项目名称',{exact:true}).fill(title)
+  await button(page,'创建项目').click()
+  const project=await page.getByRole('option',{name:title,exact:true}).getAttribute('data-project')
+  const root='/api/projects/'+project
+  const csv=['编号,SMILES',...rows.map((smiles,i)=>(i<26?String.fromCharCode(65+i):'M'+(i+1))+','+smiles)].join('\n')
+  const file = {name:'series.csv',mimeType:'text/csv',buffer:Buffer.from(csv)}
+  if (options.noDraft) {
+    const upload = await page.request.post(root+'/imports?auto_draft=false',{
+      headers:{'X-Markush-Request':'1'},multipart:{file},
+    })
+    expect(upload.ok()).toBeTruthy()
+    await page.reload()
+  } else {
+    await page.getByLabel('Excel 或 CSV 分子文件').setInputFiles(file)
+    await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible()
+  }
+  const head = async()=> (await (await page.request.get(root)).json()).project.head_id
+  const before = await head()
+  await button(page,'画通式拆整批').click()
+  const modal=page.getByRole('dialog',{name:'画通式拆整批'})
+  const editor=page.getByRole('dialog',{name:'绘制整批通式'})
+  const canvas=editor.getByTestId('canvas')
+  const use=button(editor,'使用并试算')
+  if (options.original) await modal.getByLabel('整批通式 SMILES').fill(options.original)
+  if (options.x) {
+    await modal.getByText('原子变量 X（选填）').click()
+    await modal.getByLabel('X 位取值').fill(options.x)
+  }
+  if (options.current) await button(modal,'打开画布').click()
+  else {
+    await modal.getByText('从输入分子选母核',{exact:true}).click()
+    await modal.getByLabel('选择代表分子').selectOption(options.sample || 'A')
+    await button(modal,'从该分子选母核').click()
+  }
+  await expect(use).toBeEnabled({timeout:30000})
+  return {modal,editor,canvas,use,head,before,root}
+}
+
+const examples=['Fc1ccc(OCC)cc1','Clc1ccc(OCC)cc1','Brc1ccc(OCC)cc1','CCO']
+const molPreview='**/api/structure/selection'
+
+async function positions(elements) {
+  return elements.evaluateAll(nodes=>nodes.map(node=>{
+    const {x,y,width,height} = node.getBoundingClientRect()
+    return {x:x+width/2,y:y+height/2,label:node.getAttribute('data-atomLabel')}
+  }))
+}
+
+async function box(page,points) {
+  const xs=points.map(p=>p.x), ys=points.map(p=>p.y)
+  await page.mouse.move(Math.min(...xs)-16,Math.min(...ys)-16)
+  await page.mouse.down()
+  await page.mouse.move(Math.max(...xs)+16,Math.max(...ys)+16,{steps:12})
+  await page.mouse.up()
+}
+
+async function nearBond(page,canvas,symbol) {
+  const [target] = await positions(atom(canvas,symbol))
+  const bonds = await positions(canvas.getByTestId('bond'))
+  const distance = p=>Math.hypot(p.x-target.x,p.y-target.y)
+  const closest = bonds.sort((a,b)=>distance(a)-distance(b))[0]
+  await page.mouse.click(closest.x,closest.y)
+}
+
+async function trial(page,{root,use,modal}) {
+  const done = page.waitForResponse(r=>r.url().endsWith('/drawing')&&r.request().method()==='POST')
+  await use.click()
+  const response=await done
+  expect(response.ok(),await response.text()).toBeTruthy()
+  await expect(modal.locator('.drawing-results')).toBeVisible()
+  const job=(await response.json()).job_id
+  const result=(await (await page.request.get(root+'/jobs/'+job)).json()).result
+  return {body:response.request().postDataJSON(),result}
+}
+
+test('从代表分子框选保留母核，先预览再试算，预检前不动已保存版本',async({page},info)=>{
+  const ctx=await workspace(page,'画布框选保留母核',examples)
+  const {canvas,editor,modal,use,head,before}=ctx
+  if (process.env.MARKUSH_LOCAL_ONLY==='1') await expect(button(editor,'从图片识别通式')).toHaveCount(0)
+  await page.screenshot({path:info.outputPath('canvas.png')})
+  const points=await positions(canvas.getByTestId('atom'))
+  await box(page,points.filter(p=>p.label!=='F'))
+  const request=page.waitForResponse(molPreview,{timeout:5000})
+  await button(editor,'保留选区为母核').click()
+  const response=await request
+  expect(response.ok(),await response.text()).toBeTruthy()
+  expect(response.request().postDataJSON().atoms).toHaveLength(9)
+  expect(response.request().postDataJSON().reference).toBeTruthy()
+  await expect(use).toBeDisabled()
+  await expect(atom(canvas,'F')).toHaveCount(1)
+  await page.screenshot({path:info.outputPath('preview.png')})
+  await button(editor,'使用此母核').click()
+  await expect(button(editor,'还原上次选区操作')).toBeVisible()
+  await expect(atom(canvas,'F')).toHaveCount(0)
+  await page.screenshot({path:info.outputPath('applied.png')})
+  const {result,body}=await trial(page,ctx)
+  expect(body.core).toContain('[*:1]')
+  expect(result.auto_ids.slice().sort()).toEqual(['A','B','C'])
+  expect(result.pending.map(row=>row.id)).toEqual(['D'])
+  await expect(button(modal,'预检整批改动')).toBeEnabled()
+  expect(await head()).toBe(before)
+})
+
+test('选键分两侧，取消和还原保留画图前的内容',async({page},info)=>{
+  const original='c1ccc([*:9])cc1'
+  const {editor,canvas,modal,use,head,before}=await workspace(page,'画布切分选择保留侧',examples,{original,sample:'B'})
+  await nearBond(page,canvas,'Cl')
+  await button(editor,'按选中键切分').click()
+  const larger=button(editor,'保留此侧（9 个原子）')
+  await expect(larger).toBeVisible({timeout:5000})
+  await expect(button(editor,'保留此侧（1 个原子）')).toBeVisible()
+  await page.screenshot({path:info.outputPath('cut.png')})
+  await button(editor,'取消预览').click()
+  await expect(use).toBeEnabled()
+  await expect(atom(canvas,'Cl')).toHaveCount(1)
+  await button(editor,'按选中键切分').click()
+  await larger.click()
+  await expect(atom(canvas,'Cl')).toHaveCount(0)
+  await button(editor,'还原上次选区操作').click()
+  await expect(atom(canvas,'Cl')).toHaveCount(1)
+  await button(editor,'关闭').click()
+  await expect(modal.getByLabel('整批通式 SMILES')).toHaveValue(original)
+  expect(await head()).toBe(before)
+})
+
+test('点原子设置 X 位，拒绝遗漏基准元素并按选择执行整批试算',async({page})=>{
+  const ctx=await workspace(page,'原子设为X',['CCOc1ccc(F)cc1','CCSc1ccc(F)cc1'])
+  const {editor,canvas}=ctx
+  await atom(canvas,'O').click({force:true})
+  await button(editor,'设为 X1').click()
+  await expect(editor.getByRole('alert')).toContainText('包含选中元素')
+  await editor.getByLabel('新增 X 位取值').selectOption('O/S')
+  await button(editor,'设为 X1').click()
+  await expect(canvas.getByText('X1',{exact:true})).toHaveCount(1)
+  await button(editor,'移除 X1 及其取值').click()
+  await expect(canvas.getByText('X1',{exact:true})).toHaveCount(0)
+  await atom(canvas,'O').click({force:true})
+  await button(editor,'设为 X1').click()
+  await expect(canvas.getByText('X1',{exact:true})).toHaveCount(1)
+  const {body,result}=await trial(page,ctx)
+  expect(body.atom_choices).toEqual({X1:['O','S']})
+  expect(body.core).toContain('[O:1]')
+  expect(result.auto_ids.slice().sort()).toEqual(['A','B'])
+})
+
+test('框选连接链、碳数与整环，确认后保留标签和真实连接',async({page})=>{
+  const ctx=await workspace(page,'设为片段变量',['CCOc1ccc(F)cc1','CCCOc1ccc(F)cc1'])
+  const {editor,canvas}=ctx
+  const points=await positions(canvas.getByTestId('atom'))
+  const oxygen=points.find(p=>p.label==='O')
+  const fluorine=points.find(p=>p.label==='F')
+  const chain=points.filter(p=>(p.x-oxygen.x)*(oxygen.x-fluorine.x)>0)
+  const ring=points.filter(p=>p.label==='C' && !chain.includes(p))
+  expect(chain.length).toBe(2)
+  expect(ring.length).toBe(6)
+  await box(page,ring)
+  await button(editor,'环A').click()
+  await expect(button(editor,'设为 环A')).toBeVisible({timeout:5000})
+  await button(editor,'设为 环A').click()
+  await expect(canvas.getByText('环A',{exact:true})).toHaveCount(1)
+  await button(editor,'还原上次选区操作').click()
+  await expect(canvas.getByTestId('atom')).toHaveCount(10)
+  await expect(ctx.use).toBeEnabled()
+  const [start,end]=chain.sort((a,b)=>a.x-b.x)
+  await page.mouse.move(end.x+24,end.y+24)
+  await page.mouse.down()
+  await page.mouse.move(start.x-8,start.y-16,{steps:12})
+  await page.mouse.up()
+  await button(editor,'L').click()
+  await expect(button(editor,'设为 L')).toBeVisible({timeout:5000})
+  await button(editor,'取消预览').click()
+  await button(editor,'C1-C6').click()
+  await button(editor,'设为 C1-C6').click()
+  await expect(canvas.getByText('C1-C6',{exact:true})).toHaveCount(1)
+  const {body,result}=await trial(page,ctx)
+  expect(body.core).toContain('C1-C6')
+  expect(result.auto_ids.slice().sort()).toEqual(['A','B'])
+})
+
+test('手性输入分子选键后保留指定构型，按原流程核验',async({page})=>{
+  const ctx=await workspace(page,'手性分子选键',['N[C@H](F)[C@@H](Br)[C@H](Cl)CO','N[C@H](F)[C@@H](I)[C@H](Cl)CO'])
+  const {editor,canvas}=ctx
+  await nearBond(page,canvas,'Br')
+  await button(editor,'按选中键切分').click()
+  await button(editor,'保留此侧（8 个原子）').click()
+  await expect(atom(canvas,'Br')).toHaveCount(0)
+  const {body,result}=await trial(page,ctx)
+  expect(body.core.match(/@@?/g)).toHaveLength(3)
+  expect(result.auto_ids.slice().sort()).toEqual(['A','B'])
+})
+
+test('通式已有 R 与 X 位，选键后保持原位编号',async({page})=>{
+  const original='CC[O:1]c1cc(F)ccc1[*:9]'
+  const ctx=await workspace(page,'保留已有R与X',['CCOc1cc(F)ccc1N','CCSc1cc(Br)ccc1N'],{current:true,original,x:'X1=O/S'})
+  const {editor,canvas}=ctx
+  await nearBond(page,canvas,'F')
+  await button(editor,'按选中键切分').click()
+  await button(editor,'使用此母核').click()
+  await expect(canvas.getByText('X1',{exact:true})).toHaveCount(1)
+  const {body,result}=await trial(page,ctx)
+  expect(body.core).toContain('[*:9]')
+  expect(body.core).toContain('[*:2]')
+  expect(body.atom_choices).toEqual({X1:['O','S']})
+  expect(result.auto_ids.slice().sort()).toEqual(['A','B'])
+})
+
+test('合成 146 条复杂系列选键试算，整批预检可取消且逐条回拼',async({page},info)=>{
+  const base=part=>'N#Cc1cc2cc('+part+')ccc2nc1C(=O)NCCN3CCOCC3'
+  const rows=[base('F')]
+  for (let n=1;n<=5;n++) {
+    for (let m=1;m<=6;m++) {
+      for (const tail of ['O','F','Cl','N','C#N']) {
+        rows.push(base('C(=O)N('+'C'.repeat(n)+')'+'C'.repeat(m)+tail))
+      }
+    }
+  }
+  const ctx=await workspace(page,'选键核验146条',rows.slice(0,146),{noDraft:true})
+  const {editor,canvas,modal,head}=ctx
+  await nearBond(page,canvas,'F')
+  const selected=page.waitForResponse(molPreview)
+  await button(editor,'按选中键切分').click()
+  const response=await selected
+  expect(response.ok(),await response.text()).toBeTruthy()
+  const {options}=await response.json()
+  expect(options).toHaveLength(2)
+  await button(editor,'保留此侧（'+options[0].atoms+' 个原子）').click()
+  await expect(ctx.use).toBeEnabled()
+  await page.screenshot({path:info.outputPath('complex.png')})
+  const {result}=await trial(page,ctx)
+  expect(result.auto_ids.length).toBe(146)
+  expect(new Set(Object.values(result.auto).map(terms=>JSON.stringify(terms))).size).toBe(146)
+  const pending=page.waitForResponse('**/drawing/preview')
+  await button(modal,'预检整批改动').click()
+  const preflight=await pending
+  expect(preflight.ok()).toBeTruthy()
+  expect((await preflight.json()).strict.drawing_summary).toMatchObject({applied:146,total:146,verified:146})
+  const decision=page.getByRole('dialog',{name:'确认整批拆分'})
+  await expect(decision).toBeVisible()
+  await expect(button(decision,'确认保存新版本')).toBeEnabled()
+  await page.screenshot({path:info.outputPath('preflight.png')})
+  await button(decision,'返回选择').click()
+  expect(await head()).toBeNull()
+})
+
+test('换选区后旧预览失效，载入复验失败时还原画布',async({page})=>{
+  const ctx=await workspace(page,'验证选区安全',examples)
+  const {editor,canvas,head,before}=ctx
+  await atom(canvas,'O').click({force:true})
+  await button(editor,'保留选区为母核').click()
+  await expect(button(editor,'使用此母核')).toBeVisible()
+  await atom(canvas,'F').click({force:true})
+  await button(editor,'使用此母核').click()
+  await expect(editor.getByRole('alert')).toContainText('选区已变动')
+  await expect(canvas.getByTestId('atom')).toHaveCount(10)
+  await nearBond(page,canvas,'F')
+  await button(editor,'按选中键切分').click()
+  await page.route('**/api/structure/molfile-to-smiles',route=>route.fulfill({json:{smiles:'CC'}}),{times:1})
+  await button(editor,'保留此侧（9 个原子）').click()
+  await expect(editor.getByRole('alert')).toContainText('立体信息不一致')
+  await expect(canvas.getByTestId('atom')).toHaveCount(10)
+  await expect(atom(canvas,'F')).toHaveCount(1)
+  await nearBond(page,canvas,'F')
+  await button(editor,'按选中键切分').click()
+  await button(editor,'保留此侧（9 个原子）').click()
+  await expect(button(editor,'还原上次选区操作')).toBeVisible()
+  await expect(atom(canvas,'F')).toHaveCount(0)
+  expect(await head()).toBe(before)
+})
+
+test('拒绝切断苯环和把氧当碳链，画布原样保留',async({page})=>{
+  const {editor,canvas,use}=await workspace(page,'拒绝拆环',examples)
+  const ringAtom=atom(canvas,'C').last()
+  await ringAtom.click({force:true})
+  await button(editor,'保留选区为母核').click()
+  await expect(editor.getByRole('alert')).toContainText(/完整环系|单键/)
+  await atom(canvas,'O').click({force:true})
+  await button(editor,'C1-C6').click()
+  await expect(editor.getByRole('alert')).toContainText('单键碳链')
+  await expect(atom(canvas,'O')).toHaveCount(1)
+  await expect(canvas.getByTestId('atom')).toHaveCount(10)
+  await expect(use).toBeEnabled()
+})

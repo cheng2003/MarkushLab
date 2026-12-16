@@ -8,6 +8,7 @@ import { Field, Modal, Mol } from './common'
 import { api } from './api'
 import { prepareAI, usePreviewRequest } from './aiPreview'
 import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
+import { AtomChoices, SelectionTools, selectedSites, selectionKey } from './CanvasSelection'
 import { CHEMDRAW_CANVAS_SETTINGS, installKetcherLocalization, KETCHER_SIMPLIFIED_BUTTONS } from './ketcherConfig'
 
 const provider = new StandaloneStructServiceProvider()
@@ -26,7 +27,7 @@ function isScaffoldXAtom(atom, count) {
 }
 
 function showScaffoldXLabels(render, count) {
-  if (!render || !(count > 0)) return () => {}
+  if (!render) return () => {}
   const origUpdate = render.update
 
   function wrapCtab(ctab) {
@@ -37,7 +38,7 @@ function showScaffoldXLabels(render, count) {
       this.atomsChanged.forEach((_value, aid) => {
         const reAtom = this.atoms.get(aid)
         const atom = reAtom?.a
-        if (!isScaffoldXAtom(atom, count)) return
+        if (!isScaffoldXAtom(atom, count.current)) return
         saved.push({ atom, alias: atom.alias, aam: atom.aam })
         // Render X1/X2 directly at the atom vertex (replacing element symbol & trimming bonds)
         // while keeping the underlying element and numeric AAM intact in the Ketcher model.
@@ -73,7 +74,7 @@ function formatAtomLabels(paper, count) {
     ? text.replace(/(^|\n)\.(\d+)\.$/, (match, prefix, number) => {
       const value = Number(number)
       if (value > CUSTOM_SITE_AAM_OFFSET) return ''
-      if (count > 0 && value >= 1 && value <= count) return `${prefix}X${value}`
+      if (value >= 1 && value <= count.current) return `${prefix}X${value}`
       return match
     })
     : text)
@@ -323,13 +324,21 @@ function CoreDecision({ plan, busy, error, onBack, onApply, onPosition }) {
 
 export default function StructureEditor({ value, previewCore, retrySavedCore, onSave, onClose, title = 'Ketcher 结构编辑',
                                           hint, submitLabel = '使用此结构', direct = false, cdxmlUrl,
-                                          formulaXSites = null, fragmentSites = null, fragmentConnectionNote, splitConfig = null,
+                                          formulaXSites: initialXSites = null, batchChoices, representativeId,
+                                          fragmentSites = null, fragmentConnectionNote, splitConfig = null,
                                           outputMolfile = false, formulaInput = false, initialMode = 'replace' }) {
   const instance = useRef(null)
   const shellRef = useRef(null)
   const canvasVersion = useRef(0)
   const customPortsRef = useRef(new Map())
   const scaffoldXCleanupRef = useRef(null)
+  const isBatch = batchChoices !== undefined
+  const [choices, setChoices] = useState(batchChoices)
+  const formulaXSites = isBatch ? Object.keys(choices).length : initialXSites
+  const xCountRef = useRef(formulaXSites || 0)
+  const [selection, setSelection] = useState(null)
+  const [restore, setRestore] = useState(null)
+  const [selecting, setSelecting] = useState('')
   const [ready, setReady] = useState(false)
   const [saving, setSaving] = useState(false)
   const [corePlan, setCorePlan] = useState(null)
@@ -341,7 +350,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const [matching, setMatching] = useState(false)
   const [imagePending, setImagePending] = useState('')
   const recognize = usePreviewRequest(setImagePending,setError)
-  const previewing = matching || Boolean(imagePending)
+  const previewing = matching || Boolean(imagePending || selecting)
   const [customVarInput, setCustomVarInput] = useState('')
   const [customVarNotice, setCustomVarNotice] = useState('')
   const [chainMin, setChainMin] = useState('1')
@@ -351,6 +360,8 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const [imageResult, setImageResult] = useState(null)
   const [toolHint, setToolHint] = useState(null)
   const isFormula = formulaInput || formulaXSites !== null
+  const canChoose = isBatch || Boolean(previewCore)
+  const canRecognize = isFormula && document.documentElement.dataset.localOnly!=='true'
   const isFragment = fragmentSites !== null
   const [drawingPanel, setDrawingPanel] = useState(isFragment ? 'reference' : isFormula ? 'variables' : hint ? 'reference' : null)
   const panelId = useId()
@@ -361,7 +372,8 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const allowCustomVar = isFormula || (canSplit && mode === 'split')
   const varPresets = (canSplit && mode === 'split')
     ? SPLIT_PRESETS
-    : CORE_PRESETS.filter(name => {
+    : isBatch ? ['L','环A','环B','Y','Z','Y1','Ra','Rb','R1a','R1b']
+    : (canChoose ? ['L',...CORE_PRESETS] : CORE_PRESETS).filter(name => {
       if (!formulaXSites) return true
       const m = name.match(/^X(\d+)$/)
       return !m || Number(m[1]) > formulaXSites
@@ -369,7 +381,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const suggestedLabels = splitSite ? [1, 2, 3, 4].filter(n => n !== splitSite).slice(0, 2).map(n => `R${n}`).join('、') : 'R1、R2'
   const backToCanvas = () => { setCorePlan(null); setError('') }
   const close = () => {
-    if (saving || matching) return
+    if (saving || matching || selecting) return
     if (imagePending) imagePending.stop()
     corePlan ? backToCanvas() : onClose()
   }
@@ -422,6 +434,9 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     if (!ready || !ketcher) return
     const clearPreview = () => {
       canvasVersion.current++
+      setSelection(null)
+      setRestore(null)
+      setCustomVarNotice('')
       setSplitPreview(null)
       setCorePlan(null)
     }
@@ -523,7 +538,71 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     }
   }
 
-  function applyScaffoldX(number) {
+  async function previewSelection({cutBond=false,label}={}) {
+    if (!canChoose || !ready || saving || previewing || selection) return
+    const version = canvasVersion.current
+    setSelecting('本机正在核对选区和原结构…')
+    setError(''); setCustomVarNotice('')
+    try {
+      const molfile = await exportMolfileWithAliases(instance.current,customPortsRef.current)
+      checkCanvas(version)
+      const body = selectedSites(instance.current.editor,molfile,cutBond)
+      const key = selectionKey(instance.current.editor)
+      if (label) body.label = label
+      if (representativeId && !version) body.reference = value
+      const result = await api('/structure/selection',{method:'POST',body})
+      checkCanvas(version)
+      setSelection({...result,label,version,key})
+      if (panelRef.current) panelRef.current.scrollTop = 0
+    } catch (error) {
+      if (error.name!=='AbortError') setError(error.message || '选区无法使用，请重新选择。')
+    } finally { setSelecting('') }
+  }
+
+  async function loadSelection(option) {
+    const source = option ? selection : restore
+    if (!source || !ready || saving || previewing) return
+    const editor = instance.current.editor
+    if (option && source.key!==selectionKey(editor)) {
+      setSelection(null)
+      setError('选区已变动，请按当前选区重新预览。')
+      return
+    }
+    const before = editor.struct()
+    const beforePorts = new Map(customPortsRef.current)
+    const smiles = option ? option.core : source.original
+    let loadedVersion
+    setSelecting('本机正在核对画布连接与立体信息…')
+    setError(''); setCustomVarNotice('')
+    try {
+      checkCanvas(source.version)
+      await setMolecule(smiles,source.version)
+      loadedVersion = canvasVersion.current
+      const molfile = await exportMolfileWithAliases(instance.current,customPortsRef.current)
+      const result = await api('/structure/molfile-to-smiles',{method:'POST',body:{molfile,formula:true}})
+      checkCanvas(loadedVersion)
+      if (result.smiles!==smiles) {
+        throw new Error('载入后的结构或立体信息不一致，请核对原图并改用其他切口。')
+      }
+      setSelection(null)
+      setRestore(option ? {original:source.original,version:loadedVersion} : null)
+      setCustomVarNotice(option ? '已载入选区方案，点击「'+submitLabel+'」重新核对。' : '已还原上次选区操作')
+    } catch (error) {
+      if (error.name==='AbortError') return
+      // A failed conversion or follow-up request must not strand a replacement
+      // on the canvas. Roll back locally without needing another server call.
+      if (editor===instance.current?.editor && editor.struct()!==before &&
+          (loadedVersion===undefined || loadedVersion===canvasVersion.current)) {
+        editor.struct(before,true)
+        customPortsRef.current = beforePorts
+        setSelection(null)
+        if (!option) setRestore({...source,version:canvasVersion.current})
+      }
+      setError(error.message || '画布载入失败，请检查原结构。')
+    } finally { setSelecting('') }
+  }
+
+  function applyScaffoldX(number, elements) {
     setError(''); setCustomVarNotice('')
     const ketcher = instance.current
     if (!ketcher?.editor) return
@@ -545,6 +624,21 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       setError('请先选中环上或骨架上的真实原子（不要选中 R 位）。')
       return
     }
+    if (isBatch && number) {
+      const allowed = elements || choices['X'+number]
+      if (atom.charge || atom.isotope || !allowed?.some(v=>(v==='CH'?'C':v)===atom.label)) {
+        setError('请让 X 位取值包含选中元素。暂不支持带电或同位素原子。')
+        return
+      }
+      let conflict = false
+      struct.atoms.forEach((other,otherId)=>{
+        if (otherId!==aid && (other.aam===number || other.alias==='X'+number)) conflict = true
+      })
+      if (conflict || (atom.aam && atom.aam!==number)) {
+        setError('该位置或编号已有变量。移动前请先清除原标记。')
+        return
+      }
+    }
     if (number === 0) {
       const action = fromAtomsAttrs(ketcher.editor.render.ctab, aid, { aam: 0 }, false)
       ketcher.editor.update(action)
@@ -558,8 +652,26 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       }
     })
     const action = fromAtomsAttrs(ketcher.editor.render.ctab, aid, { aam: number }, false)
+    if (elements) xCountRef.current = number
     ketcher.editor.update(action)
+    if (elements) setChoices({...choices,['X'+number]:elements})
     setCustomVarNotice(`已将选中骨架原子标为 X${number}`)
+  }
+
+  function removeLastX(number) {
+    const editor = instance.current?.editor
+    if (!editor || !isBatch || number!==formulaXSites) return
+    setError('')
+    editor.struct().atoms.forEach((atom,aid)=>{
+      if (isScaffoldXAtom(atom,number) && atom.aam===number) {
+        editor.update(fromAtomsAttrs(editor.render.ctab,aid,{aam:0},false))
+      }
+    })
+    const next = {...choices}
+    delete next['X'+number]
+    xCountRef.current = number-1
+    setChoices(next)
+    setCustomVarNotice('已移除 X'+number+' 及其取值')
   }
 
   function applyCustomVar(rawName) {
@@ -582,12 +694,17 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       return
     }
     if (selectedAtoms.length > 1) {
+      if (canChoose) return previewSelection({label})
       setError('一次请只选中 1 个原子，避免多个位置重名。')
       return
     }
     const aid = selectedAtoms[0]
     const atom = ketcher.editor.struct().atoms.get(aid)
     if (!atom) return
+    if (canChoose && !atom.alias && atom.label!=='R#' && atom.label!=='*' && !atom.isPseudo?.() &&
+        /^(?:环[A-Z]|L\d*|C\d+-C\d+)$/.test(label)) {
+      return previewSelection({label})
+    }
     if (isFormula && formulaXSites > 0) {
       const xMatch = label.match(/^X(\d+)$/)
       if (xMatch && Number(xMatch[1]) >= 1 && Number(xMatch[1]) <= formulaXSites) {
@@ -663,12 +780,17 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       setError('请先在画布中点击选中两条键中间的碳原子（或末端碳），再设置碳链长度。')
       return
     }
+    const aid = selectedAtoms[0]
+    const struct = ketcher.editor.struct()
+    const atom = struct.atoms.get(aid)
+    if (canChoose && (selectedAtoms.length > 1 ||
+        !(atom?.alias || atom?.label==='R#' || atom?.label==='*' || atom?.isPseudo?.()))) {
+      return previewSelection({label:`C${minVal}-C${maxVal}`})
+    }
     if (selectedAtoms.length > 1) {
       setError('一次请只选中 1 个碳原子节点。')
       return
     }
-    const aid = selectedAtoms[0]
-    const struct = ketcher.editor.struct()
     const incident = []
     struct.bonds.forEach(bond => {
       if (bond.begin === aid || bond.end === aid) incident.push(bond)
@@ -727,7 +849,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   }
 
   async function save() {
-    if (!ready || saving || previewing || corePlan) return
+    if (!ready || saving || previewing || corePlan || selection) return
     const version=canvasVersion.current
     setSaving(true); setError('')
     try {
@@ -752,7 +874,16 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
           method:'POST', body:{molfile:structure, formula:true},
         }) : null
         checkCanvas(version)
-        await onSave(result?.smiles ?? structure, ()=>checkCanvas(version))
+        if (isBatch) {
+          const markers = []
+          instance.current.editor.struct().atoms.forEach(atom=>{
+            if (isScaffoldXAtom(atom,1000)) markers.push(atom.aam)
+          })
+          if (markers.length!==formulaXSites || markers.sort((a,b)=>a-b).some((n,i)=>n!==i+1)) {
+            throw new Error('画布的 X 位和取值数量不一致。请重新标记缺少的 X 位，或移除多余的取值。')
+          }
+        }
+        await onSave(isBatch ? {smiles:result.smiles,choices} : result?.smiles ?? structure, ()=>checkCanvas(version))
       }
     } catch (error) {
       if (error.name!=='AbortError') setError(error.message || '无法保存当前结构，请检查连接位置。')
@@ -789,13 +920,15 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     event.preventDefault()
     if (!ready || saving || previewing || !smilesInput.trim()) return
     setReady(false); setError(''); setSplitPreview(null)
+    canvasVersion.current++
+    setSelection(null); setRestore(null)
     try { await setMolecule(smilesInput.trim()) }
     catch (error) { setError(error.message || 'SMILES 无法载入画布，请检查输入。') }
     finally { setReady(true) }
   }
 
   async function loadFormulaImage() {
-    if (!formulaImage || !ready || saving || previewing) return
+    if (!canRecognize || !formulaImage || !ready || saving || previewing) return
     const version=canvasVersion.current
     setImageResult(null)
     const body = new FormData()
@@ -811,6 +944,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   }
 
   function toggleDrawingPanel(next) {
+    setSelection(null)
     const open = next !== drawingPanel
     if (open && next==='image' && !saving && !previewing) prepareAI('image')
     setDrawingPanel(open ? next : null)
@@ -850,9 +984,9 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
           try {
             ketcher.editor.render.updateOptions(JSON.stringify(CHEMDRAW_CANVAS_SETTINGS))
           } catch { /* ignore unsupported render options */ }
-          formatAtomLabels(ketcher.editor.render.paper, formulaXSites || 0)
+          formatAtomLabels(ketcher.editor.render.paper, xCountRef)
           scaffoldXCleanupRef.current?.()
-          scaffoldXCleanupRef.current = showScaffoldXLabels(ketcher.editor.render, formulaXSites || 0)
+          if (formulaXSites || isBatch) scaffoldXCleanupRef.current = showScaffoldXLabels(ketcher.editor.render, xCountRef)
           if (value) {
             await setMolecule(value)
             // The opened structure is the starting point for Undo, not an edit.
@@ -867,7 +1001,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const referenceLabel = isFragment ? '正文片段对照' : value&&isFormula ? '对照编辑前的通式' : '编辑说明'
   const hasReference = isFragment || Boolean(value && isFormula)
 
-  const pending = imagePending || (!ready&&!error ? '正在载入结构…'
+  const pending = imagePending || selecting || (!ready&&!error ? '正在载入结构…'
     : matching ? '正在匹配子位点…'
     : saving&&!corePlan ? (previewCore?'正在核对母核变化…':'正在处理画布结构…') : '')
   return <Modal title={title} pending={pending} onClose={close} wide captureEscape adjustable>
@@ -888,14 +1022,14 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       </div>
       <div className="drawing-panel-controls">
         {(direct||isFormula)&&panelButton('smiles','SMILES','通过 SMILES 载入结构',null)}
-        {isFormula&&panelButton('image','图片识别','从图片识别通式',ImageIcon)}
+        {canRecognize&&panelButton('image','图片识别','从图片识别通式',ImageIcon)}
         {(hasReference||hint)&&panelButton('reference',hasReference?'原图对照':'编辑说明',referenceLabel,ScanLine)}
         {allowCustomVar&&panelButton('variables','变量','变量设置',Type)}
       </div>
     </div>
     <div inert={saving || previewing || !ready ? '' : undefined} className={'structure-editor-workspace'+(drawingPanel?' with-drawing-panel':'')}>
       <div className="drawing-sidebar" id={panelId} ref={panelRef} hidden={!drawingPanel}>
-        {isFormula&&<section className="drawing-panel" hidden={drawingPanel!=='image'} aria-label="图片识别">
+        {canRecognize&&<section className="drawing-panel" hidden={drawingPanel!=='image'} aria-label="图片识别">
           <h3>从图片识别通式</h3>
           <p>上传单个通式的 PNG 或 JPEG 截图。图片将发送给识图模型，结果可在画布编辑。</p>
           <div className="drawing-fields">
@@ -931,7 +1065,11 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
           {hint&&<p>{hint}</p>}
         </aside>}
         {allowCustomVar&&drawingPanel==='variables'&&<section className="drawing-panel" aria-label="变量设置">
-          <h3>变量设置</h3>
+          {canChoose ? <SelectionTools representativeId={representativeId} count={formulaXSites}
+            onPreview={previewSelection} preview={selection} onApply={loadSelection} onCancel={()=>setSelection(null)}
+            onRestore={restore?()=>loadSelection(null):null}/> : <h3>变量设置</h3>}
+          {!selection&&<>
+          {isBatch&&<AtomChoices choices={choices} onAdd={applyScaffoldX} onRemove={removeLastX}/>}
           {mode==='split'&&canSplit&&<>
             <p>保留 R{splitSite} 的波浪线端，用左侧 R-Group 工具在切口增加子 R 位，可选 {suggestedLabels} 等。保存后批量拆分同组片段。</p>
             {!splitConfig.nested&&<Field label="多子位点写法">
@@ -942,7 +1080,8 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
               </select>
             </Field>}
           </>}
-          <p>先在画布选中一个原子，再应用自定义名称或点选常用标签。</p>
+          <p>{canChoose ? '框选连接链或整环，点 L 或环A。选单个原子可直接改名。'
+            : '先在画布选中一个原子，再应用自定义名称或点选常用标签。'}</p>
           <div className="drawing-fields">
             <Field label="自定义变量名"><input className="mono" maxLength={12}
               placeholder="例如 环A、Y1、R1a"
@@ -959,13 +1098,14 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
               {varPresets.map(preset=><button type="button" key={preset} className="chip" disabled={!ready||saving||previewing}
                 onClick={()=>{
                   setCustomVarInput(preset)
-                  if (instance.current?.editor?.selection()?.atoms?.length === 1) applyCustomVar(preset)
+                  const count = instance.current?.editor?.selection()?.atoms?.length
+                  if (count===1 || (canChoose&&count)) applyCustomVar(preset)
                 }}>{preset}</button>)}
             </div>
           </div>
           {isFormula && <div className="custom-var-presets chain-length-controls">
             <strong>碳链长度（如 C1-C6）</strong>
-            <p className="muted">选中两条斜线中间的碳（或末端碳），设为可变长度直碳链。</p>
+            <p className="muted">{canChoose?'框选一段连续直碳链，设置允许的碳数。':'选中两条斜线中间的碳（或末端碳），设为可变长度直碳链。'}</p>
             <div className="chain-range-row">
               <label><span>C</span><input type="number" aria-label="最短碳数" min={0} max={20} value={chainMin}
                 disabled={!ready||saving||previewing} onChange={event=>{setChainMin(event.target.value); setCustomVarNotice('')}}/></label>
@@ -981,7 +1121,8 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
                 return <button type="button" key={tag} className="chip" disabled={!ready||saving||previewing}
                   onClick={()=>{
                     setChainMin(String(low)); setChainMax(String(high))
-                    if (instance.current?.editor?.selection()?.atoms?.length === 1) applyChainLength(low, high)
+                    const count = instance.current?.editor?.selection()?.atoms?.length
+                    if (count===1 || (canChoose&&count)) applyChainLength(low, high)
                   }}>{tag}</button>
               })}
             </div>
@@ -996,6 +1137,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
                 onClick={() => applyScaffoldX(0)}>清除 X 标记</button>
             </div>
           </div>}
+          </>}
         </section>}
       </div>
       {canvas}
@@ -1037,7 +1179,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       <button type="button" className="button secondary" disabled={saving||previewing} onClick={close}>取消</button>
       {mode==='split'&&canSplit&&<button type="button" className="button secondary" disabled={!ready||saving||previewing}
         onClick={previewSplit}>{previewing?'正在匹配…':'预览拆分效果'}</button>}
-      <button className="button primary" disabled={!ready||saving||previewing} onClick={save}>
+      <button className="button primary" disabled={!ready||saving||previewing||!!selection} onClick={save}>
         {saving?(previewCore?'正在核对…':'正在保存…'):mode==='split'?'保存拆分方案':submitLabel}
       </button>
     </div>

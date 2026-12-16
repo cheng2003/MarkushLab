@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Pencil, ZoomIn, ZoomOut } from 'lucide-react'
 import { api } from './api'
 import { prepareAI, previewRequest } from './aiPreview'
@@ -24,6 +24,43 @@ function atomChoices(text) {
     choices[match[1]] = values
   }
   return choices
+}
+
+const atomText = choices => Object.entries(choices).map(([k,v])=>k+'='+v.join('/')).join('；')
+
+function groupAtoms(group) {
+  if (!group) return ''
+  const count = group.x_sites || Object.keys(group.atom_choices || {}).length || Number(!!group.x1)
+  return Array.from({length:count},(_,i)=>{
+    const name = 'X'+(i+1)
+    return name+'='+(group.atom_choices?.[name] || ['CH','N']).join('/')
+  }).join('；')
+}
+
+function RepresentativeInput({records, onDraw, replacing}) {
+  const [expanded, setExpanded] = useState(false)
+  const [selected, setSelected] = useState(null)
+  const choices = useMemo(()=>records.filter(row=>row.key&&!row.problems?.length),[records])
+  const sample = choices.find(row=>row.id===selected) || choices[0]
+  if (!sample) return null
+  return <details onToggle={event=>setExpanded(event.currentTarget.open)}>
+    <summary>从输入分子选母核</summary>
+    {expanded&&<div className="drawing-sample">
+      <Mol compact monochrome smiles={sample.key} alt={'代表分子 '+sample.id}/>
+      <div>
+        <div className="drawing-filters">
+          <Field label="选择代表分子"><select value={sample.id} onChange={e=>setSelected(e.target.value)}>
+            {choices.map(row=><option key={row.id} value={row.id}>{row.id}</option>)}
+          </select></Field>
+          <button type="button" className="button secondary" onClick={()=>onDraw(sample)}>
+            <Pencil size={15}/>从该分子选母核
+          </button>
+        </div>
+        <p>在画布上框选希望保留的结构，或点选一条键切分。
+          {replacing&&'点击「使用并试算」后才会替换当前通式和 X 位取值。'}</p>
+      </div>
+    </div>}
+  </details>
 }
 
 function toggle(set, key) {
@@ -595,7 +632,7 @@ function choiceSummary(draft) {
     draft.position?'另有跨类位置选择':null].filter(Boolean).join('，')
 }
 
-function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula}) {
+function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula}) {
   const [instruction,setInstruction] = useState('')
   const pendingAdvice = useRef(null)
   useEffect(()=>()=>pendingAdvice.current?.abort(),[])
@@ -615,8 +652,8 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
   const [overwrite,setOverwrite] = useState(null)
   const [stashError,setStashError] = useState('')
   const [previous,setPrevious] = useState(null)
-  const [core,setCore] = useState('')
-  const [atoms,setAtoms] = useState('')
+  const [core,setCore] = useState(selectedFormula?.core || '')
+  const [atoms,setAtoms] = useState(()=>groupAtoms(selectedFormula))
   const [jobId,setJobId] = useState(null)
   const [available,setAvailable] = useState(false)
   const [trial,setTrial] = useState(null)
@@ -793,28 +830,34 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     setError('')
   }
 
-  function draw() {
+  function draw(sample) {
     try {
-      const sites = Object.keys(atomChoices(atoms)||{}).length
-      openEditor(core.trim(),value=>{change(setCore,value);run(value)},{
-        title:'绘制整批通式',formulaInput:true,formulaXSites:sites||null,submitLabel:'使用并试算',
+      const choices = sample ? {} : atomChoices(atoms)||{}
+      const sites = Object.keys(choices).length
+      if (sites>12 || Object.keys(choices).some((_,index)=>!choices['X'+(index+1)])) {
+        throw new Error('请从 X1 开始连续设置原子变量，最多 12 个。')
+      }
+      openEditor(sample?.key || core.trim(),({smiles,choices})=>{
+        const nextAtoms = atomText(choices)
+        change(setCore,smiles)
+        setAtoms(nextAtoms)
+        run(smiles,false,nextAtoms)
+      },{
+        title:'绘制整批通式',formulaInput:true,formulaXSites:sites||null,
+        batchChoices:choices,representativeId:sample?.id,submitLabel:'使用并试算',
       })
     } catch (error) { setError(error.message) }
   }
 
   function reuse(group) {
     if (!group) return
-    const count = group.x_sites || Number(!!group.x1)
-    setAtoms(Array.from({length:count},(_,i)=>{
-      const name = 'X'+(i+1)
-      return name+'='+(group.atom_choices?.[name] || ['CH','N']).join('/')
-    }).join('；'))
+    setAtoms(groupAtoms(group))
     change(setCore,group.core)
   }
 
   function retryCore(value,probe=false,choices=null) {
     change(setCore,value)
-    const nextAtoms = choices ? Object.entries(choices).map(([k,v])=>k+'='+v.join('/')).join('；') : atoms
+    const nextAtoms = choices ? atomText(choices) : atoms
     if (probe) {
       setOriginal({core,atoms,trial:trial?.advice?.pending?{...trial,advice:null}:trial})
       setAtoms(nextAtoms)
@@ -889,9 +932,10 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
             placeholder="支持 [*:1]、R1 或 *，也可以打开画布绘制"
             onChange={e=>change(setCore,e.target.value)}/>
         </Field>
-        <button type="button" className="button secondary" onClick={draw}><Pencil size={15}/>打开画布</button>
+        <button type="button" className="button secondary" onClick={()=>draw()}><Pencil size={15}/>打开画布</button>
         <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或打开画布绘制':undefined} onClick={()=>run(core,!!original)}>试算整批</button>
       </div>
+      <RepresentativeInput records={records} onDraw={draw} replacing={!!(core||atoms)}/>
       <Field label="本次整批拆分偏好（可选）">
         <input value={instruction} maxLength={300} placeholder="例如 R1 为亚甲基，R2 为单键直连"
           onChange={e=>change(setInstruction,e.target.value)}/>
@@ -902,7 +946,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
       </label>}
       <details className="drawing-atoms">
         <summary>原子变量 X（选填）</summary>
-          <p>在骨架中用 [cH:1] 等原子映射标记 X1。可选 CH、C、N、O、S。多位用分号分隔，如 X1=CH/N；X2=O/S。</p>
+          <p>在画布选中原子即可设置 X 位。也可在通式中用 [cH:1] 标记 X1，手动填写取值。多位用分号分隔，如 X1=CH/N；X2=O/S。</p>
         <Field label="X 位取值">
           <input className="mono" maxLength={250} value={atoms} placeholder="X1=CH/N；X2=O/S"
             onChange={e=>change(setAtoms,e.target.value)}/>
@@ -949,15 +993,24 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
   </Modal>
 }
 
-export default function BatchDrawing({root,batchId,revisionId,records,formulas,openEditor,onSaved,disabled,autoAdvice,initialFormula}) {
+export default function BatchDrawing({root,batchId,revisionId,records,formulas,openEditor,onSaved,disabled,autoAdvice,initialFormula,drawingRef}) {
   const [opened,setOpened] = useState(null)
   const expectedHead = revisionId || null
   const source = JSON.stringify([root,batchId,expectedHead])
-  const close = ()=>setOpened(null)
+  const blocked = disabled||!batchId||!records?.length
+  const close = ()=>setOpened(current=>current===opened ? null : current)
+  useEffect(()=>setOpened(current=>current?.source===source ? current : null),[source])
+  useImperativeHandle(drawingRef,()=>({
+    openFormula(group) {
+      if (blocked || !group?.core) return
+      setOpened(current=>current?.source===source ? current : {source,group})
+    },
+  }),[blocked,source])
   return <>
-    <button type="button" className="button secondary small" disabled={disabled||!batchId||!records?.length}
-      onClick={()=>setOpened(source)}><Pencil size={15}/>画通式拆整批</button>
-    {opened===source&&<DrawingDialog {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice,initialFormula}} onClose={close}
+    <button type="button" className="button secondary small" disabled={blocked}
+      onClick={()=>setOpened({source})}><Pencil size={15}/>画通式拆整批</button>
+    {opened?.source===source&&<DrawingDialog key={source} selectedFormula={opened.group}
+      {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice,initialFormula}} onClose={close}
       onSaved={async result=>{close();await onSaved(result)}}/>}
   </>
 }

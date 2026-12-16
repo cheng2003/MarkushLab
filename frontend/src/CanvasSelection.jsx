@@ -1,0 +1,78 @@
+import React, { useState } from 'react'
+import { Mol } from './common'
+import './CanvasSelection.css'
+
+export function selectionKey(editor) {
+  const {atoms, bonds} = editor.selection() || {}
+  return JSON.stringify([atoms,bonds])
+}
+
+// Ketcher IDs can have gaps after edits. Confirm a one-to-one correspondence
+// with the exported V3000 order, including the Y-axis flip, before sending IDs.
+export function selectedSites(editor, molfile, cutBond) {
+  const {atoms, bonds} = editor.struct()
+  const selection = editor.selection() || {}
+  const edge = cutBond && selection.bonds?.length===1 && bonds.get(selection.bonds[0])
+  if (cutBond && !edge) throw new Error('请使用选择工具，点击一条环外单键。')
+  if (!cutBond && !selection.atoms?.length) throw new Error('请使用框选或套索工具，先选中一段结构。')
+  const block = molfile.split('M  V30 BEGIN ATOM')[1]?.split('M  V30 END ATOM')[0] || ''
+  const coords = Array.from(block.matchAll(/^M  V30 (\d+) (?:"[^"]+"|\S+)\s+(\S+)\s+(\S+)/gm),
+    ([,id,x,y])=>({id:Number(id),x:Number(x),y:Number(y)}))
+  if (coords.length!==atoms.size || coords.length<2 || coords.length>1000 || coords.some((p,i)=>p.id!==i+1)) {
+    throw new Error('请在一张含 2～1000 个原子的分子图上操作。若有多个结构，请只保留要编辑的分子。')
+  }
+  const indices = new Map()
+  const used = new Set()
+  atoms.forEach((atom,aid)=>{
+    const matches = coords.filter(p=>Math.abs(atom.pp.x-p.x)<.002 && Math.abs(atom.pp.y+p.y)<.002)
+    if (matches.length!==1 || used.has(matches[0].id)) {
+      throw new Error('部分原子重叠或坐标已变化，无法可靠定位选区。请整理画布后重新框选。')
+    }
+    indices.set(aid,matches[0].id-1)
+    used.add(matches[0].id)
+  })
+  const chosen = (edge ? [edge.begin,edge.end] : selection.atoms).map(aid=>indices.get(aid))
+  if (chosen.includes(undefined)) throw new Error('未找到部分选中原子，请重新选择。')
+  return {molfile,atom_count:coords.length,...(edge ? {bond:chosen} : {atoms:chosen})}
+}
+
+export function SelectionTools({representativeId, onPreview, preview, onApply, onCancel, onRestore, count}) {
+  if (preview) return <div className="canvas-selection-preview" role="group" aria-label="选区预览">
+    <strong>选择要载入画布的结构</strong>
+    {preview.options.map(option=><div key={option.core}>
+      <Mol smiles={option.core} xSites={count} compact monochrome alt={'选区预览 '+option.labels.join('、')}/>
+      <button type="button" className="button secondary small" onClick={()=>onApply(option)}>
+        {preview.options.length>1 ? '保留此侧（'+option.atoms+' 个原子）'
+          : preview.label ? '设为 '+preview.label : '使用此母核'}
+      </button>
+    </div>)}
+    <button type="button" className="text-button" onClick={onCancel}>取消预览</button>
+  </div>
+  return <div className="canvas-selection-tools">
+    <strong>{representativeId ? '代表分子 '+representativeId : '指定保留结构'}</strong>
+    <span>用框选或套索选择母核，系统在边界单键补 R 位。也可点击一条键选择保留哪侧。</span>
+    <div className="chips">
+      <button type="button" className="chip" onClick={()=>onPreview()}>保留选区为母核</button>
+      <button type="button" className="chip" onClick={()=>onPreview({cutBond:true})}>按选中键切分</button>
+    </div>
+    {onRestore&&<button type="button" className="text-button" onClick={onRestore}>还原上次选区操作</button>}
+  </div>
+}
+
+export function AtomChoices({choices,onAdd,onRemove}) {
+  const [options,setOptions] = useState('CH/N')
+  const count = Object.keys(choices).length
+  return <div className="canvas-selection-tools">
+    <strong>点选一个原子设为 X 位</strong>
+    {count<12&&<div className="chips">
+      <select aria-label="新增 X 位取值" value={options} onChange={e=>setOptions(e.target.value)}>
+        {['CH/N','C/N','O/S','N/O','C/O','C/N/O/S'].map(value=><option key={value}>{value}</option>)}
+      </select>
+      <button type="button" className="chip" onClick={()=>onAdd(count+1,options.split('/'))}>设为 X{count+1}</button>
+    </div>}
+    {count>0&&<>
+      <span>{Object.entries(choices).map(([k,v])=>k+'='+v.join('/')).join('，')}</span>
+      <button type="button" className="text-button" onClick={()=>onRemove(count)}>移除 X{count} 及其取值</button>
+    </>}
+  </div>
+}
