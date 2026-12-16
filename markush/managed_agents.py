@@ -8,6 +8,8 @@ from pathlib import Path
 
 import httpx
 
+from .model_policy import local_only
+
 
 DEFAULT_API_BASE = "https://www.workbuddy.cn"
 CONFIG_FILE = "workbuddy-managed-agent.json"
@@ -40,6 +42,8 @@ def _settings(data_root):
 
 
 def _checked_settings(data_root):
+    if local_only():
+        raise WorkBuddyAPIError("纯本地模式已关闭外部模型。")
     values = _settings(data_root)
     missing = [name for name in ("enterprise_id", "agent_id", "api_key") if not values[name]]
     if missing:

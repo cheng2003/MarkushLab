@@ -1,5 +1,4 @@
 import json
-import os
 import re
 from collections import Counter
 
@@ -11,6 +10,7 @@ from .candidate_comparison import DEMO_CSV, FLASH
 from .chemistry import decompose, import_csv, propose
 from .contracts import Strict
 from .storage import digest
+from .model_policy import deepseek_key
 
 
 # The developer key is authorized for the desktop's synthetic Stage 2 files.
@@ -39,7 +39,7 @@ def approved_documents(batch, data_root):
 
 
 def available(batch, data_root=None):
-    return bool(os.getenv("DEEPSEEK_API_KEY", "").strip() and approved_documents(batch, data_root))
+    return bool(deepseek_key() and approved_documents(batch, data_root))
 
 
 def select_case_excerpt(db, project, rules, approved_hash=None, limit=1):
@@ -87,8 +87,11 @@ class ProposedHierarchy(Strict):
 
 
 def ask_deepseek(prompt, max_tokens=1000):
+    key = deepseek_key()
+    if not key:
+        raise HTTPException(400, "未启用 DeepSeek。")
     try:
-        with httpx.Client(headers={"Authorization": "Bearer " + os.environ["DEEPSEEK_API_KEY"].strip()}, trust_env=False) as client:
+        with httpx.Client(headers={"Authorization": "Bearer " + key}, trust_env=False) as client:
             response = client.post("https://api.deepseek.com/chat/completions", json={
                 "model": FLASH, "thinking": {"type": "disabled"}, "temperature": 0, "max_tokens": max_tokens,
                 "messages": [
@@ -109,7 +112,7 @@ def ask_deepseek(prompt, max_tokens=1000):
 
 def generate(batch, rules, evidence, document_hashes, data_root=None):
     documents = approved_documents(batch, data_root)
-    if not os.getenv("DEEPSEEK_API_KEY", "").strip() or not documents or any(
+    if not deepseek_key() or not documents or any(
         ref["kind"] not in documents or document_hashes.get(ref["document_id"]) != documents[ref["kind"]]
         for ref in evidence
     ):

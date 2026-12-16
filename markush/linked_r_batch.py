@@ -1,5 +1,4 @@
 import json
-import os
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from functools import lru_cache
@@ -10,6 +9,7 @@ import httpx
 from rdkit import Chem, rdBase
 
 from . import workbuddy_sdk
+from .model_policy import deepseek_key
 from .ai_preview import checkpoint, set_stage
 from .stage1_mutations import apply_linked_edit, combo_key
 from .term_semantics import CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain
@@ -707,7 +707,7 @@ def apply_position_split(group, records, strategy_id):
 def _direct_deepseek_key():
     # A missing SDK dependency or an unsuccessful request must never redirect
     # the user's input to a different provider.
-    return "" if workbuddy_sdk.api_keys() else os.getenv("DEEPSEEK_API_KEY", "").strip()
+    return "" if workbuddy_sdk.api_keys() else deepseek_key()
 
 
 def _ai_model_available():

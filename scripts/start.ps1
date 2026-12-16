@@ -6,6 +6,7 @@ param(
     [string] $PrivateKey,
     [switch] $LocalTlsProxy,
     [switch] $LocalPreview,
+    [switch] $LocalOnly,
     [switch] $AllowHttp,
     [switch] $MailboxLogin,
     [string[]] $MailboxDomain,
@@ -21,6 +22,8 @@ $LaunchArgs += @('serve','--host',$ListenAddress,'--port',$Port)
 if ($Certificate -or $PrivateKey) { $LaunchArgs += @('--tls-cert',$Certificate,'--tls-key',$PrivateKey) }
 if ($LocalTlsProxy) { $LaunchArgs += '--behind-local-tls-proxy' }
 if ($LocalPreview) { $LaunchArgs += '--local-preview' }
+if ($LocalOnly) { $LaunchArgs += '--local-only' }
+$SkipModelKeys = $LocalOnly -or ($env:MARKUSH_LOCAL_ONLY -and $env:MARKUSH_LOCAL_ONLY.Trim() -notin @('0','off','no','false'))
 if ($AllowHttp) { $LaunchArgs += '--allow-http-network' }
 if ($MailboxLogin) { $LaunchArgs += '--mailbox-login' }
 foreach ($domain in $MailboxDomain) { $LaunchArgs += @('--mailbox-domain', $domain) }
@@ -33,7 +36,7 @@ try {
     if (!$OriginalLayering) {
         $env:MARKUSH_ENABLE_LAYERING = 'admin'
     }
-    if (!$OriginalWorkBuddyKey) {
+    if (!$SkipModelKeys -and !$OriginalWorkBuddyKey) {
         $WorkBuddyKeyPath = Join-Path $env:LOCALAPPDATA 'MarkushLab\workbuddy-api.clixml'
         if (Test-Path -LiteralPath $WorkBuddyKeyPath -PathType Leaf) {
             try {
@@ -46,7 +49,7 @@ try {
             }
         }
     }
-    if (($LocalPreview -or ($MailboxLogin -and $ListenAddress -eq '127.0.0.1')) -and !$OriginalDeepSeekKey) {
+    if (!$SkipModelKeys -and ($LocalPreview -or ($MailboxLogin -and $ListenAddress -eq '127.0.0.1')) -and !$OriginalDeepSeekKey) {
         $DeepSeekKeyPath = Join-Path $env:LOCALAPPDATA 'MarkushLab\deepseek-dev.clixml'
         if (Test-Path -LiteralPath $DeepSeekKeyPath -PathType Leaf) {
             try {

@@ -73,6 +73,7 @@ def main():
     serve.add_argument("--tls-key", type=Path)
     serve.add_argument("--behind-local-tls-proxy", action="store_true")
     serve.add_argument("--local-preview", action="store_true", help="本机单人预览，直接进入工作台")
+    serve.add_argument("--local-only", action="store_true", help="禁止本服务调用外部模型，包括自动任务")
     serve.add_argument("--allow-http-network", action="store_true",
                        help="内网试用：允许非环回地址以 HTTP 提供服务，流量不加密")
     serve.add_argument("--mailbox-login", action="store_true", help="使用公司邮箱登录，不需要密码")
@@ -100,6 +101,8 @@ def main():
         elif args.command == "restore":
             print(restore(args.destination, args.archive))
         else:
+            if args.local_only:
+                os.environ["MARKUSH_LOCAL_ONLY"] = "1"
             protected = serve_settings(parser, args)
             mailbox = mailbox_settings(parser, args)
             if not (BASE / "frontend" / "dist" / "index.html").is_file():

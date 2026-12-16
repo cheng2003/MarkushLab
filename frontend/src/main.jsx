@@ -547,7 +547,8 @@ function Workspace({ user, onLogout }) {
         {item.stage===2&&!layeringEnabled&&<small className="nav-status">开发中</small>}
         {view === item.id && <ChevronRight size={14} className="nav-arrow"/>}</button>)}</nav>
       <div className="side-footer"><span className="avatar"><UserRound size={17}/></span><div><strong title={user.username}>{user.username}</strong>
-        <small>{user.local_preview ? '仅本机访问' : user.admin ? '系统管理员' : '项目成员'}</small></div>
+        <small>{user.local_preview ? '仅本机访问' : user.admin ? '系统管理员' : '项目成员'}</small>
+        {user.local_only&&<small title="当前服务已关闭外部模型">纯本地分析</small>}</div>
         <button type="button" className="icon-button" aria-label="意见反馈" title="意见反馈" onClick={() => setFeedback(true)}><MessageSquare size={17}/></button>
         {!user.local_preview&&<button className="icon-button" aria-label="退出登录" onClick={() => run(async () => {
           await api('/logout',{method:'POST'}); onLogout()
@@ -670,9 +671,14 @@ function Workspace({ user, onLogout }) {
 function App() {
   const [user,setUser] = useState(undefined)
   const onLogout = useCallback(() => setUser(null), [])
-  useEffect(() => { api('/me').then(setUser).catch(() => setUser(null)) }, [])
+  const acceptUser = useCallback(value => {
+    if (value?.local_only) document.documentElement.dataset.localOnly='true'
+    else delete document.documentElement.dataset.localOnly
+    setUser(value)
+  }, [])
+  useEffect(() => { api('/me').then(acceptUser).catch(() => setUser(null)) }, [acceptUser])
   if (user === undefined) return <div className="loading"><Busy>正在连接 MarkushLab…</Busy></div>
-  return user ? <Workspace user={user} onLogout={onLogout}/> : <Login onLogin={setUser}/>
+  return user ? <Workspace user={user} onLogout={onLogout}/> : <Login onLogin={acceptUser}/>
 }
 
 createRoot(document.getElementById('root')).render(<App/>)
