@@ -828,7 +828,7 @@ async function freshReference(page, name) {
   return {root, path:root+'/revisions/'+revision_id, detail}
 }
 
-test('模拟旧版核验只展示对照，实际审核提交时绑定当前页面的核验结果', async ({page})=>{
+test('旧版核验不展示对照，实际审核提交时绑定当前页面的核验结果', async ({page})=>{
   const {path,detail} = await freshReference(page,'复评与审核依据')
   const {current} = detail.stage1_assessment
   // Exercise the old-data UI separately from the real review, without altering storage.
@@ -841,11 +841,8 @@ test('模拟旧版核验只展示对照，实际审核提交时绑定当前页�
     await route.fulfill({response,json:data})
   })
   await page.reload()
-  const comparison = page.getByRole('region',{name:'核验结果对照'})
-  await expect(comparison).toContainText('原始核验')
-  await expect(comparison).toContainText('当前复评')
-  await expect(comparison).toContainText('历史审核未绑定具体核验结果')
-  await expect(comparison.getByText('审核依据',{exact:true})).toHaveCount(0)
+  await expect(page.locator('.stat').filter({hasText:'整稿回拼'})).toBeVisible({timeout:18000})
+  await expect(page.getByRole('region',{name:'核验结果对照'})).toHaveCount(0)
   await page.unroute('**'+path)
   await page.reload()
   await page.getByRole('button',{name:'确认本版本',exact:true}).click()

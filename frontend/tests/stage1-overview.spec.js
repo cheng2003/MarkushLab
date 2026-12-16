@@ -13,7 +13,8 @@ async function start(page,title,csv) {
     name:'sample.csv',mimeType:'text/csv',buffer:Buffer.from('编号,SMILES\n'+csv+'\n'),
   })
   await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible({timeout:30000})
-  await expect(page.locator('.revision-review')).toHaveText('待人工复核')
+  await expect(page.locator('.revision-identity')).toHaveCount(0)
+  await expect(page.locator('.revision-review')).toHaveCount(0)
 }
 
 test.afterEach(async({page})=>expect(await page.pageErrors()).toEqual([]))
@@ -131,7 +132,7 @@ test('三种办公视口的双图、编号切换及成文范围快捷核对',asy
   await expect(dialog).not.toContainText('额外覆盖 0')
   await expect(dialog.getByRole('checkbox')).not.toBeChecked()
   await page.keyboard.press('Escape')
-  await expect(page.locator('.revision-review')).toHaveText('待人工复核')
+  await expect(page.getByRole('link',{name:'导出待核对稿 Word'})).toBeVisible()
 })
 
 test('桥接片段放大保留双端标记与连接方向',async({page})=>{

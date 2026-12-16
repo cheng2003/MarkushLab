@@ -21,10 +21,6 @@
 .stage1-project-title .eyebrow { order: 1; display: block; max-width: min(26vw, 30rem); }
 .stage1-project-title p { order: 2; margin: 0; flex-basis: 100%; overflow-wrap: anywhere; }
 .stage1-project-title .title-actions { flex-shrink: 0; }
-.revision-identity, .revision-review { color: #475f61; font-size: 13px; }
-.revision-identity { font-variant-numeric: tabular-nums; }
-.revision-review { border-left: 1px solid #c8d8d5; padding-left: 12px; }
-
 .project-actions { position: relative; }
 .project-actions-list {
   position: absolute;

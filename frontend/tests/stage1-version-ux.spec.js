@@ -47,7 +47,7 @@ async function sample(page, name, {history=false, incomplete=false, named=false}
   const first = await save('历史样本')
   const current = history ? await save('标题修订后',first.id) : first
   await page.reload()
-  await expect(page.locator('.revision-identity')).toHaveText('当前版 '+current.short)
+  await expect(page.locator('.revision-identity, .revision-review')).toHaveCount(0)
   await expect(draftOf(page).getByRole('link',{name:/^导出.*Word$/})).toHaveAttribute('href',new RegExp(current.id+'/word'))
   return {root,current,first}
 }
@@ -80,7 +80,6 @@ test('项目列表与项目详情失败时可重试，点击相同项目同样�
 
 test('历史版本读取中和失败后不能编辑、复核或导出前一版，支持重试和返回',async({page},info)=>{
   const {current,first}=await sample(page,'历史版本隔离',{history:true})
-  const identity=page.locator('.revision-identity')
   const draft=draftOf(page)
   async function unavailable() {
     await expect(draft).toHaveCount(0)
@@ -104,7 +103,7 @@ test('历史版本读取中和失败后不能编辑、复核或导出前一版�
   await unavailable()
   await page.screenshot({path:info.outputPath('history-error.png')})
   await button(error,'重试').click()
-  await expect(identity).toHaveText('历史版 '+first.short)
+  await expect(page.getByText('正在查看历史版本 '+first.short)).toBeVisible()
   const link=draft.getByRole('link',{name:/导出.*Word/})
   await expect(link).toHaveAttribute('href',new RegExp(first.id+'/word'))
   await page.route('**'+current.path,fail,{times:1})
@@ -112,10 +111,10 @@ test('历史版本读取中和失败后不能编辑、复核或导出前一版�
   await expect(error).toContainText(current.short+' 加载失败')
   await unavailable()
   await button(error,'返回已载入版本 '+first.short).click()
-  await expect(identity).toHaveText('历史版 '+first.short)
+  await expect(page.getByText('正在查看历史版本 '+first.short)).toBeVisible()
   await expect(link).toHaveAttribute('href',new RegExp(first.id+'/word'))
   await button(page,'返回当前版本').click()
-  await expect(identity).toHaveText('当前版 '+current.short)
+  await expect(page.getByText('正在查看历史版本 '+first.short)).toHaveCount(0)
   await expect(link).toHaveAttribute('href',new RegExp(current.id+'/word'))
 })
 
@@ -147,7 +146,7 @@ test('恢复历史版已保存但读取项目失败时，显示回执并避免�
   await expect(notice).toContainText(revision_id.slice(0,8)+' 已保存，无需重复保存')
   await expect(draftOf(page)).toHaveCount(0)
   await button(notice,'重试').click()
-  await expect(page.locator('.revision-identity')).toHaveText('当前版 '+revision_id.slice(0,8))
+  await expect(page.locator('.revision-identity, .revision-review')).toHaveCount(0)
   await expect(draftOf(page).getByRole('link',{name:/^导出.*Word$/})).toHaveAttribute('href',new RegExp(revision_id+'/word'))
   const after=await (await page.request.get(root)).json()
   expect(after.versions).toHaveLength(before.versions.length+1)
@@ -159,7 +158,7 @@ for (const named of [false,true]) {
     const {current}=await sample(page,'导出核对 '+format,{named})
     const draft=draftOf(page)
     await expect(button(draft,'程序核验通过')).toBeVisible()
-    await expect(page.locator('.revision-review')).toHaveText('待人工复核')
+    await expect(page.locator('.revision-identity, .revision-review')).toHaveCount(0)
     let state='待核对稿'
     if (!named) {
       const {stage1_assessment}=await (await page.request.get(current.path)).json()
@@ -168,7 +167,6 @@ for (const named of [false,true]) {
       }})
       expect(reviewed.ok()).toBe(true)
       await page.reload()
-      await expect(page.locator('.revision-review')).toHaveText('已人工复核')
       state='已确认稿'
     }
     const [response,download]=await Promise.all([
