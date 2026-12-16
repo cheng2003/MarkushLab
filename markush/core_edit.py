@@ -12,7 +12,7 @@ from .linked_r_batch import (apply_position_split, auto_split_linked_r, chain_sp
                              linked_r_graph, position_choices, update_linked_chain)
 from .linked_r_graph import update_linked_graph
 from .partial_evidence import attach_partial_evidence, read_partial_evidence
-from .site_mapping import LinkedMapping, remap_terms, site_map
+from .site_mapping import LinkedMapping, remap_terms, site_map, terminal_expansion
 from .stage1_changes import edit_alignment, normalize_evidence, summarize_change
 from .stage1_lineage import Lineage, remember_cut, source_for
 from .stage1_migration import Migration
@@ -180,6 +180,32 @@ def _remap(group, before, records, removed, added, drop_x, move, mapping, reject
     return pending
 
 
+def _extend_verified_cuts(before, group, records, expansion):
+    """Require an independently enumerated, complete cut with the old ownership."""
+    old = before["assignments"]
+    rows = [r for r in records if r["id"] in old and not r["problems"]]
+    if not rows or len(rows)!=len(old) or before.get("partial_evidence"):
+        return None
+    solved, pending = solve_rows(group, rows)
+    result = {}
+    for row in rows:
+        key, target = row["id"], row["key"]
+        if not _valid(before, old[key], target):
+            return None
+        expected = expansion.extend(old[key])
+        if not _valid(group, expected, target):
+            return None
+        item = pending.get(key)
+        if item and (item["code"]!="ambiguous_assignment" or item.get("alignments")):
+            return None
+        choices = item["options"] if item else [solved[key]]
+        matches = [parts for parts in choices if combo_key(parts)==combo_key(expected)]
+        if len(matches)!=1:
+            return None
+        result[key] = matches[0]
+    return result
+
+
 def _migrate(group, before, claims, records, migration, move=None, rejected=frozenset(), *, current=None,
              positions=None, strategy=None):
     new = molecule(group["core"])
@@ -213,6 +239,20 @@ def _migrate(group, before, claims, records, migration, move=None, rejected=froz
         if transferred.keys() == before["assignments"].keys():
             group.update(assignments=transferred, partial_evidence={})
             migrate_limits(before, group, original_claims, claims, records, site_mapping=mapping)
+            migration.finish_group(before, group, original_claims, claims, mapping)
+            return pending, False
+    if (not standalone and len(added)==1 and not removed and not mapping and current is None
+            and not (move or rejected or strategy or before.get("sub_definitions"))
+            and not inherited_limit_owners(before, group, original_claims, claims)
+            and (expansion := terminal_expansion(before, group))):
+        try:
+            extended = _extend_verified_cuts(before, group, records, expansion)
+        except (KeyError, ValueError, RuntimeError):
+            extended = None
+        if extended:
+            group.update(assignments=extended, partial_evidence={})
+            migration.risks.append(f"{group['name']} 将原固定末端改为 R{expansion.site}，"
+                                   f"已核对并保留 {len(extended)} 条原切口。请确认新位置的取值和组合范围。")
             migration.finish_group(before, group, original_claims, claims, mapping)
             return pending, False
     if standalone or (chains and set(layout) <= {f"R{i}" for i in chains}):
