@@ -18,6 +18,26 @@ RENDER_VERSION = 5  # Reassess ordered ports against visible claim wording.
 CHECKS = {"inputs", "variables", "reconstruction", "assignments", "fragments", "scope"}
 
 
+def stage1_preview(rules, *, inherit=False):
+    draft = stage1_draft(rules)
+    content = stage1_claim_body(rules, draft, inherit=inherit)
+    draft.update({key: content[key] for key in ("body", "fragments", "sub_definitions", "text_audit")})
+    if rules["stage"] == 1:
+        draft["structure_review"] = {
+            "groups": [(draft["structures"][group["name"]]["label"], "、".join(group["assignments"]) or "无", group["core"])
+                       for group in rules["groups"]],
+            "inputs": content["inputs"],
+            "mappings": content["mappings"],
+        }
+    return draft
+
+
+def limit_paragraphs(draft):
+    return [{"group": block["fragment_edit"]["group"], "text": block["text"]}
+            for block in draft["body"] if block.get("fragment_edit", {}).get("read_only")
+            and block.get("text")]
+
+
 def current_validation(result):
     report = result.get("validation") or {}
     claims = (result.get("draft_scope") or {}).get("claim_checks") or []

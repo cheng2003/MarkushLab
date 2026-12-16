@@ -2,13 +2,14 @@
 from collections import defaultdict
 from copy import deepcopy
 import json
+from math import prod
 
-
-from .chemistry import atom_variable_count, core_site_labels, is_atom_variable, molecule, rebuild, split_linked_r_values
+from .chemistry import atom_variable_count, is_atom_variable, molecule, rebuild, split_linked_r_values
 from .contracts import AssignmentDecision, Group, Revision
+from .cut_preferences import check_preference, site_names
 from .linked_r_batch import chain_pattern, chain_sites, linked_r_chain
 from .site_mapping import LinkedMapping, pair_groups, remap_terms, site_map
-from .stage1_candidates import drawing_positions, grouped_choices, solve_rows
+from .stage1_candidates import MAX_X_COMBINATIONS, drawing_positions, grouped_choices, solve_rows
 from .stage1_changes import Stage1Conflict, edit_alignment, normalize_evidence, summarize_change
 from .stage1_decisions import check_plan_constraints
 from .stage1_mutations import combo_key
@@ -290,6 +291,14 @@ def _reference_hints(group, auto, families, history):
                     option.setdefault("reference_ids", {})[key] = sorted(refs)
 
 
+def catalog_version(formula):
+    """Invalidate only old trials that stopped at the pre-pruning X budget."""
+    choices = formula.get("atom_choices") or {}
+    if prod(map(len, choices.values())) > MAX_X_COMBINATIONS:
+        return f"{DRAW_VERSION}.x1"
+    return DRAW_VERSION
+
+
 def catalog(payload):
     group = payload["formula"]
     rows = payload["records"]
@@ -343,7 +352,7 @@ def catalog(payload):
                     undoable.append(key)
     available = set(auto) | {k for family in families for k in family["ids"]}
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
-    labels = {f"R{i}":name for i,name in core_site_labels(group["core"]).items()}
+    labels = site_names(group["core"])
     return {**group, "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
             "position_choices":positions, "cut_ids":[k for k,item in undecided.items() if item.get("unsplit")],
             "protected_ids":[r["id"] for r in rows if r["id"] in protected and not r["problems"]],
@@ -489,7 +498,6 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     summary.update(applied_ids=list(applied), manual_ids=list(manual), excluded_ids=sorted(excluded),
                    undo_ids=sorted(undo), released_ids=sorted(released))
     if applied and body.instruction.strip():
-        from .cut_preferences import check_preference
         match, conflict = check_preference(body.instruction, formula["core"],
                                             dict(assignments=applied, classes=[formula]),atom_choices=formula.get("atom_choices"))
         if match is not True:
@@ -514,3 +522,31 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     return dict(summary=summary, rules=draft, outcome=outcome, teaching=updates,
                 decision_change=AssignmentDecision(action="lock", lines=[rows[k]["line"] for k in manual])
                 if body.lock else None)
+
+
+def preview_plans(batch, previous, records, prior, history, decisions, trial, body):
+    """Offer combination limits only after independent revalidation of the exact same assignments."""
+    from .stage1_validation import clean_stage1, limit_paragraphs, stage1_preview
+
+    plan = make_plan(batch,previous,records,prior,history,trial,body,decisions=decisions)
+    plans = {"strict":plan}
+    checked = plan["outcome"]
+    scope = checked["draft_scope"]
+    # Offer a second *fully checked* document only for a complete first drawing.
+    # No saved limits, exclusions, custom clauses or historical choices are rewritten.
+    if (previous is None and not body.scope_option and not body.excluded_ids
+            and len(plan["rules"]["groups"])==1 and len(checked["verified_ids"])==len(records)
+            and scope["extra_count"] and not scope["review"] and not scope["failed_combinations"]
+            and not checked["validation"]["issues"] and not plan["summary"].get("preference_review")):
+        limited = make_plan(batch,previous,records,prior,history,trial,body,
+                            decisions=decisions, limit_pairs=True)
+        after = limited["outcome"]
+        if (clean_stage1(after) and after["draft_scope"]["limited_groups"]
+                and limited["rules"]["groups"]==plan["rules"]["groups"]
+                and set(after["verified_ids"])==set(checked["verified_ids"])):
+            paragraphs = limit_paragraphs(stage1_preview(limited["rules"]))
+            if paragraphs:
+                limited["summary"].update(requires_confirmation=True,limit_paragraphs=paragraphs,
+                                          original_extras=scope["extra_count"],original_complete=scope["complete"])
+                plans["limited"] = limited
+    return plans

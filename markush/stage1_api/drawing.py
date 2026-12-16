@@ -1,0 +1,163 @@
+"""Drawing jobs, private selections, comparisons and verified previews."""
+from dataclasses import replace
+from time import monotonic, perf_counter
+from anyio import from_thread
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from .. import contracts as c
+from .. import stage1_drawing
+from .. import workbuddy_sdk
+from ..chemistry import atom_variable_positions, molecule, normalize_markush_smiles
+from ..linked_r_batch import CHAIN_AI_SETTING
+from ..stage1_commit import Source, fingerprint
+from ..stage1_decisions import decisions_for
+from ..storage import decode, digest, encode, enqueue
+from ..chain_advisor import compare_tools
+from ..drawing_advisor import DrawingTools
+from ..routes import access, scoped
+
+
+def drawing_router(edits, worker, current, local_trials):
+    api = APIRouter()
+    store, commits = edits.store, edits.commits
+
+    def drawing_source(project, batch, head, user):
+        with store.connection() as db:
+            current_project = access(db, project, user)
+            if current_project["head_id"] != head or current_project["batch_id"] != batch:
+                raise HTTPException(409, "当前批次或基础稿已更新，请重新试算。")
+            if head is None:
+                records = decode(scoped(db,"batches",project,batch)["records"])
+                return Source("",None,fingerprint(encode(records)),""), None, records, None, {}, []
+            history = stage1_drawing.history_for(db,head)
+            decisions = decisions_for(db,head)
+        source, previous, records, prior, _ = edits.snapshot(project,head,user)
+        if source.reviewed_at:
+            raise HTTPException(409, "已审核的基础稿不能直接整批重拆，请先建立新版本。")
+        return source, previous, records, prior, history, decisions
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing", status_code=202)
+    def draw_batch(project: str, batch: str, body: c.Drawing, user=Depends(current)):
+        core = normalize_markush_smiles(body.core)
+        count = len(body.atom_choices or {})
+        mol = molecule(core)
+        if {a.GetAtomMapNum() for a in mol.GetAtoms() if a.GetAtomicNum() and a.GetAtomMapNum()} != set(range(1,count+1)):
+            raise HTTPException(400, "请为每个标记的骨架原子设置对应的 X 取值。")
+        atom_variable_positions(mol,count,atom_choices=body.atom_choices)
+        formula = dict(core=core,x_sites=count or None,atom_choices=body.atom_choices)
+        source, previous, records, _, history, decisions = drawing_source(project,batch,body.expected_head,user)
+        context = stage1_drawing.drawing_context(previous,decisions,history)
+        payload = dict(version=stage1_drawing.catalog_version(formula), formula=formula, expected_head=body.expected_head,
+                       check_cut_preference=body.check_cut_preference,
+                       rules_digest=source.parent_digest, records=records, **context)
+        with store.connection(write=True) as db:
+            current = access(db,project,user)
+            if current["batch_id"] != batch or current["head_id"] != body.expected_head:
+                raise HTTPException(409, "当前批次或基础稿已更新，请重新试算。")
+            job = enqueue(db,project,"stage1_draw",batch,payload,"stage1_draw:"+batch+":"+fingerprint(encode(payload)))
+        worker.wake.set()
+        return {"job_id":job, "ai_available":workbuddy_sdk.available()}
+
+    def draw_owner(project, batch, head, user):
+        return commits.owner(project,head,user,"drawing" if head else "drawing_first",batch)
+
+    def drawing_snapshot(project,batch,body,user):
+        source, previous, records, prior, history, decisions = drawing_source(project,batch,body.expected_head,user)
+        with store.connection() as db:
+            job = scoped(db,"jobs",project,body.job_id)
+            if job["kind"] != "stage1_draw" or job["target"] != batch or job["status"] != "done":
+                raise HTTPException(409, "请等待本批次手绘拆分完成。")
+            payload = decode(job["payload"])
+            context = stage1_drawing.drawing_context(previous,decisions,history)
+            if (payload.get("version") != stage1_drawing.catalog_version(payload["formula"]) or payload["records"] != records
+                    or payload["expected_head"] != body.expected_head or payload["rules_digest"] != source.parent_digest
+                    or any(payload[k] != value for k,value in context.items())):
+                raise HTTPException(409, "拆分依据已更改，请重新试算。")
+            source = replace(source, drawing_job=body.job_id, drawing_digest=fingerprint(job["payload"]+":"+job["result"]))
+        return source, previous, records, prior, history, decisions, decode(job["result"])
+
+    @api.get("/api/projects/{project}/batches/{batch}/drawing/draft")
+    def read_drawing_draft(project: str, batch: str, user=Depends(current)):
+        from ..drawing_scratch import read
+        with store.connection() as db:
+            proj = access(db,project,user)
+            if proj["batch_id"] != batch:
+                raise HTTPException(409, "已切换批次，请重新加载。")
+            return read(db,project,user["id"],batch,proj["head_id"])
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/draft")
+    def save_drawing_draft(project: str, batch: str, body: c.DrawingScratch, user=Depends(current)):
+        from ..drawing_scratch import write
+        source, *_, trial = drawing_snapshot(project,batch,body,user)
+        with store.connection(write=True) as db:
+            proj = access(db,project,user)
+            if proj["batch_id"]!=batch or proj["head_id"]!=body.expected_head:
+                raise HTTPException(409, "基础稿已更改，请重新加载。")
+            if body.expected_head and scoped(db,"revisions",project,body.expected_head)["reviewed_at"]:
+                raise HTTPException(409, "基础稿已审核，不能再暂存。")
+            job = scoped(db,"jobs",project,body.job_id)
+            if (job["status"]!="done" or not job["result"]
+                    or fingerprint(job["payload"]+":"+job["result"])!=source.drawing_digest):
+                raise HTTPException(409, "试算依据已更新，请重新核对。")
+            return write(db,project,user["id"],batch,body,trial,source.drawing_digest)
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/assist")
+    def assist_drawing(project: str, batch: str, body: c.DrawingAssist, user=Depends(current)):
+        from ..drawing_assist import assist
+
+        source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
+        def compare(request):
+            return drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,request)
+        report = assist(batch,previous,records,prior,history,decisions,trial,body,compare)
+        if drawing_snapshot(project,batch,body,user)[0] != source:
+            raise HTTPException(409, "整批试算依据已更新，请重新核对。")
+        if plan := report.pop("ready_plan"):
+            owner = draw_owner(project,batch,body.expected_head,user)
+            report["preview_id"] = commits.put(owner,source,"revision.batch_drawing",{"strict":plan})["preview_id"]
+        return report
+
+    def drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body,request=None):
+        if body.scope_option:
+            raise HTTPException(409, "范围备选请单独预检，不能与切法比较混用。")
+        if body.interpret and body.use_model and not (store.root / CHAIN_AI_SETTING).is_file():
+            raise HTTPException(409, "自动建议已关闭，请继续使用本机核对。")
+        began = monotonic()
+        tools = DrawingTools(batch,previous,records,prior,history,decisions,trial,body)
+        state = body.model_dump(exclude={"use_model","instruction","model_mode","include_structures","interpret"})
+        if "excluded_ids" not in body.model_fields_set:
+            state["excluded_ids"] = [k for k in trial["excluded_ids"] if k not in body.undo_ids]
+        key = ("drawing",project,batch,user["id"],source,digest(encode(state).encode()))
+        if request is not None and body.use_model:
+            tools.cancelled = lambda: from_thread.run(request.is_disconnected)
+        report = compare_tools(tools,body,began,fixed=True,cache=local_trials,snapshot=key)
+        if body.interpret and report["model_status"]=="interpreted" and not tools.cancelled():
+            from ..drawing_advisor import combined_interpretation
+            report["combined"] = combined_interpretation(tools,report,began)
+        return report
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/compare")
+    def compare_drawing(project: str, batch: str, body: c.DrawingComparison, request: Request, user=Depends(current)):
+        started = perf_counter()
+        source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
+        report = drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body,request)
+        if drawing_snapshot(project,batch,body,user)[0] != source:
+            raise HTTPException(409, "整批试算依据已更新，请重新比较。")
+        for entry in report["trials"]:
+            if entry["proposal"]:
+                entry["proposal"] = {k:entry["proposal"][k] for k in ("choice","picks","repair_preview")}
+        report["timing"]["request_ms"] = round(1000*(perf_counter()-started))
+        return report
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/preview")
+    def preview_drawing(project: str, batch: str, body: c.DrawingPreview, user=Depends(current)):
+        source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
+        plans = stage1_drawing.preview_plans(batch, previous, records, prior, history, decisions, trial, body)
+        owner = draw_owner(project, batch, body.expected_head, user)
+        return commits.put(owner,source,"revision.batch_drawing",plans)
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/apply",status_code=202)
+    def apply_drawing(project: str, batch: str, body: c.DrawingApply, user=Depends(current)):
+        return commits.commit(draw_owner(project,batch,body.expected_head,user),user,body.preview_id,body.choice,body.confirmed)
+
+    return api
