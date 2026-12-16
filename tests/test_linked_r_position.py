@@ -13,7 +13,7 @@ from docx.oxml.ns import qn
 from fastapi.testclient import TestClient
 from rdkit import Chem
 
-from markush import workbuddy_sdk
+from markush import ai_preview, linked_r_batch, workbuddy_sdk
 from markush.app import create_app
 from markush.chemistry import decompose, identity, molecule, rebuild, serialize_draft_mol
 from markush.linked_r_batch import (
@@ -232,6 +232,9 @@ def test_chain_ai_applies_one_class_to_distinct_structures_and_checks_every_assi
     def complete(prompt, **kwargs):
         assert "R5 保留 N" in prompt and "private-" not in prompt
         assert '"family":"P1"' in prompt and '"count":2' in prompt
+        assert kwargs["priority"] == workbuddy_sdk.PRIORITY_INTERACTIVE
+        assert kwargs["timeout"] == 120 and 0 < kwargs["deadline"] - time.monotonic() <= 120
+        assert kwargs["profile"] == "standard" and kwargs["retries"] == 0 and kwargs.get("thinking") is None
         return '{"classes":[{"families":["P1","P99"],"label":"保留氮","reason":"从氮旁切开"}]}', {}
 
     monkeypatch.setattr(workbuddy_sdk, "complete", complete)
@@ -248,6 +251,68 @@ def test_chain_ai_applies_one_class_to_distinct_structures_and_checks_every_assi
     ]
     assert all(rebuild(core, result["assignments"][item["id"]]) == item["key"] for item in records)
     assert all(len(parts) == 2 for parts in group["assignments"].values())
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_workbuddy_failure_never_resends_to_another_provider(monkeypatch, cancel):
+    preview = ai_preview.Preview()
+    calls = []
+
+    def fail(prompt, **kwargs):
+        calls.append(kwargs)
+        if cancel:
+            preview.stopped.set()
+        raise workbuddy_sdk.WorkBuddySDKError("unavailable")
+
+    monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
+    monkeypatch.setattr(workbuddy_sdk, "complete", fail)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only")
+    monkeypatch.setattr(linked_r_batch.httpx, "post", lambda *a, **kw: pytest.fail("unexpected fallback"))
+    rows = [{"id": "A", "key": identity(molecule("Cc1ncc(NC2CCN(S(=O)(=O)C)CC2)cc1")), "problems": []}]
+    group = {**decompose(rows, "Cc1ncc([*:3])cc1")["groups"][0], "core": "Cc1ncc([*:3][*:5])cc1"}
+    with ai_preview.bind(preview):
+        if cancel:
+            with pytest.raises(ai_preview.PreviewCancelled):
+                ai_split_linked_r(group, rows)
+        else:
+            result = ai_split_linked_r(group, rows)
+            assert result["ai_source"] == "model_error" and not result["assignments"]
+            assert result["pending"][0]["id"] == "A"
+    call, = calls
+    assert call["profile"] == "standard" and call["retries"] == 0
+    assert call["timeout"] == 120 and 0 < call["deadline"] - time.monotonic() <= 120
+    assert call.get("thinking") is None
+
+
+def test_direct_provider_requires_absent_workbuddy_credentials(monkeypatch):
+    monkeypatch.setattr(workbuddy_sdk, "available", lambda: False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only")
+    monkeypatch.setattr(workbuddy_sdk, "api_keys", lambda: ["configured-but-unavailable"])
+    assert not linked_r_batch._ai_model_available()
+    monkeypatch.setattr(workbuddy_sdk, "api_keys", lambda: [])
+    assert linked_r_batch._ai_model_available()
+
+
+def test_chain_calculation_stops_between_candidates_and_does_not_cancel_other_requests(monkeypatch):
+    core = "Oc1ccc([*:3][*:5][*:6])cc1"
+    edges = linked_r_chain(molecule(core))
+    join = edges[0].join
+    group = {"core": core, "assignments": {"A": [f"R3=O([*:3])[*:{join}]", f"R5=CCN[*:{join}]"]}}
+    rows = [{"id": "A", "key": identity(molecule("Oc1ccc(ONCC)cc1")), "problems": []}]
+    preview = ai_preview.Preview()
+    calls = []
+
+    def first(*args, **kwargs):
+        calls.append(1)
+        preview.stopped.set()
+        return rebuild(*args, **kwargs)
+
+    monkeypatch.setattr(linked_r_batch, "rebuild", first)
+    with ai_preview.bind(preview), pytest.raises(ai_preview.PreviewCancelled):
+        chain_split_plan(group, rows, edges)
+    assert len(calls) == 1
+    result = chain_split_plan(group, rows, edges)
+    assert len(result["pending_groups"][0]["cuts"]) > 1
 
 
 @pytest.mark.parametrize(("site_count", "kind", "expected"), [
@@ -650,6 +715,9 @@ def test_save_automatically_resolves_chain_without_overwriting_newer_draft(tmp_p
     def complete(prompt, **kwargs):
         started.set()
         assert resume.wait(10)
+        assert kwargs["priority"] == workbuddy_sdk.PRIORITY_BACKGROUND
+        assert kwargs["timeout"] == 300 and 0 < kwargs["deadline"] - time.monotonic() <= 300
+        assert kwargs["profile"] == "standard" and kwargs["retries"] == 0
         if scenario == "failed":
             raise workbuddy_sdk.WorkBuddySDKError("模型暂时不可用。")
         return '{"classes":[{"families":["P1"],"label":"近端碳后","reason":"按连接位置统一切开"}]}', {}

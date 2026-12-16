@@ -2,13 +2,9 @@
 import csv
 import io
 import json
-import os
 import re
-import shutil
-import subprocess
 import time
 from collections import Counter
-from pathlib import Path
 
 from pydantic import Field, ValidationError
 from rdkit import Chem, rdBase
@@ -25,7 +21,6 @@ from .total_formula import (
 
 JOB_KIND = "total_formula_assisted"
 MODEL = "deepseek-v4.1-flash"
-RUNNER = Path(__file__).resolve().parents[1] / "integrations" / "codebuddy-stage1" / "query.mjs"
 PROMPT = """这些是分子的 CSV。请结合整批分子的结构变化，找一个具有实质共同结构、能覆盖所有分子的 Markush 骨架；不要只根据单个代表分子、片段数量或表面相似度决定。比较取代位置、连接方向与键型、拓扑关系、官能团和完整环系，并区分共同结构、可变取代基、可选连接段及原子类型变化。只交骨架和连接位，具体片段与组合由本地程序提取。优先保留各分子共同的环系，并保留立体信息。
 尽量用一个共同骨架表达整批化合物；变量位置须保持一致的结构含义。区分末端取代位点为 H、中间连接基为单键、可选或重复结构单元不存在，以及可变原子类型等情形。对于可选片段或连接基，只有在共同骨架仍能如实表达各分子的直接连接关系时才将其置为变量，不能擅自补入、删去或改写原子与键。不要因个别结构差异而排除整条输入或改变其他分子的变量含义；若一个 R 位或 X 位的差异属于不同类型，不要混作同一种变量。若两个固定部分通过可变桥链连接，core 可以用点号分开，R 标签标明连接方向。
 只输出一个 JSON 对象，包含 core（带 [*:1]、[*:2] 等 R 连接端编号的标准 SMILES）。若芳香环内的原子在 CH 与 N 之间变化，用 [cH:1] 标记，并加 "x_sites":1 和 "atom_choices":{"X1":["CH","N"]}。R 位与 X 位分别编号。环外原子不能写成小写芳香原子；[cH:1] 必须在芳香环的闭合路径上。输出前检查骨架本身是有效的 SMILES。
@@ -86,7 +81,7 @@ def request_layout(records, *, on_wait=None):
         output, details = workbuddy_sdk.complete(
             PROMPT + "\n" + buffer.getvalue(),
             system_prompt="Return a short JSON object from the supplied SMILES.",
-            timeout=240,
+            profile="layout", timeout=240, deadline=time.monotonic() + 240, retries=0,
             model=MODEL,
             priority=workbuddy_sdk.PRIORITY_USER_JOB,
             on_wait=on_wait,
@@ -220,13 +215,10 @@ def verify_layout(records, proposed):
 
 def suggest(records, progress):
     progress("正在等待 WorkBuddy 返回骨架", completed=0, total=2)
-    try:
-        candidate, details = request_layout(
-            records,
-            on_wait=lambda ahead: progress(f"排队等待 AI 通道（前方 {ahead} 个任务）", completed=0, total=2),
-        )
-    except TypeError:
-        candidate, details = request_layout(records)
+    candidate, details = request_layout(
+        records,
+        on_wait=lambda ahead: progress(f"排队等待 AI 通道（前方 {ahead} 个任务）", completed=0, total=2),
+    )
     progress("按模型连接位提取组合并回拼", completed=1, total=2)
     if not candidate:
         return {"status": "no_candidate", "message": "模型未找到适合整批分子的唯一通式。", "model_call": details}

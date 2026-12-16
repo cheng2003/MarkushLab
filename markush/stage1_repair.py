@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from copy import deepcopy
 
+from .ai_preview import checkpoint
 from .stage1_changes import edit_alignment, normalize_evidence
 from .stage1_mutations import combo_key, migrate_limits
 from .stage1_validation import check_repair, failed_assignments, repair_issue_details, trial_summary
@@ -90,6 +91,7 @@ def evaluate_repair(rules, records, previous, name, assignments, selected):
     if protected:
         raise _RejectedRows("修正会改动已回拼的编号，请保留原有结果，或单独进行人工调整。", protected)
 
+    checkpoint()
     draft = deepcopy(rules)
     group = repair_group(draft, name)
     for identifier in changed:
@@ -97,7 +99,8 @@ def evaluate_repair(rules, records, previous, name, assignments, selected):
     migrate_limits(original, group, rules["claims"], draft["claims"], records)
     normalize_evidence(draft)
     # Keep nested definitions intact. A repair that invalidates them needs human review.
-    outcome = calculate(records, draft, [], lambda _: None, alignment=edit_alignment(rules, draft, previous))
+    outcome = calculate(records, draft, [], lambda _: checkpoint(), alignment=edit_alignment(rules, draft, previous))
+    checkpoint()
     try:
         check_repair(previous, outcome, changed)
     except ValueError as error:
@@ -146,6 +149,7 @@ def _exclude_failed_rows(proposal, failed):
 
 def preview_repair(rules, records, previous, working, proposal):
     """Never persist trial results. The saved selection is checked again under the same policy."""
+    checkpoint()
     selected = proposal["assignments"]
     original = repair_group(rules, working["name"])
     outcome = previous
@@ -157,6 +161,7 @@ def preview_repair(rules, records, previous, working, proposal):
         # At most one local retry, with no second model call. A batch-wide failure
         # cannot be attributed to a specific group and must block the proposal.
         for attempt in range(2):
+            checkpoint()
             updated = {**original["assignments"], **working["assignments"], **selected}
             for key in withheld:
                 updated[key] = original["assignments"][key]

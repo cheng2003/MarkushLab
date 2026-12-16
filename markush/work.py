@@ -540,7 +540,8 @@ class Worker:
             records = decode(batch["records"])
         rules = decode(source["data"])
         group = next(item for item in rules["groups"] if item["name"] == payload["group"])
-        plan = classify_chain_cuts(group, records, linked_r_chain(molecule(group["core"])), progress=progress)
+        plan = classify_chain_cuts(group, records, linked_r_chain(molecule(group["core"])),
+                                   progress=progress, background=True)
         return {**plan, "group": group["name"], "assigned": len(plan["assignments"]),
                 "status": "ready" if plan["assignments"] else "unresolved"}
 

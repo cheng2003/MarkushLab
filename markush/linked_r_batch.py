@@ -3,12 +3,14 @@ import os
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from functools import lru_cache
+from time import monotonic
 from typing import NamedTuple
 
 import httpx
 from rdkit import Chem, rdBase
 
 from . import workbuddy_sdk
+from .ai_preview import checkpoint, set_stage
 from .stage1_mutations import apply_linked_edit, combo_key
 from .term_semantics import CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain
 from .chemistry import (
@@ -26,6 +28,10 @@ CHAIN_AI_JOB = "linked_chain_ai"
 CHAIN_AI_SETTING = "auto-linked-chain-ai"
 MAX_AI_GROUPS = 80
 MAX_AI_CHARACTERS = 24000
+# Total model budget, including the queue and any correction round. Local
+# verification of returned selections always runs to completion unless cancelled.
+INTERACTIVE_MODEL_SECONDS = 120
+BACKGROUND_MODEL_SECONDS = 300
 
 
 class SplitConnection(NamedTuple):
@@ -427,6 +433,7 @@ def _prepare_unsplit_context(group, records):
     segments_cache = {}
 
     for identifier, parts in group["assignments"].items():
+        checkpoint()
         if identifier not in valid:
             pending[identifier] = "该编号的输入仍待确认。"
             continue
@@ -475,6 +482,7 @@ def _cut_terms(ctx, ordinary, near_smiles, far_smiles):
 
 
 def _verify_cut_assignment(group, ctx, identifier, ordinary, near_smiles, far_smiles):
+    checkpoint()
     parts = _cut_terms(ctx, ordinary, near_smiles, far_smiles)
     if len(parts) > 100 or any(len(part) > 4000 for part in parts):
         return None, "拆分后的片段或组合超出草稿支持长度。"
@@ -696,8 +704,14 @@ def apply_position_split(group, records, strategy_id):
     }
 
 
+def _direct_deepseek_key():
+    # A missing SDK dependency or an unsuccessful request must never redirect
+    # the user's input to a different provider.
+    return "" if workbuddy_sdk.api_keys() else os.getenv("DEEPSEEK_API_KEY", "").strip()
+
+
 def _ai_model_available():
-    return workbuddy_sdk.available() or bool(os.getenv("DEEPSEEK_API_KEY", "").strip())
+    return workbuddy_sdk.available() or bool(_direct_deepseek_key())
 
 
 def _call_ai_for_multi_unit_cuts(unique_multi, near_label, far_label, instruction):
@@ -720,17 +734,23 @@ def _call_ai_for_multi_unit_cuts(unique_multi, near_label, far_label, instructio
         + '\n\nReturn JSON only: {"choices": {"F1": 1, ...}, "summary": "一句中文总结拆分逻辑"}'
     )
 
+    checkpoint()
     if workbuddy_sdk.available():
         try:
-            text, _ = workbuddy_sdk.complete(prompt, timeout=240, priority=workbuddy_sdk.PRIORITY_INTERACTIVE)
+            text, _ = workbuddy_sdk.complete(
+                prompt, profile="standard", priority=workbuddy_sdk.PRIORITY_INTERACTIVE, retries=0,
+                timeout=INTERACTIVE_MODEL_SECONDS, deadline=monotonic() + INTERACTIVE_MODEL_SECONDS,
+            )
             parsed = workbuddy_sdk.parse_json(text)
             if isinstance(parsed, dict) and isinstance(parsed.get("choices"), dict):
                 return parsed["choices"], str(parsed.get("summary") or ""), "workbuddy"
         except workbuddy_sdk.WorkBuddySDKError:
-            pass
+            checkpoint()
+        return {}, "WorkBuddy 未返回有效选择，已保留原片段，请人工核对。", "model_error"
 
-    deepseek_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    deepseek_key = _direct_deepseek_key()
     if deepseek_key:
+        set_stage("waiting_external")
         try:
             resp = httpx.post(
                 "https://api.deepseek.com/chat/completions",
@@ -753,6 +773,8 @@ def _call_ai_for_multi_unit_cuts(unique_multi, near_label, far_label, instructio
                     return parsed["choices"], str(parsed.get("summary") or ""), "deepseek"
         except (httpx.HTTPError, ValueError, KeyError, IndexError, workbuddy_sdk.WorkBuddySDKError):
             pass
+        finally:
+            set_stage("verifying")
 
     if _ai_model_available():
         return {}, "模型未返回有效的选择，请核对保留的原片段。", "model_error"
@@ -773,6 +795,7 @@ def _local_consensus_strategy(instruction, unique_multi):
 
 def ai_split_linked_r(group, records, instruction=""):
     """Deterministically assign 2-unit fragments and use AI (or chemical consensus fallback) for 3+ unit fragments."""
+    set_stage("local")
     ctx = _prepare_unsplit_context(group, records)
     assignments = {}
     pending = dict(ctx["pending"])
@@ -824,11 +847,14 @@ def ai_split_linked_r(group, records, instruction=""):
         choices, ai_summary, ai_source = _call_ai_for_multi_unit_cuts(
             submitted, ctx["near_label"], ctx["far_label"], instruction,
         )
-        fallback_strategy, fallback_summary = _local_consensus_strategy(instruction, unique_multi)
         local = ai_source == "local_heuristic"
-        summary = fallback_summary if local else ai_summary
+        if local:
+            fallback_strategy, summary = _local_consensus_strategy(instruction, unique_multi)
+        else:
+            summary = ai_summary
 
         for original, info in multi_groups.items():
+            checkpoint()
             key = info["key"]
             seg = ctx["segments"][original]
             if local:
@@ -992,6 +1018,7 @@ def remerge_linked_r_assignments(group):
     params.label = Chem.MolzipLabel.AtomMapNumber
     merged = {}
     for identifier, parts in group["assignments"].items():
+        checkpoint()
         try:
             values, ordinary = split_linked_r_values(parts)
         except ValueError:
@@ -1179,6 +1206,7 @@ def cut_review(identifier, flag):
 
 
 def verified_cut(group, parts, target, join):
+    checkpoint()
     if len(parts) > 100 or any(len(part) > 4000 for part in parts):
         raise CandidateSearchLimit("候选片段超过长度或数量上限，请核对变量边界。")
     try:
@@ -1206,6 +1234,7 @@ def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=No
         pending[original, locations, tuple(cuts), tuple(ring), tuple(direct), reason, code].append(identifier)
 
     for identifier, parts in group["assignments"].items():
+        checkpoint()
         with cut_review(identifier, flag) as context:
             try:
                 values, ordinary = split_linked_r_values(parts)
@@ -1422,6 +1451,7 @@ def chain_cut_families(pending_groups, edges):
     offset = {edge.near_site: index for index, edge in enumerate(edges)}
     families = defaultdict(list)
     for entry in pending_groups:
+        checkpoint()
         if len(entry["cuts"]) < 2:
             continue
         connections = edges[offset[entry["sites"][0]]:]
@@ -1532,7 +1562,8 @@ def preview_similar_chain_cuts(group, records, edges, reference_id, review_cut):
             )}
 
 
-def classify_chain_cuts(group, records, edges, instruction="", *, progress=None):
+def classify_chain_cuts(group, records, edges, instruction="", *, progress=None, background=False):
+    set_stage("local")
     use_model = workbuddy_sdk.available()
     if progress:
         progress("正在整理候选切法")
@@ -1568,7 +1599,7 @@ def classify_chain_cuts(group, records, edges, instruction="", *, progress=None)
             "examples 展示原结构与按 sites 顺序切开的片段，members 是匿名代号。"
             "选择符合用户归属要求的类别。无要求时优先可解释、化学一致且覆盖较多的类别。"
             "同一代号可能出现在多个候选类中，它只应选择一种归属。"
-            "按优先顺序输出类别，给每类写短名称和一句理由。切口含义相同的 family 可合并。"
+            "按优先顺序输出类别，每类写短名称和一句切口依据（尽量在30字内），无需复述样本。切口含义相同的 family 可合并。"
             "不确定的类别可以省略。不要创造切法，只输出 JSON。"
             '\n格式 {"classes":[{"families":["P1"],"label":"环氮与磺酰基之间","reason":"环留在内侧变量"}]}'
             + "\n用户归属要求：" + (instruction.strip() or "无") + "\n" + "\n".join(lines)
@@ -1576,9 +1607,10 @@ def classify_chain_cuts(group, records, edges, instruction="", *, progress=None)
         try:
             if progress:
                 progress("正在等待 WorkBuddy 返回归类建议")
+            budget = BACKGROUND_MODEL_SECONDS if background else INTERACTIVE_MODEL_SECONDS
             output, _ = workbuddy_sdk.complete(
-                prompt, timeout=300,
-                priority=workbuddy_sdk.PRIORITY_USER_JOB,
+                prompt, profile="standard", timeout=budget, deadline=monotonic() + budget, retries=0,
+                priority=workbuddy_sdk.PRIORITY_BACKGROUND if background else workbuddy_sdk.PRIORITY_INTERACTIVE,
                 on_wait=(lambda ahead: progress(f"排队等待 AI 通道（前方 {ahead} 个任务）")) if progress else None,
             )
             parsed = workbuddy_sdk.parse_json(output)
@@ -1621,6 +1653,7 @@ def verify_chain_families(group, records, edges, pending, submitted, proposals, 
         for members in families:
             first = None
             for member in members:
+                checkpoint()
                 if any(identifier in assignments for identifier in member["ids"]):
                     continue
                 subset = {identifier: group["assignments"][identifier] for identifier in member["ids"]}
@@ -1654,6 +1687,7 @@ def verify_chain_families(group, records, edges, pending, submitted, proposals, 
 
 def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=False, feedback=None, graph=None,
                        max_rounds=2):
+    set_stage("local")
     if not workbuddy_sdk.available():
         raise ValueError("当前工作台尚未配置 WorkBuddy，仍可在分组中选择切法。")
     max_rounds = max(1, min(int(max_rounds), 3))
@@ -1668,6 +1702,7 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
         pending_groups = chain_split_plan(group, records, edges)["pending_groups"]
     ambiguous = []
     for pending in pending_groups:
+        checkpoint()
         if graph is not None:
             if len(pending["cuts"]) > 1 and not pending.get("more_segments"):
                 ambiguous.append({**pending, "kinds": ["graph_cut"] * len(pending["cuts"]),
@@ -1756,7 +1791,7 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
             "明确区分末端取 H、中间变量为单键、变量单元缺失和可变原子类型；只有候选明确表示且回拼符合原结构时才选择相应情形，不把空缺一律解释为 H。"
             "如果候选涉及官能团或环系，保持其完整性；不得为追求相似而切断环系、改变键型或丢失已正确识别的片段。"
             "若缺乏整批一致的化学依据、存在多个同等合理位置，或没有满足用户要求的候选，省略该组，交由人工确认。"
-            "不要返回结构文本或创建新连接键。只输出 JSON，choices 的值必须是整数。"
+            "不要返回结构文本或创建新连接键。只输出 JSON，choices 的值必须是整数。summary 用一句中文概括共同依据。"
             + "\n格式 " + example
             + ("\n涉及变量：" + "、".join(labels.values()) if graph is not None else "\n变量顺序：" + "—".join(labels.values()))
             + "\n用户归属要求：" + (instruction.strip() or "无，按本批候选的共同结构位置判断")
@@ -1771,11 +1806,16 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
     retry_errors = None
     accepted_notes = []
 
+    deadline = monotonic() + INTERACTIVE_MODEL_SECONDS
     while pending_codes and rounds_used < max_rounds:
+        checkpoint()
         rounds_used += 1
         prompt, allow_new_rules = build_prompt(pending_codes, retry_errors, accepted_notes if retry_errors else None)
         try:
-            response, _ = workbuddy_sdk.complete(prompt, timeout=300, priority=workbuddy_sdk.PRIORITY_INTERACTIVE)
+            response, _ = workbuddy_sdk.complete(
+                prompt, profile="standard", priority=workbuddy_sdk.PRIORITY_INTERACTIVE, retries=0,
+                timeout=INTERACTIVE_MODEL_SECONDS, deadline=deadline,
+            )
             parsed = workbuddy_sdk.parse_json(response)
         except workbuddy_sdk.WorkBuddySDKError as exc:
             if rounds_used == 1:
@@ -1797,6 +1837,7 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
         next_retry_codes = []
         next_retry_errors = []
         for code in pending_codes:
+            checkpoint()
             entry = submitted[code]
             option = selected.get(code)
             rule = rules.get(code)
@@ -1846,7 +1887,7 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
             recommendations.append(recommendation)
             accepted_notes.append({"group": code, "cut": list(cut)})
 
-        if not next_retry_codes or rounds_used >= max_rounds:
+        if not next_retry_codes or rounds_used >= max_rounds or monotonic() >= deadline:
             break
         retried_groups += len(next_retry_codes)
         pending_codes = next_retry_codes

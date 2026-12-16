@@ -1382,7 +1382,7 @@ def test_assisted_formula_can_compare_an_exact_result_with_unresolved_positions(
     monkeypatch.setattr(stage1_assist, "available", lambda: True)
     requests = []
 
-    def return_same_formula(records):
+    def return_same_formula(records, *, on_wait=None):
         requests.append([row["id"] for row in records])
         group = local["group"]
         candidate = stage1_assist.CandidateLayout(core=group["core"], x_sites=group.get("x_sites", 0),
