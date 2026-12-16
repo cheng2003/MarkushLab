@@ -69,6 +69,9 @@ try {
       CODEBUDDY_API_KEY:key, CODEBUDDY_INTERNET_ENVIRONMENT:'internal',
       CODEBUDDY_CONFIG_DIR:directory, CODEBUDDY_MAX_RETRIES:'0',
       CODEBUDDY_RETRY_WATCHDOG:'0', DISABLE_TELEMETRY:'1',
+      // The isolated JSON runner uses no plugins. Avoid populating thousands
+      // of marketplace files in every single-use directory.
+      CODEBUDDY_SKIP_BUILTIN_MARKETPLACE:'1', DISABLE_AUTOUPDATER:'1',
     },
   }
   // query.connect() performs the handshake, but does not iterate the prompt.
