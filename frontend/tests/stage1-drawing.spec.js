@@ -464,3 +464,145 @@ test('图中位点显示名互换后按可见名称比较和展示取值',async 
   expect(await terms.allTextContents()).toEqual(['R2','R1'])
   expect(await head()).toBeNull()
 })
+
+test('暂存我的偏好和例外后跨标签恢复，重新预检，不恢复锁或传输授权',async ({page})=>{
+  const {open,run,results,modal,preview,head} = await batch(page,'手绘暂存与恢复',chainRows)
+  let requests=0
+  page.on('request',r=>{ if (r.url().endsWith('/drawing/compare')) requests++ })
+  await open(chain)
+  const text='R17为亚甲基，R26为单键直连'
+  await modal.getByLabel('本次整批拆分偏好').fill(text)
+  await run()
+  await results.getByText(/^逐行排除例外/).click()
+  await results.getByRole('checkbox',{name:'排除 B'}).check()
+  await modal.getByLabel(/锁定本次选择/).check()
+  await button(modal,'暂存并关闭').click()
+  await expect(modal).toHaveCount(0)
+  expect(await head()).toBeNull()
+  const other=await page.context().newPage()
+  try {
+    await other.goto(page.url())
+    await button(other,'画通式拆整批').click()
+    await button(other,'恢复暂存的选择').click()
+    await expect(other.getByLabel('本次整批拆分偏好')).toHaveValue(text)
+    await expect(other.getByText(/已恢复暂存的偏好/)).toBeVisible()
+    await expect(other.getByLabel(/锁定本次选择/)).not.toBeChecked()
+    await open('')
+    await button(modal,'恢复暂存的选择').click()
+    await expect(results).toContainText('已排除 1 条')
+    await button(other,'暂存并关闭').click()
+    await expect(other.getByRole('dialog',{name:'画通式拆整批'})).toHaveCount(0)
+    await button(modal,'暂存并关闭').click()
+    await expect(modal).toContainText('另一窗口已暂存新选择')
+    const plan=await preview()
+    expect(plan.request).toMatchObject({excluded_ids:['B'],lock:false,instruction:text})
+    expect(plan.request.selections[0].ids).toEqual(['A'])
+    expect(requests).toBe(0)
+    expect(await head()).toBeNull()
+  } finally { await other.close() }
+})
+
+test('跨类共同氮边界一次填入并预检，保留其它分子',async ({page})=>{
+  const tails=['C(=O)NC2CCOCC2','S(=O)(=O)NCC','C(=O)Nc2ncccn2','C(=O)N(C)CC']
+  const rows=tails.map((tail,i)=>'T'+i+',COc1nc('+tail+')cc(Br)c1')
+  const {open,run,results,preview,head}=await batch(page,'跨系列归属核对',rows)
+  await open('COc1nc([*:8][*:13])cc(Br)c1')
+  await run()
+  await button(results,'酰胺或磺酰胺氮归 R8 · 填入 3 条').click()
+  const plan=await preview()
+  expect(plan.request.selections.flatMap(p=>p.ids).sort()).toEqual(['T0','T1','T2'])
+  expect(plan.response.strict.after).toBe(3)
+  expect(await head()).toBeNull()
+})
+
+test('明确采用直连前独立预检，重开后可切换到末端氢',async ({page})=>{
+  const {open,run,results,confirm,head,apply,preview}=await batch(page,'整批直连回读',['A,CCc1ccccc1','B,NNc1ccccc1'])
+  const core='c1ccc([*:1][*:2])cc1'
+  await open(core)
+  await run()
+  const response=page.waitForResponse(r=>r.url().endsWith('/drawing/preview'))
+  await button(results,'预检R1 取单键直连').click()
+  const reply=await response
+  await expect(confirm).toContainText('整批将改为R1 取单键直连')
+  expect(await head()).toBeNull()
+  const data=await reply.json()
+  expect(data.strict.extra_count).toBe(0)
+  const saved=await apply({response:data,request:reply.request().postDataJSON()})
+  expect(saved.job.result.verified_ids.sort()).toEqual(['A','B'])
+  await open(core)
+  await run()
+  const card=results.locator('.drawing-option').filter({hasText:'R2 取末端 H'})
+  await card.getByRole('button',{name:/采用切法/}).click()
+  const other=await preview()
+  expect(other.response.strict.extra_count).toBe(0)
+  const changed=await apply(other)
+  expect(changed.revision.data.groups[0].assignments).not.toEqual(saved.revision.data.groups[0].assignments)
+  expect(changed.job.result.verified_ids.sort()).toEqual(['A','B'])
+})
+
+test('明确双键构型的输入只提供改图复算，不替用户修改',async ({page})=>{
+  const {open,run,results,head,input}=await batch(page,'未标明双键',['A,N#Cc1nc(/C=C/Cl)cc(Br)c1'])
+  const core='N#Cc1nc(C=C[*:12])cc(Br)c1'
+  await open(core)
+  await run()
+  await expect(input).toHaveValue(core)
+  await button(results,'按此构型重新试算').click()
+  await expect(input).not.toHaveValue(core)
+  await expect(results).toContainText('自动匹配 1 条')
+  expect(await head()).toBeNull()
+})
+
+test('单独暂不采用在跨类按位置选择和暂存恢复之后仍有效',async ({page})=>{
+  const {open,run,results,modal,preview,head}=await batch(page,'手工留空保护',[
+    'A,N#Cc1cc(F)cc(CNC)c1','B,N#Cc1cc(F)cc(CNO)c1'])
+  await open('N#Cc1cc(F)cc([*:1][*:2])c1')
+  const {result}=await run()
+  await button(results,'采用切法 1（2 条）').click()
+  await results.getByLabel('单独调整 A').selectOption('')
+  await results.getByLabel('跨类按位置选择').selectOption(result.position_choices[0].id)
+  await expect(results).toContainText('已明确暂不采用 1 条')
+  await button(modal,'暂存并关闭').click()
+  await expect(modal).toHaveCount(0)
+  await open('')
+  await button(modal,'恢复暂存的选择').click()
+  await expect(results.getByLabel('单独调整 A')).toHaveValue('')
+  const plan=await preview()
+  expect(plan.request.selections.flatMap(p=>p.ids)).toEqual(['B'])
+  expect(await head()).toBeNull()
+})
+
+test('手动停止等待后不再展示后台建议',async ({page})=>{
+  const {open,run,results,modal,head}=await batch(page,'停止模型等待',chainRows)
+  for (const [pattern,flag] of [['**/api/projects/*','chain_ai_auto'],['**/drawing','ai_available']]) {
+    await page.route(pattern,async route=>{
+      const response=await route.fetch()
+      await route.fulfill({response,json:{...await response.json(),[flag]:true}})
+    })
+  }
+  let release
+  const waiting=new Promise(resolve=>{release=resolve})
+  await page.route('**/drawing/compare',async route=>{
+    await waiting
+    await route.fulfill({json:{note:'取消后答复',trials:[],rounds:1}}).catch(()=>{})
+  })
+  await open(chain)
+  await modal.getByLabel('本次整批拆分偏好').fill('只需要留很小一段')
+  await run()
+  try { await button(results,'停止等待').click() }
+  finally { release() }
+  await expect(results).toContainText('已停止等待')
+  await expect(results).not.toContainText('取消后答复')
+  expect(await head()).toBeNull()
+})
+
+test('偏好未核实时不把唯一常规切口视作自动采用',async ({page})=>{
+  const {open,run,results,modal,head}=await batch(page,'常规切口补充核对',['A,NCc1cccc(Cl)c1','B,BrCc1cccc(Cl)c1'])
+  await open('Clc1cccc([*:3][*:6])c1')
+  await modal.getByLabel('本次整批拆分偏好').fill('按另一个项目的习惯拆开')
+  const {request,result}=await run()
+  expect(request.check_cut_preference).toBe(true)
+  expect(result.auto_ids).toHaveLength(0)
+  await expect(results).toContainText('自动匹配 0 条')
+  await expect(button(modal,'预检整批改动')).toBeDisabled()
+  expect(await head()).toBeNull()
+})

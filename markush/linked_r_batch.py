@@ -1,6 +1,7 @@
 import json
 import os
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -9,6 +10,7 @@ from rdkit import Chem, rdBase
 
 from . import workbuddy_sdk
 from .stage1_mutations import apply_linked_edit, combo_key
+from .term_semantics import CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain
 from .chemistry import (
     atom_variable_count,
     core_site_labels,
@@ -1164,6 +1166,30 @@ def _reference_matcher(references):
     return supported
 
 
+@contextmanager
+def cut_review(identifier, flag):
+    """One unresolved candidate revokes uniqueness for this row, not its neighbours."""
+    context = {}
+    try:
+        yield context
+    except CandidateSearchLimit as error:
+        flag(identifier, str(error), code="search_limited", **context)
+    except (ReconstructionUncertain, RuntimeError):
+        flag(identifier, "切分候选核算发生异常，尚未核完本条归属。", code="calculation_failed", **context)
+
+
+def verified_cut(group, parts, target, join):
+    if len(parts) > 100 or any(len(part) > 4000 for part in parts):
+        raise CandidateSearchLimit("候选片段超过长度或数量上限，请核对变量边界。")
+    try:
+        return join(group["core"], parts, x_sites=atom_variable_count(group),
+                    atom_choices=group.get("atom_choices")) == target
+    except ChemicalExclusion:
+        return False
+    except (RuntimeError, ValueError) as error:
+        raise ReconstructionUncertain("切分候选未能核算。") from error
+
+
 def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=None, independent=False):
     """Apply only uniquely verified cuts, or one explicitly selected cut for a review group."""
     sites = chain_sites(edges)
@@ -1174,110 +1200,109 @@ def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=No
     references, optional_rows = set(), []
 
     def verifies(parts, identifier):
-        if identifier not in valid or len(parts) > 100 or any(len(part) > 4000 for part in parts):
-            return False
-        try:
-            return rebuild(group["core"], parts, x_sites=atom_variable_count(group),
-                           atom_choices=group.get("atom_choices")) == valid[identifier]
-        except ValueError:
-            return False
+        return identifier in valid and verified_cut(group, parts, valid[identifier], rebuild)
 
-    def flag(identifier, reason, *, original=None, locations=(), cuts=(), ring=(), direct=()):
-        pending[original, locations, tuple(cuts), tuple(ring), tuple(direct), reason].append(identifier)
+    def flag(identifier, reason, *, original=None, locations=(), cuts=(), ring=(), direct=(), code=None):
+        pending[original, locations, tuple(cuts), tuple(ring), tuple(direct), reason, code].append(identifier)
 
     for identifier, parts in group["assignments"].items():
-        try:
-            values, ordinary = split_linked_r_values(parts)
-        except ValueError as exc:
-            flag(identifier, str(exc))
-            continue
-        if identifier not in valid:
-            flag(identifier, "该编号的输入仍待确认。")
-        elif values and set(values) == set(sites):
-            if verifies(parts, identifier):
-                preserved += 1
-                references.add(_chain_pattern(parts, sites))
-            else:
-                flag(identifier, "当前取值未能拼回原分子，请核对已有片段。")
-        else:
-            if values and set(values) == set(sites[:len(values)]):
-                offset = len(values) - 1
-                tail = values[sites[offset]]
-                prefix = [*ordinary, *(f"{site}={values[site]}" for site in sites[:offset])]
-            elif not values:
-                offset = 0
-                attached = [part for part in ordinary if (mol := molecule(part)) is not None
-                            and any(not a.GetAtomicNum() and a.GetAtomMapNum() == edges[0].anchor for a in mol.GetAtoms())]
-                tail = attached[0] if len(attached) == 1 else None
-                prefix = [part for part in ordinary if part != tail]
-            else:
-                tail = None
-            fragment = molecule(tail)
-            if fragment is None:
-                flag(identifier, "找不到完整且唯一的起始片段，请核对已有取值。")
+        with cut_review(identifier, flag) as context:
+            try:
+                values, ordinary = split_linked_r_values(parts)
+            except ValueError as exc:
+                flag(identifier, str(exc))
                 continue
-            tail = Chem.MolToSmiles(fragment)
-            tail_sites = tuple(sites[offset:])
-            tail_edges = edges[offset:]
-
-            def verified_cuts(cuts):
-                verified = {}
-                for cut in cuts:
-                    candidate = [*prefix, *(f"{site}={value}" for site, value in zip(tail_sites, cut, strict=True))]
-                    if verifies(candidate, identifier):
-                        verified[cut] = candidate
-                return verified
-
-            if terminal_rule is not None:
-                paths = terminal_hydrogen_paths(tail, tail_edges)
-                cut = execute_terminal_hydrogen_rule(paths, tail_edges[-1], terminal_rule)
-                verified = verified_cuts((cut,)) if cut else {}
-                if cut in verified:
-                    assignments[identifier] = verified[cut]
+            if identifier not in valid:
+                flag(identifier, "该编号的输入仍待确认。")
+            elif values and set(values) == set(sites):
+                if verifies(parts, identifier):
+                    preserved += 1
+                    references.add(_chain_pattern(parts, sites))
                 else:
-                    flag(identifier, "建议的环上 H 位点无法用于该原片段或回拼失败。", original=tail, locations=tail_sites)
-                continue
-
-            candidates, reason = options_by_tail(tail, tail_edges)
-            verified = verified_cuts(candidates)
-            fallback_h = False
-            if not verified and not reason:
-                fallback, reason = options_by_tail(tail, tail_edges, terminal_hydrogen=True)
-                verified = verified_cuts(fallback)
-                fallback_h = True
-            chosen = review_cut
-            if chosen is None and len(verified) == 1 and not fallback_h:
-                chosen, = verified
-                references.add(_chain_pattern(verified[chosen], sites))
-            if chosen in verified:
-                assignments[identifier] = verified[chosen]
-                continue
-            ring_hydrogen = {}
-            if not verified and not reason and len(tail_sites) == 2:
-                # Keep the established prefix. Ring H positions always require explicit selection.
-                ring_hydrogen = verified_cuts(sorted(_ring_hydrogen_cuts(fragment, edges[offset])))
-            if review_cut in ring_hydrogen:
-                assignments[identifier] = ring_hydrogen[review_cut]
-                continue
-            direct_bonds = {}
-            if not reason and (not verified or fallback_h or review_cut is not None):
-                candidates, optional_reason = options_by_tail(
-                    tail, tail_edges, terminal_hydrogen=True, optional_bond=True)
-                direct_bonds = verified_cuts(candidates)
-                if review_cut in direct_bonds:
-                    assignments[identifier] = direct_bonds[review_cut]
+                    flag(identifier, "当前取值未能拼回原分子，请核对已有片段。")
+            else:
+                if values and set(values) == set(sites[:len(values)]):
+                    offset = len(values) - 1
+                    tail = values[sites[offset]]
+                    prefix = [*ordinary, *(f"{site}={values[site]}" for site in sites[:offset])]
+                elif not values:
+                    offset = 0
+                    attached = [part for part in ordinary if (mol := molecule(part)) is not None
+                                and any(not a.GetAtomicNum() and a.GetAtomMapNum() == edges[0].anchor for a in mol.GetAtoms())]
+                    tail = attached[0] if len(attached) == 1 else None
+                    prefix = [part for part in ordinary if part != tail]
+                else:
+                    tail = None
+                fragment = molecule(tail)
+                if fragment is None:
+                    flag(identifier, "找不到完整且唯一的起始片段，请核对已有取值。")
                     continue
-                reason = optional_reason
-            if (review_cut is None and not reason and not ring_hydrogen
-                    and (direct_bonds or (fallback_h and verified))):
-                optional_rows.append((identifier, tail, tail_sites, verified, direct_bonds))
-                continue
-            reason = reason or ("有多种可回拼的切法，请确认变量归属。" if verified else
-                                "保留前面的取值后，可核对末位取 H 的环上位置。" if ring_hydrogen else
-                                "候选可用单键代替相连变量，请确认对应位置。" if direct_bonds else
-                                "没有找到能按通式键型切开并完整回拼的切法。")
-            flag(identifier, reason, original=tail, locations=tail_sites,
-                 cuts=verified, ring=ring_hydrogen, direct=direct_bonds)
+                tail = Chem.MolToSmiles(fragment)
+                tail_sites = tuple(sites[offset:])
+                tail_edges = edges[offset:]
+                context.update(original=tail, locations=tail_sites)
+
+                def verified_cuts(cuts):
+                    verified = {}
+                    for cut in cuts:
+                        candidate = [*prefix, *(f"{site}={value}" for site, value in zip(tail_sites, cut, strict=True))]
+                        if verifies(candidate, identifier):
+                            verified[cut] = candidate
+                    return verified
+
+                if terminal_rule is not None:
+                    paths = terminal_hydrogen_paths(tail, tail_edges)
+                    cut = execute_terminal_hydrogen_rule(paths, tail_edges[-1], terminal_rule)
+                    verified = verified_cuts((cut,)) if cut else {}
+                    if cut in verified:
+                        assignments[identifier] = verified[cut]
+                    else:
+                        flag(identifier, "建议的环上 H 位点无法用于该原片段或回拼失败。", original=tail, locations=tail_sites)
+                    continue
+
+                candidates, reason = options_by_tail(tail, tail_edges)
+                verified = verified_cuts(candidates)
+                fallback_h = False
+                if not verified and not reason:
+                    fallback, reason = options_by_tail(tail, tail_edges, terminal_hydrogen=True)
+                    verified = verified_cuts(fallback)
+                    fallback_h = True
+                chosen = review_cut
+                if chosen is None and len(verified) == 1 and not fallback_h:
+                    chosen, = verified
+                    references.add(_chain_pattern(verified[chosen], sites))
+                if chosen in verified:
+                    assignments[identifier] = verified[chosen]
+                    continue
+                ring_hydrogen = {}
+                if not verified and not reason and len(tail_sites) == 2:
+                    # Keep the established prefix. Ring H positions always require explicit selection.
+                    ring_hydrogen = verified_cuts(sorted(_ring_hydrogen_cuts(fragment, edges[offset])))
+                if review_cut in ring_hydrogen:
+                    assignments[identifier] = ring_hydrogen[review_cut]
+                    continue
+                direct_bonds = {}
+                if not reason and (not verified or fallback_h or review_cut is not None):
+                    candidates, optional_reason = options_by_tail(
+                        tail, tail_edges, terminal_hydrogen=True, optional_bond=True)
+                    direct_bonds = verified_cuts(candidates)
+                    if review_cut in direct_bonds:
+                        assignments[identifier] = direct_bonds[review_cut]
+                        continue
+                    reason = optional_reason
+                if reason:
+                    # chain_candidates emits a reason only on exhaustion of its state budget.
+                    raise CandidateSearchLimit(reason)
+                if (review_cut is None and not reason and not ring_hydrogen
+                        and (direct_bonds or (fallback_h and verified))):
+                    optional_rows.append((identifier, tail, tail_sites, verified, direct_bonds))
+                    continue
+                reason = reason or ("有多种可回拼的切法，请确认变量归属。" if verified else
+                                    "保留前面的取值后，可核对末位取 H 的环上位置。" if ring_hydrogen else
+                                    "候选可用单键代替相连变量，请确认对应位置。" if direct_bonds else
+                                    "没有找到能按通式键型切开并完整回拼的切法。")
+                flag(identifier, reason, original=tail, locations=tail_sites,
+                     cuts=verified, ring=ring_hydrogen, direct=direct_bonds)
 
     # Only complete, independently verified rows can supply evidence. Do not
     # combine different molecules' fragments or learn from another fallback.
@@ -1304,9 +1329,10 @@ def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=No
     return {"assignments": assignments, "preserved": preserved, "total": len(group["assignments"]),
             "pending_groups": [
                 {"original": original, "sites": locations, "cuts": cuts, "reason": reason, "ids": ids,
+                 **({"code":code} if code else {}),
                  **({"ring_hydrogen_cuts": ring_cuts} if ring_cuts else {}),
                  **({"optional_bond_cuts": direct_cuts} if direct_cuts else {})}
-                for (original, locations, cuts, ring_cuts, direct_cuts, reason), ids in pending.items()
+                for (original, locations, cuts, ring_cuts, direct_cuts, reason, code), ids in pending.items()
             ]}
 
 

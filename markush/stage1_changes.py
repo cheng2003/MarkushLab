@@ -7,7 +7,7 @@ from collections import Counter
 
 from .chemistry import linked_r_layout, molecule
 from .partial_evidence import clear_stale_partial_evidence
-from .site_mapping import verified_relabeling
+from .site_mapping import pair_groups, verified_relabeling
 from .stage1_anchor_review import review_anchors
 from .stage1_mutations import combo_key
 from .stage1_validation import clean_stage1, consistent_reference
@@ -33,12 +33,13 @@ def edit_alignment(before, after, prior):
     # A bijective relabeling can carry a clean reference only after rechecking
     # the entire numbered graph, every transferred cut and its rebuilt product.
     checks = prior.get("validation", {}).get("checks", {})
-    if (same_batch and before.get("batch_id") and old.keys() == new.keys()
+    if (same_batch and before.get("batch_id") and len(old) == len(new)
             and checks.get("assignments") and checks.get("reference") and consistent_reference(reference)):
-        originals = {g["name"]: g for g in before["groups"]}
+        originals = pair_groups({g["name"]:g for g in before["groups"]},
+                                {g["name"]:g for g in after["groups"]})
         verified = set(prior["verified_ids"])
-        if all(group["assignments"].keys() <= verified and (
-                old[group["name"]] == new[group["name"]]
+        if len(originals) == len(new) and all(group["assignments"].keys() <= verified and (
+                old[originals[group["name"]]["name"]] == new[group["name"]]
                 or verified_relabeling(originals[group["name"]], group)) for group in after["groups"]):
             return reference
     return {"status": "unchecked", "message": "结构或归属已变更，请重新核对参考连接位置。",
@@ -185,7 +186,10 @@ def summarize_change(before, after, prior, outcome, total, *, pending=(), force=
                 if (delta["lost"] and not repair_only) or dependent or delta["transferred"] or new_extras:
                     label = "已列结构" if delta["complete"] else "当前已算出的结构（未核完）"
                     risks.append(f"权利要求 {key} 的{label}减少 {delta['lost']} 个，新增 {delta['gained']} 个。")
-    changed_verified = set(changed).intersection(old_ids, new_ids, old_terms, new_terms)
+    anchors = review_anchors(old_groups, new_groups, prior, outcome, records)
+    # A group title or a renumbered join is not a changed cut. Only remove
+    # rows for which both the complete graph and every port agree.
+    changed_verified = set(changed).intersection(old_ids, new_ids, old_terms, new_terms) - anchors.equivalent
     groups_changed = {new_terms[key][0] for key in changed_verified}
     if any(old_terms[key][0] != new_terms[key][0] for key in changed_verified):
         risks.append("有已回拼的编号转入其它通式，请确认归组。")
@@ -194,7 +198,6 @@ def summarize_change(before, after, prior, outcome, total, *, pending=(), force=
            for k in groups_changed):
         risks.append("已有分子的切分归属改变，仍能回拼，请核对切口与变量位置。")
 
-    anchors = review_anchors(old_groups, new_groups, prior, outcome, records)
     risks.extend(anchors.warnings())
     summary = dict(before=len(old_ids), after=len(new_ids), total=total, lost=lost,
                 **anchors.summary(),

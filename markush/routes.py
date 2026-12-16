@@ -6,7 +6,8 @@ from dataclasses import replace
 from time import monotonic, perf_counter
 from pathlib import Path
 
-from fastapi import Depends, File, HTTPException, Response, UploadFile
+from anyio import from_thread
+from fastapi import Depends, File, HTTPException, Request, Response, UploadFile
 
 from . import contracts as c
 from .core_edit import plan_edit, prepare_form_changes
@@ -1102,6 +1103,8 @@ def install_routes(api, store, worker, current):
                 # current version's evidence, restrictions or user decisions.
                 if source_id != head_id and decisions_for(db, head_id) != decisions_for(db, source_id):
                     raise HTTPException(409, "试算后人工归属决定已更新，请在当前稿重新试算唯一通式。")
+                if source_id != head_id:
+                    stage1_drawing.check_switch_history(db, head_id, source_id)
                 records = decode(scoped(db, "batches", project, batch_id)["records"])
                 alternative, alignment = total_formula_for_save(
                     db, project, source_id, decode(head["data"]), records, job["id"], assisted=body.assisted)
@@ -1120,6 +1123,7 @@ def install_routes(api, store, worker, current):
                         raise HTTPException(409, "项目已进入后续阶段，不能直接切换第一阶段通式方案。")
                     if decisions_for(wdb, head_id) != decisions_for(wdb, switch_existing):
                         raise HTTPException(409, "两个方案的人工归属决定不同，请先核对分子追溯中的锁定与历史复用设置。")
+                    stage1_drawing.check_switch_history(wdb, head_id, switch_existing)
                     wdb.execute("UPDATE projects SET head_id=? WHERE id=?", (switch_existing, project))
                     audit(wdb, project, user["id"], "project.switch_scheme", switch_existing)
             return {"revision_id": switch_existing, "scheme": body.scheme, "created": False}
@@ -1617,6 +1621,7 @@ def install_routes(api, store, worker, current):
         source, previous, records, _, history, decisions = drawing_source(project,batch,body.expected_head,user)
         context = stage1_drawing.drawing_context(previous,decisions,history)
         payload = dict(version=stage1_drawing.DRAW_VERSION, formula=formula, expected_head=body.expected_head,
+                       check_cut_preference=body.check_cut_preference,
                        rules_digest=source.parent_digest, records=records, **context)
         with store.connection(write=True) as db:
             current = access(db,project,user)
@@ -1644,6 +1649,31 @@ def install_routes(api, store, worker, current):
             source = replace(source, drawing_job=body.job_id, drawing_digest=fingerprint(job["payload"]+":"+job["result"]))
         return source, previous, records, prior, history, decisions, decode(job["result"])
 
+    @api.get("/api/projects/{project}/batches/{batch}/drawing/draft")
+    def read_drawing_draft(project: str, batch: str, user=Depends(current)):
+        from .drawing_scratch import read
+        with store.connection() as db:
+            proj = access(db,project,user)
+            if proj["batch_id"] != batch:
+                raise HTTPException(409, "已切换批次，请重新加载。")
+            return read(db,project,user["id"],batch,proj["head_id"])
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/draft")
+    def save_drawing_draft(project: str, batch: str, body: c.DrawingScratch, user=Depends(current)):
+        from .drawing_scratch import write
+        source, *_, trial = drawing_snapshot(project,batch,body,user)
+        with store.connection(write=True) as db:
+            proj = access(db,project,user)
+            if proj["batch_id"]!=batch or proj["head_id"]!=body.expected_head:
+                raise HTTPException(409, "基础稿已更改，请重新加载。")
+            if body.expected_head and scoped(db,"revisions",project,body.expected_head)["reviewed_at"]:
+                raise HTTPException(409, "基础稿已审核，不能再暂存。")
+            job = scoped(db,"jobs",project,body.job_id)
+            if (job["status"]!="done" or not job["result"]
+                    or fingerprint(job["payload"]+":"+job["result"])!=source.drawing_digest):
+                raise HTTPException(409, "试算依据已更新，请重新核对。")
+            return write(db,project,user["id"],batch,body,trial,source.drawing_digest)
+
     @api.post("/api/projects/{project}/batches/{batch}/drawing/assist")
     def assist_drawing(project: str, batch: str, body: c.DrawingAssist, user=Depends(current)):
         from .drawing_assist import assist
@@ -1659,7 +1689,9 @@ def install_routes(api, store, worker, current):
             report["preview_id"] = commits.put(owner,source,"revision.batch_drawing",{"strict":plan})["preview_id"]
         return report
 
-    def drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body):
+    def drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body,request=None):
+        if body.scope_option:
+            raise HTTPException(409, "范围备选请单独预检，不能与切法比较混用。")
         if body.interpret and body.use_model and not (store.root / CHAIN_AI_SETTING).is_file():
             raise HTTPException(409, "自动建议已关闭，请继续使用本机核对。")
         began = monotonic()
@@ -1668,13 +1700,19 @@ def install_routes(api, store, worker, current):
         if "excluded_ids" not in body.model_fields_set:
             state["excluded_ids"] = [k for k in trial["excluded_ids"] if k not in body.undo_ids]
         key = ("drawing",project,batch,user["id"],source,digest(encode(state).encode()))
-        return compare_tools(tools,body,began,fixed=True,cache=local_trials,snapshot=key)
+        if request is not None and body.use_model:
+            tools.cancelled = lambda: from_thread.run(request.is_disconnected)
+        report = compare_tools(tools,body,began,fixed=True,cache=local_trials,snapshot=key)
+        if body.interpret and report["model_status"]=="interpreted" and not tools.cancelled():
+            from .drawing_advisor import combined_interpretation
+            report["combined"] = combined_interpretation(tools,report,began)
+        return report
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/compare")
-    def compare_drawing(project: str, batch: str, body: c.DrawingComparison, user=Depends(current)):
+    def compare_drawing(project: str, batch: str, body: c.DrawingComparison, request: Request, user=Depends(current)):
         started = perf_counter()
         source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
-        report = drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body)
+        report = drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body,request)
         if drawing_snapshot(project,batch,body,user)[0] != source:
             raise HTTPException(409, "整批试算依据已更新，请重新比较。")
         for entry in report["trials"]:
@@ -1685,8 +1723,8 @@ def install_routes(api, store, worker, current):
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/preview")
     def preview_drawing(project: str, batch: str, body: c.DrawingPreview, user=Depends(current)):
-        source, previous, records, prior, history, _, trial = drawing_snapshot(project,batch,body,user)
-        plan = stage1_drawing.make_plan(batch,previous,records,prior,history,trial,body)
+        source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
+        plan = stage1_drawing.make_plan(batch,previous,records,prior,history,trial,body,decisions=decisions)
         owner = draw_owner(project,batch,body.expected_head,user)
         return commits.put(owner,source,"revision.batch_drawing",{"strict":plan})
 

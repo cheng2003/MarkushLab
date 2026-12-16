@@ -203,7 +203,7 @@ class _Search:
             # Apply the current instruction *after* reading reusable, neutral trials.
             # Neither the explanation nor any row identifiers go into the prompt.
             group = getattr(self.tools, "group", None) or getattr(self.tools, "drawing", {})
-            match, reason = check_preference(self.instruction, group.get("core"), checked)
+            match, reason = check_preference(self.instruction, group.get("core"), checked, atom_choices=group.get("atom_choices"))
             if match is not None:
                 visible["preference_match"] = metrics["preference_match"] = match
             if reason:
@@ -295,7 +295,8 @@ class _Search:
         tool = action.get("tool")
         if payload.get("interpret") and tool == "interpret" and set(action)=={"tool","conditions"}:
             self.interpretation = verify_interpretation(
-                action["conditions"], self.tools.drawing["core"], self.trials, self.instruction)
+                action["conditions"], self.tools.drawing["core"], self.trials, self.instruction,
+                atom_choices=self.tools.drawing.get("atom_choices"))
             return "interpret", self.interpretation
         if tool == "finish" and not payload.get("interpret") and set(action)=={"tool","trial"} and self.valid(action["trial"]):
             return "finish", dict(trial=action["trial"])
@@ -326,14 +327,16 @@ class _Search:
             return tool, dict(trial=len(self.trials), passed=self.trials[-1]["passed"])
         raise ValueError
 
-    def advise(self, request, fixed, channel):
+    def advise(self, request, fixed, channel, *, paired_evidence=False):
         limit = 1 if request.model_mode == "single" else MAX_ROUNDS
         # Supply verified site-by-site counts before asking for a judgement.
         # Do not rely on the model remembering to request these measurements.
-        if limit>1:
+        if limit>1 or paired_evidence:
             codes = list(dict.fromkeys(e["code"] for obs in self.observations for e in obs["applied"]))
             self.prechecked = self.tools.inspect(codes[:6])
         for i in range(limit):
+            if getattr(self.tools, "cancelled", lambda: False)():
+                return "cancelled", None, "已停止后续请求。"
             if self.deadline - monotonic() < 1:
                 return "timeout", None, "已到时间上限，保留本机方案。"
             active = {entry["code"] for obs in self.observations for entry in obs["applied"]}
@@ -387,7 +390,8 @@ def compare_chain_plans(rules, records, previous, request, *, protected_ids=(), 
     return compare_tools(tools, request, began, fixed=fixed, cache=cache, snapshot=snapshot)
 
 
-def compare_tools(tools, request, began, *, fixed, cache, snapshot):
+def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evidence=False):
+    """Offline paired trials can give both arms the same measured initial evidence."""
     deadline = began + BUDGET_SECONDS
     search = _Search(tools, deadline, cache, snapshot, request.instruction)
     group = getattr(tools, "group", None) or getattr(tools, "drawing", {})
@@ -414,7 +418,7 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot):
             status, note = "needs_input", "图上使用了自定义位点名，仅按图中标注在本机比较。"
         elif request.use_model and not search.incomplete:
             if workbuddy_sdk.available():
-                status, suggested, note = search.advise(request, fixed, channel)
+                status, suggested, note = search.advise(request, fixed, channel, paired_evidence=paired_evidence)
             else:
                 status, note = "unavailable", "模型未配置，已在本机比较。"
         cleanup = monotonic()
@@ -464,13 +468,22 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot):
                 break
     if getattr(tools, "fixed_menu", False) and tools.skipped:
         note += f"共 {len(tools.members)} 个候选，{tools.skipped} 个未做整批试算。"
+    # Preserve the historical ranking for comparison clients. Only a separately
+    # verified result may appear as a preselected option in the workbench.
+    provisional = bool(selected and suggested and request.instruction.strip() and
+                       (selected is not local or search.incomplete or tools.skipped
+                        or len(passed)!=len(trials) or selected.get("preference_match") is not True))
+    if provisional:
+        note += "本机未证实唯一符合偏好的归属，模型意见仅供参考。请手动选择。"
     return dict(trials=trials, selected=selected["trial"] if selected else None,
+                preselected=selected["trial"] if selected and not provisional else None,
                 local_selected=ranked["trial"] if ranked else None,
                 local_preview=local["trial"] if local else None, model_selected=suggested,
                 model_status=status, interpretation=search.interpretation, history=search.history, rounds=len(search.history), prechecked=len(search.prechecked),
-                requires_review=not selected or len(passed)!=1 or tools.skipped>0 or any(t["remaining"] for t in passed),
+                requires_review=provisional or not selected or len(passed)!=1 or tools.skipped>0 or any(t["remaining"] for t in passed),
                 differences=differences, excluded=len(set(request.excluded_ids)), note=note,
                 timing=dict(local_ms=local_ms, close_ms=close_ms, cache_hits=search.cache_hits,
                             catalog_hit=getattr(tools,"catalog_hit",False), calls=search.timings,
                             total_ms=round(1000*(monotonic()-began))),
+                screening_complete=not search.incomplete,
                 candidates=len(tools.members), skipped=tools.skipped, attempts=len(search.attempted))

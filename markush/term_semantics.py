@@ -12,6 +12,10 @@ class ReconstructionUncertain(ValueError):
     """The computation failed without proving that the tuple is impossible."""
 
 
+class CandidateSearchLimit(ValueError):
+    """The search stopped before it could enumerate all competing placements."""
+
+
 # Atom indices can change while cutting linked placeholders or removing absent
 # positions. The property belongs to the atom and is removed after validation.
 CH_SITE = "_markush_ch_site"

@@ -115,6 +115,12 @@ CREATE TABLE IF NOT EXISTS stage1_assignment_decisions(
     source_revision TEXT NOT NULL REFERENCES revisions(id),
     PRIMARY KEY(revision_id,input_id), UNIQUE(revision_id,line)
 );
+CREATE TABLE IF NOT EXISTS stage1_drawing_scratch(
+    project_id TEXT NOT NULL REFERENCES projects(id), actor TEXT NOT NULL REFERENCES users(id),
+    batch_id TEXT NOT NULL REFERENCES batches(id), parent_id TEXT NOT NULL,
+    token TEXT NOT NULL, drawing_digest TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
+    PRIMARY KEY(project_id, actor, batch_id, parent_id)
+);
 CREATE TABLE IF NOT EXISTS stage1_drawing_history(
     revision_id TEXT PRIMARY KEY REFERENCES revisions(id),
     decisions TEXT NOT NULL
@@ -265,9 +271,9 @@ def save_revision(db, project, actor, rules, records, prior, action="revision.sa
     if rules["stage"] == 1 and (rules["parent_id"] or decision_change or teaching):
         from .stage1_decisions import inherit_decisions
         from .stage1_drawing import inherit_teaching
-        inherit_decisions(db, project, identifier, rules, records, outcome, decision_change, lock_proof,
-                          restoring=action == "revision.restore")
-        inherit_teaching(db, identifier, rules, teaching)
+        parent = inherit_decisions(db, project, identifier, rules, records, outcome, decision_change, lock_proof,
+                                   restoring=action == "revision.restore")
+        inherit_teaching(db, identifier, rules, teaching, parent=parent)
     db.execute("UPDATE projects SET head_id=? WHERE id=?", (identifier, project))
     payload = {"records": records, "rules": rules, "prior": prior, "auto_total": auto_total}
     if alignment is not None:

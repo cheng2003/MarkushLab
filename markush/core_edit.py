@@ -1,5 +1,4 @@
 """Pure Stage 1 scaffold editing. Nothing here commits a revision or calls a model."""
-from collections import defaultdict
 from copy import deepcopy
 from itertools import product
 
@@ -13,13 +12,12 @@ from .linked_r_batch import (apply_position_split, auto_split_linked_r, chain_sp
                              linked_r_graph, position_choices, update_linked_chain)
 from .linked_r_graph import update_linked_graph
 from .partial_evidence import attach_partial_evidence, read_partial_evidence
-from .site_mapping import remap_terms, site_map
+from .site_mapping import LinkedMapping, remap_terms, site_map
 from .stage1_changes import edit_alignment, normalize_evidence, summarize_change
 from .stage1_lineage import Lineage, remember_cut, source_for
 from .stage1_migration import Migration
 from .stage1_mutations import combo_key, inherited_limit_owners, migrate_limits
-from .stage1_candidates import concrete_core, instantiate_core, possible_absences, solve_rows, split_concrete
-from .term_semantics import absent_site
+from .stage1_candidates import concrete_core, possible_absences, solve_rows, split_concrete
 
 
 def _rebuild(group, terms):
@@ -63,10 +61,23 @@ def _extend(group, parts, added, key):
     return valid[0] if len(valid) == 1 else None
 
 
-def _split_bucket(group, subset, values, absent, solved, errors):
+def _split_remaining(group, subset, solved, errors):
+    if not subset:
+        return
     try:
-        concrete, vacancies = instantiate_core(group, values, absent)
-        assignments, pending = split_concrete(group, subset, concrete, values, vacancies)
+        if atom_variable_count(group):
+            # Retained assignments were already checked against the whole drawing.
+            # A partial old vacancy mask must not select the first new X solution.
+            matches, waiting = solve_rows(group, subset)
+            solved.update(matches)
+            for key, item in waiting.items():
+                errors[key] = {k:v for k,v in item.items() if k not in ("options", "unsplit")}
+                if item["options"]:
+                    errors[key]["candidate_groups"] = item["options"]
+                if item.get("code") == "search_limited":
+                    errors[key]["candidates_truncated"] = True
+            return
+        assignments, pending = split_concrete(group, subset, group["core"], [], [])
     except (ValueError, RuntimeError, KeyError) as exc:
         for row in subset:
             errors[row["id"]] = {"reason": str(exc) or "当前母核无法完成分解。"}
@@ -82,30 +93,8 @@ def _split_bucket(group, subset, values, absent, solved, errors):
             errors[identifier] = {"reason": "拆分后不能按当前通式回拼到原分子。"}
 
 
-def _retry_x_choices(group, records, source, solved, errors):
-    """A moved X can change the assignment itself. Never pick the first of several solutions."""
-    count = atom_variable_count(group)
-    if not count:
-        return
-    remaining = [row for row in records if not row["problems"] and row["id"] in source
-                 and row["id"] not in solved and not errors.get(row["id"], {}).get("candidate_groups")]
-    if not remaining:
-        return
-    try:
-        matches, pending = solve_rows(group, remaining)
-    except (RuntimeError, ValueError):
-        # Keep the more specific error from the original X assignment.
-        return
-    solved.update(matches)
-    for identifier, item in pending.items():
-        if item["options"]:
-            errors[identifier] = {"reason":item["reason"], "candidate_groups":item["options"]}
-        elif "上限" in item["reason"]:
-            errors[identifier] = {"reason":item["reason"], "candidates_truncated":True}
-
-
 def _remap(group, before, records, removed, added, drop_x, move, mapping, rejected, current):
-    solved, errors, buckets = {}, {}, defaultdict(list)
+    solved, errors, remaining = {}, {}, []
     source = before["assignments"]
     # A failed intermediate edit can retain the previous cut as review evidence only.
     evidence = read_partial_evidence(before)
@@ -147,13 +136,8 @@ def _remap(group, before, records, removed, added, drop_x, move, mapping, reject
         except (RuntimeError, ValueError, KeyError):
             # An unsuitable prior cut only invalidates this attempt; try local decomposition.
             pass
-        values = tuple(sorted(t for t in retained if is_atom_variable(t)))
-        absent = frozenset(n for term in retained if (n := absent_site(term)))
-        buckets[values, absent].append(row)
-    for (values, absent), subset in buckets.items():
-        _split_bucket(group, subset, values, absent, solved, errors)
-
-    _retry_x_choices(group, records, source.keys() - protected, solved, errors)
+        remaining.append(row)
+    _split_remaining(group, remaining, solved, errors)
 
     # A change only to the fixed scaffold can still generate *different* products.
     # Keep those as tentative rows for the extra-structure comparison, never as claim evidence.
@@ -201,7 +185,7 @@ def _migrate(group, before, claims, records, migration, move=None, rejected=froz
     new = molecule(group["core"])
     old = molecule(before["core"])
     original_claims = deepcopy(claims)
-    mapping = site_map(before, group)
+    mapping = site_map(before, group, allow_linked=True)
     drop_x = atom_variable_count(before) and not any(a.GetAtomMapNum() and a.GetAtomicNum() for a in new.GetAtoms())
     if drop_x:
         group.update(x_sites=None, x1=False, atom_choices=None)
@@ -213,6 +197,24 @@ def _migrate(group, before, claims, records, migration, move=None, rejected=froz
     standalone = all(port["atom_index"] is not None for ports in layout.values() for port in ports)
     pending = []
     ambiguous = False
+    transferred = {}
+    if current is None and isinstance(mapping, LinkedMapping) and before["core"] != group["core"]:
+        # A renumbering can consume an old internal join (e.g. changing R8 to
+        # R1). Verify each original cut at its new ends before any re-split.
+        for row in records:
+            key = row["id"]
+            parts = before["assignments"].get(key)
+            if (row["problems"] or not parts or key in before.get("partial_evidence", {})
+                    or not _valid(before, parts, row["key"])):
+                continue
+            translated = remap_terms(parts, mapping)
+            if _valid(group, translated, row["key"]):
+                transferred[key] = translated
+        if transferred.keys() == before["assignments"].keys():
+            group.update(assignments=transferred, partial_evidence={})
+            migrate_limits(before, group, original_claims, claims, records, site_mapping=mapping)
+            migration.finish_group(before, group, original_claims, claims, mapping)
+            return pending, False
     if standalone or (chains and set(layout) <= {f"R{i}" for i in chains}):
         pending = _remap(group, before, records, invalid, added, drop_x, move, mapping, rejected, current)
         migrate_limits(before, group, original_claims, claims, records, site_mapping=mapping)
@@ -221,6 +223,13 @@ def _migrate(group, before, claims, records, migration, move=None, rejected=froz
         excluded = rejected.intersection(read_partial_evidence(before))
         group["assignments"] = {key: [] if key in excluded else list(_retained(parts, invalid, drop_x))
                                 for key, parts in before["assignments"].items()}
+        # A pending sibling has no bearing on the rows already proved. Supply
+        # them to the planner at their new ends and keep them intact on retry.
+        group["assignments"].update(transferred)
+        if isinstance(mapping, LinkedMapping) and before["core"] != group["core"]:
+            # The subsequent split planner only knows observed cuts. Translate
+            # the entire written list while its original rows are still intact.
+            migrate_limits(before, group, original_claims, claims, records, site_mapping=mapping)
         edges = linked_r_chain(new)
         if len(edges) > 1:
             ambiguous = update_linked_chain(group, records, before, edges, claims)
@@ -237,6 +246,8 @@ def _migrate(group, before, claims, records, migration, move=None, rejected=froz
             update_linked_graph(group, records, before, graph, claims)
         else:
             migrate_limits(before, group, claims, claims, records)
+        if transferred and not strategy:
+            group["assignments"].update(transferred)
     migration.finish_group(before, group, original_claims, claims, mapping)
     return pending, bool(added and ambiguous)
 
@@ -369,7 +380,7 @@ def prepare_form_changes(previous, draft, records, history, prior):
                 pending.extend(unresolved)
                 continue
         if old["assignments"] != group["assignments"] or old["core"] != group["core"]:
-            mapping = site_map(old,group) if old["core"] != group["core"] else None
+            mapping = site_map(old,group,allow_linked=True) if old["core"] != group["core"] else None
             inherited = inherited_limit_owners(old, group, previous["claims"], draft["claims"])
             migrate_limits(old, group, previous["claims"], draft["claims"], records, site_mapping=mapping)
             if old["core"] != group["core"]:
@@ -380,7 +391,7 @@ def prepare_form_changes(previous, draft, records, history, prior):
 
 def _offer_unassigned(plans, previous, records, index, prior, history):
     """Try only unowned inputs against the actual drawing, never against an alternate port."""
-    from .stage1_drawing import drawing_key
+    from .stage1_drawing import exclusion_signatures
     from .work import calculate
 
     owned = {key for g in previous["groups"] for key in g["assignments"]}
@@ -394,8 +405,8 @@ def _offer_unassigned(plans, previous, records, index, prior, history):
     summary["unassigned_scan"] = scan
     try:
         exceptions = history.exceptions if isinstance(history, Lineage) else {}
-        signature = drawing_key(source) if exceptions else None
-        skipped = [r["id"] for r in rows if signature in exceptions.get(r["id"], ())]
+        signatures = exclusion_signatures(previous["groups"][index], source) if exceptions else set()
+        skipped = [r["id"] for r in rows if signatures.intersection(exceptions.get(r["id"], ()))]
         found, waiting = solve_rows(source, [r for r in rows if r["id"] not in skipped])
         for key in skipped:
             waiting[key] = {"reason":"此前已排除这条例外，可在整批拆分中重新选择。"}

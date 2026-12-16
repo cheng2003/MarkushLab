@@ -3,6 +3,11 @@ import React, { useState } from 'react'
 const toolLabels = {inspect:'检查切口与示教', compare:'比较归属差异', trial:'重新试算整批',
   finish:'推荐已核验方案', abstain:'交给人工', request:'请求未完成'}
 
+export function preselected(report) {
+  const id = Object.hasOwn(report,'preselected') ? report.preselected : report.selected
+  return report.trials.find(t=>t.trial===id)
+}
+
 export default function ComparisonControls({title='比较其他切法',children,available,busy,held=[],onClear,onCompare,comparison,selectedTrial,chooseTrial}) {
   const [share,setShare] = useState(false)
   const run = mode=>{

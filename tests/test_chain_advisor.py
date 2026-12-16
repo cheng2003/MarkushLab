@@ -72,6 +72,7 @@ def test_advisor_runs_real_trial_and_gets_feedback_before_choosing(pending, monk
     assert len(prompts) == report["rounds"] == 3
     assert report["selected"] == report["model_selected"] == 2
     assert report["local_selected"]==1 and report["model_status"]=="recommended"
+    assert report["preselected"] is None and report["requires_review"] and "手动选择" in report["note"]
     one, two = report["trials"]
     assert one["proposal"]["assignments"] != two["proposal"]["assignments"]
     assert good(client.get(project))["project"]["head_id"] == before

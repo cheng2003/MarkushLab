@@ -9,7 +9,7 @@ from functools import lru_cache
 from itertools import combinations, count, product
 from math import atan2, cos, hypot, pi, prod, sin
 
-from .term_semantics import (CH_SITE, ChemicalExclusion, ReconstructionUncertain, absent_site, remove_vacant,
+from .term_semantics import (CH_SITE, CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain, absent_site, remove_vacant,
                              validate_ch_sites)
 
 from rdkit import Chem, rdBase
@@ -521,34 +521,38 @@ def direct_bond_type(fragment):
     return None
 
 
+class LinkedValueMismatch(ValueError):
+    """A proposed cut violates the declared port schema, not an engine failure."""
+
+
 def validate_linked_r_values(layout, values, outer_bonds):
     if missing := layout.keys() - values.keys():
-        raise ValueError(f"请定义 {'、'.join(sorted(missing))} 的取值和连接端点。")
+        raise LinkedValueMismatch(f"请定义 {'、'.join(sorted(missing))} 的取值和连接端点。")
     if extra := values.keys() - layout.keys():
-        raise ValueError(f"通式没有 {'、'.join(sorted(extra))} 的相连变量。")
+        raise LinkedValueMismatch(f"通式没有 {'、'.join(sorted(extra))} 的相连变量。")
     fragments = {}
     for site, ports in layout.items():
         fragment = molecule(values[site])
         if not fragment or len(Chem.GetMolFrags(fragment)) != 1:
-            raise ValueError(f"{site} 的取值须为一个有效的连续片段。")
+            raise LinkedValueMismatch(f"{site} 的取值须为一个有效的连续片段。")
         expected = {entry["port"]: entry["bond_type"] for entry in ports}
         atoms = draft_attachment_atoms(fragment)
         if expected.keys() - atoms.keys() or any(atom.GetDegree() != 1 for atom in atoms.values()):
             names = "、".join(f"[*:{port}]" for port in expected)
-            raise ValueError(f"{site} 的片段须各有一个 {names} 连接端点。")
+            raise LinkedValueMismatch(f"{site} 的片段须各有一个 {names} 连接端点。")
         if direct_bond_type(fragment) in (Chem.BondType.DOUBLE, Chem.BondType.TRIPLE):
             # A direct bond is the entire value between two fixed scaffold
             # atoms. Never overwrite a prescribed multiple bond or a chain join.
             if (len(ports) != 2 or any(p["atom_index"] is None or p["bond_type"] != "SINGLE" for p in ports)):
-                raise ValueError(f"{site} 的可变键需连接两个固定骨架原子，且不得改写预设键型。")
+                raise LinkedValueMismatch(f"{site} 的可变键需连接两个固定骨架原子，且不得改写预设键型。")
             fragments[site] = fragment
             continue
         for port, atom in atoms.items():
             bond = expected.get(port, outer_bonds.get(port))
             if bond is None:
-                raise ValueError(f"{site} 的 [*:{port}] 端点在通式中没有对应连接。")
+                raise LinkedValueMismatch(f"{site} 的 [*:{port}] 端点在通式中没有对应连接。")
             if str(atom.GetBonds()[0].GetBondType()) != bond:
-                raise ValueError(f"{site} 的 [*:{port}] 端点键型与通式不一致。")
+                raise LinkedValueMismatch(f"{site} 的 [*:{port}] 端点键型与通式不一致。")
         fragments[site] = fragment
     return fragments
 
@@ -1109,13 +1113,16 @@ def decompose_chain_length_core(records, core_text, *, name="系列", selected_i
     for identifier, key in keys.items():
         by_product[key].append(identifier)
     found = defaultdict(dict)
-    uncertain, incomplete = set(), set()
+    uncertain, incomplete, failed = set(), set(), set()
 
     def accept(identifier, parts):
         try:
             if rebuild(canonical_core, parts, x_sites=x_sites, atom_choices=atom_choices) != keys[identifier]:
                 return
+        except ChemicalExclusion:
+            return
         except (ValueError, RuntimeError):
+            failed.add(identifier)
             return
         found[identifier][combo_key(parts)] = parts
 
@@ -1136,15 +1143,20 @@ def decompose_chain_length_core(records, core_text, *, name="系列", selected_i
         # Even for a single length site, a first match is not sufficient.
         try:
             split = decompose(rows, serialize_draft_mol(concrete), name=name, collect_choices=True)
-        except (ValueError, RuntimeError):
+        except CandidateSearchLimit:
             incomplete.update(keys)
+            break
+        except (ValueError, RuntimeError):
+            failed.update(keys)
             break
         for part_group in split["groups"]:
             for identifier, other_parts in part_group["assignments"].items():
                 accept(identifier, [*chain_parts, *other_parts])
         for item in split["pending"]:
             identifier = item["id"]
-            if item.get("candidates_truncated") or "上限" in item["reason"]:
+            if item.get("code") == "calculation_failed":
+                failed.add(identifier)
+            if item.get("candidates_truncated") or item.get("code") == "search_limited":
                 incomplete.add(identifier)
             if item.get("candidate_groups") or item.get("atoms"):
                 uncertain.add(identifier)
@@ -1154,7 +1166,10 @@ def decompose_chain_length_core(records, core_text, *, name="系列", selected_i
     assignments, pending = {}, []
     for identifier in keys:
         options = found[identifier]
-        if limited or identifier in incomplete:
+        if identifier in failed:
+            pending.append({"id":identifier, "code":"calculation_failed",
+                            "reason":"碳链候选核算发生异常，尚未核完各处长度及取值。"})
+        elif limited or identifier in incomplete:
             pending.append({"id":identifier, "code":"search_limited", "candidates_truncated":True,
                             "reason":"碳链组合搜索未完成或达到上限，尚不能判断唯一归属。"})
         elif len(options) == 1 and identifier not in uncertain:
@@ -1213,6 +1228,17 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
     anchor_indexes = {atom.GetIdx(): index for index, atom in enumerate(a for a in core.GetAtoms() if a.GetAtomicNum())}
     site_indexes = [(anchor_indexes[a.GetNeighbors()[0].GetIdx()], a.GetBonds()[0].GetBondType())
                     for a in core.GetAtoms() if a.GetAtomicNum() == 0]
+    canonical = serialize_draft_mol(core)
+    resolved = {}
+
+    def mismatch(identifier, target, reason):
+        if collect_choices:
+            from .stage1_candidates import stereo_conflict
+            if stereo_conflict(core, target, bare, site_indexes):
+                return {"id": identifier, "code": "stereo_conflict",
+                        "reason": "当前母核的立体标记与输入构型不一致，请核对手性及双键 E/Z，或另设通式。"}
+        return {"id": identifier, "code": "template_mismatch", "reason": reason}
+
     for row in rows:
         mol = molecule(row["key"])
         if not site_indexes:
@@ -1236,34 +1262,52 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
             distinct = {(frozenset(order), tuple(ranks[order[index]] for index, _ in site_indexes))
                         for order in matches}
             if not matches and len(orders) < 128:
-                pending.append({"id": row["id"], "reason": "结构外接键与已定义 R 位不一致。"})
+                pending.append(mismatch(row["id"], mol, "结构外接键与已定义 R 位不一致。"))
                 continue
             choices = []
             repeated = len(set(site_indexes)) != len(site_indexes)
-            if collect_choices and len(orders) < 128 and (len(distinct) > 1 or repeated):
+            # Matching ranks of individual anchors cannot prove that complete
+            # numbered bridge pairings coincide. Compare the full set of cuts.
+            compare_cuts = len(distinct) > 1 or repeated or (len(matches) > 1 and len(site_indexes) > 1)
+            if collect_choices and len(orders) < 128 and compare_cuts:
                 from .stage1_candidates import aligned_terms
                 choices = aligned_terms(core, mol, matches, site_indexes)
             limited = len(orders) >= 128 or choices is None
-            if limited or len(distinct) > 1 or (collect_choices and repeated and len(choices) != 1):
+            if not limited and repeated and len(matches) == 1 and len(choices) > 1:
+                # At a single fixed placement, specified stereochemistry can
+                # distinguish two branches even when both bonds are single.
+                exact = []
+                for values in choices:
+                    try:
+                        if rebuild(canonical, values) == row["key"]:
+                            exact.append(values)
+                    except ChemicalExclusion:
+                        continue
+                if len(exact) == 1:
+                    resolved[row["id"]] = exact[0]
+                    continue
+            if limited or len(distinct) > 1 or len(choices) > 1 or (collect_choices and repeated and not choices):
                 reason = ("骨架对齐达到搜索上限，尚未完成归属核对。" if limited else
                           "同一骨架可产生不同 R 位归属，请手动确认。")
                 examples = list(dict.fromkeys(tuple(sorted(m)) for m in matches))
                 pending.append({"id": row["id"], "reason": reason, "atoms": [list(order) for order in matches[:2]],
-                                **({"candidates_truncated": True} if limited else {}),
+                                **({"code":"search_limited", "candidates_truncated": True} if limited else {}),
                                 **({"alignments":examples[:4]} if collect_choices and len(examples)>1 else {}),
                                 **({"candidate_groups":choices} if choices else {})})
                 continue
         if engine.Add(mol) < 0:
-            pending.append({"id": row["id"], "reason": "无法匹配候选骨架或已标注 R 位。"})
+            pending.append(mismatch(row["id"], mol, "无法匹配候选骨架或已标注 R 位。"))
             continue
         accepted.append(row)
-    if not accepted:
+    if not accepted and not resolved:
         return {"groups": [], "pending": pending}
-    if not engine.Process():
+    if accepted and not engine.Process():
         raise ValueError("R 位分解失败或超时，可缩小分组后重试。")
     result = {}
+    if resolved:
+        result[canonical] = {"name": f"{name} 1", "core":canonical, "assignments":resolved, "combinations":None}
     custom_labels = core_site_labels(core)
-    for row, parts in zip(accepted, engine.GetRGroupsAsRows(), strict=True):
+    for row, parts in zip(accepted, engine.GetRGroupsAsRows() if accepted else (), strict=True):
         part_core = parts["Core"]
         if custom_labels:
             for atom in part_core.GetAtoms():
@@ -1274,10 +1318,18 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
         fragments = sorted({Chem.MolToSmiles(part, isomericSmiles=True)
                             for key, part in parts.items() if key.startswith("R")})
         try:
-            if rebuild(core_text, fragments) != row["key"]:
-                raise ValueError("拆分后回拼不一致，请检查连接和立体信息。")
-        except ValueError as exc:
-            pending.append({"id": row["id"], "reason": str(exc), "core": core_text, "fragments": fragments})
+            actual = rebuild(core_text, fragments)
+        except ChemicalExclusion as exc:
+            pending.append({"id": row["id"], "code":"chemical_exclusion", "reason":str(exc),
+                            "core":core_text, "fragments":fragments})
+            continue
+        except (ValueError, RuntimeError):
+            pending.append({"id":row["id"], "code":"calculation_failed", "core":core_text,
+                            "reason":"拆分后的回拼核算发生异常，请复核连接和立体信息。"})
+            continue
+        if actual != row["key"]:
+            pending.append({"id": row["id"], "code":"template_mismatch", "core":core_text,
+                            "reason":"拆分后回拼不一致，请检查连接和立体信息。", "fragments":fragments})
             continue
         group = result.setdefault(core_text, {"name": f"{name} {len(result)+1}", "core": core_text,
                                               "assignments": {}, "combinations": None})

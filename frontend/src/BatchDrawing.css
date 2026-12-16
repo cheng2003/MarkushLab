@@ -66,3 +66,8 @@
 .drawing-review .drawing-summary { padding: 0; margin-top: 8px; border: 0; }
 .drawing-review details { margin-top: 8px; }
 .drawing-summary > div, .drawing-review details[open] { max-height: 270px; overflow: auto; }
+
+.drawing-shared-actions { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.drawing-shared-actions small { margin-left: 6px; color: var(--brand-dark); }
+.drawing-review .drawing-sample { margin: 0; }
+

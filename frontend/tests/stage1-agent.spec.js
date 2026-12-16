@@ -137,6 +137,7 @@ test('串联比较区区分本机比较和 AI 单轮推荐，本机规则拦截�
     local_selected: 1,
     model_selected: 2,
     selected: 1,
+    preselected: 1,
     rounds: 1,
     note: '测试规则阻止覆盖',
     history: [{ tool: 'inspect', status: 'ok', round: 1 }],
@@ -179,6 +180,7 @@ test('串联多轮试算弃权后可人工选择并排除整类，预览期间�
   const { dialog, results, comparisons, expectHeadUnchanged } = await openComparison(page, '合成串联多轮弃权', {
     model_status: 'abstained',
     selected: null,
+    preselected: null,
     model_selected: null,
     rounds: 1,
     note: '请确认切口',
@@ -209,3 +211,18 @@ test('串联多轮试算弃权后可人工选择并排除整类，预览期间�
   await expectHeadUnchanged()
 })
 
+
+test('模型给出顺序而本机不能证实偏好时不预选，仍可手工比较', async ({page})=>{
+  const {dialog,results,expectHeadUnchanged}=await openComparison(page,'模型意见不预选',{
+    model_selected:2,selected:2,preselected:null,rounds:1,model_status:'recommended',
+    requires_review:true,note:'请手动选择。',
+  })
+  await dialog.getByLabel('串联变量归属要求').fill('倾向保留之前的习惯')
+  await dialog.getByRole('button',{name:'让 AI 多轮试算'}).click()
+  await expect(results).toContainText('模型建议方案 2')
+  await expect(results.locator('button[aria-pressed=true]')).toHaveCount(0)
+  const second=results.getByRole('button',{name:/方案 2/})
+  await second.click()
+  await expect(second).toHaveAttribute('aria-pressed','true')
+  await expectHeadUnchanged()
+})

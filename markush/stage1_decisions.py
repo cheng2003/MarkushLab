@@ -68,31 +68,48 @@ def lock_error(keys):
     return f"修改会改变已锁定的归属（{names}，共 {len(keys)} 条）。请保留原切分，或先在分子追溯中解除锁定。"
 
 
-def check_plan_locks(previous, plan, decisions):
-    """Prove unchanged ownership for pure port renumbering before entering the write transaction."""
+def _equivalent_locks(previous, draft, decisions, *, restore_records=None):
+    """Recheck both products on restore, where there is no fresh coverage result yet."""
+    from .chemistry import atom_variable_count, rebuild
     from .site_mapping import remap_terms, site_map
     from .stage1_mutations import combo_key
 
-    draft = plan["rules"]
     old, new = _owners(previous["groups"]), _owners(draft["groups"])
+    products = ({r["id"]:r["key"] for r in restore_records if not r["problems"]}
+                if restore_records is not None else None)
     proof, maps = set(), {}
     for decision in decisions:
         key = decision["id"]
         if decision["kind"] != "lock" or key not in old or key not in new:
             continue
         a, b = old[key], new[key]
-        if a["name"] != b["name"] or _same_owner(a,b,key):
+        if (a["name"] != b["name"] or _same_owner(a,b,key)
+                or any(key in g.get("partial_evidence", {}) for g in (a,b))):
             continue
         parts = a["assignments"][key]
         if a["core"] != b["core"]:
             if a["name"] not in maps:
-                maps[a["name"]] = site_map(a,b)
+                maps[a["name"]] = site_map(a,b,allow_linked=True)
             mapping = maps[a["name"]]
             parts = remap_terms(parts, mapping) if mapping is not None else None
         elif any(a.get(k) != b.get(k) for k in ("x1","x_sites","atom_choices")):
             continue
         if parts is not None and combo_key(parts) == combo_key(b["assignments"][key]):
+            if products is not None:
+                try:
+                    if any(rebuild(g["core"], g["assignments"][key], x_sites=atom_variable_count(g),
+                                   atom_choices=g.get("atom_choices")) != products.get(key) for g in (a,b)):
+                        continue
+                except (ValueError, RuntimeError, OverflowError):
+                    continue
             proof.add(key)
+    return proof
+
+
+def check_plan_locks(previous, plan, decisions):
+    """Prove unchanged ownership for pure port renumbering before entering the write transaction."""
+    draft = plan["rules"]
+    proof = _equivalent_locks(previous, draft, decisions)
     plan["lock_proof"] = proof
     conflicts = list(_conflicts(previous, draft, plan["outcome"], decisions, proof))
     if conflicts:
@@ -113,6 +130,8 @@ def inherit_decisions(db, project, revision, rules, records, outcome, change, pr
     decisions = decisions_for(db, parent["id"]) if parent else []
     if decisions:
         previous = decode(parent["data"])
+        if restoring:
+            proof = _equivalent_locks(previous, rules, decisions, restore_records=records)
         conflicts = list(_conflicts(previous, rules, outcome, decisions, proof or set()))
         if conflicts:
             raise HTTPException(409, lock_error(conflicts))
@@ -137,3 +156,4 @@ def inherit_decisions(db, project, revision, rules, records, outcome, change, pr
         db.executemany("""INSERT INTO stage1_assignment_decisions
                           (revision_id,input_id,line,kind,source_revision) VALUES(?,?,?,?,?)""",
                        [(revision,d["id"],d["line"],d["kind"],d["source_revision"]) for d in decisions])
+    return parent  # Teaching and exceptions must start at this same branch and batch.

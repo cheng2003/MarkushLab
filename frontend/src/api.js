@@ -1,8 +1,8 @@
-export async function api(path, { method = 'GET', body } = {}) {
+export async function api(path, { method = 'GET', body, signal } = {}) {
   const headers = method === 'GET' ? {} : { 'X-Markush-Request': '1' }
   if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json'
   const response = await fetch('/api' + path, {
-    method, headers, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
+    method, headers, signal, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {

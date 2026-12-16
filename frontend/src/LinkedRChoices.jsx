@@ -2,7 +2,7 @@ import React, { useEffect, useId, useState } from 'react'
 import { Pencil } from 'lucide-react'
 import { api } from './api'
 import { Busy, Field, Modal, Mol } from './common'
-import ComparisonControls from './CutComparison'
+import ComparisonControls, {preselected} from './CutComparison'
 
 export const linkedRValue = /^(R[1-9][0-9]*)=(.+)$/
 const portPattern = /\[(?:\d+)?\*:(\d+)\]/g
@@ -208,7 +208,7 @@ function PositionComparison({path, name, assignments, instruction, available, la
     try {
       const result=await compareCuts(path,name,assignments,[],mode,instruction,include)
       setComparison(result)
-      setTrial(result.trials.find(t=>t.trial===result.selected))
+      setTrial(preselected(result))
     } catch (err) {setError(err.message)}
     finally {onBusy(false)}
   }
@@ -780,7 +780,7 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
     try {
       const report=await compareCuts(path,name,assignments,held,mode,instruction,include)
       setComparison(report)
-      chooseTrial(report.trials.find(trial=>trial.trial===report.selected))
+      chooseTrial(preselected(report))
     } catch (err) { setError(err.message) }
     finally { setBusy(false);onBusy(false) }
   }

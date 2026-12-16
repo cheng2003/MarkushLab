@@ -1,11 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Pencil } from 'lucide-react'
 import { api } from './api'
 import { Badge, Busy, Field, Modal, Mol } from './common'
 import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
 import Fragment from './AssignmentFragment'
-import DrawingReview, { DrawingSummary } from './DrawingReview'
-import ComparisonControls from './CutComparison'
+import DrawingReview, { DrawingSummary, SharedDecisions } from './DrawingReview'
+import ComparisonControls, {preselected} from './CutComparison'
 import './BatchDrawing.css'
 
 function atomChoices(text) {
@@ -103,7 +103,7 @@ function DrawingFamily({labels, family, index, records, choices, excluded, undo,
           const applied = available.length>0 && selected.length===available.length
           return <div key={option.key} className={'drawing-option'+(selected.length?' selected':'')}>
             <div className="form-strip">
-              <strong>切法 {n+1}</strong>
+              <strong>切法 {n+1}{option.scope_label&&" · "+option.scope_label}</strong>
               {!!selected.length && <Badge tone="good">已选 {selected.length} 条</Badge>}
               {!!previous.length && <span>上次示教 {previous.length} 条</span>}
               {!!references.length && <details>
@@ -192,7 +192,7 @@ function DrawingComparison({path,trial,records,base,menu,busy,setBusy,onPick}) {
         include_structures:include, instruction:instruction.trim(),
       }})
       setComparison(report)
-      choose(report.trials.find(item=>item.trial===report.selected))
+      choose(preselected(report))
     } catch (e) { setError(e.message) }
     finally { setBusy('') }
   }
@@ -224,11 +224,12 @@ function DrawingComparison({path,trial,records,base,menu,busy,setBusy,onPick}) {
   </section>
 }
 
-function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setBusy, error, setError}) {
+function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, scratch, onClose}) {
   const {jobId, result} = trial
   const {auto_ids:auto, protected_ids:protectedIds, pending, families, undoable_ids:undoable=[]} = result
   const positions = result.position_choices || []
-  const [position,setPosition] = useState('')
+  const resume = trial.restored
+  const [position,setPosition] = useState(resume?.position||'')
   const taught = useMemo(()=>initialChoices(families),[families])
   const [initial] = useState(()=>{
     const selected = new Map(taught)
@@ -237,10 +238,10 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
     }
     return selected
   })
-  const [individual,setIndividual] = useState(initial)
+  const [individual,setIndividual] = useState(()=>resume?new Map(resume.individual):initial)
   const [filter,setFilter] = useState('')
-  const [excluded,setExcluded] = useState(()=>new Set(result.excluded_ids))
-  const [undo,setUndo] = useState(new Set())
+  const [excluded,setExcluded] = useState(()=>new Set(resume?.excluded_ids||result.excluded_ids))
+  const [undo,setUndo] = useState(()=>new Set(resume?.undo_ids))
   const [lock,setLock] = useState(false)
   const [preview,setPreview] = useState(null)
   const [saveError,setSaveError] = useState('')
@@ -261,8 +262,14 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
       if (ids.length) selections.push({family:family.key,option:option.key,ids})
     }
   }
+  const heldBack = [...individual].filter(([id,value])=>!value&&available(id)).map(([id])=>id)
   const manual = selections.reduce((sum,item)=>sum+item.ids.length,0)
   const count = auto.filter(available).length + manual
+  const released = result.excluded_ids.filter(id=>!excluded.has(id)&&!undo.has(id))
+  const suggestions = new Map()
+  for (const {id,suggested_core:core} of pending) {
+    if (core) suggestions.set(core,[...(suggestions.get(core)||[]),id])
+  }
   const historical = new Set([...undoable,...result.excluded_ids])
   const untouched = id=>available(id)&&!historical.has(id)&&!individual.has(id)&&!choices.has(id)
   const menu = []
@@ -278,11 +285,23 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
   })
   const base = {expected_head:expectedHead,job_id:jobId,selections,excluded_ids:excludedIds,
     undo_ids:[...undo],held_ids:[...individual.keys()]}
-  const unchanged = individual===initial&&!position&&!undo.size&&!lock&&
+  const unchanged = !resume&&individual===initial&&!position&&!undo.size&&!lock&&
     excluded.size===result.excluded_ids.length&&result.excluded_ids.every(k=>excluded.has(k))
   const [discardedAdvice,setDiscardedAdvice] = useState(false)
   useEffect(()=>{ if (!unchanged) setDiscardedAdvice(true) },[unchanged])
   const ready = unchanged&&trial.report?.preview_id
+  async function saveProgress() {
+    setBusy('正在暂存选择…')
+    setError('')
+    try {
+      await api(path+'/draft',{method:'POST',body:{
+        expected_head:expectedHead,job_id:jobId,instruction:trial.instruction,previous_token:scratch.token,
+        individual:[...individual],position,excluded_ids:[...excluded],undo_ids:[...undo],
+      }})
+      onClose()
+    } catch (e) { setError(e.message) }
+    finally { setBusy('') }
+  }
   function applyCompared({picks,choice}) {
     // Keep a shared position switchable. Never extend the server's picks to an
     // extra row, such as a previous teaching or an individually cleared decision.
@@ -308,8 +327,8 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
     const next = new Map(individual)
     for (const id of ids) {
       if (!available(id)) continue
-      if (option || rule) next.set(id,option || '')
-      else next.delete(id)
+      // Explicitly clearing a row also holds it back from future shared actions.
+      next.set(id,option || '')
     }
     setIndividual(next)
     setError('')
@@ -319,14 +338,14 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
     setError('')
   }
 
-  async function check() {
+  async function check(scopeOption=null) {
     setBusy('预检整批改动…')
     setError('')
     setSaveError('')
     try {
       const plan = await api(path+'/preview',{method:'POST',body:{
         expected_head:expectedHead, job_id:jobId, selections, excluded_ids:excludedIds,
-        undo_ids:[...undo], lock:lock&&manual>0, instruction:trial.instruction,
+        undo_ids:[...undo], lock:lock&&manual>0, instruction:trial.instruction,scope_option:scopeOption,
       }})
       setPreview(plan)
     } catch (error) {
@@ -362,12 +381,25 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
         <div>
           <strong>自动匹配 {auto.filter(available).length} 条 · {families.length} 类可核对</strong>
           <p>同类只需选一次切法。可以排除例外，暂不选择的类留待之后处理。</p>
+          {!!released.length&&<p>已取消排除 {released.length} 条。没有选定切法的编号仍待核对。</p>}
           {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
         </div>
       </div>
+      {resume&&<p role="status">已恢复暂存的偏好和选择。锁定、模型授权与保存确认需重新操作。</p>}
       {trial.fallback&&<p role="status">{trial.fallback}</p>}
       {unchanged&&<DrawingReview report={trial.report} advice={discardedAdvice?null:trial.advice} pending={pending.length}
-        onPick={applyCompared}/>}
+        onPick={applyCompared} onScope={check}/>}
+      <SharedDecisions items={trial.report?.shared} {...{untouched,choices,available,unchanged}} onPick={applyCompared}/>
+      {unchanged&&[...suggestions].map(([core,ids])=><div className="drawing-review" key={core}>
+        <div className="drawing-sample">
+          <Mol smiles={core} monochrome alt="待确认立体构型"/>
+          <div>
+            <strong>有 {ids.length} 条输入标明了此构型</strong>
+            <p>{ids.slice(0,6).join('、')}{ids.length>6?' 等':''}。当前通式未明确该构型，其他构型需另行核对。</p>
+            <button className="button secondary small" type="button" onClick={()=>retryCore(core)}>按此构型重新试算</button>
+          </div>
+        </div>
+      </div>)}
       {auto.length>0&&<AutomaticMatches labels={result.site_labels} assignments={result.auto} records={byId} ids={auto}
         excluded={excluded} undo={undo} onExclude={exclude}/>}
       {protectedIds.length>0&&<details className="drawing-list">
@@ -386,6 +418,15 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
           撤回 {id}
         </label>)}</div>
       </details>}
+      {!!heldBack.length&&<div className="drawing-family">
+        <p>已明确暂不采用 {heldBack.length} 条，统一选择会跳过这些编号。</p>
+        <button type="button" className="text-button" onClick={()=>{
+          const next=new Map(individual)
+          heldBack.forEach(id=>{ if (!taught.has(id)) next.delete(id); else next.set(id,taught.get(id)) })
+          setIndividual(next)
+          setError('')
+        }}>取消暂不采用，恢复已有示教和统一选择</button>
+      </div>}
       {positions.length>0&&<div className="drawing-family">
         <Field label="跨类按位置选择">
           <select value={position} onChange={e=>{setPosition(e.target.value);setError('')}}>
@@ -417,14 +458,18 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
         </label>}
       </div>
       {busy ? <Busy>{busy}</Busy> : <div className="chips">
+        {scratch&&<button type="button" className="button secondary" onClick={saveProgress}
+          title="只暂存到当前账号和基础稿，不提交版本，不保存锁定或模型授权">暂存并关闭</button>}
         <button type="button" className={'button '+(ready?'secondary':'primary')}
-          disabled={!count&&!undo.size&&(!expectedHead||!excludedIds.length)} onClick={check}>预检整批改动</button>
+          disabled={!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length))} onClick={()=>check()}>预检整批改动</button>
         {ready&&<button type="button" className="button primary" onClick={()=>save(true)}>确认保存整批</button>}
       </div>}
     </div>
     {preview&&<DecisionDialog title="确认整批拆分" busy={!!busy} onBack={()=>setPreview(null)}>
       <p>当前草稿尚未修改。确认后将生成新版本。</p>
       <div className="core-options"><section>
+        {preview.strict.scope_label&&<strong>整批将改为{preview.strict.scope_label}</strong>}
+        {!!preview.strict.released_ids?.length&&<p>取消排除 {preview.strict.released_ids.join('、')}</p>}
         <DrawingSummary summary={preview.strict.drawing_summary}/>
         <SaveImpact item={preview.strict}/>
         {affected.length>0&&<p>其中 {affected.length} 条按位置统一选择，{rule.title}。</p>}
@@ -449,6 +494,8 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
 
 function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice}) {
   const [instruction,setInstruction] = useState('')
+  const pendingAdvice = useRef(null)
+  useEffect(()=>()=>pendingAdvice.current?.abort(),[])
   const [allowAdvice,setAllowAdvice] = useState(!!autoAdvice)
   // Persist an opaque job reference for this tab. Do not cache structures, free text or transfer consent.
   const resumeKey = JSON.stringify(['drawing',root,batchId,expectedHead])
@@ -456,6 +503,8 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     try { return sessionStorage.getItem(resumeKey) } catch { return null }
   })
   const [resuming,setResuming] = useState(false)
+  const [scratch,setScratch] = useState(null)
+  const [restored,setRestored] = useState(null)
   const [core,setCore] = useState('')
   const [atoms,setAtoms] = useState('')
   const [jobId,setJobId] = useState(null)
@@ -464,6 +513,14 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
   const [busy,setBusy] = useState('')
   const [error,setError] = useState('')
   const path = root+'/batches/'+batchId+'/drawing'
+
+  useEffect(()=>{
+    let active=true
+    api(path+'/draft').then(saved=>{
+      if (active&&(!saved.draft||saved.draft.expected_head===expectedHead)) setScratch(saved)
+    }).catch(()=>{ if (active) setScratch({unavailable:true}) })
+    return ()=>{active=false}
+  },[path,expectedHead])
 
   useEffect(()=>{
     if (!jobId) return
@@ -479,7 +536,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
         }
         if (job.status!=='done'||!job.result) throw new Error(job.error || '整批拆分未完成。')
         const base = {expected_head:expectedHead,job_id:jobId}
-        const task = {jobId,result:job.result,available,instruction:instruction.trim()}
+        const task = {jobId,restored,result:job.result,available,instruction:instruction.trim()}
         setBusy('正在核对归属和成文范围…')
         try {
           task.report = await api(path+'/assist',{method:'POST',body:{...base,instruction:instruction.trim()}})
@@ -494,13 +551,22 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
           setAtoms(Object.entries(job.result.atom_choices||{}).map(([k,v])=>k+'='+v.join('/')).join('；'))
         }
         if (!resuming&&family&&available&&autoAdvice&&allowAdvice) {
-          task.advice = {pending:true}
+          const controller = new AbortController()
+          pendingAdvice.current = controller
+          task.advice = {pending:true,stop:()=>{
+            controller.abort()
+            update({note:'已停止等待，后续建议不会填入。已发出的请求可能仍会完成。'})
+          }}
           // A model reply is a suggestion for this mounted result only. Never replay on reopen.
           const update = advice=>setTrial(current=>current===task?{...task,advice}:current)
-          api(path+'/compare',{method:'POST',body:{
+          api(path+'/compare',{method:'POST',signal:controller.signal,body:{
             ...base, family, selections:task.report.selections, excluded_ids:job.result.excluded_ids,
             instruction:instruction.trim(),use_model:true,model_mode:'multi',include_structures:false,interpret:true,
-          }}).then(reply=>update({...reply,family})).catch(()=>update({note:'建议未能取得，保留本机核对结果。'}))
+          }}).then(reply=>{
+            if (!controller.signal.aborted) update({...reply,family})
+          }).catch(()=>{
+            if (!controller.signal.aborted) update({note:'建议未能取得，保留本机核对结果。'})
+          })
         }
         setTrial(task)
       } catch (error) {
@@ -513,9 +579,10 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     }
     read()
     return ()=>{active=false;clearTimeout(timer)}
-  },[root,jobId,available,path,expectedHead,instruction,allowAdvice,resuming,autoAdvice])
+  },[root,jobId,available,path,expectedHead,instruction,allowAdvice,resuming,autoAdvice,restored])
 
   function change(setter,value) {
+    pendingAdvice.current?.abort()
     setter(value)
     setTrial(null)
     setError('')
@@ -531,14 +598,17 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
   }
 
   async function run(value=core) {
+    pendingAdvice.current?.abort()
     setError('')
     setTrial(null)
     setBusy('正在逐条拆分并回拼…')
     try {
       const job = await api(path,{method:'POST',body:{
         core:value.trim(), expected_head:expectedHead, atom_choices:atomChoices(atoms),
+        ...(instruction.trim()?{check_cut_preference:true}:{}),
       }})
       if (!job.job_id) throw new Error('未收到整批拆分任务编号，请重新试算。')
+      setRestored(null)
       setResuming(false)
       setResumeId(job.job_id)
       try { sessionStorage.setItem(resumeKey,job.job_id) } catch { /* storage is optional */ }
@@ -566,10 +636,24 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
         <option disabled value="">选择已有通式，继续核对示教与例外</option>
         {formulas.map((group,i)=><option key={group.name} value={i}>{group.name}</option>)}
       </select></Field>}
+      {scratch?.unavailable&&<p role="status">暂存服务不可用，可以继续试算和预检。</p>}
+      {scratch?.draft&&!trial&&!core&&!busy&&<div>
+        <button type="button" className="button secondary small" onClick={()=>{
+          setResuming(true)
+          setRestored(scratch.draft)
+          setAllowAdvice(false)
+          setInstruction(scratch.draft.instruction)
+          setError('')
+          setBusy('正在恢复暂存选择…')
+          setJobId(scratch.draft.job_id)
+        }}>恢复暂存的选择</button>
+        <p>仅恢复当前账号在本稿暂存的偏好和选择，不会发送模型请求。</p>
+      </div>}
       {resumeId&&!trial&&!core&&!busy&&<div>
         <button type="button" className="button secondary small" onClick={()=>{
           setResuming(true)
           setAllowAdvice(false)
+          setRestored(null)
           setInstruction('')
           setError('')
           setBusy('正在恢复本机试算…')
@@ -604,7 +688,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
       </details>
       {!trial&&error&&<div role="alert" className="alert error">{error}</div>}
       {!trial&&busy&&<div role="status"><Busy>{busy}</Busy></div>}
-      {trial&&<DrawingResults key={trial.jobId} {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError}}/>}
+      {trial&&<DrawingResults key={trial.jobId} scratch={scratch?.unavailable?null:scratch} onClose={onClose} retryCore={value=>{change(setCore,value);run(value)}} {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError}}/>}
     </fieldset>
   </Modal>
 }

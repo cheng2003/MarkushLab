@@ -4,9 +4,9 @@ import re
 
 from rdkit import Chem
 
-from .chemistry import (ASSIGNMENT_TERM, core_site_labels, direct_bond_type, is_atom_variable, molecule,
-                        rebuild_molecule, split_linked_r_values)
+from .chemistry import core_site_labels, direct_bond_type, molecule, split_linked_r_values
 from .linked_r_batch import chain_sites, linked_r_chain
+from . import cut_rules
 
 
 # Match on the reassembled molecule so a group split between two sites is still
@@ -24,6 +24,8 @@ _GROUPS = {
     "乙氧基": ("[OX2;H0]-[CH2;X4]-[CH3;X4]", 3),
     "羟基": ("[OX2;H1]", 1),
     "氨基": ("[NX3;H2]", 1),
+    "胺氮": (cut_rules._ANCHORS["胺氮"], 1),
+    "硫": ("[#16]", 1),
     "氨基氮": ("[NX3;H1,H2]", 1),
     "醚氧": ("[OX2;H0](-[#6;!$(C=O)])-[#6;!$(C=O)]", 1),
     "连接氧": ("[OX2;H0]", 1),
@@ -36,7 +38,7 @@ _GROUPS = {
     **{name: (symbol, 1) for name, symbol in zip("氟氯溴碘", ("F", "Cl", "Br", "I"))},
 }
 _QUERIES = {name: (Chem.MolFromSmarts(smarts), n) for name, (smarts, n) in _GROUPS.items()}
-_GROUP = "(" + "|".join([*_GROUPS, "单键直连"]) + ")"
+_GROUP = "(" + "|".join([*_GROUPS, *cut_rules.SPECIAL, "单键直连"]) + ")"
 _PLACE = (r"(R[1-9]\d*|第[一二三四五六七八九1-9][段位]|靠近?母核|贴近母核|最?内侧|近端|"
           r"中间段?|最?外侧|远端|最?末端|末位|最后一?[段位]?)")
 _ASSIGN = re.compile(_PLACE + r"(?:变量)?(?:必须)?((?:只|仅)?(?:保留|留|放|填)|是|为|=)" + _GROUP)
@@ -63,38 +65,47 @@ def _site(place, sites):
 def _requirements(text, sites):
     # Require complete positive clauses. A negation, condition or example can
     # qualify later clauses and must not be silently discarded.
-    result = []
-    for clause in re.split(r"[,，。；;、]", text):
+    clauses = [c.removeprefix("请") for c in re.split(r"[,，。；;、]", text) if c]
+    if clauses and clauses[0] in ("从母核向外","由内向外","从内到外"):
+        clauses = clauses[1:]
+    result, remaining = cut_rules.edge_constraints(clauses,sites)
+    if result is None:
+        return []
+    for clause in remaining:
         if not clause:
             continue
         clause = clause.removeprefix("请")
         if match := _ISOLATE.fullmatch(clause):
             result.append((None, match[1], True, clause))
             continue
+        if match := re.fullmatch(_PLACE+r"(?:仅含|只含|为|是)(紧随其后的)?(?:一个|单个)杂原子(?:及其氢)?",clause):
+            place, follows = match.groups()
+            site = _site(place,sites)
+            if not site or (follows and (not result or sites.index(site)==0
+                    or not any(k==sites[sites.index(site)-1] for k,*_ in result))):
+                return []
+            result.append((site,"单个杂原子",True,clause))
+            continue
         if match := _ASSIGN.fullmatch(clause):
             place, verb, group = match.groups()
             exact = verb.startswith(("只", "仅", "是", "为", "="))
         elif match := _PLACE_GROUP.fullmatch(clause):
             group, place = match.groups()
-            exact = False
+            exact = clause.startswith('只把')
         else:
             return []
         site = _site(place, sites)
         if not site:
             return []
         result.append((site, group, exact, clause))
+    if any(cut_rules.REST.fullmatch(c) for c in clauses):
+        if not set(sites[:-1]) <= {key for key,*_ in result} or sum(key==sites[-1] for key,*_ in result)!=1:
+            return []
     return result
 
 
-def _row_checks(core, parts, sites, requirements):
-    mol = rebuild_molecule(core, parts, trace=True, x_sites=sum(map(is_atom_variable, parts)))
-    owned = {site: set() for site in sites}
-    for atom in mol.GetAtoms():
-        if not atom.HasProp(ASSIGNMENT_TERM):
-            continue
-        site = atom.GetProp(ASSIGNMENT_TERM).partition("=")[0]
-        if site in owned:
-            owned[site].add(atom.GetIdx())
+def _row_checks(core, parts, sites, requirements, atom_choices=None):
+    mol, owned = cut_rules.trace(core, parts, sites, atom_choices)
     chain = set().union(*owned.values())
     for site, group, exact, _ in requirements:
         targets = (owned[site],) if site else owned.values()
@@ -102,6 +113,12 @@ def _row_checks(core, parts, sites, requirements):
             values, _ = split_linked_r_values(parts)
             yield any(direct_bond_type(molecule(values[s])) == Chem.BondType.SINGLE
                       for s in ([site] if site else sites))
+            continue
+        if isinstance(group,cut_rules.Boundary) or group in cut_rules.SPECIAL:
+            if site is None or not exact:
+                yield None
+            else:
+                yield cut_rules.evaluate(mol,owned,sites,site,group)
             continue
         query, size = _QUERIES[group]
         matches = [set(m[:size]) for m in mol.GetSubstructMatches(query) if chain.issuperset(m[:size])]
@@ -113,10 +130,10 @@ def _row_checks(core, parts, sites, requirements):
             yield any((m == target if exact else m <= target) for m in matches for target in targets)
 
 
-INTERPRETABLE = (*_GROUPS, "单键直连")
+INTERPRETABLE = (*_GROUPS, *cut_rules.SPECIAL, "单键直连")
 
 
-def verify_interpretation(conditions, core, trials, original):
+def verify_interpretation(conditions, core, trials, original, *, atom_choices=None):
     """An interpretation is a hypothesis for a human to confirm, never a saved preference."""
     if not isinstance(conditions, dict) or not 1 <= len(conditions) <= 12:
         raise ValueError
@@ -124,19 +141,24 @@ def verify_interpretation(conditions, core, trials, original):
     if (not conditions.keys() <= set(sites)
             or not set(re.findall(r"R[1-9]\d*", original)) <= conditions.keys()
             or any(value not in (*INTERPRETABLE, "其余") for value in conditions.values())
-            or list(conditions.values()).count("其余") > 1):
+            or ("其余" in conditions.values() and
+                (set(conditions)!=set(sites) or conditions.get(sites[-1])!="其余"
+                 or list(conditions.values()).count("其余")!=1))):
         raise ValueError
     clauses = [f"{k}为{conditions[k]}" for k in sites if k in conditions and conditions[k] != "其余"]
     if not clauses:
         raise ValueError
+    if "其余" in conditions.values():
+        clauses.append("其余归"+sites[-1])
     text = "，".join(clauses)
-    matches = {t["trial"]:check_preference(text,core,t["proposal"])[0] for t in trials if t["passed"]}
+    matches = {t["trial"]:check_preference(text,core,t["proposal"],atom_choices=atom_choices)[0]
+               for t in trials if t["passed"]}
     supported = [n for n,ok in matches.items() if ok]
     number = supported[0] if len(supported)==1 and None not in matches.values() else None
     return dict(conditions=conditions, trial=number)
 
 
-def check_preference(instruction, core, proposal):
+def check_preference(instruction, core, proposal, *, atom_choices=None):
     """Return (match, reason). An inconclusive check is never positive evidence."""
     text = re.sub(r"\s+", "", instruction).removeprefix("请")
     if not text or not core or not proposal["assignments"]:
@@ -167,7 +189,7 @@ def check_preference(instruction, core, proposal):
         # Repeated whole assignments have identical atom provenance, even if
         # hundreds of different identifiers share the same chosen fragments.
         for parts, n in Counter(map(tuple, proposal["assignments"].values())).items():
-            for i, ok in enumerate(_row_checks(core, parts, sites, requirements)):
+            for i, ok in enumerate(_row_checks(core, parts, sites, requirements, atom_choices)):
                 if ok is False:
                     counts[i] += n
                 elif ok is None:

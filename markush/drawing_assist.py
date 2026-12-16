@@ -8,6 +8,7 @@ from .contracts import DrawingComparison, DrawingPreview
 from .stage1_decisions import check_plan_locks
 from .stage1_drawing import make_plan
 from .stage1_names import naming_issues
+from .drawing_rules import shared_questions
 from .stage1_validation import clean_stage1
 
 
@@ -23,9 +24,11 @@ def _confirmed(report):
     # A ranking on scope, a model vote and an unknown preference are never consent.
     passed = [t for t in report["trials"] if t["passed"]]
     matched = [t for t in passed if t.get("preference_match")]
-    if (len(matched) == 1 and report["local_preview"] == matched[0]["trial"]
-            and all("preference_match" in t for t in passed)
-            and matched[0]["scope_complete"] and not matched[0]["extras"]):
+    if (len(matched) == 1 and report["screening_complete"]
+            and all(t["passed"] and "preference_match" in t for t in report["trials"])
+            and matched[0]["scope_complete"]):
+        # An explicit cut and permission to freely combine values are distinct.
+        # The final plan still requires scope review when there are extra products.
         return matched[0]["proposal"]["picks"]
     return []
 
@@ -86,6 +89,11 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
                 and ((instruction and undecided) or (not instruction and taught))):
             follow_up = focus
 
+    shared = shared_questions(batch,previous,records,prior,history,decisions,trial,body,
+                              questions,selections,started+12)
+    if shared:
+        grouped = {k for decision in shared for k in decision["ids"]}
+        questions = [dict(q,ids=left) for q in questions if (left:=[k for k in q["ids"] if k not in grouped])]
     plan = None
     auto = set(trial["auto_ids"]) - held
     if auto or selections:
@@ -101,11 +109,11 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         from .drawing_alternatives import scope_options
         alternatives = scope_options(batch,previous,records,prior,history,decisions,trial,request,plan)
     # Only a clean, unchanged proposal may skip the extra preview click.
-    ready = (plan and not questions and not summary.get("blocked_reasons") and not summary["risks"]
+    ready = (plan and not questions and not shared and not summary.get("blocked_reasons") and not summary["risks"]
              and len(records) == summary["drawing_summary"]["applied"]
              and clean_stage1(plan["outcome"]))
     return dict(ready_plan=plan if ready else None,
-                selections=selections, questions=questions, question_count=len(questions),
+                selections=selections, questions=questions, shared=shared, question_count=len(questions)+len(shared),
                 attempts=attempts, comparisons=comparisons, follow_up=follow_up,
                 drawing_summary=summary.get("drawing_summary"), alternatives=alternatives,
                 preflight={k:summary[k] for k in ("scope_complete","scope_lost","extra_count","risks",

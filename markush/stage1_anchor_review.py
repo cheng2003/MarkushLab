@@ -7,13 +7,14 @@ the original rows. A failed or unfinished search never counts as uniqueness.
 from dataclasses import dataclass, field
 
 from .chemistry import core_site_labels
-from .site_mapping import same_mapped_cut, site_map
+from .site_mapping import pair_groups, same_mapped_cut, site_map
 from .stage1_candidates import solve_rows
 from .stage1_mutations import combo_key, term_key
 
 
 @dataclass
 class AnchorReview:
+    equivalent: set = field(default_factory=set)
     moved: set = field(default_factory=set)
     ambiguous: set = field(default_factory=set)
     unverified: set = field(default_factory=set)
@@ -71,20 +72,28 @@ def review_anchors(old_groups, new_groups, prior, outcome, records):
     review = AnchorReview()
     sources = None
     old_ids, new_ids = set(prior["verified_ids"]), set(outcome["verified_ids"])
+    paired = pair_groups(old_groups, new_groups)
     for name, group in new_groups.items():
-        old = old_groups.get(name)
-        if not old or all(old.get(k) == group.get(k) for k in ("core", "x1", "x_sites", "atom_choices")):
+        old = paired.get(name)
+        if not old:
             continue
         ids = old["assignments"].keys() & group["assignments"].keys() & new_ids
         if not ids:
             continue
         # Both snapshots already rebuilt these rows against the same batch.
         # A failure on a different row must not revoke an independent proof.
-        mapping = site_map(old, group)
+        reusable = (ids & old_ids).difference(old.get("partial_evidence", {}), group.get("partial_evidence", {}))
+        if all(old.get(k) == group.get(k) for k in ("core", "x1", "x_sites", "atom_choices")):
+            if old["name"] != name:
+                review.equivalent.update(k for k in reusable if combo_key(old["assignments"][k])
+                                         == combo_key(group["assignments"][k]))
+            continue
+        mapping = site_map(old, group, allow_linked=True)
         if mapping:
-            reusable = (ids & old_ids).difference(old.get("partial_evidence", {}), group.get("partial_evidence", {}))
-            ids.difference_update(k for k in reusable if same_mapped_cut(
-                old["assignments"][k], group["assignments"][k], mapping))
+            proved = {k for k in reusable if same_mapped_cut(
+                old["assignments"][k], group["assignments"][k], mapping)}
+            review.equivalent.update(proved)
+            ids.difference_update(proved)
         if not ids:
             continue
         if sources is None:
@@ -110,7 +119,7 @@ def review_anchors(old_groups, new_groups, prior, outcome, records):
             elif key not in auto:
                 review.unverified.add(key)
             elif key in old_ids:
-                comparison = _compare_cut(before.get((key, name), ()), after.get((key, name), ()))
+                comparison = _compare_cut(before.get((key, old["name"]), ()), after.get((key, name), ()))
                 if comparison == "changed":
                     review.moved.add(key)
                 elif comparison == "unknown":

@@ -3,7 +3,7 @@ import pytest
 
 from markush.chemistry import import_csv, molecule, normalize_markush_smiles, rebuild
 from markush.contracts import DrawingPreview
-from markush.core_edit import _split_bucket
+from markush.core_edit import _split_remaining
 from markush.stage1_candidates import solve_rows
 from markush.stage1_drawing import catalog, make_plan
 from markush.stage1_mutations import combo_key
@@ -32,7 +32,7 @@ def test_concrete_x_returns_original_ports_for_draw_and_edit(first):
         parts = trial["auto"][record["id"]]
         assert combo_key(parts) == combo_key([f"X1={symbol}", f"R{first}=[*:{first}]{inner}[*:2]", f"R4={outer}[*:2]"])
         solved, errors = {}, {}
-        _split_bucket(group, [record], [f"X1={symbol}"], set(), solved, errors)
+        _split_remaining(group, [record], solved, errors)
         assert not errors and solved == {record["id"]: parts}
 
 
@@ -42,7 +42,7 @@ def test_chain_port_renumbering_is_simultaneous_and_manual_options_use_the_same_
     auto, pending = solve_rows(group, records)
     assert set(auto) == {"A"} and len(pending["B"]["options"]) == 4
     solved, errors = {}, {}
-    _split_bucket(group, records, ["X1=O"], set(), solved, errors)
+    _split_remaining(group, records, solved, errors)
     assert solved == auto and errors["B"]["candidate_groups"] == pending["B"]["options"]
     for key, terms in [("A", auto["A"]), *(("B", p) for p in pending["B"]["options"])]:
         assert ports(terms) == {"R9": {9, 2}, "R4": {2, 3}, "R7": {3}}

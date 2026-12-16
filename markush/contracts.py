@@ -38,6 +38,7 @@ class Candidate(Strict):
 
 class Drawing(Strict):
     expected_head: str | None
+    check_cut_preference: bool = Field(False,strict=True)
     core: str = Field(min_length=1, max_length=4000)
     atom_choices: dict[str, list[Literal["CH", "C", "N", "O", "S"]]] | None = Field(None, max_length=12)
 
@@ -48,6 +49,14 @@ class DrawingAssist(Strict):
     instruction: str = Field("", max_length=300)
 
 
+class DrawingScratch(DrawingAssist):
+    previous_token: str | None = Field(None, max_length=80)
+    individual: list[tuple[str,str]] = Field(default_factory=list, max_length=1000)
+    position: str = Field("", max_length=80)
+    excluded_ids: list[str] = Field(default_factory=list, max_length=1000)
+    undo_ids: list[str] = Field(default_factory=list, max_length=1000)
+
+
 class DrawingChoice(Strict):
     family: str = Field(min_length=1, max_length=80)
     option: str = Field(min_length=1, max_length=80)
@@ -55,6 +64,7 @@ class DrawingChoice(Strict):
 
 
 class DrawingPreview(DrawingAssist):
+    scope_option: Literal["direct","terminal_h"] | None = None
     selections: list[DrawingChoice] = Field(default_factory=list, max_length=1000)
     excluded_ids: list[str] = Field(default_factory=list, max_length=1000)
     undo_ids: list[str] = Field(default_factory=list, max_length=1000)

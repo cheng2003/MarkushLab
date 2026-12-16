@@ -1,12 +1,14 @@
-"""Prove a pure relabeling of ordinary R sites before transferring human choices."""
+"""Prove full graph and port correspondence before transferring human choices."""
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 
 from rdkit import Chem
 
 from .chemistry import (ATOM_VARIABLE, ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count,
                         atom_variable_positions, chain_length_sites, core_site_labels,
-                        draft_attachment_atoms, labels, molecule, rebuild, validate_core_components)
+                        draft_attachment_atoms, labels, linked_r_layout, molecule, rebuild, validate_core_components)
 from .contracts import SubDefinition
 from .fragment_split import (_site_fragments_in_group, named_sub_definition, sub_definition_sources,
                              sub_definition_status, sub_variable_name)
@@ -14,14 +16,29 @@ from .stage1_mutations import combo_key, term_key
 from .term_semantics import absent_site
 
 
-def _marked_graphs(group):
+def pair_groups(old_groups, new_groups):
+    """A disappearing name may have changed. Require a one-to-one match of all row IDs."""
+    paired = {name:old_groups[name] for name in new_groups.keys() & old_groups.keys()}
+    old, new = defaultdict(list), defaultdict(list)
+    for name in old_groups.keys() - new_groups.keys():
+        old[frozenset(old_groups[name]["assignments"])].append(name)
+    for name in new_groups.keys() - old_groups.keys():
+        new[frozenset(new_groups[name]["assignments"])].append(name)
+    for ids in old.keys() & new.keys():
+        if ids and len(old[ids]) == len(new[ids]) == 1:
+            paired[new[ids][0]] = old_groups[old[ids][0]]
+    return paired
+
+
+def _marked_graphs(group, allow_linked):
     """Each signature marks exactly one R position. Preserve real X atom maps and stereo."""
     mol = molecule(group["core"])
     if mol is None or mol.GetStereoGroups() or chain_length_sites(mol):
         return None
     validate_core_components(mol)
     atom_variable_positions(mol, atom_variable_count(group), atom_choices=group.get("atom_choices"))
-    labels(mol, core=True)  # Exclude connected R variables and non-terminal ports.
+    if not allow_linked:
+        labels(mol, core=True)
     sites = draft_attachment_atoms(mol)
     for atom in sites.values():
         atom.SetAtomMapNum(0)
@@ -37,13 +54,13 @@ def _marked_graphs(group):
     return plain, marked
 
 
-def site_map(before, after):
+def site_map(before, after, *, allow_linked=False):
     """Return old -> new port numbers only for a unique, stereo-preserving correspondence."""
     if (atom_variable_count(before) != atom_variable_count(after)
             or before.get("atom_choices") != after.get("atom_choices")):
         return None
     try:
-        left, right = _marked_graphs(before), _marked_graphs(after)
+        left, right = _marked_graphs(before, allow_linked), _marked_graphs(after, allow_linked)
         if not left or not right or left[0] != right[0] or left[1].keys() != right[1].keys():
             return None
         mapping = {old: right[1][key] for key, old in left[1].items()}
@@ -52,16 +69,75 @@ def site_map(before, after):
         relabeled = molecule(before["core"])
         for number, atom in draft_attachment_atoms(relabeled).items():
             atom.SetAtomMapNum(mapping[number])
-        if Chem.MolToSmiles(relabeled) != Chem.MolToSmiles(molecule(after["core"])):
+        target = molecule(after["core"])
+        if Chem.MolToSmiles(relabeled) != Chem.MolToSmiles(target):
             return None
+        if allow_linked and linked_r_layout(target):
+            return _linked_mapping(mapping, molecule(before["core"]), target)
         return mapping
     except (ValueError, RuntimeError, OverflowError):
         return None
 
 
+@dataclass(frozen=True)
+class LinkedMapping(Mapping):
+    """R numbers and fragment endpoints are separate namespaces on a linked drawing."""
+    sites: dict
+    ports: dict
+
+    def __iter__(self):
+        return iter(self.sites)
+
+    def __getitem__(self, key):
+        return self.sites[key]
+
+    def __len__(self):
+        return len(self.sites)
+
+
+def _linked_mapping(mapping, before, after):
+    # Port numbers are assigned in bond traversal order, excluding all current
+    # variable numbers. Compute the old layout *before* relabeling any R site.
+    left, right = linked_r_layout(before), linked_r_layout(after)
+    for number, atom in draft_attachment_atoms(before).items():
+        atom.SetAtomMapNum(mapping[number])
+    marker = max(a.GetAtomMapNum() for a in after.GetAtoms()) + 1
+
+    def anchors(mol, layout, translate):
+        result = {}
+        for label, ends in layout.items():
+            site = translate(int(label[1:]))
+            for end in ends:
+                if end["atom_index"] is None:
+                    target = translate(int(end["target"][1:]))
+                else:
+                    # Each external end of a bridge must be distinguishable even
+                    # when both scaffold atoms have the same element and degree.
+                    atom = mol.GetAtomWithIdx(end["atom_index"])
+                    original = atom.GetAtomMapNum()
+                    atom.SetAtomMapNum(marker)
+                    target = (original, Chem.MolToSmiles(mol, isomericSmiles=True))
+                    atom.SetAtomMapNum(original)
+                key = (site, target, end["bond_type"])
+                if key in result:
+                    return None
+                result[key] = end["port"]
+        return result
+
+    old, new = anchors(before, left, mapping.__getitem__), anchors(after, right, int)
+    if not old or not new or old.keys() != new.keys():
+        return None
+    ports = {port:new[key] for key, port in old.items()}
+    if len(ports) != len(set(ports.values())) or any(ports[old[k]] != new[k] for k in old):
+        return None
+    # A linked fragment can also connect to an ordinary outer site.
+    ports.update({n:m for n,m in mapping.items() if f"R{n}" not in left})
+    return LinkedMapping(mapping, ports)
+
+
 def remap_terms(parts, mapping):
-    """Translate the external dummy atoms simultaneously. Never rewrite X or internal chain ports."""
-    if (not isinstance(mapping, dict) or any(type(k) is not int or k < 1 for pair in mapping.items() for k in pair)
+    """Only a verified linked map authorizes rewriting internal ports and R owners."""
+    if (not isinstance(mapping, (dict, LinkedMapping)) or any(type(k) is not int or k < 1 for pair in mapping.items() for k in pair)
             or len(set(mapping.values())) != len(mapping)):
         return None
     result, used, x_sites = [], set(), set()
@@ -73,8 +149,16 @@ def remap_terms(parts, mapping):
                 x_sites.add(match[1])
                 result.append(part)
                 continue
-            if LINKED_R_VALUE.fullmatch(part):
-                return None
+            if linked := LINKED_R_VALUE.fullmatch(part):
+                owner = int(linked[1][1:])
+                if not isinstance(mapping, LinkedMapping) or owner not in mapping or owner in used:
+                    return None
+                translated = remap_terms([linked[2]], mapping.ports)
+                if not translated:
+                    return None
+                used.add(owner)
+                result.append(f"R{mapping[owner]}={translated[0]}")
+                continue
             if vacant := absent_site(part):
                 if vacant not in mapping or vacant in used:
                     return None
@@ -134,7 +218,7 @@ def verified_relabeling(before, after):
     """A proof covers all rows and explicit combinations, not just the port numbers."""
     if before.get("partial_evidence") or after.get("partial_evidence"):
         return False
-    mapping = site_map(before, after)
+    mapping = site_map(before, after, allow_linked=True)
     if not mapping:
         return False
     try:
