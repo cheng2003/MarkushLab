@@ -1,0 +1,229 @@
+"""Agent proposals are checked in memory, independently of a remote model."""
+import json
+from time import monotonic
+
+import pytest
+
+from markush import workbuddy_sdk as sdk
+from markush.chemistry import split_linked_r_values
+from markush.drawing_rules import measure_options, teaching_conditions
+from test_stage_01 import project_client
+from test_stage1_drawing import setup, start
+from test_workflow import good
+
+
+BASE = "O=C1CCCCN1c1cc({})ccc1Cl"
+
+
+def drawing(project, tails=("CCO","CCN","CCF"), sites="[*:7][*:4]"):
+    rows = "".join(f"{key},{BASE.format(tail)}\n" for key,tail in zip("ABC",tails))
+    client, root, _, path = setup(project, ("id,SMILES\n"+rows).encode())
+    body, trial = start(client,root,path,core=BASE.format(sites))
+    return client, root, path, body, trial
+
+
+@pytest.fixture
+def model(monkeypatch, tmp_path, project_client):
+    (tmp_path/"instance"/"auto-linked-chain-ai").touch()
+    prompts, actions = [], []
+
+    def reply(prompt, **kwargs):
+        prompts.append(json.loads(prompt.splitlines()[-1]))
+        return json.dumps(actions.pop(0)), {}
+
+    monkeypatch.setattr(sdk, "available", lambda:True)
+    monkeypatch.setattr(sdk, "api_keys", lambda:[])
+    monkeypatch.setattr(sdk, "complete", reply)
+    return actions, prompts
+
+
+def match(**conditions):
+    return dict(tool="match", conditions=conditions)
+
+
+def ask(data, text, **kwargs):
+    client, root, path, body, trial = data
+    report = good(client.post(path+"/compare",json=dict(body, instruction=text, interpret=True,
+                   use_model=True, family=trial["families"][0]["key"], **kwargs)))
+    assert good(client.get(root))["project"]["head_id"] is None
+    return report
+
+
+def test_ambiguous_evidence_can_be_refined_without_sending_structures(project_client, model):
+    data = drawing(project_client)
+    actions, prompts = model
+    actions.extend([match(R7=["含碳"]), match(R7=["含碳","仅亚甲基"])])
+    report = ask(data,"R7 请只拿靠母核的一个亚甲基")
+    assert report["model_status"] == "interpreted"
+    assert report["preselected"] is report["selected"] is None
+    assert [r["ambiguous"] for r in report["history"]] == [3,0]
+    assert len(prompts) == 2 and prompts[1]["results"][-1]["ambiguous"] == 3
+    assert set(prompts[0]) == {"preferences","facts","results","remaining_rounds"}
+    assert "O=C1" not in str(prompts) and "重原子数" not in str(prompts)
+    plan = report["combined"]
+    assert plan["ids"] == list("ABC") and plan["after"] == 3
+    client, root, path, body, trial = data
+    for pick in plan["picks"]:
+        family = next(f for f in trial["families"] if f["key"] == pick["family"])
+        option = next(o for o in family["options"] if o["key"] == pick["option"])
+        assert all(split_linked_r_values(option["assignments"][key])[0]["R7"] == "C([*:1])[*:7]"
+                   for key in pick["ids"])
+    checked = good(client.post(path+"/preview",json=dict(body,selections=plan["picks"])))["strict"]
+    assert checked["extra_count"] == plan["extra_count"] and not checked.get("blocked_reasons")
+    assert good(client.get(root))["project"]["head_id"] is None
+
+
+def test_large_branched_menu_uses_full_sets_before_joint_check(project_client, model, monkeypatch):
+    data = drawing(project_client,("N(C)Cc2ccc(Cl)cc2","N(CC)Cc2ccc(F)cc2","N(CCC)Cc2ccccc2"),
+                   "[*:7]([*:4])[*:9]")
+    client, _, path, body, trial = data
+    text = "中间的 R7 仅氮，R4 给饱和碳链，R9 要含苯环"
+    assert all(len(f["options"])>5 for f in trial["families"])
+    assert good(client.post(path+"/assist", json=dict(body,instruction=text)))["follow_up"]
+    model[0].append(match(R7=["仅氮"],R4=["饱和碳链"],R9=["含苯环"]))
+    report = ask(data,text)
+    assert report["skipped"] and report["combined"]["ids"] == list("ABC")
+    assert report["combined"]["after"] == 3
+    monkeypatch.setattr("markush.cut_rules.segment_facts", lambda *_: pytest.fail("budget exceeded"))
+    assert measure_options(trial,list("ABC"),monotonic()+5,limit=8) == {}
+    assert measure_options(trial,list("ABC"),monotonic()-1) == {}
+
+
+@pytest.mark.parametrize("text,actions", [
+    ("R7 含碳", [match(R7=["含碳"]), match(R7=["含碳","仅亚甲基"])]),
+    ("R7 含碳", [match(R7=["含碳"]), match(R7=["含碳","重原子数2"])]),
+    ("R7 含碳", [match(R7=["含碳"],R4=["从碳起"])]),
+    ("R7 含碳", [match(R7=["含碳"]), dict(tool="interpret",conditions={"R7":"亚乙基"})]),
+    ("R7 取亚甲基", [match(R7=["仅亚乙基"])]),
+    ("R7 为亚甲基，请整组沿用这个约定", [dict(tool="interpret",conditions={"R7":"亚乙基"})]),
+    ("R7 只拿一段亚甲基", [match(R7=["含碳"]),match(R7=["仅亚甲基"])]),
+    ("R7 只拿一段亚甲基", [dict(match(R7=["仅亚甲基"]), ids=["A"])]),
+])
+def test_invented_conditions_and_contradictions_do_not_reach_user(project_client, model, text, actions):
+    model[0].extend(actions)
+    report = ask(drawing(project_client),text)
+    assert not report.get("interpretation") and not report.get("combined")
+    assert report["model_status"] != "interpreted"
+
+
+@pytest.mark.parametrize("text", ["R7 待定", "R7 拿 –OCH₂CH₂–", "R7 保留 CH2CH2", "R7 先给氮，除外的另说"])
+def test_unverifiable_text_stays_local(project_client, model, text):
+    report = ask(drawing(project_client),text)
+    assert not model[1] and report["model_status"] == "needs_input"
+
+
+def test_proposed_subset_never_touches_held_or_excluded(project_client, model):
+    model[0].append(match(R7=["仅亚甲基"]))
+    report = ask(drawing(project_client),"R7 取紧连环的亚甲基",held_ids=["B"],excluded_ids=["C"])
+    assert report["combined"]["ids"] == ["A"]
+
+
+def test_transfer_of_distinguishing_boundary_is_local_and_requires_confirmation(project_client, model):
+    client, root, path, body, trial = drawing(project_client)
+    family, = trial["families"]
+    option = next(o["key"] for o in family["options"] if "R7=C([*:1])[*:7]" in o["assignments"]["A"])
+    example = dict(ids=["A"],option=option,family=family["key"])
+    request = dict(body,propagate=True,selections=[example],family=family["key"],held_ids=["A","C"])
+    report = good(client.post(path+"/compare",json=request))
+    plan = report["transfer"]
+    assert plan["ids"] == ["B"] and plan["examples"] == ["A"] and plan["after"] == 2
+    assert "仅亚甲基" in plan["conditions"]["R7"]
+    for extra in [dict(lock=True),dict(instruction="R7 另有安排")]:
+        assert not good(client.post(path+"/compare",json=dict(request,**extra)))["transfer"]
+    assert client.post(path+"/compare",json=dict(request,use_model=True)).status_code == 400
+    assert not model[1] and not good(client.get(root))["project"]["head_id"]
+    rows = measure_options(trial,list("ABC"),monotonic()+4)
+    other = next(o["key"] for o in family["options"] if o["key"] != option)
+    assert not teaching_conditions(rows,dict(A=option,C=other))
+    conflict = dict(ids=["C"],option=other,family=family["key"])
+    assert not good(client.post(path+"/compare",json=dict(request,selections=[example,conflict])))["transfer"]
+
+
+def test_boundary_transfer_keeps_the_adjacent_roles():
+    # A unique two-carbon linker does not justify moving an oxygen to
+    # the terminal ring when the terminal group in the example starts at N.
+    original = {"R1": {"仅醚氧"}, "R2": {"仅亚乙基"}, "R3": {"从环氮起"}}
+    other = {**original,"R2":{"仅亚甲基"}}
+    rows = {"A": ("F1", {"O1":original, "O2":other})}
+    assert teaching_conditions(rows, {"A":"O1"}) == original
+
+
+def test_position_explanations_must_agree_on_the_target(project_client):
+    from markush.contracts import DrawingComparison
+    from markush.drawing_advisor import DrawingTools
+
+    _, _, _, body, trial = drawing(project_client)
+    family, = trial["families"]
+    example = next(o["key"] for o in family["options"] if "R7=C([*:1])[*:7]" in o["assignments"]["A"])
+    other = next(o["key"] for o in family["options"] if o["key"]!=example)
+    trial["position_choices"] = [
+        dict(options_by_id={"A":example, "B":example, "C":other}),
+        dict(options_by_id={"A":example, "B":other, "C":example}),
+    ]
+    request = DrawingComparison(**body, family=family["key"],propagate=True,
+                                selections=[dict(ids=["A"], family=family["key"], option=example)])
+    tools = DrawingTools("local",None,[],None,{},[],trial,request)
+    assert tools.transfer() is None
+
+
+def test_whole_rule_incompatible_with_one_row_cannot_promote_survivors(project_client, model):
+    data = drawing(project_client,("CCO","CCCO","CCCCO"))
+    # The two words both occur in each row's vocabulary. Only the shortest
+    # chain has a cut that can satisfy the conjunction.
+    model[0].append(match(R7=["仅亚乙基"],R4=["从氧起"]))
+    report = ask(data,"R7 仅亚乙基，R4 从氧起")
+    assert report["history"][0]["unmatched"] == 2
+    assert not report.get("combined") and report["model_status"] == "needs_input"
+
+
+@pytest.mark.parametrize("preference", ["R7 与 R4 分界还没定", "R7 包含氧，R4 也算同一颗氧"])
+def test_undecided_and_shared_atoms_require_separate_choices(project_client, model, preference):
+    report = ask(drawing(project_client), preference)
+    assert not model[1] and report["model_status"]=="needs_input"
+
+
+def test_repair_one_impossible_site_must_retain_the_other_two(project_client, model):
+    data = drawing(project_client,("N(CC)C(=O)C","N(C)C(=O)CC","N(CCC)C(=O)C"),
+                   "[*:7]([*:4])[*:9]")
+    text = "R7 是酰胺氮，两个分支中烷基归 R4，R9 从羰基碳起"
+    model[0].extend([match(R7=["仅酰胺氮"],R4=["从羰基碳起"],R9=["从羰基碳起"]),
+                     match(R7=["仅酰胺氮"],R4=["饱和碳链"],R9=["从羰基碳起"])])
+    report = ask(data,text)
+    failed, repaired = report["history"]
+    assert failed["unmatched"]==3 and "饱和碳链" in failed["repairs"]["R4"]
+    assert repaired["unique"]==3 and report["combined"]["ids"]==list("ABC")
+    assert report["preselected"] is None
+    assert "repairs" in model[1][1]["results"][-1]
+
+
+@pytest.mark.parametrize("replacement", [
+    dict(R7=["含氮"],R4=["饱和碳链"],R9=["从羰基碳起"]),
+    dict(R7=["仅酰胺氮"],R4=["从氮起"],R9=["从羰基碳起"]),
+])
+def test_repair_cannot_rewrite_two_sites_or_invent_terms(project_client, model, replacement):
+    data = drawing(project_client,("N(CC)C(=O)C","N(C)C(=O)CC","N(CCC)C(=O)C"),
+                   "[*:7]([*:4])[*:9]")
+    model[0].extend([match(R7=["仅酰胺氮"],R4=["从羰基碳起"],R9=["从羰基碳起"]),match(**replacement)])
+    report = ask(data,"R7 是酰胺氮，两个分支中烷基归 R4，R9 从羰基碳起")
+    assert not report.get("combined") and report["model_status"]=="invalid"
+
+
+def test_prompt_recovery_does_not_execute_bare_operator(project_client, model):
+    model[0].extend([match(R7=["仅"]),match(R7=["仅亚甲基"])])
+    report = ask(drawing(project_client),"R7 只许放一个亚甲基")
+    assert report["history"][0]["tool"]=="clarify"
+    assert report["combined"]["ids"]==list("ABC") and len(model[1])==2
+
+
+def test_conventional_choices_also_need_verified_cuts_when_applying_across_groups(project_client, model):
+    from test_workflow import wait_job
+    data = drawing(project_client,("c2ccc(F)cc2","c2ccc(C#N)cc2","c2ccc(OC)cc2"))
+    client,root,path,_,_ = data
+    core = BASE.format("[*:7][*:4]")
+    job = good(client.post(path,json=dict(core=core,expected_head=None,check_cut_preference=True)))["job_id"]
+    trial = wait_job(client,root,job)
+    assert trial["reviewed_cut_ids"] == ["A","B"]
+    model[0].append(match(R7=["仅对亚苯基"],R4=["其余"]))
+    body = dict(job_id=job,expected_head=None)
+    report = ask((client,root,path,body,trial),"R7 只取对亚苯基，R4 收其余部分")
+    assert report["combined"]["ids"]==list("ABC")

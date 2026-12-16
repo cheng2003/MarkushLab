@@ -1,12 +1,14 @@
 """Compare current drawing choices in memory, without first saving an incomplete revision."""
 from collections import defaultdict
+from time import monotonic
 
 from .stage1_changes import Stage1Conflict
 
 from .chain_tools import CutEvidence, POSITION_LABELS, describe_cut, cut_signature
 from .chemistry import split_linked_r_values
 from .contracts import DrawingChoice
-from .cut_preferences import check_preference
+from .cut_preferences import check_preference, preference_veto
+from .drawing_rules import fact_vocabulary, match_options, measure_options, repairable_conditions, teaching_conditions
 from .stage1_candidates import MAX_ROW_CHOICES
 from .stage1_drawing import resolve_choices, history_protection, trial_plan
 from .stage1_validation import trial_summary, verified_cut_plan
@@ -33,11 +35,17 @@ class DrawingTools(CutEvidence):
         self.positions = body.family is None
         self.labels, self.members, self.variants = {}, {}, {}
         _,manual,excluded,undo = resolve_choices(trial,body,allow_empty=True)
+        self.selected = {key:p.option for p in body.selections for key in p.ids}
         held = set(body.held_ids)
         if len(held)!=len(body.held_ids) or not held <= {k for f in trial["families"] for k in f["ids"]}:
             raise Stage1Conflict("保留的编号重复或不属于本次候选，请重新试算。")
         frozen = set(manual) | held | excluded | undo | set(trial["undoable_ids"])
         frozen.update(trial["excluded_ids"])
+        self.eligible = set(trial.get("cut_ids", ())) - frozen
+        if body.interpret and body.instruction.strip():
+            # A reviewed conventional cut may supply alternatives (direct or
+            # terminal H). Never promote lone fallback cuts after search failure.
+            self.eligible.update(set(trial.get("reviewed_cut_ids", ())) - frozen)
         menu = _menu(trial,body.family)
         if not 2<=len(menu)<=MAX_ROW_CHOICES:
             raise Stage1Conflict("请选择至少有两种完整切法且未超过搜索上限的类别，或核对可用的位置规则。")
@@ -96,6 +104,100 @@ class DrawingTools(CutEvidence):
             (matches if valid else conflicts if valid is False else unknown).append(code)
         return (matches + unknown + conflicts)[:limit], set(conflicts)
 
+    def compatible_positions(self):
+        # resolve_choices already rejected duplicate, excluded and undone picks.
+        # Held rows with no selection are neither examples nor new targets.
+        return [p["options_by_id"] for p in self.drawing["position_choices"]
+                if self.selected.items() <= p["options_by_id"].items()]
+
+    def matches_position(self, proposal):
+        # The comparator merges equivalent plans. Another position may have
+        # produced the same remaining cuts while also explaining every example.
+        picks = {k:p["option"] for p in proposal["picks"] for k in p["ids"]}
+        return any(picks.items() <= rule.items() for rule in self.compatible_positions())
+
+    def transfer(self):
+        """Generalize explicit examples within this drawing, never as a new positive lesson."""
+        body, trial = self.body, self.drawing
+        if (body.instruction.strip() or body.lock or body.undo_ids or self.positions
+                or not body.selections or not self.eligible):
+            return None
+        examples = self.selected
+        if (not examples.keys() <= set(trial.get("cut_ids", ()))
+                or not set(trial["undoable_ids"]) <= examples.keys()):
+            return None
+        parts = {k:o["assignments"][k] for f in trial["families"] for o in f["options"]
+                 for k in f["ids"] if k in examples and o["key"] == examples[k]}
+        # Never infer preferences across changes of X or independent variables.
+        context = {tuple(sorted(split_linked_r_values(value)[1])) for value in parts.values()}
+        if len(context) != 1:
+            return None
+        eligible = {k for f in trial["families"] for k in f["ids"] if k in self.eligible
+                    and tuple(sorted(split_linked_r_values(f["options"][0]["assignments"][k])[1])) in context}
+        rows = measure_options(trial, eligible | examples.keys(), monotonic()+2, limit=300)
+        conditions = teaching_conditions(rows, examples)
+        if not conditions:
+            return None
+        targets = {k:r for k,r in rows.items() if k in eligible}
+        picks, _ = match_options(targets, conditions)
+        # Multiple positional rules can agree on the example yet split the
+        # target differently. Require consensus wherever those rules apply.
+        positions = self.compatible_positions()
+        for pick in picks:
+            pick["ids"] = [k for k in pick["ids"]
+                           if all(k not in rule or rule[k] == pick["option"] for rule in positions)]
+        picks = [p for p in picks if p["ids"]]
+        if not picks:
+            return None
+        proposal = self.checked_picks([DrawingChoice(**p) for p in picks], examples=examples)
+        if proposal:
+            labels = trial["site_labels"]
+            proposal.update(examples=sorted(examples),
+                            conditions={labels[s]:sorted(conditions[s]) for s in sorted(conditions)})
+        return proposal
+
+    def rule_menu(self, deadline):
+        if self.positions or self.body.lock or not self.eligible:
+            return {}
+        self.rows = measure_options(self.drawing, self.eligible, min(deadline, monotonic()+4))
+        return fact_vocabulary(self.rows)
+
+    def repairs(self, conditions, vocabulary, resolved):
+        from .cut_preferences import correction_terms
+        return correction_terms(repairable_conditions(self.rows, conditions), vocabulary, resolved)
+
+    def test_rule(self, conditions, deadline):
+        picks, feedback = match_options(self.rows, conditions)
+        # A conjunction that fails on a whole row may have misread an
+        # optional substituent as mandatory. Do not endorse the survivors.
+        if not picks or feedback["unmatched"] or monotonic() >= deadline:
+            return None, feedback
+        proposal = self.checked_picks([DrawingChoice(**p) for p in picks])
+        if not proposal:
+            feedback["blocked"] = True
+        return proposal, feedback
+
+    def checked_picks(self, picks, *, examples=()):
+        request = self.body.model_copy(update={"selections":[*self.body.selections, *picks]})
+        ids = {key for p in picks for key in p.ids}
+        if not ids <= self.eligible or not ids:
+            return None
+        try:
+            # Unknown prose still needs confirmation. A proven contradiction is a veto.
+            applied, *_ = resolve_choices(self.drawing, request)
+            if preference_veto(request.instruction, self.drawing["core"],
+                               dict(assignments=applied, classes=[self.drawing]),
+                               atom_choices=self.drawing.get("atom_choices")):
+                return None
+            plan = trial_plan(self.batch, self.previous, self.records, self.prior, self.history,
+                              self.decisions, self.drawing, request)
+            if verified_cut_plan(plan, ids | set(examples)):
+                s = plan["summary"]
+                return dict(picks=[p.model_dump() for p in picks], ids=sorted(ids), after=s["after"],
+                            extra_count=s["extra_count"], scope_complete=s["scope_complete"])
+        except (Stage1Conflict, RuntimeError, ValueError):
+            return None
+
     def trial(self, order, source):
         code, = order
         ref, picks = self.variants[code]
@@ -113,7 +215,6 @@ class DrawingTools(CutEvidence):
 
 def combined_interpretation(tools, report, began):
     """Test the same proposed conditions locally. Never use one family's option ID in another."""
-    from time import monotonic
     from .chain_advisor import BUDGET_SECONDS
     from .cut_preferences import verify_interpretation
 
@@ -159,14 +260,5 @@ def combined_interpretation(tools, report, began):
             continue
     if len(picks)<2 or monotonic()>=end:
         return None
-    try:
-        combined = request.model_copy(update={"selections":[*request.selections,*picks]})
-        plan = trial_plan(tools.batch, tools.previous, tools.records, tools.prior, tools.history,
-                          tools.decisions, trial, combined)
-        if verified_cut_plan(plan,ids):
-            s = plan["summary"]
-            return dict(picks=[p.model_dump() for p in picks],ids=sorted(ids),after=s["after"],
-                        extra_count=s["extra_count"],scope_complete=s["scope_complete"])
-    except (Stage1Conflict,RuntimeError,ValueError):
-        return None
+    return tools.checked_picks(picks)
 

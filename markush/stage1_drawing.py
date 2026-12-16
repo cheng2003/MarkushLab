@@ -336,7 +336,8 @@ def catalog(payload):
                 continue
             reason = ("已有人工示教，请核对本次归属。" if lesson else
                       "请核对相连变量是否符合本次偏好，常规切口也需验证。")
-            undecided[key] = dict(reason=reason, options=options)
+            undecided[key] = dict(reason=reason, options=options,
+                                  reviewed_cut=bool(review and not lesson and len(options)>1))
     families = grouped_choices(undecided)
     if reopened:
         families.append(dict(reopened, key=f"F{len(families)+1}"))
@@ -355,6 +356,7 @@ def catalog(payload):
     labels = site_names(group["core"])
     return {**group, "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
             "position_choices":positions, "cut_ids":[k for k,item in undecided.items() if item.get("unsplit")],
+            "reviewed_cut_ids":[k for k,item in undecided.items() if item.get("reviewed_cut")],
             "protected_ids":[r["id"] for r in rows if r["id"] in protected and not r["problems"]],
             "undoable_ids":undoable, "pending":[dict(id=k, reason=v["reason"],
                     code=v.get("code","template_mismatch"), suggested_core=v.get("suggested_core"))
