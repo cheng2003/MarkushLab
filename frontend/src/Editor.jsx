@@ -6,6 +6,7 @@ import { Focus, ImageIcon, ScanLine, Type } from 'lucide-react'
 import 'ketcher-react/dist/index.css'
 import { Field, Modal, Mol } from './common'
 import { api } from './api'
+import { prepareAI, usePreviewRequest } from './aiPreview'
 import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
 import { CHEMDRAW_CANVAS_SETTINGS, installKetcherLocalization, KETCHER_SIMPLIFIED_BUTTONS } from './ketcherConfig'
 
@@ -337,7 +338,10 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const [mode, setMode] = useState(initialMode === 'split' && splitConfig ? 'split' : 'replace')
   const [displayMode, setDisplayMode] = useState(splitConfig?.nested?'paired':'independent')
   const [splitPreview, setSplitPreview] = useState(null)
-  const [previewing, setPreviewing] = useState(false)
+  const [matching, setMatching] = useState(false)
+  const [imagePending, setImagePending] = useState('')
+  const recognize = usePreviewRequest(setImagePending,setError)
+  const previewing = matching || Boolean(imagePending)
   const [customVarInput, setCustomVarInput] = useState('')
   const [customVarNotice, setCustomVarNotice] = useState('')
   const [chainMin, setChainMin] = useState('1')
@@ -364,7 +368,11 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     })
   const suggestedLabels = splitSite ? [1, 2, 3, 4].filter(n => n !== splitSite).slice(0, 2).map(n => `R${n}`).join('、') : 'R1、R2'
   const backToCanvas = () => { setCorePlan(null); setError('') }
-  const close = () => { if (!saving && !previewing) corePlan ? backToCanvas() : onClose() }
+  const close = () => {
+    if (saving || matching) return
+    if (imagePending) imagePending.stop()
+    corePlan ? backToCanvas() : onClose()
+  }
 
   useEffect(() => {
     const shell = shellRef.current
@@ -755,7 +763,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   async function previewSplit() {
     if (!ready || saving || previewing || !canSplit) return
     const version=canvasVersion.current
-    setPreviewing(true); setError('')
+    setMatching(true); setError('')
     try {
       const structure = await exportMolfileWithAliases(instance.current, customPortsRef.current)
       checkCanvas(version)
@@ -766,7 +774,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     } catch (error) {
       setSplitPreview(null)
       setError(error.message || '无法匹配当前模板，请检查骨架与新放置的 R 位。')
-    } finally { setPreviewing(false) }
+    } finally { setMatching(false) }
   }
 
   function switchMode(next) {
@@ -789,22 +797,22 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   async function loadFormulaImage() {
     if (!formulaImage || !ready || saving || previewing) return
     const version=canvasVersion.current
-    setPreviewing(true); setError(''); setImageResult(null)
-    try {
-      const body = new FormData()
-      body.append('file', formulaImage)
-      const result = await api(`/structure/image-to-formula?x_sites=${formulaXSites || 0}`, {method:'POST', body})
+    setImageResult(null)
+    const body = new FormData()
+    body.append('file', formulaImage)
+    const path = `/structure/image-to-formula?x_sites=${formulaXSites || 0}`
+    await recognize('正在识别通式图片…',path,body,async (result,signal)=>{
       checkCanvas(version)
       await setMolecule(result.smiles,version)
+      if (signal.aborted) return
       setSmilesInput(result.smiles)
       setImageResult(result)
-    } catch (error) {
-      setError(error.message || '无法识别通式图片，请重试。')
-    } finally { setPreviewing(false) }
+    })
   }
 
   function toggleDrawingPanel(next) {
     const open = next !== drawingPanel
+    if (open && next==='image' && !saving && !previewing) prepareAI('image')
     setDrawingPanel(open ? next : null)
     if (open) requestAnimationFrame(()=>{
       const pane = panelRef.current
@@ -859,9 +867,9 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const referenceLabel = isFragment ? '正文片段对照' : value&&isFormula ? '对照编辑前的通式' : '编辑说明'
   const hasReference = isFragment || Boolean(value && isFormula)
 
-  const pending = !ready&&!error ? '正在载入结构…'
-    : previewing ? (mode==='split'?'正在匹配子位点…':'正在识别通式图片…')
-    : saving&&!corePlan ? (previewCore?'正在核对母核变化…':'正在处理画布结构…') : ''
+  const pending = imagePending || (!ready&&!error ? '正在载入结构…'
+    : matching ? '正在匹配子位点…'
+    : saving&&!corePlan ? (previewCore?'正在核对母核变化…':'正在处理画布结构…') : '')
   return <Modal title={title} pending={pending} onClose={close} wide captureEscape adjustable>
     <div className="drawing-toolbar" role="group" aria-label="结构编辑工具">
       {canSplit&&<div className="chips editor-mode-tabs" role="tablist" aria-label="片段编辑方式">

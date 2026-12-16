@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Pencil, ZoomIn, ZoomOut } from 'lucide-react'
 import { api } from './api'
+import { prepareAI, previewRequest } from './aiPreview'
 import { Badge, Field, Modal, Mol } from './common'
 import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
 import Fragment from './AssignmentFragment'
@@ -191,7 +192,10 @@ function DrawingComparison({path,trial,records,base,menu,busy,setBusy,onPick}) {
   const ids = proposal?.picks.flatMap(p=>p.ids) || []
   return <section className="drawing-family">
     <ComparisonControls title="比较整批切法" available={trial.available} busy={!!busy}
-      onCompare={compare} comparison={comparison} selectedTrial={option?.trial} chooseTrial={choose}>
+      onCompare={(mode,include)=>{
+        if (mode!=='local'&&trial.advice?.pending) trial.advice.discard()
+        compare(mode,include)
+      }} comparison={comparison} selectedTrial={option?.trial} chooseTrial={choose}>
       <Field label="比较范围"><select value={focus} onChange={e=>change(setFocus,e.target.value)}>
         {menu.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}
       </select></Field>
@@ -314,7 +318,11 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
   const transfer = useTeaching(path,focus?JSON.stringify({...base,family:focus,propagate:true}):'')
   const missing = !expectedHead&&unchanged&&trial.report?.missing_site
   const [discardedAdvice,setDiscardedAdvice] = useState(false)
-  useEffect(()=>{ if (!unchanged) setDiscardedAdvice(true) },[unchanged])
+  useEffect(()=>{
+    if (unchanged) return
+    setDiscardedAdvice(true)
+    if (trial.advice?.pending) trial.advice.discard()
+  },[unchanged,trial.advice])
   const advice = unchanged&&!discardedAdvice ? trial.advice : null
   const single = suggestedCut(advice)
   const suggestedCount = (advice?.combined || single)?.ids.length
@@ -706,6 +714,10 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
         // A different job or different preference must not silently inherit option keys.
         const same = !resuming&&previous?.draft.job_id===jobId&&previous.draft.instruction===instruction.trim()
         const task = {jobId,restored:same?localSelection(previous):restored,result:job.result,available,instruction:instruction.trim()}
+        const canSuggest = !resuming&&!same&&available&&autoAdvice&&allowAdvice
+        if (canSuggest&&!task.instruction&&job.result.families.some(f=>f.options.some(o=>o.suggested_ids?.length))) {
+          prepareAI('chain')
+        }
         setBusy('本机正在核对归属和成文范围…')
         try {
           task.report = await api(path+'/assist',{method:'POST',body:{...base,instruction:instruction.trim()}})
@@ -719,22 +731,26 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
           setCore(job.result.core)
           setAtoms(Object.entries(job.result.atom_choices||{}).map(([k,v])=>k+'='+v.join('/')).join('；'))
         }
-        if (!resuming&&!same&&family&&available&&autoAdvice&&allowAdvice) {
+        if (canSuggest&&family) {
           const controller = new AbortController()
           pendingAdvice.current = controller
-          task.advice = {pending:true,stop:()=>{
+          // Progress can replace the trial object. Only this pending request owns its advice.
+          const update = advice=>setTrial(current=>current?.advice?.stop===stop?{...current,advice}:current)
+          const stop = ()=>{
             controller.abort()
-            update({note:'已停止等待，后续建议不会填入。已发出的请求可能仍会完成。'})
-          }}
-          // A model reply is a suggestion for this mounted result only. Never replay on reopen.
-          const update = advice=>setTrial(current=>current===task?{...task,advice}:current)
-          api(path+'/compare',{method:'POST',signal:controller.signal,body:{
+            update({note:'已停止等待，后续建议不会填入。'})
+          }
+          const discard = ()=>{controller.abort();update(null)}
+          task.advice = {pending:true,stop,discard}
+          previewRequest(path+'/compare',{
             ...base, family, selections:task.report.selections, excluded_ids:job.result.excluded_ids,
             instruction:instruction.trim(),use_model:true,model_mode:'multi',include_structures:false,interpret:true,
-          }}).then(reply=>{
+          },controller.signal,message=>update({...task.advice,message})).then(reply=>{
             if (!controller.signal.aborted) update({...reply,family})
           }).catch(()=>{
             if (!controller.signal.aborted) update({note:'建议未能取得，保留本机核对结果。'})
+          }).finally(()=>{
+            if (pendingAdvice.current===controller) pendingAdvice.current=null
           })
         }
         if (same||resuming) setPrevious(null)
@@ -800,7 +816,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     change(setCore,value)
     const nextAtoms = choices ? Object.entries(choices).map(([k,v])=>k+'='+v.join('/')).join('；') : atoms
     if (probe) {
-      setOriginal({core,atoms,trial})
+      setOriginal({core,atoms,trial:trial?.advice?.pending?{...trial,advice:null}:trial})
       setAtoms(nextAtoms)
       setAllowAdvice(false)
     }
@@ -826,6 +842,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
         try { sessionStorage.setItem(resumeKey,job.job_id) } catch { /* storage is optional */ }
       }
       setAvailable(!!job.ai_available)
+      if (!probe&&job.ai_available&&autoAdvice&&allowAdvice&&instruction.trim()) prepareAI('chain')
       setJobId(job.job_id)
     } catch (error) {
       setBusy('')

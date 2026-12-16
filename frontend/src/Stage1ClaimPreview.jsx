@@ -3,6 +3,7 @@ import { ChevronDown, Download, FileText, Layers3, ZoomIn } from 'lucide-react'
 import { api, structureUrl } from './api'
 import { ActionStatus, Modal, Mol, formatPatentText } from './common'
 import { ChainClassPreview } from './LinkedRChoices'
+import { prepareOnIntent, usePreviewRequest } from './aiPreview'
 
 import CombinationMatrix, {matrixData} from './CombinationMatrix'
 import './Stage1Review.css'
@@ -308,7 +309,9 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
   const [error,setError]=useState('')
   const [adjustOpen,setAdjustOpen]=useState(false)
   const [instruction,setInstruction]=useState('')
-  const [reclassifying,setReclassifying]=useState(false)
+  const [reclassification,setReclassification]=useState('')
+  const reclassifying=Boolean(reclassification)
+  const runPreview=usePreviewRequest(setReclassification,setError)
   const [customProposal,setCustomProposal]=useState(null)
   const ready=report.status==='ready'
   const applied=report.status==='applied'
@@ -350,11 +353,9 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
   }
   async function reclassify() {
     if (!splitPath || !instruction.trim()) return
-    setReclassifying(true);setError('')
-    try {
-      const result=await api(splitPath,{method:'POST',body:{
-        group:report.group, ai_classify:true, instruction:instruction.trim(),
-      }})
+    await runPreview('正在按要求重新归类并核对切法…',splitPath,{
+      group:report.group, ai_classify:true, instruction:instruction.trim(),
+    },result=>{
       if (result.classes?.length || result.repair_preview) {
         setCustomProposal(result)
         setSkipped([])
@@ -363,8 +364,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
           ? '部分候选超出模型输入上限，未生成通过校验的新归类。可改为手动选切法。'
           : '按当前要求未生成通过回拼校验的归类，可调整描述或改为手动选切法。')
       }
-    } catch (err) { setError(err.message) }
-    finally { setReclassifying(false) }
+    })
   }
   const classList=<div className="chain-class-list">{activeClasses.map(item=>{
     const id=item.ids[0]
@@ -377,7 +377,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
   })}</div>
   const showAdjustTrigger=Boolean((!applied||customProposal)&&(splitPath||onEditLinked))
   return <section className="chain-review-card" aria-label="AI 归类结果">
-    {(busy||reclassifying)&&<ActionStatus floating>{busy?'正在保存归属并重新核算…':'正在按要求重新归类并核对切法…'}</ActionStatus>}
+    {(busy||reclassifying)&&<ActionStatus floating>{busy?'正在保存归属并重新核算…':reclassification.message}</ActionStatus>}
     <div className="chain-review-card-head">
       <div className="chain-review-title">
         <span className="chain-review-icon"><Layers3 size={18} aria-hidden="true"/></span>
@@ -427,7 +427,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
       </button>}
     </div>}
     {adjustOpen&&<div className="chain-adjust-panel" role="region" aria-label="调整 AI 归类分法">
-      {splitPath&&onSaveRepair&&<div className="chain-adjust-row">
+      {splitPath&&onSaveRepair&&<div className="chain-adjust-row" {...prepareOnIntent('standard',!busy&&!reclassifying)}>
         <input type="text" aria-label="串联变量归属要求" value={instruction} maxLength={300}
           disabled={busy||reclassifying}
           placeholder="写一句你的分法，如：靠近母核的苯环留在 R1，连接基归 R2"

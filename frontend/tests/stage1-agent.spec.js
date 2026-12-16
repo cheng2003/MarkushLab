@@ -3,6 +3,63 @@ import { coreEdit } from './stage1-actions.js'
 
 const HEADERS = { 'X-Markush-Request': '1' }
 
+test('智能分析显示服务端阶段，Esc 只停止对应的只读预览',async({page},info)=>{
+  const hints=[]
+  await page.route('**/api/ai/prepare/*',async route=>{
+    const request=route.request()
+    expect(request.method()).toBe('POST')
+    expect(request.headers()['x-markush-request']).toBe('1')
+    expect(request.postData()).toBeNull()
+    hints.push(request.url().split('/').pop())
+    await route.fulfill({json:{ok:true}})
+  })
+  const {dialog,expectHeadUnchanged}=await openComparison(page,'智能分析阶段与取消',{})
+  const analyze=dialog.getByRole('button',{name:'智能分析',exact:true})
+  await analyze.focus()
+  await expect.poll(()=>hints).toEqual(['standard','chain'])
+  let release,request
+  const gate=new Promise(resolve=>{release=resolve})
+  await page.route('**/linked-r-splits',async route=>{
+    if (!route.request().postDataJSON().ai_classify) return route.fallback()
+    request=route.request()
+    await gate
+    await route.fulfill({json:{classes:[],note:'迟到的建议'}}).catch(()=>{})
+  })
+  const status=dialog.locator('header .action-status')
+  let stage='local'
+  await page.route('**/api/ai/previews/*',async route=>{
+    expect(route.request().url().split('/').pop()).toBe(request.headers()['x-markush-preview'])
+    await route.fulfill({json:{stage}})
+  })
+  try {
+    await analyze.click()
+    await expect(analyze).toBeDisabled()
+    await expect(status).toContainText('本机正在核对结构和候选')
+    const id=request.headers()['x-markush-preview']
+    expect(id).toMatch(/^[a-f0-9]{32}$/)
+    for (const [phase,text] of [['queued','排队'],['starting','启动 WorkBuddy'],['waiting','等待 WorkBuddy 响应'],
+      ['analyzing','WorkBuddy 正在分析'],['verifying','本机正在复验结果']]) {
+      stage=phase
+      await expect(status).toContainText(text)
+    }
+    await expect(status).toContainText('已用')
+    await page.screenshot({path:info.outputPath('verify-stage.png')})
+    const cancelled=page.waitForResponse('**/api/ai/previews/'+id+'/cancel')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    const response=await cancelled
+    expect(response.ok()).toBe(true)
+    expect(response.request().headers()['x-markush-request']).toBe('1')
+    // A real cancel that precedes the preview POST also prevents a late local request.
+    const replay=await page.request.post(request.url(),{
+      headers:{...HEADERS,'X-Markush-Preview':id},data:{group:'G'},
+    })
+    expect(replay.status()).toBe(409)
+    expect((await replay.json()).detail).toContain('停止')
+  } finally { release() }
+  await expectHeadUnchanged()
+})
+
 test('单轮无整批候选时说明未调用 AI，关闭可立即中止下一次等待',async({page})=>{
   const {dialog,results,expectHeadUnchanged}=await openComparison(page,'单轮空候选关闭',{
     candidates:0,trials:[],rounds:0,model_status:'local',selected:null,preselected:null,
@@ -18,11 +75,16 @@ test('单轮无整批候选时说明未调用 AI，关闭可立即中止下一�
     await route.fulfill({json:{trials:[],note:'迟到建议'}}).catch(()=>{})
   })
   try {
+    const started=page.waitForRequest('**/linked-r-splits/compare')
     await single.click()
+    const id=(await started).headers()['x-markush-preview']
+    expect(id).toMatch(/^[a-f0-9]{32}$/)
     await expect(single).toBeDisabled()
     await expect(dialog.getByRole('button',{name:'停止等待'})).toHaveCount(0)
+    const cancelled=page.waitForResponse('**/api/ai/previews/'+id+'/cancel')
     await dialog.getByRole('button',{name:'关闭',exact:true}).click()
     await expect(dialog).toHaveCount(0)
+    expect((await cancelled).ok()).toBe(true)
   } finally { release() }
   await expectHeadUnchanged()
 })

@@ -3,6 +3,7 @@ import { ChevronDown, FlaskConical, Layers, ZoomIn } from 'lucide-react'
 import { api, structureUrl } from './api'
 import { ActionStatus, Badge, Modal, Mol } from './common'
 import GenerationProgress from './GenerationProgress'
+import { prepareOnIntent } from './aiPreview'
 
 export function AssistedFormulaControls({ root, path, available, job, response, selected, reason, canViewLocal, onPreview, refresh }) {
   const [working, setWorking] = useState(false)
@@ -21,7 +22,8 @@ export function AssistedFormulaControls({ root, path, available, job, response, 
   return <section className="panel model-formula" aria-label="WorkBuddy 模型通式">
     {working&&<ActionStatus floating>正在提交 WorkBuddy 通式任务…</ActionStatus>}
     {!job&&available&&<div className="model-formula-actions">
-      <button type="button" className="button secondary small" disabled={working} onClick={()=>post(path+'/assist')}>
+      <button type="button" className="button secondary small" disabled={working} {...prepareOnIntent('layout',!working)}
+        onClick={()=>post(path+'/assist')}>
         用 WorkBuddy 查找唯一通式
       </button>
       <span className="muted">{reason==='position_review'&&'程序已回拼整批结构，参考连接位仍待核对。'}
