@@ -41,6 +41,7 @@ _QUERIES = {name: (Chem.MolFromSmarts(smarts), n) for name, (smarts, n) in _GROU
 _QUERIES.update({name:(query,query.GetNumAtoms()) for name,query in cut_rules.WHOLE_GROUPS.items()})
 _GROUP = "(" + "|".join([*_QUERIES, *cut_rules.SPECIAL, "单键直连"]) + ")"
 _WHOLE = re.compile("|".join(sorted(cut_rules.WHOLE_GROUPS, key=len, reverse=True)))
+_BICYCLE = re.compile(r"(?:双环|螺)\[[0-9.]+\]")
 _PLACE = (r"(R[1-9]\d*|第[一二三四五六七八九1-9][段位]|靠近?母核|贴近母核|最?内侧|近端|"
           r"中间段?|最?外侧|远端|最?末端|末位|最后一?[段位]?)")
 _ASSIGN = re.compile(_PLACE + r"(?:变量)?(?:必须)?((?:只|仅)?(?:保留|留|放|填)|是|为|=)" + _GROUP)
@@ -182,7 +183,7 @@ _QUALIFIED = re.compile(
     r"待定|没想好|(?:未|没)(?:确|决|敲)?定|无偏好|人工(?:决定|选择|确认)|暂缓|"
     r"如果|假如|假设|若|只有|除非|否则|要是|只要|就|才|(?<!规)则|(?<!同)时|例外|除外|"
     r"除[^，。；,;]{0,40}(?:以外|之外|外)|不同情况|分情况|部分编号|个别|仅限|例如|比如|"
-    r"不|并非|别把|禁止|无需|或是|或者"
+    r"不|并非|别把|禁止|无需|或是|或者|哪(?:头|边|侧|一栏|个位置)|怎么分|两种(?:切法|写法|方案)"
 )
 _ENGLISH_QUALIFIER = re.compile(
     r"\b(?:if|unless|otherwise|when|whenever|except|only when|instead|not|never|either|depending on)\b", re.I
@@ -210,6 +211,8 @@ def fact_grounded(value, text):
     """Require textual evidence for an exact fragment or a model's refinement."""
     name = value.removeprefix("仅").removeprefix("含").removeprefix("从").removeprefix("到")
     name = name.removesuffix("起").removesuffix("止")
+    if _BICYCLE.fullmatch(name):
+        return name in _BICYCLE.findall(text)
     if name in cut_rules.WHOLE_GROUPS:
         return name in _WHOLE.findall(text)
     # A component of a named unit is not an independent request. In
@@ -311,7 +314,7 @@ def fact_conditions(raw, vocabulary, resolved, core):
         raise ValueError
     # Neither the first turn nor a refinement may drop a named unit.
     asserted = {v[1:] for words in conditions.values() for v in words if v.startswith(("仅", "含"))}
-    if not set(_WHOLE.findall(resolved)) <= asserted:
+    if not (set(_WHOLE.findall(resolved)) | set(_BICYCLE.findall(resolved))) <= asserted:
         raise ValueError
     for match in _ZERO_ATOMS.finditer(re.sub(r"\s+", "", resolved)):
         sites = chain_sites(linked_r_chain(molecule(core)))
@@ -349,7 +352,7 @@ def verify_interpretation(conditions, core, trials, original, *, atom_choices=No
                 (set(conditions)!=set(sites) or conditions.get(sites[-1])!="其余"
                  or list(conditions.values()).count("其余")!=1))):
         raise ValueError
-    if not set(_WHOLE.findall(original)) <= set(conditions.values()):
+    if _BICYCLE.search(original) or not set(_WHOLE.findall(original)) <= set(conditions.values()):
         raise ValueError
     clauses = [f"{k}为{conditions[k]}" for k in sites if k in conditions and conditions[k] != "其余"]
     if not clauses:

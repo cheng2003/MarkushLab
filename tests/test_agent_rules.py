@@ -257,3 +257,15 @@ def test_phenylene_locants_use_the_ring_distance_not_the_first_digit():
     for n, expected in enumerate("邻间对", 2):
         assert site_instruction(f"R1 为 1,{n}-亚苯基",{}) == f"R1 为 {expected}亚苯基"
     assert site_instruction("R1 为 11,2-亚苯基",{})=="R1 为 11,2-亚苯基"
+
+
+def test_outer_ring_keyword_does_not_move_the_entire_bridge_to_the_tail(project_client,model):
+    data = drawing(project_client,("C23CC(N)(C2)C3","C23CC(OC)(C2)C3","C23CC(C(=O)O)(C2)C3"))
+    text = "双环[1.1.1]戊烷占连接位置，后面另算"
+    model[0].extend([match(R4=["环及全部外侧取代基"]),match(R7=["仅双环[1.1.1]"],R4=["其余"])])
+    vetoed = ask(data,text)
+    assert not vetoed.get("combined") and vetoed["model_status"]=="invalid"
+    report = ask(data,text)
+    assert "仅双环[1.1.1]" in model[1][0]["facts"]["R7"]
+    assert data[-1]["auto"]["A"][1]=="R4=N[*:1]"
+    assert report["combined"]["ids"]==["B","C"] and report["combined"]["after"]==3

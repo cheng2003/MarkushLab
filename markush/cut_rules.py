@@ -280,6 +280,42 @@ def _ring_facts(mol, ids):
                 yield "含饱和含氮环"
 
 
+def _saturated_bicycle(mol, ids, neighbors):
+    """Classify only an entire saturated carbocyclic ring system of cycle rank two."""
+    for i in ids:
+        atom = mol.GetAtomWithIdx(i)
+        if (atom.GetAtomicNum()!=6 or not atom.IsInRing() or atom.GetFormalCharge()
+                or atom.GetNumRadicalElectrons() or atom.GetTotalValence()!=4):
+            return None
+        if any(b.GetBondType()!=Chem.BondType.SINGLE or b.IsInRing()!=(b.GetOtherAtomIdx(i) in ids)
+               for b in atom.GetBonds()):
+            return None
+    degree = {i:len(neighbors[i] & ids) for i in ids}
+    heads = {i for i,d in degree.items() if d!=2}
+    if sorted(degree[i] for i in heads) not in ([3,3],[4]):
+        return None
+    # Removing both bridgeheads leaves one component per non-empty path.
+    # A shared edge in a fused system contributes a zero-length path.
+    lengths = [0] if len(heads)==2 and neighbors[next(iter(heads))] & heads else []
+    todo = ids - heads
+    while todo:
+        component = set()
+        stack = [todo.pop()]
+        while stack:
+            i = stack.pop()
+            component.add(i)
+            more = neighbors[i] & todo
+            stack.extend(more)
+            todo.difference_update(more)
+        if any(not neighbors[h].intersection(component) for h in heads):
+            return None
+        lengths.append(len(component))
+    if len(lengths)!=len(heads)+1:
+        return None
+    bridge = len(heads)==2
+    return ("双环" if bridge else "螺")+"["+".".join(map(str,sorted(lengths,reverse=bridge)))+"]"
+
+
 def _directed_facts(mol, ids, scaffold, neighbors, names, facts):
     # Determine direction from the rebuilt graph, never from R numbering or SMILES order.
     # The segment may have siblings, a zero-atom parent or more than one scaffold anchor.
@@ -393,6 +429,8 @@ def segment_facts(core, parts, atom_choices=None) -> dict[str, frozenset[str]]:
             elif len(ids)==2 and {"含亚甲基","含甲基"} <= facts:
                 facts.add("仅乙基")
         facts.update(_ring_facts(mol, ids))
+        if "含饱和环" in facts and (ring := _saturated_bicycle(mol, ids, neighbors)):
+            facts.add("仅"+ring)
         _directed_facts(mol, ids, scaffold, neighbors, names, facts)
         result[site] = frozenset(facts)
     return result
