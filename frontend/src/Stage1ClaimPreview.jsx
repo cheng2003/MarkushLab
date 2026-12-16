@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { ChevronDown, Download, FileText, Layers3 } from 'lucide-react'
+import { ChevronDown, Download, FileText, Layers3, ZoomIn } from 'lucide-react'
 import { api, structureUrl } from './api'
 import { Modal, Mol, formatPatentText } from './common'
 import { ChainClassPreview } from './LinkedRChoices'
@@ -174,7 +174,10 @@ function useScopeContinuation(path, digest, refresh) {
   return {running,pausing,pause,start,message,error}
 }
 
-function DraftScope({scope, inputCount, expanded=false, children}) {
+function DraftScope({scope, inputCount, records, expanded=false, children}) {
+  const distinct=records?.length && records.every(row=>row.key && !row.problems?.length)
+    ? new Set(records.map(row=>row.key)).size : null
+  const [zoom,setZoom]=useState(null)
   const pending = scope.missing_ids.length || scope.unverified_ids.length
   const checks = scope.claim_checks || []
   const showChecks = checks.length>1 || checks.some(item=>!item.complete || item.extra_count>0 ||
@@ -183,6 +186,7 @@ function DraftScope({scope, inputCount, expanded=false, children}) {
     <summary>成文覆盖 {scope.covered_ids.length} / {inputCount}
       {scope.extra_examples.length>0&&' · 可生成已列组合之外的结构'}
     </summary>
+    {distinct!=null&&distinct<inputCount&&<p>{inputCount} 个输入编号，按规范化结构去重后为 {distinct} 种。</p>}
     {showChecks&&<div role="group" aria-label="逐项成文范围">
       {checks.map(item=><p key={item.claim_id}>
         <strong>权利要求 {item.number}</strong>
@@ -210,9 +214,18 @@ function DraftScope({scope, inputCount, expanded=false, children}) {
     {scope.work_limited&&!checks.some(item=>item.stop_notes?.length)&&<p>已达到组合核算上限。</p>}
     {!!scope.extra_examples.length&&<>
       <p>以下结构可由正文列出的变量取值组合生成。若需要保留特定搭配，请复核关联条件。</p>
-      <div className="chips">{scope.extra_examples.map(example=>
-        <Mol key={example.smiles} compact monochrome smiles={example.smiles} alt="已列组合之外的结构示例"/>)}
+      <div className="scope-examples">{scope.extra_examples.map((example,i)=>
+        <button className="fragment-zoom" key={example.smiles} type="button" aria-haspopup="dialog"
+          aria-label={`放大额外结构 ${i+1}`} onClick={()=>setZoom(example)}>
+          <Mol compact monochrome smiles={example.smiles} alt="已列组合之外的结构示例"/>
+          <ZoomIn size={16}/>
+        </button>)}
       </div>
+      {zoom&&<Modal title="额外结构示例" wide onClose={()=>setZoom(null)}>
+        <div className="scheme-original"><Mol monochrome smiles={zoom.smiles} alt="额外结构放大图"/>
+          <code className="smiles">{zoom.smiles}</code>
+        </div>
+      </Modal>}
     </>}
     {scope.examples_limited&&<p>这里只展示 {scope.extra_examples.length} 个额外结构示例。</p>}
   </details>
@@ -761,7 +774,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         {progress.running&&<span role="status"> 正在核算… {progress.message}</span>}
       </div>}
       {progress.error&&<p role="alert" className="field-error">{progress.error}</p>}
-      <DraftScope scope={scope} inputCount={count} expanded>
+      <DraftScope scope={scope} inputCount={count} records={source?.records} expanded>
         {matrix&&<CombinationMatrix data={matrix} {...{scope,limitsEnabled,limitsBusy}}
           onLocate={onLocate&&((id,line,atoms)=>onLocate(id,line,atoms,'组合'))}
           onToggleLimits={onToggleLimits ? setLimitChange : undefined}/>}

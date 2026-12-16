@@ -29,6 +29,12 @@ export default function GenerationProgress({ job, onRetry, queueInfo = null }) {
   const upper = job.kind === 'upper_layering'
   const hasTotal = Boolean(timing?.total)
   const title = upper ? 'AI 正在生成上位分层草稿' : chain ? 'AI 正在归类并回拼' : assisted ? '正在查找模型通式' : totalFormula ? '正在试算总通式' : job.kind === 'scaffolds' ? '正在生成通式与基础草稿' : '正在核算基础草稿'
+  if (totalFormula&&!failed) return <section className="total-progress" aria-label="总通式试算进度">
+    <Busy>{title}</Busy>
+    <span>{queued?'排队中':`已用 ${duration(elapsed)}`}</span>
+    <progress aria-label="总通式处理阶段" max={timing?.total||1} value={queued||!hasTotal?undefined:timing.completed}/>
+    {estimate&&<span>预计约 {duration(estimate[0])}–{duration(estimate[1])}</span>}
+  </section>
   return <section className={'generation-progress panel' + (chain || upper ? ' chain-job-progress' : '') + (failed ? ' failed' : '')}
     aria-label={upper?'分层稿生成进度':chain?'AI 归类进度':assisted?'模型通式进度':totalFormula?'总通式试算进度':'草稿处理进度'}>
     <div className="generation-progress-head">

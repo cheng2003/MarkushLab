@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { FlaskConical, Layers } from 'lucide-react'
+import { ChevronDown, FlaskConical, Layers, ZoomIn } from 'lucide-react'
 import { api, structureUrl } from './api'
 import { Badge, Modal, Mol } from './common'
 import GenerationProgress from './GenerationProgress'
@@ -53,7 +53,7 @@ function FormulaThumbnail({ group, label, onView }) {
 function validationLabel(track) {
   if (!track || track.job_status !== 'done') return {label:'待核对', tone:'warn'}
   switch (track.validation_status) {
-    case 'verified': return {label:'核算通过', tone:'good'}
+    case 'verified': return {label:'程序核验通过'}
     case 'needs_correction': return {label:'需修正', tone:'warn'}
     case 'expanded': return {label:'存在额外范围', tone:'warn'}
     case 'partial': return {label:'部分核算', tone:'warn'}
@@ -64,7 +64,7 @@ function validationLabel(track) {
 export default function TotalFormulaComparison({ root, version, job, result, loadError, current, refresh,
                                                  viewingUnique, onPreview, onSwitchScheme, switchingScheme = false,
                                                  onViewOriginal, outcome, alreadyUnique, groupedReference, schemes, inputCount,
-                                                 compact = false }) {
+                                                 compact = false, actions, expanded, setExpanded }) {
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
   const [localOriginal, setLocalOriginal] = useState(null)
@@ -139,16 +139,20 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
     {!uniqueTrack&&!groupedReference&&tried&&!alignmentNeedsRefresh&&result.alignment.status!=='consistent'&&
       <p className="alert warn" role="status">{result.alignment.message||'通式连接位置待核对。'}</p>}
   </>
+  const heading=<h2 id="total-comparison-title" aria-label="基础通式方案">
+    {compact ? alreadyUnique?'唯一通式':'基础方案' : viewingUnique?'唯一通式':'分组通式'}
+  </h2>
   if (compact) {
-    return <section className="panel total-comparison" aria-labelledby="total-comparison-title">
-      <div className="panel-head"><h2 id="total-comparison-title">基础通式方案</h2></div>
-      <p className="muted">{alreadyUnique?'当前使用唯一通式。':canTryTotal?'可试算整批唯一通式。':'当前方案仍需核对。'}</p>
-      {alreadyUnique&&thumbnails('total',uniqueFormulas)}
-      {!job&&canTryTotal&&current&&<div className="total-option-actions">
-        <button className="button secondary small" type="button" disabled={working} onClick={()=>post(path)}>
-          <FlaskConical size={15}/>{working?'正在提交…':alreadyUnique?'试算其他通式方案':'试算唯一通式'}
-        </button>
-      </div>}
+    return <section className="total-comparison scheme-toolbar" aria-labelledby="total-comparison-title">
+      <div className="scheme-bar">{heading}
+        {alreadyUnique&&uniqueFormulas.map(group=><button key={group.name} type="button" className="text-button"
+          aria-label={'查看结构原图 '+(group.label||group.name)} aria-haspopup="dialog"
+          onClick={()=>viewOriginal('total',group,group.label)}><ZoomIn size={15}/>原图</button>)}
+        {!job&&canTryTotal&&current&&<button className="text-button" type="button" disabled={working} onClick={()=>post(path)}>
+          {working?'正在提交…':alreadyUnique?'试算其他通式方案':'试算唯一通式'}
+        </button>}
+        {actions}
+      </div>
       {notices}{originalPreview}
     </section>
   }
@@ -185,16 +189,22 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
           <FlaskConical size={15}/>{working?'正在提交…':'试算唯一通式'}
         </button>
       </div>}
-      {isUnique&&notices}
+      {isUnique&&expanded&&notices}
     </article>
   }
-  return <section className="panel total-comparison" aria-labelledby="total-comparison-title">
-    <div className="panel-head"><h2 id="total-comparison-title">基础通式方案</h2>
-      {switchingScheme&&<span className="muted" role="status">正在处理方案…</span>}</div>
-    <div className="total-comparison-grid">
+  return <section className="total-comparison scheme-toolbar" aria-labelledby="total-comparison-title">
+    <div className="scheme-bar">{heading}
+      <button type="button" className="text-button" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>
+        {expanded?'收起方案':'比较方案'}<ChevronDown size={15}/>
+      </button>
+      {switchingScheme&&<span className="muted" role="status">正在处理方案…</span>}
+      {actions}
+    </div>
+    {!expanded&&notices}
+    {expanded&&<div className="total-comparison-grid">
       {schemeCard('total',uniqueTrack,uniqueFormulas,uniqueTrack?.fixed_count||0)}
       {schemeCard('grouped',groupedTrack,groupedFormulas,fixedCount)}
-    </div>
+    </div>}
     {originalPreview}
   </section>
 }
