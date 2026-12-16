@@ -26,7 +26,8 @@ export function useCutComparison({path, body, instruction, onBusy, onError}) {
     clear()
     const id = request.current
     onError('')
-    onBusy(true,mode)
+    onBusy(mode==='local'?'本机正在比较切法并逐条回拼…'
+      : mode==='multi'?'正在请求 WorkBuddy AI 多轮试算…':'正在请求 WorkBuddy AI 单轮推荐…')
     try {
       const comparison = await api(path+'/compare',{method:'POST',body:{
         ...body, instruction:instruction.trim(), use_model:mode!=='local',
@@ -36,7 +37,7 @@ export function useCutComparison({path, body, instruction, onBusy, onError}) {
     } catch (error) {
       if (request.current===id) onError(error.message)
     } finally {
-      onBusy(false)
+      onBusy('')
     }
   }
   return {comparison:preview?.comparison, trial:preview?.trial, chooseTrial, compare, clear}

@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Pencil, ZoomIn, ZoomOut } from 'lucide-react'
 import { api } from './api'
-import { Badge, Busy, Field, Modal, Mol } from './common'
+import { Badge, Field, Modal, Mol } from './common'
 import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
 import Fragment from './AssignmentFragment'
 import DrawingReview, { ComparedFragments, DrawingSummary, PositionChoices, SharedDecisions, TeachingAdvice, suggestedCut, useTeaching } from './DrawingReview'
@@ -180,7 +180,7 @@ function DrawingComparison({path,trial,records,base,menu,busy,setBusy,onPick}) {
   const [error,setError] = useState('')
   const {comparison, trial:option, chooseTrial:choose, compare, clear} = useCutComparison({
     path, body:{...base, family:focus||null}, instruction, onError:setError,
-    onBusy:(active,mode)=>setBusy(!active?'':mode==='local'?'正在逐个核对整批方案…':'正在比较候选，等待 WorkBuddy 返回…'),
+    onBusy:setBusy,
   })
   function change(setValue, value) {
     clear()
@@ -378,7 +378,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
   }
 
   async function check(scopeOption=null) {
-    setBusy('预检整批改动…')
+    setBusy('本机正在预检整批改动…')
     setError('')
     setSaveError('')
     try {
@@ -397,7 +397,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
 
   async function save(direct=false) {
     if (busy || (direct ? !ready : !preview || planBlocked(chosenPlan))) return
-    setBusy('正在保存…')
+    setBusy('正在保存整批归属…')
     setSaveError('')
     try {
       const response = await api(path+'/apply',{method:'POST',body:{
@@ -441,7 +441,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
       </div>
       {resume&&<p role="status">{resume.local?'已恢复本轮手选和例外，请重新预检。':'已恢复暂存的偏好和选择。锁定、模型授权与保存确认需重新操作。'}</p>}
       {trial.fallback&&<p role="status">{trial.fallback}</p>}
-      {unchanged&&<DrawingReview context={context} report={trial.report} advice={advice} single={single} anchor={adviceAnchor}
+      {unchanged&&<DrawingReview context={context} report={trial.report} advice={busy&&advice?.pending?null:advice} single={single} anchor={adviceAnchor}
         onPick={applyCompared} onScope={check}/>}
       <SharedDecisions items={trial.report?.shared} {...{untouched,choices,available,unchanged,transfer}} onPick={applyCompared}/>
       <TeachingAdvice context={context} plan={transfer} onPick={applyCompared} anchor={teachingAnchor}/>
@@ -528,22 +528,22 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
         {!!suggestedCount&&<button type="button" className="text-button" onClick={()=>focusSection(adviceAnchor)}>
           查看建议 · {suggestedCount} 条
         </button>}
-        {!count&&!undo.size&&!suggestedCount&&<span>{remaining.size ? '请先选择切法' : '尚未选用本图取值'}</span>}
+        {!busy&&!count&&!undo.size&&!suggestedCount&&<span>{remaining.size ? '请先选择切法' : '尚未选用本图取值'}</span>}
         {transfer&&<button type="button" className="text-button" onClick={()=>focusSection(teachingAnchor)}>可按示教填入 {transfer.ids.length} 条 · 查看</button>}
         {manual>0&&<label className="check-inline">
           <input type="checkbox" checked={lock} onChange={e=>{setLock(e.target.checked);setError('')}}/>
           锁定本次选择的 {manual} 条归属
         </label>}
       </div>
-      {busy ? <Busy>{busy}</Busy> : <div className="chips">
+      <div className="chips">
         {scratch&&<button type="button" className="button secondary" onClick={()=>saveProgress(progress.current)}
           title="只暂存到当前账号和基础稿，不提交版本，不保存锁定或模型授权">暂存并关闭</button>}
         <button type="button" className={'button '+(ready?'secondary':'primary')}
           disabled={!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length))} onClick={()=>check()}>预检整批改动</button>
         {ready&&<button type="button" className="button primary" onClick={()=>save(true)}>确认保存整批</button>}
-      </div>}
+      </div>
     </div>
-    {preview&&<DecisionDialog title="确认整批拆分" busy={!!busy} onBack={()=>setPreview(null)}>
+    {preview&&<DecisionDialog title="确认整批拆分" busy={!!busy} pending={busy} onBack={()=>setPreview(null)}>
       <p>当前草稿尚未修改。确认后将生成新版本。</p>
       <div className="core-options"><section>
         {preview.strict.scope_label&&<strong>整批将改为{preview.strict.scope_label}</strong>}
@@ -705,7 +705,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
         // A different job or different preference must not silently inherit option keys.
         const same = !resuming&&previous?.draft.job_id===jobId&&previous.draft.instruction===instruction.trim()
         const task = {jobId,restored:same?localSelection(previous):restored,result:job.result,available,instruction:instruction.trim()}
-        setBusy('正在核对归属和成文范围…')
+        setBusy('本机正在核对归属和成文范围…')
         try {
           task.report = await api(path+'/assist',{method:'POST',body:{...base,instruction:instruction.trim()}})
         } catch (e) {
@@ -810,7 +810,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     remember()
     setError('')
     setTrial(null)
-    setBusy('正在逐条拆分并回拼…')
+    setBusy(`本机正在拆分并回拼 ${records.length} 条分子…`)
     try {
       const job = await api(path,{method:'POST',body:{
         core:value.trim(), expected_head:expectedHead, atom_choices:atomChoices(atomText),
@@ -832,7 +832,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     }
   }
 
-  return <Modal wide title="画通式拆整批" onClose={requestClose}>
+  return <Modal wide title="画通式拆整批" onClose={requestClose} pending={!closing&&!overwrite&&busy}>
     <fieldset ref={panel} className="batch-drawing" disabled={!!busy||disabled}>
       {trial&&<div className="drawing-edit-bar">
         <span>{expectedHead?'按现稿重拆':'首次拆分'} · {records.length} 条输入 · 尚未保存</span>
@@ -872,7 +872,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
             onChange={e=>change(setCore,e.target.value)}/>
         </Field>
         <button type="button" className="button secondary" onClick={draw}><Pencil size={15}/>打开画布</button>
-        <button type="button" className="button primary" disabled={!core.trim()} onClick={()=>run(core,!!original)}>试算整批</button>
+        <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或打开画布绘制':undefined} onClick={()=>run(core,!!original)}>试算整批</button>
       </div>
       <Field label="本次整批拆分偏好（可选）">
         <input value={instruction} maxLength={300} placeholder="例如 R1 为亚甲基，R2 为单键直连"
@@ -903,10 +903,9 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
         }}>返回原通式</button> 补位仅在本机试算，返回将放弃本次补位选择。
       </div>}
       {!trial&&error&&<div role="alert" className="alert error">{error}</div>}
-      {!trial&&busy&&<div role="status"><Busy>{busy}</Busy></div>}
       {trial&&<DrawingResults key={trial.jobId} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore} {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError}}/>}
     </fieldset>
-    {closing&&<DecisionDialog title="还有未暂存的选择" className="drawing-exit" busy={!!busy} onBack={()=>setClosing(null)}>
+    {closing&&<DecisionDialog title="还有未暂存的选择" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setClosing(null)}>
       <p>{!trial&&'修改前的试算中，'}{choiceSummary(closing.draft)}。</p>
       <p>暂存保留试算时的偏好和选择，不生成版本。锁定、授权和未试算的修改不会保留。</p>
       {scratch?.unavailable&&<p role="alert">暂存服务不可用。可继续核对或预检后保存新版本。</p>}
@@ -918,7 +917,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
           onClick={()=>saveProgress(closing)}>{busy?'正在暂存…':trial?'暂存并关闭':'暂存修改前的选择并关闭'}</button>
       </div>
     </DecisionDialog>}
-    {overwrite&&<DecisionDialog title="覆盖已有暂存？" className="drawing-exit" busy={!!busy} onBack={()=>setOverwrite(null)}>
+    {overwrite&&<DecisionDialog title="覆盖已有暂存？" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setOverwrite(null)}>
       <p>原暂存包含{choiceSummary(scratch.draft)}。</p>
       <p>本次将暂存{choiceSummary(overwrite.draft)}。</p>
       {scratch.draft.job_id!==overwrite.draft.job_id&&<p>两次试算的任务不同。</p>}

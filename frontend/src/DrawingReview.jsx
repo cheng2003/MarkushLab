@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { api, issueName } from './api'
 import { preselected } from './CutComparison'
 import Fragment from './AssignmentFragment'
-import { Field, Mol } from './common'
+import { ActionStatus, Field, Mol } from './common'
 
 const status = {automatic:'自动匹配',selected:'按选择采用',undecided:'切法待选',protected:'受保护',
   excluded:'本图排除',undo:'撤回示教',invalid:'导入异常',unmatched:'暂未匹配'}
@@ -181,7 +181,7 @@ export function suggestedCut(advice) {
 
 function ModelAdvice({advice,single,onPick,context,anchor}) {
   if (!advice) return null
-  if (advice.pending) return <p role="status">WorkBuddy 正在后台核对。可以直接调整或保存，迟到的建议会失效。
+  if (advice.pending) return <p><ActionStatus>WorkBuddy 正在后台核对，可继续编辑或保存。</ActionStatus>
     <button className="text-button" type="button" onClick={advice.stop}>停止等待</button></p>
   const interpreted = advice.interpretation
   const attempts = advice.history?.filter(item=>item.tool==='match'&&item.status==='ok')||[]

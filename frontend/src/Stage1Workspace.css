@@ -1,5 +1,11 @@
 .stage1-main .topbar { height: auto; min-height: 44px; padding: 6px 20px; }
 .stage1-main .content { gap: 12px; padding: 15px 20px 40px; grid-template-columns: minmax(0,1fr); }
+.stage1-main .content > .chain-job-progress {
+  position: sticky; top: 0; z-index: 5; margin: 0; padding: 8px 14px;
+  display: flex; gap: 6px 18px; flex-wrap: wrap; align-items: center;
+}
+.stage1-main .chain-job-progress .generation-progress-stage { margin: 0; }
+.stage1-main .chain-job-progress progress { flex: 1 1 100px; margin: 0; height: 6px; }
 .stage1-overview {
   overflow-wrap: anywhere;
   background: white;

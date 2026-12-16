@@ -288,7 +288,7 @@ function CoreDecision({ plan, busy, error, onBack, onApply, onPosition }) {
   const include = includePreview===plan.preview_id
   const inclusion = plan.include_unassigned
   const current = inclusion && (include || plan.strict.unchanged) ? 'include_unassigned' : 'strict'
-  return <DecisionDialog title="核对母核变化" busy={busy} onBack={onBack}>
+  return <DecisionDialog title="核对母核变化" busy={busy} pending="正在处理母核改动…" onBack={onBack}>
     <p>{plan.strict.retry ? '重算的是已保存的通式，未使用画布上未保存的修改。' : '当前版本尚未修改。'}
       保存后会同步更新通式和权利要求草稿。</p>
     {!!plan.strict.position_choices?.length && plan.replacement &&
@@ -859,7 +859,10 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const referenceLabel = isFragment ? '正文片段对照' : value&&isFormula ? '对照编辑前的通式' : '编辑说明'
   const hasReference = isFragment || Boolean(value && isFormula)
 
-  return <Modal title={title} onClose={close} wide captureEscape adjustable>
+  const pending = !ready&&!error ? '正在载入结构…'
+    : previewing ? (mode==='split'?'正在匹配子位点…':'正在识别通式图片…')
+    : saving&&!corePlan ? (previewCore?'正在核对母核变化…':'正在处理画布结构…') : ''
+  return <Modal title={title} pending={pending} onClose={close} wide captureEscape adjustable>
     <div className="drawing-toolbar" role="group" aria-label="结构编辑工具">
       {canSplit&&<div className="chips editor-mode-tabs" role="tablist" aria-label="片段编辑方式">
         <button type="button" role="tab" className={'chip '+(mode==='replace'?'selected':'')} aria-selected={mode==='replace'}

@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { ChevronDown, FlaskConical, Layers, ZoomIn } from 'lucide-react'
 import { api, structureUrl } from './api'
-import { Badge, Modal, Mol } from './common'
+import { ActionStatus, Badge, Modal, Mol } from './common'
 import GenerationProgress from './GenerationProgress'
 
 export function AssistedFormulaControls({ root, path, available, job, response, selected, reason, canViewLocal, onPreview, refresh }) {
@@ -19,6 +19,7 @@ export function AssistedFormulaControls({ root, path, available, job, response, 
   const ready = Boolean(result?.draft)
   const active = job && ['queued','running','failed'].includes(job.status)
   return <section className="panel model-formula" aria-label="WorkBuddy 模型通式">
+    {working&&<ActionStatus floating>正在提交 WorkBuddy 通式任务…</ActionStatus>}
     {!job&&available&&<div className="model-formula-actions">
       <button type="button" className="button secondary small" disabled={working} onClick={()=>post(path+'/assist')}>
         用 WorkBuddy 查找唯一通式
@@ -125,6 +126,7 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
       onView={()=>viewOriginal(mode,group,group.label)}/>)}
   </ul>
   const notices = <>
+    {working&&<ActionStatus floating>正在提交唯一通式试算…</ActionStatus>}
     {(error||loadError)&&<div className="alert error" role="alert">{error||loadError}</div>}
     {!uniqueTrack&&!groupedReference&&processing&&<GenerationProgress job={job} onRetry={working?undefined:()=>post(root+'/jobs/'+job.id+'/retry')}/>}
     {!uniqueTrack&&!groupedReference&&job?.status==='done'&&!result&&!loadError&&<p className="muted" role="status">正在载入试算结果…</p>}
@@ -197,7 +199,7 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
       <button type="button" className="text-button" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>
         {expanded?'收起方案':'比较方案'}<ChevronDown size={15}/>
       </button>
-      {switchingScheme&&<span className="muted" role="status">正在处理方案…</span>}
+
       {actions}
     </div>
     {!expanded&&notices}

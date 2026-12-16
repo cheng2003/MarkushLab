@@ -558,6 +558,21 @@ input::placeholder,textarea::placeholder { color: #829092; }
 .split-value-thumbs .mol { width: 92px; height: 64px; min-height: 0; }
 .claim-edit { display: grid; gap: 7px; }
 .busy { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--brand); }
+.action-status:empty { display: none; }
+.action-status:not(:empty) { display: inline-flex; min-width: 0; align-items: center; }
+.modal > header .action-status { padding: 5px 10px; border-radius: 6px; background: #e9f6f1; }
+.modal > header .action-status .busy { font-weight: 600; }
+.action-status .busy { color: var(--brand-dark); font-size: 13px; font-weight: 500; flex-wrap: wrap; gap: 3px 7px; }
+.action-status svg { flex: none; }
+.action-elapsed { white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.action-status.floating:not(:empty) {
+  position: fixed; z-index: 28; top: 10px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: 90vw; pointer-events: none; padding: 8px 14px;
+  background: white; border-radius: 7px; border: 1px solid #b4d6c9; box-shadow: 0 3px 12px #102a311a;
+}
+.modal .action-status.floating:not(:empty) { z-index: 32; }
+body:has(.core-decision[open]) .action-status:not(.core-decision *) { display: none; }
+@media (prefers-reduced-motion: reduce) { .action-status .spin { animation: none; } }
 .spin { animation: spin 1.2s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .loading { display: grid; place-items: center; min-height: 170px; }

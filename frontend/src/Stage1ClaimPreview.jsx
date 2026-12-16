@@ -1,9 +1,9 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { ChevronDown, Download, FileText, Layers3, ZoomIn } from 'lucide-react'
 import { api, structureUrl } from './api'
-import { Modal, Mol, formatPatentText } from './common'
+import { ActionStatus, Modal, Mol, formatPatentText } from './common'
 import { ChainClassPreview } from './LinkedRChoices'
-import GenerationProgress from './GenerationProgress'
+
 import CombinationMatrix, {matrixData} from './CombinationMatrix'
 import './Stage1Review.css'
 
@@ -245,7 +245,7 @@ function LimitPreview({path, enable, before, total, busy, onSave, onClose}) {
   },[path,enable,attempt])
   const scope=result?.draft_scope
   const possible=scope && (!enable || scope.limited_groups.length>0)
-  return <Modal title={enable?'关联限定预览':'取消关联限定'} onClose={()=>{if (!busy) onClose()}}>
+  return <Modal title={enable?'关联限定预览':'取消关联限定'} pending={busy&&'正在更新关联限定…'} onClose={()=>{if (!busy) onClose()}}>
     <div className="dialog-form">
       {error?<p role="alert" className="field-error">{error}</p>:!scope?<p role="status">正在试算成文范围…</p>:<>
         <strong>成文覆盖 {before.covered_ids.length} → {scope.covered_ids.length} / {total}</strong>
@@ -377,6 +377,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
   })}</div>
   const showAdjustTrigger=Boolean((!applied||customProposal)&&(splitPath||onEditLinked))
   return <section className="chain-review-card" aria-label="AI 归类结果">
+    {(busy||reclassifying)&&<ActionStatus floating>{busy?'正在保存归属并重新核算…':'正在按要求重新归类并核对切法…'}</ActionStatus>}
     <div className="chain-review-card-head">
       <div className="chain-review-title">
         <span className="chain-review-icon"><Layers3 size={18} aria-hidden="true"/></span>
@@ -475,7 +476,7 @@ function FragmentDialog({ fragment, onClose, onRemoveSplit }) {
     }
   }
 
-  return <Modal title={title} onClose={()=>{if (!removing) onClose()}}>
+  return <Modal title={title} pending={removing&&'正在撤销拆分…'} onClose={()=>{if (!removing) onClose()}}>
     <div className="dialog-form">
       <Mol smiles={fragment.smiles} monochrome substituent alt={fragment.label+'结构'}/>
       {isSubTemplate ? <p className="muted">波浪线端接回 {subSiteLabel}，图中标注的子变量（{(fragment.sub_variables || []).join('、')}）已在下文定义。</p>
@@ -736,6 +737,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         <Download size={16}/>{exporting?'正在导出…':confirmedWord?'导出已确认稿 Word':'导出待核对稿 Word'}
       </a></div>}
     </div>
+    {exporting&&<ActionStatus floating>正在生成 Word 文档…</ActionStatus>}
     {exportError&&<p className="field-error" role="alert">{exportError}</p>}
     {receipt&&<p className="word-receipt" role="status">{receipt}</p>}
     {panel==='checks'&&<section ref={inspector} className="draft-inspector" aria-label="核验详情">
@@ -810,7 +812,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         </div>}
       </section>
     })()}
-    {assigning&&<GenerationProgress job={chainAiJob}/>}
+
     {!assigning&&chainReport&&<LinkedChainReport key={chainReport.job_id+chainReport.status} report={chainReport}
       structure={draft.structures[chainReport.group]} onApply={onApplyChain}
       splitPath={linkedSplitPath} onSaveRepair={onSaveChainRepair} onEditLinked={onEditLinked} onLocate={onLocate}/>}

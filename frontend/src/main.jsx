@@ -2,7 +2,7 @@ import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 
 import { createRoot } from 'react-dom/client'
 import { ArrowRight, BookOpen, ChevronDown, ChevronRight, CircleCheck, Eye, EyeOff, FlaskConical, Folder, Hexagon, History, LayoutGrid, LogOut, MessageSquare, Plus, ShieldCheck, Trash2, Upload, UserRound, Users, X } from 'lucide-react'
 import { api, dateTime, shortId, stageName } from './api'
-import { Badge, Busy, Empty, Field, Modal } from './common'
+import { ActionStatus, Badge, Busy, Empty, Field, Modal } from './common'
 import StructureWorkspace from './structures'
 import Materials from './materials'
 import Reviews from './reviews'
@@ -214,6 +214,7 @@ function Workspace({ user, onLogout }) {
   const [restoreTarget, setRestoreTarget] = useState(null)
   const [feedback, setFeedback] = useState(false)
   const projectSelection = useRef(null)
+  const [importingProject,setImportingProject] = useState(null)
   const moleculeInput = useRef(null)
   const projectStorageKey = 'markushlab.project.' + user.id
 
@@ -483,10 +484,11 @@ function Workspace({ user, onLogout }) {
   }
 
   function generateDraft(body) {
+    setImportingProject(project)
     run(async () => {
       await api(`/projects/${project}/imports?auto_draft=true`, {method:'POST',body})
       setVersionId(null); setTab('structure'); await refresh()
-    })
+    }).finally(()=>setImportingProject(null))
   }
 
   function requestRestore(target) {
@@ -568,7 +570,7 @@ function Workspace({ user, onLogout }) {
       <header className="topbar"><div className="breadcrumb"><LayoutGrid size={16}/>工作台
         <ChevronRight size={13}/><strong>{NAV.find(n => n.id === view)?.label || workspaceLabel[view]}</strong></div>
         <div className="top-actions">{loadingError ? <span className="field-error">数据未同步</span>
-          : status ? <Busy>{status.progress}</Busy>
+          : status ? !(stage1&&status.kind==='linked_chain_ai'&&status.target===version?.revision.id)&&<Busy>{status.progress}</Busy>
           : !loading && (!project || activeData) && !versionSwitching && <span className="online"><i/>工作台在线</span>}
         {project && activeData && reviewable && (stage1 ?
           <ProjectActions key={project} local={user.local_preview} onOpen={openProjectDialog}/> : <>
@@ -598,7 +600,9 @@ function Workspace({ user, onLogout }) {
                 event.target.value=''
                 if (file) {const form=new FormData(); form.append('file',file); generateDraft(form)}
               }}/>
-              <button className="button primary" disabled={busy} onClick={() => moleculeInput.current.click()}><Upload size={17}/>导入分子</button></div>}
+              <button className="button primary" disabled={busy} onClick={() => moleculeInput.current.click()}><Upload size={17}/>{importingProject===project?'正在导入…':'导入分子'}</button>
+              {importingProject===project&&<ActionStatus floating>正在导入并检查分子结构…</ActionStatus>}
+            </div>}
           </div>
           {!stage1&&<div className="stage-track">{[1,2,3].map(i => <div key={i} className={'stage ' + stageStatus(i)}>
             <span className="stage-number">{i===3&&!hasPriorWork?'后续':i!==activeStage&&completedStages.has(i)?<CircleCheck size={18}/>:'0'+i}</span>
@@ -649,7 +653,7 @@ function Workspace({ user, onLogout }) {
         </div>
       </form>
     </Modal>}
-    {restoreTarget && <Modal title="恢复历史版本" onClose={() => {if (!projectSaving) setRestoreTarget(null)}}>
+    {restoreTarget && <Modal title="恢复历史版本" pending={projectSaving&&'正在恢复版本并重新核算…'} onClose={() => {if (!projectSaving) setRestoreTarget(null)}}>
       <form className="dialog-form" onSubmit={confirmRestore}>
         <p>确定将历史版本 <strong>{shortId(restoreTarget.id)}</strong>（{stageName[restoreTarget.stage]}）恢复为当前版本？当前版本为 {shortId(restoreTarget.expectedHead)}。</p>
         <p className="muted">系统会将该版本的通式、R 位规则和设置复制为新版本并重新核算，原有所有版本都会保留在版本记录中。</p>
@@ -665,7 +669,7 @@ function Workspace({ user, onLogout }) {
       run(async () => {await api('/projects/'+project+'/members',{method:'PUT',body}); setDialog(null)}, '成员权限已更新。')
     }}><Field label="现有账号"><input name="username" required autoFocus/></Field>
       <Field label="项目角色"><select name="role"><option value="editor">编辑</option><option value="reviewer">IP 审核</option></select></Field>
-      <button className="button primary" disabled={busy}>保存权限</button></form></Modal>}
+      <button className="button primary" disabled={busy}>{busy?'正在保存…':'保存权限'}</button></form></Modal>}
     {feedback && <FeedbackDialog page={view} admin={user.admin} onClose={() => setFeedback(false)}/>}
     {editing && <EditorErrorBoundary onClose={() => setEditing(null)}>
       <Suspense fallback={<Modal title="正在载入结构编辑器" onClose={() => setEditing(null)}><Busy>正在载入结构画板…</Busy></Modal>}>

@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { ActionStatus } from './common'
 import { api } from './api'
 import Fragment from './AssignmentFragment'
 import './AnchorReview.css'
 
-export function DecisionDialog({ title, busy, onBack, children, className = '' }) {
+export function DecisionDialog({ title, busy, pending = '正在保存新版本…', onBack, children, className = '' }) {
   const ref = useRef(null)
   useEffect(() => {
     const dialog = ref.current
@@ -16,6 +17,7 @@ export function DecisionDialog({ title, busy, onBack, children, className = '' }
     onKeyDown={event=>event.stopPropagation()}
     onCancel={event=>{event.preventDefault(); if (!busy) onBack()}}>
     <h2>{title}</h2>
+    {busy&&<ActionStatus floating>{pending}</ActionStatus>}
     {children}
   </dialog>
 }

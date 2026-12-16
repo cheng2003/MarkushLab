@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { ArrowRight, Atom, ChevronLeft, ChevronRight, Check, ChevronDown, CircleAlert, Code2, Download, FileText, FlaskConical, Layers, Pencil, Plus, Trash2, ZoomIn } from 'lucide-react'
 import { api, fileUrl, issueName, kindName, shortId, stageName } from './api'
-import { Badge, Busy, Empty, Field, Modal, Mol } from './common'
+import { ActionStatus, Badge, Busy, Empty, Field, Modal, Mol } from './common'
 import FormulaSubstituents from './FormulaSubstituents'
 import Stage1Overview, { scopeWarnings } from './Stage1Overview'
 import './Stage1Workspace.css'
@@ -227,7 +227,7 @@ export function RuleEditor({ initial, initialGroup, focusMoleculeId, data, stage
     return preserved
   }
 
-  return <Modal title={firstDraft?'核对基础草稿':'编辑'+stageName[stage]+'规则'} onClose={()=>{if (!saving) onClose()}} wide>
+  return <Modal title={firstDraft?'核对基础草稿':'编辑'+stageName[stage]+'规则'} pending={saving&&'正在核对并保存规则…'} onClose={()=>{if (!saving) onClose()}} wide>
     <form className="dialog-form editor-form" inert={saving?'':undefined} onSubmit={async event => {
       event.preventDefault()
       if (saving) return
@@ -466,8 +466,10 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const [choices,setChoices]=useState({})
   const [candidateError,setCandidateError]=useState('')
   const [dialog,setDialog]=useState(null)
-  const [batchAction,setBatchAction]=useState(false)
-  const [switchingScheme,setSwitchingScheme]=useState(false)
+  const [batchTask,setBatchTask]=useState(null)
+  const batchAction=Boolean(batchTask)
+  const [schemeMessage,setSchemeMessage]=useState('')
+  const switchingScheme=Boolean(schemeMessage)
   const [expandedSchemes,setExpandedSchemes]=useState(true)
   const [schemePreview,setSchemePreview]=useState(null)
   const [schemeOriginal,setSchemeOriginal]=useState(null)
@@ -760,7 +762,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     if (switchingScheme || versionSwitching) return
     const target = !isAssisted && schemes?.[targetScheme]
     const response = isAssisted ? assistedResponse : programResponse
-    setSwitchingScheme(true)
+    setSchemeMessage('正在读取方案草稿…')
     try {
       await run(async()=>{
         const saved = target ? await api(root+'/revisions/'+target.revision_id+'?preview_only=true') : null
@@ -780,13 +782,13 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
           body:{scheme:targetScheme, assisted:isAssisted, recreate:isAssisted, expected_head:revisionId,
             ...(saved ? {expected_target:saved.revision.id} : {expected_job:response.id})}})
       })
-    } finally { setSwitchingScheme(false) }
+    } finally { setSchemeMessage('') }
   }
   async function adoptScheme() {
     if (!schemePreview || schemePreview.reason || switchingScheme || versionSwitching ||
         old || schemePreview.body.expected_head!==revisionId) return
     const {body,groupName}=schemePreview
-    setSwitchingScheme(true)
+    setSchemeMessage('正在采用该方案…')
     try {
       await run(async()=>{
         await api(root+'/stage1-scheme/switch',{method:'POST',body})
@@ -797,7 +799,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         onLatest()
         await refresh()
       })
-    } finally { setSwitchingScheme(false) }
+    } finally { setSchemeMessage('') }
   }
   function openDraftFigure(item, fragment = false, fromTotal = false, location = undefined, initialMode = 'replace') {
     const sourceLabel = fromTotal ? '唯一通式' : '基础草稿'
@@ -875,11 +877,11 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     if (!version || old || batchAction || stage1CoverageBusy || versionSwitching) {
       throw new Error('当前稿正在更新，请核对版本后重新试算。')
     }
-    setBatchAction(true)
+    setBatchTask({kind:'limits'})
     try {
       const result=await applyConfirmedChange(root,revisionId,previewId)
       await onSaved(result,enable ? '已写入关联限定并重新核算。' : '已取消关联限定并重新核算。')
-    } finally { setBatchAction(false) }
+    } finally { setBatchTask(null) }
   }
   async function removeFragmentSplit(split) {
     const result=await saveChange(revisionId,root+'/revisions/'+revisionId+'/fragment-split/remove',
@@ -896,13 +898,13 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     input.focus({preventScroll:true})
   }
   async function changeBatch(action, message) {
-    setBatchAction(true)
+    setBatchTask({kind:'scaffolds'})
     try {
       await run(async()=>{
         await api(root+'/batches/'+batch.id+'/'+action,{method:'POST'})
         setDialog(null);onLatest();await refresh()
       },message)
-    } finally { setBatchAction(false) }
+    } finally { setBatchTask(null) }
   }
   function edit(stage, scope, initialGroup, focusMoleculeId, focusedLinked=false) {
     const prior=version?.revision.data
@@ -922,11 +924,11 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const onDecide = canDirectRepair && !versionSwitching && !switchingScheme ? async (action, lines)=>{
     if (batchAction) return
     if (draftGroup && row) selectMolecule(row.id,row.line)
-    setBatchAction(true)
+    setBatchTask({kind:'assignments',count:lines.length})
     try {
       const result=await api(root+'/revisions/'+revisionId+'/assignment-decisions',{method:'POST',body:{action,lines}})
       await onSaved(result,`已更新 ${lines.length} 个分子的归属决定，并保存为新版本。`)
-    } finally { setBatchAction(false) }
+    } finally { setBatchTask(null) }
   } : null
   const uniqueGroupById=new Map()
   if (canDirectRepair) {
@@ -1062,6 +1064,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       : <div role="status" className="alert"><Busy>正在读取历史批次…</Busy></div>)}
     {version?.stage1_assessment&&<AssessmentComparison assessment={version.stage1_assessment}
       reviewedAt={version.revision.reviewed_at}/>}
+    {chainAiPending&&<GenerationProgress job={chainAiJob}/>}
     {processingJob&&<GenerationProgress job={processingJob} onRetry={()=>run(async()=>{
       await api(root+'/jobs/'+processingJob.id+'/retry',{method:'POST'});await refresh()
     })}/>}
@@ -1103,11 +1106,11 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         <div className="stat"><div><span>额外覆盖</span><FlaskConical size={18}/></div><strong>{outcome?.extras.length??'—'}</strong><small>{outcome?.exact?'精确覆盖':'相对于导入分子'}</small></div>
     </div>}
     {schemePreview&&!old&&schemePreview.body.expected_head===revisionId&&<Modal
-      title={schemePreview.title+'预览'} wide onClose={()=>{if (!switchingScheme) setSchemePreview(null)}}>
+      title={schemePreview.title+'预览'} wide pending={schemeMessage} onClose={()=>{if (!switchingScheme) setSchemePreview(null)}}>
       <div className="scheme-decision">
         <div>
           <strong>当前稿保持不变</strong>
-          <p>{schemePreview.reason || (schemePreview.saved
+          <p>{schemePreview.reason || (chainAiPending?'AI 辅助归类结束后可采用此方案。':schemePreview.saved
             ? '采用后将回到该方案上次保存的版本。'
             : '采用后生成新草稿，仍需单独确认基础稿。')}</p>
         </div>
@@ -1132,6 +1135,9 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         reason={programTotal?.model_reason}
         canViewLocal={Boolean(programResponse?.result?.draft)} onPreview={previewStage1Scheme} refresh={refresh}/>}
     <section className="panel workspace-panel" aria-label="结构与权利要求">
+      {batchTask?.kind==='scaffolds'&&<ActionStatus floating>正在提交骨架生成任务…</ActionStatus>}
+      {batchTask?.kind==='assignments'&&<ActionStatus floating>正在更新 {batchTask.count} 条分子归属…</ActionStatus>}
+      {switchingScheme&&!schemePreview&&<ActionStatus floating>{schemeMessage}</ActionStatus>}
       {stage1Structure&&version&&outcome ? <TotalFormulaComparison actions={toolbar} key={batch?.id||project}
       expanded={expandedSchemes} setExpanded={setExpandedSchemes}
       {...{root,version,refresh,viewingUnique,outcome,alreadyUnique,groupedReference,schemes}}
@@ -1376,7 +1382,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       firstDraft={!dialog.baseId&&dialog.stage===1} batchId={dialog.batchId} records={dialog.records}
       existingRefs={version?.references||[]} candidates={proposal} {...{data,root,selectedRefs,openEditor,refresh}} onClose={()=>setDialog(null)}
       onSubmit={submitRules}/>}
-    {dialog?.review&&<Modal title={dialog.differences?'带差异确认基础稿':'记录人工复核'} onClose={()=>{if (!dialog.saving) setDialog(null)}}><form className="dialog-form" onSubmit={e=>{
+    {dialog?.review&&<Modal title={dialog.differences?'带差异确认基础稿':'记录人工复核'} pending={dialog.saving&&'正在记录复核结果…'} onClose={()=>{if (!dialog.saving) setDialog(null)}}><form className="dialog-form" onSubmit={e=>{
       e.preventDefault()
       if (dialog.saving||staleReview) return
       const form=new FormData(e.currentTarget)
@@ -1414,7 +1420,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       </label>}
       {!!retainedStereo.length&&<p>本版有 {retainedStereo.length} 个分子未标明手性/顺反构型，已按原样纳入，请核对后确认。</p>}
       <Field label={version?.revision.stage===3?'复核依据或处理结论':'复核说明（选填）'}><textarea name="note" rows={4} required={version?.revision.stage===3}/></Field>
-      <button className="button primary" disabled={staleReview||dialog.saving}>{version?.revision.stage===1&&onLayering?'确认并进入分层撰写':'确认版本'}</button></form></Modal>}
+      <button className="button primary" disabled={staleReview||dialog.saving}>{dialog.saving?'正在确认…':version?.revision.stage===1&&onLayering?'确认并进入分层撰写':'确认版本'}</button></form></Modal>}
   </>
 }
 

@@ -107,8 +107,9 @@ export default function ScopedDecomposition({ root, batchId, records, openEditor
       </div></Field>
       <div className="form-strip">
         <button type="button" className="button secondary small" disabled={working||!selected.length||!core.trim()}
+          title={!selected.length?'请先勾选分子':!core.trim()?'请先填写或绘制骨架':undefined}
           onClick={previewSelection}>预览所选分子</button>
-        {working&&<Busy>核对所选分子的拆分与回拼…</Busy>}
+        {working&&<Busy>本机正在核对拆分与回拼…</Busy>}
       </div>
       {preview&&<section className="scoped-preview" aria-label="重提通式预览">
         <div className="form-strip">

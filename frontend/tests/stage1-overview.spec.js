@@ -18,6 +18,78 @@ async function start(page,title,csv) {
 
 test.afterEach(async({page})=>expect(await page.pageErrors()).toEqual([]))
 
+test('操作等待提示区分本机与模型，失败后可重试，导出后清除',async({page},info)=>{
+  await page.setViewportSize({width:1366,height:768})
+  await start(page,'操作等待提示','A,N#Cc1cc(Cl)cc(CO)c1\nB,N#Cc1cc(Cl)cc(CN)c1')
+  const status=page.locator('.action-status')
+  const word=page.getByRole('link',{name:'导出待核对稿 Word'})
+  let release
+  const held=new Promise(resolve=>{release=resolve})
+  await page.route(/\/word\?/,async route=>{
+    await held
+    await route.continue()
+  },{times:1})
+  const download=page.waitForEvent('download')
+  await word.click()
+  try {
+    await expect(status).toContainText(/正在生成 Word 文档…已用 \d+ 秒/)
+    await expect(status).toBeInViewport()
+    await page.screenshot({path:info.outputPath('export-wait.png')})
+  } finally { release() }
+  await download
+  await expect(status).toHaveCount(0)
+  await button(page,'画通式拆整批').click()
+  const modal=page.getByRole('dialog',{name:'画通式拆整批'})
+  await modal.getByLabel('整批通式 SMILES').fill('N#Cc1cc(Cl)cc([*:17][*:26][*:32])c1')
+  // Make AI controls visible in isolation. Never send the comparison to a model.
+  await page.route('**/drawing',async route=>{
+    const response=await route.fetch()
+    await route.fulfill({response,json:{...await response.json(),ai_available:true}})
+  },{times:1})
+  await button(modal,'试算整批').click()
+  await modal.getByText('比较整批切法',{exact:true}).click()
+  const local=button(modal,'本机比较')
+  const ai=button(modal,'让 AI 多轮试算')
+  const compare='**/drawing/compare'
+  const block=new Promise(resolve=>{release=resolve})
+  await page.route(compare,async route=>{
+    const model=route.request().postDataJSON().use_model
+    if (model) {
+      await block
+      await route.fulfill({status:503,json:{detail:'模型暂不可用'}})
+    } else {
+      await route.continue()
+    }
+  })
+  await ai.click()
+  try {
+    await expect(local).toBeDisabled()
+    await expect(status).toContainText(/正在请求 WorkBuddy AI 多轮试算…已用 \d+ 秒/)
+    await expect(modal).not.toContainText('请先选择切法')
+    await expect(button(modal,'预检整批改动')).toBeDisabled()
+    await modal.evaluate(el=>{el.scrollTop=el.scrollHeight})
+    await expect(status).toBeInViewport()
+    await page.screenshot({path:info.outputPath('model-wait.png')})
+  } finally { release() }
+  await expect(modal).toContainText('模型暂不可用')
+  await expect(modal).toContainText('请先选择切法')
+  await expect(status).toHaveCount(0)
+  await expect(ai).toBeEnabled()
+  const localGate=new Promise(resolve=>{release=resolve})
+  await page.route(compare,async route=>{
+    await localGate
+    await route.fallback()
+  },{times:1})
+  await local.click()
+  try {
+    await expect(status).toContainText('本机正在比较切法')
+    await expect(status).not.toContainText('WorkBuddy')
+    await page.screenshot({path:info.outputPath('local-wait.png')})
+  } finally { release() }
+  await expect(modal.getByRole('region',{name:'切法比较结果'})).toBeVisible()
+  await expect(status).toHaveCount(0)
+})
+
 test('三种办公视口的双图、编号切换及成文范围快捷核对',async({page},info)=>{
   await start(page,'双图与组合入口','P1,Fc1nccc(C)c1\nP2,CCc1ccnc(F)c1\nP3,Cc1ccnc(Cl)c1')
   const overview=page.locator('.stage1-overview')

@@ -28,7 +28,7 @@ export default function GenerationProgress({ job, onRetry, queueInfo = null }) {
   const chain = job.kind === 'linked_chain_ai'
   const upper = job.kind === 'upper_layering'
   const hasTotal = Boolean(timing?.total)
-  const title = upper ? 'AI 正在生成上位分层草稿' : chain ? 'AI 正在归类并回拼' : assisted ? '正在查找模型通式' : totalFormula ? '正在试算总通式' : job.kind === 'scaffolds' ? '正在生成通式与基础草稿' : '正在核算基础草稿'
+  const title = upper ? 'AI 正在生成上位分层草稿' : chain ? 'AI 辅助归类' : assisted ? '正在用 WorkBuddy 查找通式' : totalFormula ? '正在试算总通式' : job.kind === 'scaffolds' ? '正在生成通式与基础草稿' : '正在核算基础草稿'
   if (totalFormula&&!failed) return <section className="total-progress" aria-label="总通式试算进度">
     <Busy>{title}</Busy>
     <span>{queued?'排队中':`已用 ${duration(elapsed)}`}</span>
@@ -42,7 +42,7 @@ export default function GenerationProgress({ job, onRetry, queueInfo = null }) {
       <span>{queued ? '排队中' : `已用 ${duration(failed ? timing?.elapsed_seconds || 0 : elapsed)}`}</span>
     </div>
     <div className="generation-progress-stage" role="status">
-      {failed ? job.error : queued ? '等待前面的任务完成后开始处理' : job.progress}
+      {failed ? job.error : queued ? '等待前面的任务完成后开始处理' : chain&&hasTotal?'本机'+job.progress:job.progress}
       {!failed && queueInfo?.waiting > 0 && `（当前 AI 通道忙碌 ${queueInfo.active}/${queueInfo.max_concurrency}，已自动排队）`}
     </div>
     {!failed && <progress aria-label={upper?'分层稿生成阶段':chain?'AI 归类与回拼进度':totalFormula?'总通式处理阶段':job.kind === 'scaffolds' ? '通式生成进度' : '覆盖核算进度'}
