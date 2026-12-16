@@ -227,3 +227,152 @@ def test_conventional_choices_also_need_verified_cuts_when_applying_across_group
     body = dict(job_id=job,expected_head=None)
     report = ask((client,root,path,body,trial),"R7 只取对亚苯基，R4 收其余部分")
     assert report["combined"]["ids"]==list("ABC")
+
+
+def test_compound_noun_cannot_be_split_or_ignored_by_a_rule(project_client, model):
+    data = drawing(project_client,("CC(Cl)Cl","CCC(Cl)Cl","C(C)C(Cl)Cl"))
+    text = "侧链末端二氯甲基分一栏，前段碳链另算"
+    model[0].extend([match(R4=["仅氯"]),match(R7=["从碳起"]),match(R4=["仅二氯甲基"])])
+    for _ in range(2):
+        report = ask(data,text)
+        assert not report.get("combined") and report["model_status"]=="invalid"
+    menu = model[1][0]["facts"]["R4"]
+    assert "仅二氯甲基" in menu and not set(menu).intersection({"仅氯","含氯","仅甲基","含氯甲基"})
+    report = ask(data,text)
+    assert report["combined"]["ids"]==list("ABC")
+
+
+def test_carbon_boundary_cannot_be_narrowed_to_a_saturated_carbon(project_client, model):
+    data = drawing(project_client,("N2CCCCC2C(=O)C","N2CCCCC2CC","N2CCCCC2C(=O)CC"))
+    model[0].append(match(R7=["含环"],R4=["从饱和碳起"]))
+    report = ask(data,"R7 留整个环，紧邻环的第一个碳开始归 R4")
+    assert "从饱和碳起" not in model[1][0]["facts"]["R4"]
+    assert "从碳起" in model[1][0]["facts"]["R4"]
+    assert report["model_status"]=="invalid" and not report.get("combined")
+
+
+def test_phenylene_locants_use_the_ring_distance_not_the_first_digit():
+    from markush.cut_preferences import site_instruction
+
+    for n, expected in enumerate("邻间对", 2):
+        assert site_instruction(f"R1 为 1,{n}-亚苯基",{}) == f"R1 为 {expected}亚苯基"
+    assert site_instruction("R1 为 11,2-亚苯基",{})=="R1 为 11,2-亚苯基"
+
+
+def test_outer_ring_keyword_does_not_move_the_entire_bridge_to_the_tail(project_client,model):
+    data = drawing(project_client,("C23CC(N)(C2)C3","C23CC(OC)(C2)C3","C23CC(C(=O)O)(C2)C3"))
+    text = "双环[1.1.1]戊烷占连接位置，后面另算"
+    model[0].extend([match(R4=["环及全部外侧取代基"]),match(R7=["仅双环[1.1.1]"],R4=["其余"])])
+    vetoed = ask(data,text)
+    assert not vetoed.get("combined") and vetoed["model_status"]=="invalid"
+    report = ask(data,text)
+    assert "仅双环[1.1.1]" in model[1][0]["facts"]["R7"]
+    assert data[-1]["auto"]["A"][1]=="R4=N[*:1]"
+    assert report["combined"]["ids"]==["B","C"] and report["combined"]["after"]==3
+
+
+def test_link_length_requires_independent_anchors_and_an_unbroken_alkylene(project_client,model):
+    client, _, path, body, trial = drawing(project_client,("OCCN2CCCCC2","OCCCN2CCOCC2","OCCOCCN2CCCCC2"),
+                                           "[*:7][*:9][*:4]")
+    from markush.cut_rules import segment_facts
+    f = next(f for f in trial["families"] if "A" in f["ids"])
+    def matches(o):
+        parts = segment_facts(trial["core"],o["assignments"]["A"])
+        return "仅醚氧" in parts["R7"] and "仅亚乙基" in parts["R9"] and "从环氮起" in parts["R4"]
+    choice, = [o for o in f["options"] if matches(o)]
+    example = dict(ids=["A"],option=choice["key"],family=f["key"])
+    focus = next(g["key"] for g in trial["families"] if "B" in g["ids"])
+    request = dict(body,propagate=True,selections=[example],family=focus)
+    plan = good(client.post(path+"/compare",json=request))["transfer"]
+    assert plan["variable_linker"]=="R9" and plan["ids"]==["B"]
+    assert "直链亚烷基" in plan["conditions"]["R9"] and "仅亚乙基" not in plan["conditions"]["R9"]
+    assert not model[1]
+
+
+def test_words_are_bound_to_the_named_site_in_both_model_protocols(project_client, model):
+    data = drawing(project_client, ("COCC","COCCC","COC(C)C"))
+    text = "R7放到氧为止，R4从紧跟着的碳开始。"
+    actions, prompts = model
+    actions.extend([match(R7=["到碳止"], R4=["从氧起"]),
+                    dict(tool="interpret",conditions={"R7":"亚甲基","R4":"其余"}),
+                    match(R7=["到氧止"], R4=["从碳起"])])
+    for instruction in (text, "R7一直写到氧，R4接后半截。"):
+        result = ask(data, instruction)
+        assert result["preselected"] is None and not result.get("combined")
+        assert not result["interpretation"]
+    assert "到碳止" not in prompts[0]["facts"]["R7"]
+    assert "从氧起" not in prompts[0]["facts"]["R4"]
+    result = ask(data,text)
+    assert result["combined"]["ids"] == list("ABC")
+
+
+@pytest.mark.parametrize("text", [
+    "内侧放到氧为止，外侧从紧跟着的碳开始。",
+    "R7放到氧为止 R4从紧跟着的碳开始。",
+    "R7放到氧为止、R4从紧跟着的碳开始。",
+])
+def test_boundary_clauses_cannot_exchange_words_without_commas(text):
+    from markush.cut_preferences import available_conditions
+    vocab = {k:["从氧起","到碳止","到氧止","从碳起"] for k in ("R4","R7")}
+    words = available_conditions(vocab,text,["R7","R4"])
+    assert "到氧止" in words["R7"] and "从氧起" not in words["R4"]
+    assert "从碳起" in words["R4"] and "到碳止" not in words["R7"]
+
+
+def test_incomplete_group_name_requires_a_full_condition_not_automatic_equality(project_client,model):
+    data = drawing(project_client,("OCC","OCN","OCF"))
+    model[0].extend([match(R7=["醚氧"],R4=["其余"]),match(R7=["仅醚氧"],R4=["其余"])])
+    report = ask(data,"R7只拿醚氧，R4接收剩余部分。")
+    assert report["history"][0]["tool"]=="clarify"
+    assert report["combined"]["ids"]==list("ABC")
+
+
+def test_coarse_taught_hit_cannot_preselect_a_repeated_cut(project_client, model):
+    from test_stage1_drawing import save
+    client,root,path,base,trial = drawing(project_client,("CCCN","CCCC"))
+    family, = trial["families"]
+    option = next(o for o in family["options"] if "R7=C([*:1])[*:7]" in o["assignments"]["A"])
+    original = dict(family=family["key"],option=option["key"],ids=["A"])
+    head = save(client,path,dict(base,selections=[original]))
+    base,trial = start(client,root,path,head,core=BASE.format("[*:7][*:4]"))
+    family, = trial["families"]
+    model[0].append(dict(tool="finish",trial=3))
+    report = good(client.post(path+"/compare",json=dict(base,family=family["key"],selections=[original],
+                                  held_ids=["A"],use_model=True)))
+    assert report["model_selected"]==3 and report["preselected"] is None
+    assert any(e["matching_taught"] for e in model[1][0]["measured"])
+
+
+def test_explicit_rule_checks_the_entire_menu_beyond_the_class_budget(project_client,monkeypatch):
+    from test_workflow import wait_job
+    from markush import drawing_assist
+
+    core = "COc1nc({})cc(F)c1Br"
+    tails = ("CC","CCC","CCCl","CCOC","CCCC","CCCOC","CCCN","CCCOCC","CCCF","CCCCO")
+    csv = "id,SMILES\n"+"".join(f"T{i},{core.format('N'+t)}\n" for i,t in enumerate(tails))
+    client,root,_,path = setup(project_client,csv.encode())
+    job = good(client.post(path,json=dict(core=core.format("[*:19][*:2]"),expected_head=None,
+                                          check_cut_preference=True)))["job_id"]
+    trial = wait_job(client,root,job)
+    assert len(trial["families"])==10
+    request = dict(job_id=job,expected_head=None,instruction="R19为胺氮，剩下的片段都放入R2")
+    result = good(client.post(path+"/assist",json=request))
+    assert not result["follow_up"] and not result["questions"] and result["attempts"]==1
+    picks = result["selections"]
+    assert {k for p in picks for k in p["ids"]}=={f"T{i}" for i in range(len(tails))}
+    by_id = {(f["key"],o["key"]):o["assignments"] for f in trial["families"] for o in f["options"]}
+    for p in picks:
+        for key in p["ids"]:
+            links,_ = split_linked_r_values(by_id[p["family"],p["option"]][key])
+            assert links["R19"]=="N([*:1])[*:19]"
+    verified = good(client.post(path+"/preview",json=dict(request,selections=picks)))["strict"]
+    assert verified["after"]==10 and verified["scope_complete"] and not verified["extra_count"]
+    # No shortcut on a tie, incomplete scope, or failure to finish all options.
+    for patch in ({"check_preference":lambda *a,**kw:(True,"")},
+                  {"clean_stage1":lambda *a:False},{"MAX_OPTION_CHECKS":3}):
+        with monkeypatch.context() as guarded:
+            for attr,value in patch.items():
+                guarded.setattr(drawing_assist,attr,value)
+            partial = good(client.post(path+"/assist",json=request))
+            assert partial["question_count"] and not partial.get("preview_id")
+    assert good(client.get(root))["project"]["head_id"] is None

@@ -74,7 +74,8 @@ export default function ComparisonControls({title='比较其他切法',children,
     {!!comparison&&<div role="region" aria-label="切法比较结果">
       <div className="chips">
         {comparison.local_selected&&<small>{comparison.local_preview===undefined || comparison.local_preview===comparison.local_selected
-          ? '本机优先方案' : '未计偏好时排序首项'} {comparison.local_selected}</small>}
+          ? '本机优先方案' : '未计偏好时排序首项'} {comparison.local_selected}
+          {comparison.preselected===null&&'（未预选）'}</small>}
         {!!comparison.local_preview&&comparison.local_preview!==comparison.local_selected&&
           <small>按偏好核对后优先方案 {comparison.local_preview}</small>}
         {comparison.model_selected&&comparison.model_status!=='needs_input'&&<small>模型建议方案 {comparison.model_selected}</small>}

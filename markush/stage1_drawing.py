@@ -8,7 +8,7 @@ from .chemistry import atom_variable_count, is_atom_variable, molecule, rebuild,
 from .contracts import AssignmentDecision, Group, Revision
 from .cut_preferences import check_preference, site_names
 from .linked_r_batch import chain_pattern, chain_sites, linked_r_chain
-from .site_mapping import LinkedMapping, pair_groups, remap_terms, site_map
+from .site_mapping import LinkedMapping, TerminalExpansion, pair_groups, remap_terms, site_map, terminal_expansion
 from .stage1_candidates import MAX_X_COMBINATIONS, drawing_positions, grouped_choices, solve_rows
 from .stage1_changes import Stage1Conflict, edit_alignment, normalize_evidence, summarize_change
 from .stage1_decisions import check_plan_constraints
@@ -138,10 +138,18 @@ def check_switch_history(db, head, target):
                                 "核对目标方案后恢复为新版本。")
 
 
+def _history_mapping(before, after):
+    mapping = site_map(before, after, allow_linked=True)
+    if (not mapping and before["assignments"].keys() <= after["assignments"].keys()
+            and _eligible(before) and _eligible(after)):
+        return terminal_expansion(before, after)
+    return mapping
+
+
 def exclusion_signatures(before, after):
     """An edit of this very group can inherit exceptions. A separate redraw cannot."""
     signatures = {drawing_key(after)}
-    if before["core"] != after["core"] and site_map(before, after, allow_linked=True):
+    if before["core"] != after["core"] and _history_mapping(before, after):
         signatures.add(drawing_key(before))
     return signatures
 
@@ -176,7 +184,7 @@ def _drawing_transfers(previous, current):
             if before["name"] != name:
                 moves[before["name"]] = (left, name, right, None)
             continue
-        mapping = site_map(before, after, allow_linked=True)
+        mapping = _history_mapping(before, after)
         if mapping:
             moves[before["name"]] = (left, name, right, mapping)
             signatures[drawing_key(before)].add(drawing_key(after))
@@ -189,7 +197,15 @@ def _move_owner(owner, moves):
     left, name, right, mapping = moves[owner["name"]]
     if owner["formula"] != left:
         return owner
-    parts = remap_terms(owner["parts"], mapping) if mapping else owner["parts"]
+    if isinstance(mapping, TerminalExpansion):
+        parts = mapping.extend(owner["parts"])
+        try:
+            if rebuild(left["core"],owner["parts"])!=rebuild(right["core"],parts):
+                return owner
+        except (ValueError, RuntimeError):
+            return owner
+    else:
+        parts = remap_terms(owner["parts"], mapping) if mapping else owner["parts"]
     if parts is None:
         return owner
     return dict(name=name, formula=right, parts=parts)
@@ -292,11 +308,12 @@ def _reference_hints(group, auto, families, history):
 
 
 def catalog_version(formula):
-    """Invalidate only old trials that stopped at the pre-pruning X budget."""
+    """Keep previous jobs outside the changed candidate domains usable."""
     choices = formula.get("atom_choices") or {}
-    if prod(map(len, choices.values())) > MAX_X_COMBINATIONS:
-        return f"{DRAW_VERSION}.x1"
-    return DRAW_VERSION
+    version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
+    if formula.get("core") and len(linked_r_chain(molecule(formula["core"]))) > 1:
+        return f"{version}.inner1"
+    return version
 
 
 def catalog(payload):
@@ -320,10 +337,11 @@ def catalog(payload):
     # Keep the preference itself out of the reusable job. An explicit preference
     # must be checked before classifying any linked cut as an automatic result.
     review = payload.get("check_cut_preference")
+    from .stage1_candidates import supplement_cuts, supplement_inner_links
+    inputs = {r["id"]:r["key"] for r in active}
+    supplement_inner_links(group,auto,undecided,inputs,history,review=review)
     if review or history:
         from .drawing_alternatives import reviewed_cuts
-        from .stage1_candidates import supplement_cuts
-        inputs = {r["id"]:r["key"] for r in active}
         supplement_cuts(group, undecided, inputs, history, review=review)
         for key, parts in list(auto.items()):
             lesson = history.get(key,{}).get("chosen")
@@ -355,7 +373,7 @@ def catalog(payload):
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
     labels = site_names(group["core"])
     return {**group, "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
-            "position_choices":positions, "cut_ids":[k for k,item in undecided.items() if item.get("unsplit")],
+            "position_choices":positions, "cut_ids":[k for k,item in undecided.items() if item.get("unsplit") or item.get("inner_link")],
             "reviewed_cut_ids":[k for k,item in undecided.items() if item.get("reviewed_cut")],
             "protected_ids":[r["id"] for r in rows if r["id"] in protected and not r["problems"]],
             "undoable_ids":undoable, "pending":[dict(id=k, reason=v["reason"],

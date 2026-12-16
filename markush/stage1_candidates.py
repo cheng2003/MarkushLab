@@ -620,6 +620,92 @@ def drawing_positions(group, records, pending, families):
     return [p for p in proposals if p["matching"] >= 2]
 
 
+def supplement_inner_links(group, auto, pending, inputs, history, *, review):
+    """Offer one internal direct bond without moving the preceding atoms.
+
+    A shorter neighbour can expose an overlooked ambiguity, never select
+    an answer. A stated preference or a prior lesson can request the same
+    comparison even when the reference molecule is no longer available.
+    """
+    from .chemistry import direct_bond_type, split_linked_r_values
+    from .linked_r_batch import chain_sites, linked_r_chain, skip_linker, verified_cut
+
+    edges = linked_r_chain(molecule(group["core"]))
+    if len(edges) < 2:
+        return
+    sites = chain_sites(edges)
+
+    def context(values, ordinary, i, fragment, port):
+        entry = next((a.GetNeighbors()[0] for a in fragment.GetAtoms()
+                      if not a.GetAtomicNum() and a.GetAtomMapNum() == port and a.GetDegree() == 1), None)
+        if entry is not None and entry.GetAtomicNum():
+            return (tuple(sorted(ordinary)), tuple(values[s] for s in sites[:i]),
+                    entry.IsInRing(), entry.GetIsAromatic(), entry.GetAtomicNum())
+
+    hints = set()
+    for key,item in pending.items():
+        if not item.get("unsplit") or item.get("alignments") or key in history:
+            continue
+        for parts in item["options"]:
+            values, ordinary = split_linked_r_values(parts)
+            skips = [i for i,s in enumerate(sites) if direct_bond_type(molecule(values[s]))]
+            if len(skips) == 1 and 0 < skips[0] < len(edges):
+                i, = skips
+                hint = context(values, ordinary, i, molecule(values[sites[i+1]]), edges[i].join)
+                if hint:
+                    hints.add(hint)
+
+    if not hints and not review and not history:
+        return
+
+    def recuts(parts, explicit):
+        values, ordinary = split_linked_r_values(parts)
+        fragments = [molecule(values[s]) for s in sites]
+        if any(not f.GetNumHeavyAtoms() for f in fragments):
+            return
+        for i in range(1,len(edges)):
+            edge = edges[i]
+            if edge.bond_type != "SINGLE" or edges[i-1].bond_type != "SINGLE":
+                continue
+            if not explicit and context(values, ordinary, i, fragments[i], edge.anchor) not in hints:
+                continue
+            with rdBase.BlockLogs():
+                joined = Chem.molzip(fragments[i],fragments[i+1])
+                if joined is None or Chem.SanitizeMol(joined,catchErrors=True):
+                    raise ReconstructionUncertain("无法核对相邻片段合并后的键型。")
+            pair = skip_linker(joined,edge)
+            if pair:
+                terms = {**values, sites[i]:pair[0], sites[i+1]:pair[1]}
+                yield [*ordinary, *(f"{s}={terms[s]}" for s in sites)]
+
+    for key,target in inputs.items():
+        item = pending.get(key,{})
+        if key not in auto and (not item.get("unsplit") or item.get("alignments")):
+            continue
+        choices = [auto[key]] if key in auto else item["options"]
+        lesson = history.get(key,{}).get("chosen")
+        try:
+            options = {combo_key(p):p for p in choices}
+            for parts in choices:
+                for cut in recuts(parts, review or lesson):
+                    if verified_cut(group,cut,target,rebuild):
+                        options.setdefault(combo_key(cut),cut)
+                    if len(options) > MAX_ROW_CHOICES:
+                        raise CandidateSearchLimit("补充直连后超过候选上限，请单独核对。")
+        except (RuntimeError,ValueError) as exc:
+            code = "search_limited" if isinstance(exc,CandidateSearchLimit) else "calculation_failed"
+            pending[key] = dict(code=code,reason="中间单键的候选未核完，请单独核对。",options=[])
+        else:
+            if lesson and tuple(lesson) not in options:
+                pending[key] = dict(code="prior_unresolved",reason="原示教未能按本图重现，请核对原归属。",options=[])
+            elif len(options)==len(choices):
+                continue
+            else:
+                pending[key] = dict(item, inner_link=True, options=list(options.values()),
+                                    reason="中间位取片段或单键直连均能回拼，请确认归属。")
+        auto.pop(key,None)
+
+
 def supplement_cuts(group, pending, inputs, history, *, review):
     """Recheck optional links even if several ordinary heavy-atom cuts exist.
 

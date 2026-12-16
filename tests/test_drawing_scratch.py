@@ -1,7 +1,9 @@
 """Private pending selections on a specific drawing and base revision."""
-from test_stage_01 import project_client
-from test_stage1_drawing import setup,start,pick,save
-from test_workflow import good
+import pytest
+
+from test_stage_01 import project_client, save_rules
+from test_stage1_drawing import BASE, setup, start, pick, save
+from test_workflow import PASSWORD, good, login, wait_job
 
 
 def test_draft_is_not_teaching_or_authorization_and_rejects_late_writes(project_client):
@@ -49,3 +51,96 @@ def test_enlarged_cut_catalog_does_not_reuse_a_cached_v8_trial(project_client,mo
     saved=good(client.get(path+"/draft"))
     assert saved["token"]==token and saved["draft"] is None
     assert good(client.get(root))["project"]["head_id"] is None
+
+
+def _pending(project_client):
+    client, root, batch, path = setup(project_client)
+    original = dict(name="原组", core=BASE.format("[*:17]"),
+                    assignments={"A":["OC[*:17]"],"B":["NC[*:17]"],"C":["OC[*:17]"]})
+    head, _ = save_rules(client, root, batch, [original])
+    body, trial = start(client, root, path, head)
+    head = save(client, path, dict(body,selections=[pick(trial,["A"])],excluded_ids=["C"],lock=True))
+    body, trial = start(client, root, path, head)
+    assert trial["protected_ids"]==["A"] and trial["excluded_ids"]==["C"]
+    selection = pick(trial, ["B"])
+    draft = dict(body, instruction="保留内段", individual=[["B",selection["option"]]], position="",
+                 excluded_ids=["C"], undo_ids=[])
+    token = good(client.post(path+"/draft", json=draft))["token"]
+    rules = good(client.get(root+"/revisions/"+head))["revision"]["data"]
+    return client, root, path, dict(rules,parent_id=head,title="仅改标题"), draft, token, selection
+
+
+def test_title_only_rebinds_private_draft_to_identical_current_job(project_client):
+    from markush.stage1_drawing import catalog
+    from markush.storage import decode
+
+    client, root, path, rules, draft, token, selection = _pending(project_client)
+    saved = good(client.post(root+"/revisions", json=rules))
+    new = saved["revision_id"]
+    assert "drawing_summary" not in wait_job(client,root,saved["job_id"])
+    recovered = good(client.get(path+"/draft"))
+    assert recovered["draft"] and recovered["token"]!=token
+    body, trial = start(client,root,path,new)
+    assert body["job_id"]!=draft["job_id"]
+    assert recovered["draft"]=={**draft,**body}
+    assert trial["protected_ids"]==["A"] and trial["excluded_ids"]==["C"]
+    with client.app.state.store.connection() as db:
+        payload = decode(db.execute("SELECT payload FROM jobs WHERE id=?", (body["job_id"],)).fetchone()[0])
+        assert catalog(payload)==trial
+        assert db.execute("SELECT token FROM stage1_drawing_scratch WHERE parent_id=?",
+                          (draft["expected_head"],)).fetchone()[0]==token
+    plan = good(client.post(path+"/preview",json=dict(body,selections=[selection],excluded_ids=["C"])))
+    assert not plan["strict"].get("blocked_reasons")
+    assert client.post(path+"/draft",json=dict(draft,previous_token=token)).status_code==409
+    assert client.post(path+"/draft",json=dict(recovered["draft"],previous_token=token)).status_code==409
+    good(client.post(path+"/draft",json=dict(recovered["draft"],previous_token=recovered["token"])))
+
+
+@pytest.mark.parametrize("change", [
+    "other_user", "reason", "scope", "core", "old_catalog", "changed_result",
+    "rules_digest", "protected", "history", "records", "expected_head",
+])
+def test_title_recovery_fails_closed_without_blocking_the_edit(project_client, monkeypatch, change):
+    from markush import stage1_drawing
+    from markush.drawing_scratch import job_key
+    from markush.stage1_commit import fingerprint
+    from markush.storage import decode, encode
+    from stage1_test_actions import confirm_change
+
+    client, root, path, rules, draft, _, _ = _pending(project_client)
+    if change=="other_user":
+        client.app.state.store.add_user("other", PASSWORD, admin=True)
+        login(client, "other")
+    elif change=="reason":
+        rules["reason"]="同时变更修改理由"
+    elif change=="scope":
+        rules["scope"]="open"
+    elif change=="core":
+        original, = [g for g in rules["groups"] if g["name"]=="原组"]
+        original["core"]=original["core"].replace("[*:17]","[*:27]")
+        original["assignments"]={k:[v.replace("[*:17]","[*:27]") for v in parts]
+                                 for k,parts in original["assignments"].items()}
+    elif change=="old_catalog":
+        monkeypatch.setattr(stage1_drawing,"DRAW_VERSION",stage1_drawing.DRAW_VERSION+1)
+    elif change=="changed_result":
+        with client.app.state.store.connection(write=True) as db:
+            db.execute("UPDATE jobs SET result='{}' WHERE id=?", (draft["job_id"],))
+    else:
+        # A valid token, job key and digest alone do not prove that the catalog
+        # belongs to the actual parent, rules, input records and lock history.
+        with client.app.state.store.connection(write=True) as db:
+            job = db.execute("SELECT * FROM jobs WHERE id=?", (draft["job_id"],)).fetchone()
+            payload = decode(job["payload"])
+            assert payload[change]
+            payload[change] = {} if change=="history" else [] if change in ("protected","records") else "stale"
+            db.execute("UPDATE jobs SET payload=?,request_key=? WHERE id=?",
+                       (encode(payload),job_key(job["target"],payload),draft["job_id"]))
+            db.execute("UPDATE stage1_drawing_scratch SET drawing_digest=? WHERE parent_id=?",
+                       (fingerprint(encode(payload)+":"+job["result"]),draft["expected_head"]))
+    response = client.post(root+"/revisions",json=rules)
+    saved = good(confirm_change(client,response) if response.status_code==409 else response)
+    assert good(client.get(root))["project"]["head_id"]==saved["revision_id"]
+    assert good(client.get(path+"/draft"))==dict(token=None,draft=None)
+    if change=="other_user":
+        login(client,"reviewer")
+        assert good(client.get(path+"/draft"))==dict(token=None,draft=None)

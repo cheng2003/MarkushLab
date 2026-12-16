@@ -4,10 +4,10 @@ from time import monotonic
 from .stage1_changes import Stage1Conflict
 
 from .chain_advisor import MAX_TRIALS
-from .cut_preferences import needs_separate_choices, site_instruction
+from .cut_preferences import check_preference, needs_separate_choices, site_instruction
 from .contracts import DrawingComparison, DrawingPreview
 from .stage1_drawing import trial_plan
-from .drawing_rules import shared_questions
+from .drawing_rules import MAX_OPTION_CHECKS, shared_questions
 from .stage1_validation import clean_stage1
 
 
@@ -32,6 +32,50 @@ def _confirmed(report):
     return []
 
 
+def _explicit_batch(batch, records, trial, base, instruction, deadline):
+    """A known preference should not stop at the per-family trial budget.
+    Inspect every option on every row and verify the resulting single plan.
+    No partial result, scope expansion or uncertain match can take this path.
+    """
+    families = trial["families"]
+    if sum(min(len(f["options"]), MAX_TRIALS) for f in families) <= 3 * MAX_TRIALS:
+        return [], None
+    eligible = set(trial.get("cut_ids", ())) | set(trial.get("reviewed_cut_ids", ()))
+    if (eligible != {row["id"] for row in records}
+            or sum(len(f["ids"])*len(f["options"]) for f in families) > MAX_OPTION_CHECKS):
+        return [], None
+    picks = []
+    for family in families:
+        if family.get("alignments") or len(family["options"])<2 or not set(family["ids"]) <= eligible:
+            return [], None
+        winners = {}
+        for option in family["options"]:
+            for key in family["ids"]:
+                if monotonic()>=deadline:
+                    return [], None
+                proposal = dict(assignments={key:option["assignments"][key]}, classes=[family])
+                matched, _ = check_preference(instruction,trial["core"],proposal,atom_choices=trial.get("atom_choices"))
+                if matched is None or (matched and key in winners):
+                    return [], None
+                if matched:
+                    winners[key] = option["key"]
+        if len(winners)!=len(family["ids"]):
+            return [], None
+        for choice in dict.fromkeys(winners.values()):
+            picks.append(dict(family=family["key"],option=choice,ids=[k for k,v in winners.items() if v==choice]))
+    try:
+        request = DrawingPreview(**base,selections=picks,instruction=instruction)
+        plan = trial_plan(batch,None,records,None,{},[],trial,request)
+    except (Stage1Conflict,ValueError,RuntimeError):
+        return [], None
+    summary = plan["summary"]
+    if (set(summary["applied_ids"]) != eligible or summary.get("preference_review")
+            or summary.get("blocked_reasons") or plan["outcome"]["claim_issues"]
+            or not clean_stage1(plan["outcome"])):
+        return [], None
+    return picks, plan
+
+
 def assist(batch, previous, records, prior, history, decisions, trial, body, compare):
     """Use a bounded local pass first. Offer at most one asynchronous model call chain."""
     started = monotonic()
@@ -44,7 +88,12 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     resolved = site_instruction(instruction, trial.get("site_labels", {}))
     scoped = needs_separate_choices(resolved if resolved is not None else instruction)
     base = dict(expected_head=body.expected_head, job_id=body.job_id, excluded_ids=trial["excluded_ids"])
-    for family in trial["families"]:
+    plan = None
+    if (instruction and resolved and not scoped and not previous and body.expected_head is None
+            and not history and not decisions and not held and not trial.get("pending")):
+        selections, plan = _explicit_batch(batch, records, trial, base, instruction, started+3)
+        attempts = int(plan is not None)
+    for family in (() if plan else trial["families"]):
         ids = [k for k in family["ids"] if k not in held]
         if not ids:
             continue
@@ -96,9 +145,8 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     if shared:
         grouped = {k for decision in shared for k in decision["ids"]}
         questions = [dict(q,ids=left) for q in questions if (left:=[k for k in q["ids"] if k not in grouped])]
-    plan = None
     auto = set(trial["auto_ids"]) - held
-    if auto or selections:
+    if not plan and (auto or selections):
         request = DrawingPreview(**base, selections=selections, instruction=instruction)
         plan = trial_plan(batch, previous, records, prior, history, decisions, trial, request)
     summary = plan["summary"] if plan else {}

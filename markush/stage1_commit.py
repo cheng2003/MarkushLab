@@ -11,7 +11,7 @@ from . import workbuddy_sdk
 from .linked_r_batch import CHAIN_AI_JOB, CHAIN_AI_SETTING
 from .stage1_changes import Stage1Conflict
 from .stage1_decisions import check_plan_constraints, decisions_for
-from .storage import decode, digest, encode, enqueue, now, save_revision, uid
+from .storage import decode, encode, enqueue, fingerprint, now, save_revision, uid
 
 PREVIEW_TTL = 900
 PREVIEWS_PER_MEMBER = 8  # one user in one project, across endpoints and revisions
@@ -19,10 +19,6 @@ PREVIEWS_PER_USER = 16
 PREVIEWS_PER_PROJECT = 16
 PREVIEWS_TOTAL = 32
 EXPIRED = "试算已失效，请返回编辑并重新核对。"
-
-
-def fingerprint(data):
-    return digest(data.encode("utf-8"))
 
 
 @dataclass(frozen=True)
@@ -242,6 +238,9 @@ class Stage1Commits:
                                    decision_change=plan.get("decision_change"), lock_proof=plan.get("lock_proof"),
                                    teaching=plan.get("teaching"))
             target = result["revision_id"]
+            if entry.action=="revision.save" and revision and not entry.source.reviewed_at:
+                from .drawing_scratch import inherit_title_edit
+                inherit_title_edit(db, project, actor, rules["batch_id"], revision, target, records)
             if (entry.action.startswith("assignment.") and entry.source.scope_generation
                     and plan["outcome"].get("draft_scope", {}).get("continuation")):
                 from .scope_progress import inherit_decision_progress

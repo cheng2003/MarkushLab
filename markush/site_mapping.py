@@ -12,7 +12,7 @@ from .chemistry import (ATOM_VARIABLE, ELEMENT_VALUES, LINKED_R_VALUE, atom_vari
 from .contracts import SubDefinition
 from .fragment_split import (site_fragments_in_group, named_sub_definition, sub_definition_sources,
                              sub_definition_status, sub_variable_name)
-from .stage1_mutations import combo_key, term_key
+from .stage1_mutations import combo_key, remap_ports, term_key
 from .term_semantics import absent_site
 
 
@@ -180,6 +180,76 @@ def remap_terms(parts, mapping):
     except (ValueError, RuntimeError, OverflowError):
         return None
     return result
+
+
+@dataclass(frozen=True)
+class TerminalExpansion:
+    """One fixed terminal atom became an ordinary R. This is not a renumbering."""
+    site: int
+    fragment: str
+    ports: dict
+
+    def extend(self, parts):
+        return [*remap_ports(parts, self.ports), self.fragment]
+
+
+def terminal_expansion(before, after):
+    """Prove one unique leaf replacement without changing an existing R.
+    Do not use for locks, equivalent formulas or general scaffold alignment.
+    """
+    from .linked_r_graph import internal_connections
+
+    if atom_variable_count(before) or atom_variable_count(after):
+        return None
+    try:
+        old, new = molecule(before["core"]), molecule(after["core"])
+        if not old or not new or old.GetNumAtoms()!=new.GetNumAtoms() or old.GetStereoGroups():
+            return None
+        source, target = draft_attachment_atoms(old), draft_attachment_atoms(new)
+        if not source or not source.keys() < target.keys() or len(target)!=len(source)+1:
+            return None
+        site, = target.keys() - source.keys()
+        added = target[site]
+        if (added.GetDegree()!=1 or not added.GetNeighbors()[0].GetAtomicNum()
+                or added.GetBonds()[0].GetBondType()!=Chem.BondType.SINGLE):
+            return None
+        if any(sum(p["atom_index"] is not None for p in ends)>1 for ends in linked_r_layout(old).values()):
+            return None  # no claim of alignment between multiple scaffold ends
+        target_smiles = Chem.MolToSmiles(new)
+        found = None
+        for atom in old.GetAtoms():
+            if (atom.GetAtomicNum()<=1 or atom.GetDegree()!=1 or atom.GetAtomMapNum()
+                    or atom.GetFormalCharge() or atom.GetNumRadicalElectrons() or atom.GetIsotope()
+                    or not atom.GetNeighbors()[0].GetAtomicNum()
+                    or atom.GetBonds()[0].GetBondType()!=Chem.BondType.SINGLE):
+                continue
+            masked = Chem.RWMol(old)
+            masked.ReplaceAtom(atom.GetIdx(), Chem.Atom(added))
+            if Chem.MolToSmiles(masked)!=target_smiles:
+                continue
+            if found is not None:
+                return None
+            found = atom, Chem.MolToSmiles(masked, canonical=False)
+        if found is None:
+            return None
+        # Reordering the graph cannot by itself disambiguate symmetric ports.
+        leaf, substituted = found
+        mapping = site_map(dict(before, core=substituted), after, allow_linked=True)
+        if not mapping or any(k!=v for k,v in mapping.items()):
+            return None
+        # Numbering an ordinary site can consume an internal join number.
+        left, right = internal_connections(old), internal_connections(new)
+        if left.keys()!=right.keys():
+            return None
+        ports = {v:right[k] for k,v in left.items() if v!=right[k]}
+        piece = Chem.RWMol()
+        piece.AddAtom(Chem.Atom(leaf))
+        piece.AddAtom(Chem.Atom(added))
+        piece.AddBond(0,1,Chem.BondType.SINGLE)
+        Chem.SanitizeMol(piece)
+        return TerminalExpansion(site,Chem.MolToSmiles(piece),ports)
+    except (ValueError, RuntimeError, OverflowError):
+        return None
 
 
 def same_mapped_cut(old, new, mapping):

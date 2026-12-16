@@ -144,3 +144,71 @@ def test_two_attachments_require_a_complete_exact_fragment(middle,kind):
     facts = segment_facts(PAIR,["R8=[*:8]"+term, "R9=O[*:1]"])["R8"]
     check = {"仅"+s for s in ("邻亚苯基","间亚苯基","对亚苯基","碳碳三键","碳碳双键","NH")}
     assert facts & check == ({"仅"+kind} if kind else set())
+
+
+@pytest.mark.parametrize("middle, name", [
+    ("NC(=O)N", "脲桥"), ("S(=O)(=O)", "磺酰基"),
+])
+def test_named_bridge_must_include_both_ends(middle, name):
+    facts = segment_facts(PAIR, [f"R8=[*:8]{middle}[*:1]", "R9=[*:1]C"])
+    assert "仅"+name in facts["R8"]
+
+
+@pytest.mark.parametrize("tail, expected", [
+    ("C(F)(F)F", "三氟甲基"), ("C(Cl)Cl", "二氯甲基"), ("CBr", "溴甲基"),
+    ("C#N", "氰基"), ("[N+](=O)[O-]", "硝基"),
+])
+def test_exact_terminal_units_have_identical_atom_sets_in_both_checkers(tail, expected):
+    from markush.cut_preferences import check_preference
+
+    parts = ["R8=[*:8]C[*:1]", "R9=[*:1]"+tail]
+    facts = segment_facts(PAIR, parts)
+    assert "仅"+expected in facts["R9"]
+    assert check_preference("R9为"+expected,PAIR,dict(assignments={"a":parts},classes=[{}]))[0] is True
+    assert check_preference("R8为"+expected,PAIR,dict(assignments={"a":parts},classes=[{}]))[0] is False
+
+
+def test_splitting_one_halogen_does_not_match_the_intact_group():
+    from markush.cut_preferences import check_preference
+
+    parts = ["R8=[*:8]CC(F)(F)[*:1]", "R9=[*:1]F"]
+    assert all("含三氟甲基" not in facts for facts in segment_facts(PAIR, parts).values())
+    assert check_preference("R9为三氟甲基",PAIR,dict(assignments={"a":parts},classes=[{}]))[0] is False
+
+
+@pytest.mark.parametrize("ring,designation", [
+    ("C12CC(C1)C2", "双环[1.1.1]"),
+    ("C1CC2CCC1C2", "双环[2.2.1]"),
+    ("C1CCC2CCCCC2C1", "双环[4.4.0]"),
+    ("C1CC2(C1)CCCC2", "螺[3.4]"),
+    ("C1CC2(C1)CNCC2", None),
+    ("C1CC2(C1)CC=C2", None),
+    ("C1CC2(C1)CC(C)C2", None),
+    ("C1CCC1C2CCCC2", None),
+    ("C1C2CC3CC1CC(C2)C3", None),
+])
+def test_whole_bicyclic_groups_require_exact_paths_and_no_extraneous_atoms(ring, designation):
+    parts = ["R8=[*:8]O[*:1]", "R9=[*:1]"+ring]
+    facts = segment_facts(PAIR, parts)["R9"]
+    assert {v[1:] for v in facts if v.startswith(("仅双环[","仅螺["))} == ({designation} if designation else set())
+
+
+def test_example_boundaries_preserve_acyl_environment_and_reject_repeated_motifs():
+    from markush.cut_rules import lesson_boundary
+
+    def boundary(left,right):
+        return lesson_boundary(PAIR,["R8=[*:8]"+left+"[*:1]","R9=[*:1]"+right])
+    ester = boundary("CC","C(=O)OCC")
+    assert ester and boundary("CCC","C(=O)OC")==ester
+    assert boundary("CCC","C(=O)NCC")!=ester
+    assert boundary("CC","C(=O)OCCC(=O)OC") is None
+    assert boundary("CC","Oc1ccccc1COc1ccccc1") is None
+    assert boundary("CC","c1ccccc1")!=boundary("CC","C1CCCCC1")
+    assert boundary("C(=O)","C(C)=C")!=boundary("C(=O)","CC")
+
+    # Orientation is defined by the scaffold, independent of SMILES order.
+    entering = boundary("OCC","N(C)CC")
+    assert entering and boundary("OCCC","N(C)CCC")==entering
+    assert lesson_boundary(PAIR,["R9=CCN(C)[*:1]", "R8=[*:1]CCO[*:8]"])==entering
+    assert boundary("OCC","N(C)CCN(C)CC") is None
+    assert boundary("OCCN(C)","CC")!=entering

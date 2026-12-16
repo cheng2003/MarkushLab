@@ -295,3 +295,59 @@ def test_switch_cannot_forget_a_lesson_on_the_same_drawing(project_client):
                            json=dict(scheme="grouped", expected_head=head, expected_target=old))
     assert switched.status_code == 409 and "示教" in switched.text
     assert good(client.get(root))["project"]["head_id"] == head
+
+
+def test_terminal_replacement_respects_previously_excluded_unowned_row(project_client):
+    client, root, path, core, _ = batch(project_client)
+    head = save(client, path, dict(start(client,root,path,core=core)[0],excluded_ids=["C"]))
+    name = view(client,root,head)["revision"]["data"]["groups"][0]["name"]
+    target = core.replace("F","[*:7]")
+    preview = good(client.post(f"{root}/revisions/{head}/core/preview",json=dict(group=name,replacement=target)))
+    assert not preview["strict"]["unassigned_scan"]["eligible_ids"] and "include_unassigned" not in preview
+    changed = edit(client,root,head,name,target)
+    body, trial = start(client,root,path,changed,target)
+    assert trial["excluded_ids"]==["C"]
+    assert start(client,root,path,changed,core)[1]["excluded_ids"]==["C"]
+    released = save(client,path,dict(body,excluded_ids=[]))
+    for drawing in (target,core):
+        assert not start(client,root,path,released,drawing)[1]["excluded_ids"]
+
+
+@pytest.mark.parametrize("new_number",[1,7])
+def test_add_remote_site_and_reopen_without_losing_verified_cuts(project_client,new_number):
+    base = "OCc1ccc2nc({})c(C#N)cc2c1"
+    data = "id,SMILES\n"+"".join(f"{k},{base.format(t)}\n" for k,t in
+        zip("ABCD",("C(=O)NCCO","C(=O)N(C)CCCN","C(=O)Nc3ccccc3","C(=O)OCCC")))
+    client, root, _, path = setup(project_client,data.encode())
+    old = save(client,path,start(client,root,path,core=base.format("[*:8]"))[0])
+    core = base.format("[*:8][*:9]")
+    body, trial = start(client,root,path,old,core)
+    chosen = [selected(trial,k,"R8=O=C([*:1])[*:8]") for k in "ABC"]
+    head = save(client,path,dict(body,selections=chosen,excluded_ids=["D"]))
+    name = next(g["name"] for g in view(client,root,head)["revision"]["data"]["groups"]
+                if "A" in g["assignments"])
+    target = core.replace("OCc",f"[*:{new_number}]Cc")
+    preview = good(client.post(f"{root}/revisions/{head}/core/preview",json=dict(group=name,replacement=target)))
+    assert preview["strict"]["requires_confirmation"] and not preview["strict"]["lost"]
+    changed = edit(client,root,head,name,target)
+    body, reopened = start(client,root,path,changed,target)
+    assert set(reopened["undoable_ids"])==set("ABC") and reopened["excluded_ids"]==["D"]
+    expected_port = 2 if new_number==1 else 1
+    for key in "ABC":
+        parts = suggested(reopened,key)
+        assert f"O[*:{new_number}]" in parts and f"R8=O=C([*:{expected_port}])[*:8]" in parts
+    restored = save(client,path,dict(body,undo_ids=["A","B","C"]))
+    group, = view(client,root,restored)["revision"]["data"]["groups"]
+    assert set(group["assignments"])==set("ABCD") and group["core"]==normalize_markush_smiles(base.format("[*:8]"))
+
+
+@pytest.mark.parametrize("changed", [
+    "Clc1cc([*:8][*:9])cnc1[*:7]",  # another fixed atom changed as well
+    "COc1cc([*:8][*:9])c([*:7])nc1",
+    "COc1cc([*:8][*:5])cnc1[*:7]",
+    "COc1cc([*:8][*:9][*:7])cnc1F",
+    "COc1cc([*:8][*:9])cnc1C[*:7]",
+])
+def test_terminal_expansion_proof_refuses_other_changes(changed):
+    from markush.site_mapping import terminal_expansion
+    assert terminal_expansion(dict(core="COc1cc([*:8][*:9])cnc1F"),dict(core=changed)) is None

@@ -227,9 +227,10 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
     return selected
   })
   const [individual,setIndividual] = useState(()=>resume?new Map(resume.individual):initial)
-  // Only direct choices or restored explicit lessons can be new examples.
-  const [examples,setExamples] = useState(undoable.length?initial:null)
-  const [assisted,setAssisted] = useState(!!resume||!!trial.report?.selections?.length)
+  // Remember the exact cuts a human demonstrated. A restored choice or a
+  // batch suggestion only becomes a new lesson after a direct selection.
+  const [examples,setExamples] = useState(()=>new Map(resume ? [] :
+    undoable.filter(id=>taught.has(id)).map(id=>[id,taught.get(id)])))
   const [filter,setFilter] = useState('')
   const [excluded,setExcluded] = useState(()=>new Set(resume?.excluded_ids||result.excluded_ids))
   const [undo,setUndo] = useState(()=>new Set(resume?.undo_ids))
@@ -281,8 +282,8 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
     undo_ids:[...undo],held_ids:[...individual.keys()]}
   const unchanged = !resume&&individual===initial&&!position&&!undo.size&&!lock&&
     excluded.size===result.excluded_ids.length&&result.excluded_ids.every(k=>excluded.has(k))
-  const focus = !assisted && individual===examples && manual && !undo.size && !lock && !position && !trial.instruction &&
-    menu.find(m=>m.key)?.key
+  const demonstrated = manual>0 && selections.every(p=>p.ids.every(id=>examples.get(id)===p.option))
+  const focus = demonstrated && !undo.size && !lock && !position && !trial.instruction && menu.find(m=>m.key)?.key
   const context = {labels:result.site_labels,families,records:byId}
   const teachingAnchor = useRef(null)
   const transfer = useTeaching(path,focus?JSON.stringify({...base,family:focus,propagate:true}):'')
@@ -320,7 +321,6 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
     finally { setBusy('') }
   }
   function applyCompared({picks,choice}) {
-    setAssisted(true)
     // Keep a shared position switchable. Never extend the server's picks to an
     // extra row, such as a previous teaching or an individually cleared decision.
     const shared = positions.find(p=>p.id===choice)
@@ -332,23 +332,30 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
       return
     }
     const next = new Map(individual)
+    const lessons = new Map(examples)
     for (const pick of picks) {
       for (const id of pick.ids) {
-        if (untouched(id)) next.set(id,pick.option)
+        if (!untouched(id)) continue
+        next.set(id,pick.option)
+        lessons.delete(id)
       }
     }
+    setExamples(lessons)
     setIndividual(next)
     setError('')
   }
 
   function choose(ids,option) {
     const next = new Map(individual)
+    const lessons = new Map(examples)
     for (const id of ids) {
       if (!available(id)) continue
       // Explicitly clearing a row also holds it back from future shared actions.
       next.set(id,option || '')
+      if (option) lessons.set(id,option)
+      else lessons.delete(id)
     }
-    setExamples(option?next:null)
+    setExamples(lessons)
     setIndividual(next)
     setError('')
   }
@@ -470,7 +477,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
           onChange={value=>{setPosition(value);setError('')}}/>
         {rule&&<strong>按此位置选择 {affected.length} 条</strong>}
         {individual!==taught&&<button className="text-button" type="button"
-          onClick={()=>{setIndividual(taught);setError('')}}>撤销本次逐类和逐条调整</button>}
+          onClick={()=>{setIndividual(taught);setExamples(new Map());setError('')}}>撤销本次逐类和逐条调整</button>}
       </div>}
       {!!menu.length&&<DrawingComparison key={JSON.stringify(base)} records={byId} {...{path,trial,base,menu,busy,setBusy}}
         onPick={applyCompared}/>}

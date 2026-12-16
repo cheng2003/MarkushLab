@@ -71,3 +71,11 @@
 .drawing-shared-actions small { margin-left: 6px; color: var(--brand-dark); }
 .drawing-review .drawing-sample { margin: 0; }
 
+
+.drawing-proof { margin: 10px 0; align-items: center; }
+.drawing-proof .drawing-option { background: white; }
+.drawing-proof .field select { width: 100%; min-width: 0; }
+@media (min-width: 960px) {
+  .drawing-proof { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .drawing-proof .drawing-sample { grid-template-columns: 52% minmax(0, 1fr); gap: 10px; }
+}

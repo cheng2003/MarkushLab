@@ -128,6 +128,7 @@ def _model_action(payload, deadline, timing, channel):
             '从…起、到…止均包含该边界原子。同一个原子不能同时给两位。环及全部外侧取代基从环上起始。'
             '单键直连代表该位不占原子。其余只能单独使用，表示收下其他部分。'
             '若只指定一位，不臆测其他位。不能按候选臆定长度或把可选取代变为强制条件。'
+            '指明完整基团、双环或螺环时，须保留完整名称和位次。不能用其中一个字代替整个基团。'
             '条件例外、要求互斥或无法表达时返回 {"tool":"abstain"}。'
             '若试算反馈 ambiguous 大于零，可根据 distinguish 补充原文已规定的条件，必须保留原有全部条件。'
             '若返回 repairs，说明原切法全批都不成立。只能按原文改其中一个位点，其新条件限用该位 repairs 内的词。'
@@ -312,66 +313,90 @@ class _Search:
                 return False
             if all(measured[c]>0 for c in codes):
                 supported.append(obs["trial"])
-        return supported==[selected]
+        if supported != [selected]:
+            return False
+        if getattr(self.tools, "fixed_menu", False):
+            return self.tools.supports_teaching(self.trials[selected-1]["proposal"])
+        return True
+
+    def _match(self, action, payload):
+        raw, menu = action["conditions"], payload["facts"]
+        # A model may copy one *measured* term to a neighbouring
+        # site. Only diagnose this if no rows fit and a source-backed
+        # correction exists. It must never become an adoptable result.
+        misplaced = False
+        try:
+            conditions = fact_conditions(raw, menu, self.resolved, self.group["core"])
+        except ValueError:
+            if self.history or payload["remaining_rounds"] <= 1:
+                raise
+            offered = set().union(*menu.values()) - {"其余"}
+            diagnostic = {k:set(v) | (offered & set(self.measured.get(k, ()))) for k,v in menu.items()}
+            conditions = fact_conditions(raw, diagnostic, self.resolved, self.group["core"])
+            misplaced = True
+        if conditions is None:
+            if misplaced:
+                raise ValueError
+            if self.constraints or self.history or payload["remaining_rounds"] <= 1:
+                raise ValueError
+            return "clarify", dict(error="词项不完整，请从每一位的词表逐字复制完整词项，无法表达时请放弃。")
+        if sum(t.get("preference_match") is True for t in self.trials)>1:
+            raise ValueError
+        if conditions == self.constraints:
+            raise StopIteration
+        if self.repairs:
+            changed = [k for k,v in conditions.items() if self.constraints.get(k)!=v]
+            if conditions.keys()!=self.constraints.keys() or len(changed)!=1:
+                raise ValueError
+            site, = changed
+            if not conditions[site] or not conditions[site].issubset(self.repairs.get(site, ())):
+                raise ValueError
+        elif self.constraints:
+            if (not all(k in conditions and (conditions[k] >= v if v else not conditions[k])
+                        for k,v in self.constraints.items())
+                    or any(not fact_grounded(word, self.resolved)
+                           for k,words in conditions.items() for word in words - self.constraints.get(k,set()))):
+                raise ValueError
+        self.constraints = conditions
+        proposal, feedback = self.tools.test_rule(conditions, self.deadline)
+        feedback["distinguish"] = {k:[v for v in values if v in payload["facts"].get(k, ())]
+                                    for k,values in feedback["distinguish"].items() if k in payload["facts"]}
+        # A failed translation may place the same boundary on both sides.
+        # Permit one source-grounded change only when no row fits at all.
+        if (feedback["unmatched"] and not (feedback["unique"] or feedback["ambiguous"])
+                and len(conditions)>1 and not self.history and payload["remaining_rounds"]>1):
+            self.repairs = self.tools.repairs(conditions, payload["facts"], self.resolved)
+            if self.repairs:
+                feedback["repairs"] = self.repairs
+        else:
+            self.repairs = {}
+        if misplaced and not self.repairs:
+            raise ValueError
+        # A second turn is useful only when actual ambiguity can be
+        # resolved by further words from the user's original instruction.
+        refinable = feedback["ambiguous"] and payload["remaining_rounds"]>1 and any(
+            fact_grounded(word, self.resolved) for words in feedback["distinguish"].values() for word in words)
+        if feedback["ambiguous"] and not refinable:
+            feedback["distinguish"] = {}
+        if proposal and not refinable and monotonic() < self.deadline:
+            self.combined = proposal
+            self.interpretation = dict(conditions={self.labels[k]:" 且 ".join(sorted(v)) or "其余"
+                                                   for k,v in conditions.items()}, trial=None)
+        return "match", dict(conditions=raw, **feedback)
 
     def dispatch(self, action, payload):
         if not isinstance(action,dict):
             raise ValueError
         tool = action.get("tool")
         if payload.get("facts") and tool == "match" and set(action) == {"tool","conditions"}:
-            conditions = fact_conditions(action["conditions"], payload["facts"], self.resolved, self.group["core"])
-            if conditions is None:
-                if self.constraints or self.history or payload["remaining_rounds"] <= 1:
-                    raise ValueError
-                return "clarify", dict(error="词项不完整，请从每一位的词表逐字复制完整词项，无法表达时请放弃。")
-            if sum(t.get("preference_match") is True for t in self.trials)>1:
-                raise ValueError
-            if conditions == self.constraints:
-                raise StopIteration
-            if self.repairs:
-                changed = [k for k,v in conditions.items() if self.constraints.get(k)!=v]
-                if conditions.keys()!=self.constraints.keys() or len(changed)!=1:
-                    raise ValueError
-                site, = changed
-                if not conditions[site] or not conditions[site].issubset(self.repairs.get(site, ())):
-                    raise ValueError
-            elif self.constraints:
-                if (not all(k in conditions and (conditions[k] >= v if v else not conditions[k])
-                            for k,v in self.constraints.items())
-                        or any(not fact_grounded(word, self.resolved)
-                               for k,words in conditions.items() for word in words - self.constraints.get(k,set()))):
-                    raise ValueError
-            self.constraints = conditions
-            proposal, feedback = self.tools.test_rule(conditions, self.deadline)
-            feedback["distinguish"] = {k:[v for v in values if v in payload["facts"].get(k, ())]
-                                        for k,values in feedback["distinguish"].items() if k in payload["facts"]}
-            # A failed translation may place the same boundary on both sides.
-            # Permit one source-grounded change only when no row fits at all.
-            if (feedback["unmatched"] and not (feedback["unique"] or feedback["ambiguous"])
-                    and len(conditions)>1 and not self.history and payload["remaining_rounds"]>1):
-                self.repairs = self.tools.repairs(conditions, payload["facts"], self.resolved)
-                if self.repairs:
-                    feedback["repairs"] = self.repairs
-            else:
-                self.repairs = {}
-            # A second turn is useful only when actual ambiguity can be
-            # resolved by further words from the user's original instruction.
-            refinable = feedback["ambiguous"] and payload["remaining_rounds"]>1 and any(
-                fact_grounded(word, self.resolved) for words in feedback["distinguish"].values() for word in words)
-            if feedback["ambiguous"] and not refinable:
-                feedback["distinguish"] = {}
-            if proposal and not refinable and monotonic() < self.deadline:
-                self.combined = proposal
-                self.interpretation = dict(conditions={self.labels[k]:" 且 ".join(sorted(v)) or "其余"
-                                                       for k,v in conditions.items()}, trial=None)
-            return tool, dict(conditions=action["conditions"], **feedback)
+            return self._match(action, payload)
         if payload.get("interpret") and tool == "interpret" and set(action)=={"tool","conditions"}:
             if self.constraints or self.incomplete or self.tools.skipped:
                 raise ValueError
             self.interpretation = verify_interpretation(
                 action["conditions"], self.tools.drawing["core"], self.trials, self.instruction,
                 atom_choices=self.tools.drawing.get("atom_choices"))
-            return "interpret", self.interpretation
+            return "interpret", self.interpretation or dict(trial=None)
         if tool == "finish" and not payload.get("interpret") and set(action)=={"tool","trial"} and self.valid(action["trial"]):
             return "finish", dict(trial=action["trial"])
         if action == {"tool":"abstain"}:
@@ -410,8 +435,11 @@ class _Search:
             self.prechecked = self.tools.inspect(codes[:6])
         facts = {}
         if (getattr(request,"interpret",False) and self.instruction and hasattr(self.tools, "rule_menu")):
-            measured = self.tools.rule_menu(self.deadline)
-            facts = available_conditions(measured, self.resolved)
+            self.measured = self.tools.rule_menu(self.deadline)
+            from .linked_r_batch import chain_sites, linked_r_chain
+            from .chemistry import molecule
+            sites = chain_sites(linked_r_chain(molecule(self.group["core"])))
+            facts = available_conditions(self.measured, self.resolved, sites)
         for i in range(limit):
             if getattr(self.tools, "cancelled", lambda: False)():
                 return "cancelled", None, "已停止后续请求。"
@@ -554,7 +582,8 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
     if suggested and _conflicting_destinations(search.resolved):
         selected, status = None, "needs_input"
         note = "同一段取值出现两个互斥的归属要求，请先明确保留在哪个位置。"
-    elif suggested and differences and not request.instruction.strip() and not search.taught_supports(suggested):
+    elif (suggested and differences and not request.instruction.strip()
+          and (selected is not preferred or not search.taught_supports(selected["trial"]))):
         selected, status = None, "needs_input"
         note = "多种归属均能回拼，当前没有明确偏好或匹配的示教。请先确认切口位置。"
     elif suggested and request.instruction.strip():

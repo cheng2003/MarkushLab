@@ -1,4 +1,5 @@
 """Check cut boundaries on the fully reassembled molecule, independent of candidate ordering."""
+from collections import Counter, deque
 from dataclasses import dataclass, replace
 import json
 import re
@@ -23,7 +24,7 @@ QUERIES = {name:Chem.MolFromSmarts(pattern) for name,pattern in ANCHORS.items()}
 ATOM = "(" + "|".join(ANCHORS) + ")"
 BEGINS = re.compile(r"(R[1-9]\d*)(?:从|以)(母核外侧的|靠母核的|末端的|远端的)?" + ATOM + r"(?:原子)?(?:开始|起)")
 ENDS = re.compile(r"(?:直?到|截至)(?:紧挨|紧邻)?" + ATOM + r"(?:前的|之前的|相邻的|的)" + ATOM + r"(?:原子)?(?:为止)?")
-REST = re.compile(r"(?:("+"|".join(ANCHORS)+r")及)?(?:剩余|其余|余下)(?:部分|片段)?(?:归|归入|给|留给)(R[1-9]\d*)")
+REST = re.compile(r"(?:("+"|".join(ANCHORS)+r")及)?(?:剩余|其余|余下|剩下)(?:的?(?:部分|片段))?(?:都|全部)?(?:归|归入|给|留给|放在|放入)(R[1-9]\d*)")
 SPECIAL = ("直链亚烷基", "单个杂原子")
 
 
@@ -209,6 +210,18 @@ _ELEMENTS = {6:"碳", 7:"氮", 8:"氧", 9:"氟", 15:"磷", 16:"硫", 17:"氯", 3
 _CENTRES = {k:QUERIES[k] for k in ("胺氮","酰胺氮","磺酰胺氮","醚氧","羰基碳","饱和碳")}
 _CENTRES["磺酰基硫"] = Chem.MolFromSmarts("[SX4;+0](=[OX1])(=[OX1])")
 
+# Whole multi-atom units, shared with the explicit clause checker. Every
+# atom in a match must be owned by the same site, including the halogens.
+WHOLE_GROUPS = {
+    "脲桥": Chem.MolFromSmarts("[NX3;+0]-[CX3;+0](=[OX1;+0])-[NX3;+0]"),
+    "氰基": Chem.MolFromSmarts("[CX2;+0]#[NX1;+0]"),
+    "硝基": Chem.MolFromSmarts("[NX3;+1](=[OX1;+0])-[OX1;-1]"),
+    "磺酰基": _CENTRES["磺酰基硫"],
+    **{prefix+element+"甲基": Chem.MolFromSmarts(f"[CX4;+0;H{3-count}]" + f"(-[{atom}X1;+0])"*count)
+       for element,atom in zip("氟氯溴碘", ("F","Cl","Br","I"))
+       for count,prefix in enumerate(("", "二", "三"), 1)},
+}
+
 
 def _local_groups(mol, members):
     """A centre can qualify from its neighbours even when the whole group is split."""
@@ -216,7 +229,8 @@ def _local_groups(mol, members):
     for a in members:
         symbol = _ELEMENTS.get(a.GetAtomicNum(), a.GetSymbol())
         names.append({symbol, "环"+symbol} if a.IsInRing() else {symbol})
-    groups = []
+    groups = [(name, set(hit)) for name, query in WHOLE_GROUPS.items() if name != "磺酰基"
+              for hit in _matches(mol, query)]
     for kind, query in _CENTRES.items():
         for hit in _matches(mol, query):
             names[hit[0]].add(kind)
@@ -265,6 +279,42 @@ def _ring_facts(mol, ids):
             yield "含饱和环"
             if 7 in elements:
                 yield "含饱和含氮环"
+
+
+def _saturated_bicycle(mol, ids, neighbors):
+    """Classify only an entire saturated carbocyclic ring system of cycle rank two."""
+    for i in ids:
+        atom = mol.GetAtomWithIdx(i)
+        if (atom.GetAtomicNum()!=6 or not atom.IsInRing() or atom.GetFormalCharge()
+                or atom.GetNumRadicalElectrons() or atom.GetTotalValence()!=4):
+            return None
+        if any(b.GetBondType()!=Chem.BondType.SINGLE or b.IsInRing()!=(b.GetOtherAtomIdx(i) in ids)
+               for b in atom.GetBonds()):
+            return None
+    degree = {i:len(neighbors[i] & ids) for i in ids}
+    heads = {i for i,d in degree.items() if d!=2}
+    if sorted(degree[i] for i in heads) not in ([3,3],[4]):
+        return None
+    # Removing both bridgeheads leaves one component per non-empty path.
+    # A shared edge in a fused system contributes a zero-length path.
+    lengths = [0] if len(heads)==2 and neighbors[next(iter(heads))] & heads else []
+    todo = ids - heads
+    while todo:
+        component = set()
+        stack = [todo.pop()]
+        while stack:
+            i = stack.pop()
+            component.add(i)
+            more = neighbors[i] & todo
+            stack.extend(more)
+            todo.difference_update(more)
+        if any(not neighbors[h].intersection(component) for h in heads):
+            return None
+        lengths.append(len(component))
+    if len(lengths)!=len(heads)+1:
+        return None
+    bridge = len(heads)==2
+    return ("双环" if bridge else "螺")+"["+".".join(map(str,sorted(lengths,reverse=bridge)))+"]"
 
 
 def _directed_facts(mol, ids, scaffold, neighbors, names, facts):
@@ -380,9 +430,75 @@ def segment_facts(core, parts, atom_choices=None) -> dict[str, frozenset[str]]:
             elif len(ids)==2 and {"含亚甲基","含甲基"} <= facts:
                 facts.add("仅乙基")
         facts.update(_ring_facts(mol, ids))
+        if "含饱和环" in facts and (ring := _saturated_bicycle(mol, ids, neighbors)):
+            facts.add("仅"+ring)
         _directed_facts(mol, ids, scaffold, neighbors, names, facts)
         result[site] = frozenset(facts)
     return result
+
+
+def lesson_boundary(core, parts, atom_choices=None):
+    """Compare the two sides of every taught cut on the reconstructed molecule.
+    A repeated chemical boundary cannot be located from this example alone.
+    """
+    values, _ = split_linked_r_values(parts)
+    mol, owned = trace(core, parts, values, atom_choices)
+    owner = {i:s for s,ids in owned.items() for i in ids}
+
+    def endpoint(atom):
+        # Preserve aromaticity, adjacent multiple bonds and the neighbouring
+        # heteroatoms of a carbonyl, even if they belong to another site.
+        multiple, hetero = [], []
+        for bond in atom.GetBonds():
+            if bond.GetIsAromatic():
+                continue
+            element = bond.GetOtherAtom(atom).GetAtomicNum()
+            if bond.GetBondType()!=Chem.BondType.SINGLE:
+                multiple.append((str(bond.GetBondType()),element))
+            elif element not in (1,6):
+                hetero.append(element)
+        # Adjacent substituents can change without altering a saturated
+        # spacer. At acyl and sulfonyl centres they determine its role.
+        acyl = any(element in (8,16) for _,element in multiple)
+        methyl = atom.GetAtomicNum()==6 and atom.GetTotalNumHs()==3
+        aryl_link = atom.GetAtomicNum()!=6 and any(a.GetIsAromatic() for a in atom.GetNeighbors())
+        return (atom.GetAtomicNum(),atom.GetIsotope(),atom.GetFormalCharge(),methyl,aryl_link,
+                atom.GetIsAromatic(),atom.IsInRing(),tuple(sorted(multiple)),tuple(sorted(hetero)) if acyl else ())
+
+    # Count occurrences outwards from the one scaffold connection. An
+    # N-C bond on the far side of a tertiary amine is not another C-N entry.
+    starts = [i for i in owner for a in mol.GetAtomWithIdx(i).GetNeighbors() if a.GetIdx() not in owner]
+    if len(starts)!=1:
+        return None
+    depth = {starts[0]:0}
+    queue = deque(starts)
+    while queue:
+        i = queue.popleft()
+        for atom in mol.GetAtomWithIdx(i).GetNeighbors():
+            j = atom.GetIdx()
+            if j in owner and j not in depth:
+                depth[j] = depth[i]+1
+                queue.append(j)
+    if len(depth)!=len(owner):
+        return None
+    roles = {i:endpoint(mol.GetAtomWithIdx(i)) for i in owner}
+    counts, cuts = Counter(), []
+    for bond in mol.GetBonds():
+        i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        if i not in owner or j not in owner:
+            continue
+        if depth[i]==depth[j] or bond.IsInRing():
+            if owner[i]!=owner[j]:
+                return None
+            continue
+        if depth[i] > depth[j]:
+            i,j = j,i
+        edge = str(bond.GetBondType()), roles[i], roles[j]
+        counts[edge] += 1
+        if owner[i]!=owner[j]:
+            cuts.append((owner[i],owner[j],edge))
+    if cuts and all(counts[edge]==1 for _,_,edge in cuts):
+        return tuple(sorted(cuts))
 
 
 def _ring(mol, ids, kind):
