@@ -191,3 +191,17 @@ def test_whole_bicyclic_groups_require_exact_paths_and_no_extraneous_atoms(ring,
     parts = ["R8=[*:8]O[*:1]", "R9=[*:1]"+ring]
     facts = segment_facts(PAIR, parts)["R9"]
     assert {v[1:] for v in facts if v.startswith(("仅双环[","仅螺["))} == ({designation} if designation else set())
+
+
+def test_example_boundaries_preserve_acyl_environment_and_reject_repeated_motifs():
+    from markush.cut_rules import lesson_boundary
+
+    def boundary(left,right):
+        return lesson_boundary(PAIR,["R8=[*:8]"+left+"[*:1]","R9=[*:1]"+right])
+    ester = boundary("CC","C(=O)OCC")
+    assert ester and boundary("CCC","C(=O)OC")==ester
+    assert boundary("CCC","C(=O)NCC")!=ester
+    assert boundary("CC","C(=O)OCCC(=O)OC") is None
+    assert boundary("CC","Oc1ccccc1COc1ccccc1") is None
+    assert boundary("CC","c1ccccc1")!=boundary("CC","C1CCCCC1")
+    assert boundary("C(=O)","C(C)=C")!=boundary("C(=O)","CC")

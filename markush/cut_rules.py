@@ -1,4 +1,5 @@
 """Check cut boundaries on the fully reassembled molecule, independent of candidate ordering."""
+from collections import Counter
 from dataclasses import dataclass, replace
 import json
 import re
@@ -434,6 +435,52 @@ def segment_facts(core, parts, atom_choices=None) -> dict[str, frozenset[str]]:
         _directed_facts(mol, ids, scaffold, neighbors, names, facts)
         result[site] = frozenset(facts)
     return result
+
+
+def lesson_boundary(core, parts, atom_choices=None):
+    """Compare the two sides of every taught cut on the reconstructed molecule.
+    A repeated chemical boundary cannot be located from this example alone.
+    """
+    values, _ = split_linked_r_values(parts)
+    mol, owned = trace(core, parts, values, atom_choices)
+    owner = {i:s for s,ids in owned.items() for i in ids}
+
+    def endpoint(atom):
+        # Preserve aromaticity, adjacent multiple bonds and the neighbouring
+        # heteroatoms of a carbonyl, even if they belong to another site.
+        multiple, hetero = [], []
+        for bond in atom.GetBonds():
+            if bond.GetIsAromatic():
+                continue
+            element = bond.GetOtherAtom(atom).GetAtomicNum()
+            if bond.GetBondType()!=Chem.BondType.SINGLE:
+                multiple.append((str(bond.GetBondType()),element))
+            elif element not in (1,6):
+                hetero.append(element)
+        # Adjacent substituents can change without altering a saturated
+        # spacer. At acyl and sulfonyl centres they determine its role.
+        acyl = any(element in (8,16) for _,element in multiple)
+        methyl = atom.GetAtomicNum()==6 and atom.GetTotalNumHs()==3
+        aryl_link = atom.GetAtomicNum()!=6 and any(a.GetIsAromatic() for a in atom.GetNeighbors())
+        return (atom.GetAtomicNum(),atom.GetIsotope(),atom.GetFormalCharge(),methyl,aryl_link,
+                atom.GetIsAromatic(),atom.IsInRing(),tuple(sorted(multiple)),tuple(sorted(hetero)) if acyl else ())
+
+    roles = {i:endpoint(mol.GetAtomWithIdx(i)) for i in owner}
+    counts, cuts = Counter(), []
+    for bond in mol.GetBonds():
+        i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        if i not in owner or j not in owner:
+            continue
+        if owner[i] > owner[j]:
+            i,j = j,i
+        edge = str(bond.GetBondType()), roles[i], roles[j]
+        counts[edge] += 1
+        if roles[i]!=roles[j]:
+            counts[edge[0],roles[j],roles[i]] += 1
+        if owner[i]!=owner[j]:
+            cuts.append((owner[i],owner[j],edge))
+    if cuts and all(counts[edge]==1 for _,_,edge in cuts):
+        return tuple(sorted(cuts))
 
 
 def _ring(mol, ids, kind):

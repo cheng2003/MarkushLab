@@ -8,6 +8,7 @@ from .chain_tools import CutEvidence, POSITION_LABELS, describe_cut, cut_signatu
 from .chemistry import split_linked_r_values
 from .contracts import DrawingChoice
 from .cut_preferences import check_preference, preference_veto
+from .cut_rules import lesson_boundary
 from .drawing_rules import (fact_vocabulary, match_options, measure_options, repairable_conditions,
                             teaching_conditions, teaching_picks)
 from .stage1_candidates import MAX_ROW_CHOICES
@@ -142,7 +143,21 @@ class DrawingTools(CutEvidence):
         picks, conditions, link = teaching_picks(rows, examples, eligible, conditions, self.compatible_positions())
         if not picks:
             return None
-        proposal = self.checked_picks([DrawingChoice(**p) for p in picks], examples=examples)
+        # The same words can describe different chemical environments or
+        # more than one occurrence of the same motif in a longer side chain.
+        options = {(f["key"],o["key"]):o["assignments"] for f in trial["families"] for o in f["options"]}
+        def boundary(values):
+            try:
+                return lesson_boundary(trial["core"], values, trial.get("atom_choices"))
+            except (ValueError, RuntimeError):
+                return None
+        references = {boundary(parts[k]) for k in examples}
+        if len(references)!=1 or None in references:
+            return None
+        for p in picks:
+            assignments = options[p["family"],p["option"]]
+            p["ids"] = [k for k in p["ids"] if boundary(assignments[k]) in references]
+        proposal = self.checked_picks([DrawingChoice(**p) for p in picks if p["ids"]], examples=examples)
         if proposal:
             labels = trial["site_labels"]
             if link:
