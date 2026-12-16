@@ -14,6 +14,7 @@ for (const name of Object.keys(process.env)) {
 const directory = mkdtempSync(join(tmpdir(), 'markush-stage1-'))
 const result = { model, output: '' }
 const began = Date.now()
+result.bootstrap_ms = Math.round(process.uptime() * 1000)
 
 try {
   const { prompt, systemPrompt, model: requestedModel, images, thinking } = JSON.parse(readFileSync(0, 'utf8'))
@@ -61,6 +62,8 @@ try {
       },
     },
   })) {
+    if (result.first_event_ms == null) result.first_event_ms = Date.now() - began
+    if (event.type === 'assistant' && result.assistant_ms == null) result.assistant_ms = Date.now() - began
     if (event.type === 'assistant' && event.message?.model) models.add(event.message.model)
     if (event.type !== 'result') continue
     if (event.is_error || event.subtype !== 'success' || models.size !== 1 || !models.has(model)) {

@@ -184,7 +184,7 @@ function Workspace({ user, onLogout }) {
     try { const result = await task(); if (success) setMessage({type:'good', text:success}); return result }
     catch (error) {
       if (error.status === 401) onLogout()
-      else setMessage({type:'error', text:error.message})
+      else if (error.name!=='AbortError') setMessage({type:'error', text:error.message})
       return null
     } finally { setBusy(false) }
   }, [onLogout])
@@ -192,6 +192,7 @@ function Workspace({ user, onLogout }) {
   const openProject = useCallback((id, tab = null, versionId = null) => {
     if (projectSelection.current?.id === id) return
     projectSelection.current = {id, requested:0, applied:0}
+    setRestoreTarget(null); setEditing(null)
     setData(null); setVersionId(versionId); setVersion(null); setSelectedRefs([])
     setProject(id); setTab(tab)
   }, [])
@@ -291,14 +292,24 @@ function Workspace({ user, onLogout }) {
   const versionSwitching = Boolean(currentVersion && loadedVersion?.revision.id !== currentVersion)
   const currentJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'coverage')?.status
   const currentChainJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'linked_chain_ai')?.status
+  const [scopeRefresh,setScopeRefresh] = useState(0)
   const currentReviewed = data?.versions.find(v => v.id === currentVersion)?.reviewed_at
   useEffect(() => {
     let active = true
+    const selection = projectSelection.current
     if (project && currentVersion) api('/projects/' + project + '/revisions/' + currentVersion)
-      .then(value => { if (active) setVersion(value) })
-      .catch(error => { if (active) setMessage({type:'error',text:error.message}) })
+      .then(value => {
+        if (!active || selection!==projectSelection.current) return
+        if (selection.awaitingRevision===currentVersion) selection.awaitingRevision=null
+        setVersion(value)
+      })
+      .catch(error => {
+        if (!active || selection!==projectSelection.current) return
+        if (selection.awaitingRevision===currentVersion) showSavedWarning(currentVersion)
+        else setMessage({type:'error',text:error.message})
+      })
     return () => { active = false }
-  }, [project, currentVersion, currentJobStatus, currentChainJobStatus, currentReviewed])
+  }, [project, currentVersion, currentJobStatus, currentChainJobStatus, currentReviewed, scopeRefresh])
 
   const selectVersion = id => {
     const selected = data.versions.find(item=>item.id===id)
@@ -319,6 +330,22 @@ function Workspace({ user, onLogout }) {
   function openLatest() {
     setVersionId(null)
     setTab(null)
+  }
+  function showSavedWarning(id) {
+    setMessage({type:'warn',text:'版本 '+shortId(id)+' 已保存，但工作台刷新失败。请刷新页面查看，无需重复保存。'})
+  }
+  async function showSavedVersion(result, success) {
+    const selection=projectSelection.current
+    if (selection?.id!==project) return
+    selection.awaitingRevision=result.revision_id
+    openLatest()
+    setMessage(success ? {type:'good',text:success} : null)
+    try { await refresh() }
+    catch {
+      if (selection===projectSelection.current && selection.awaitingRevision===result.revision_id) {
+        showSavedWarning(result.revision_id)
+      }
+    }
   }
   const openEditor = (value, onSave, options) => setEditing({ value, onSave, options })
   const reviewable = user.admin || data?.project.role === 'reviewer'
@@ -391,9 +418,9 @@ function Workspace({ user, onLogout }) {
   }
 
   function requestRestore(target) {
-    if (!target || target.id === data?.project.head_id || target.batch_id !== data?.batch?.id) return
+    if (!target || !data?.project.head_id || target.id === data.project.head_id || target.batch_id !== data?.batch?.id) return
     setProjectFormError('')
-    setRestoreTarget(target)
+    setRestoreTarget({...target,expectedHead:data.project.head_id})
   }
 
   function confirmRestore(event) {
@@ -401,11 +428,10 @@ function Workspace({ user, onLogout }) {
     if (!restoreTarget) return
     const targetId = restoreTarget.id
     saveProjectChange(async () => {
-      await api(`/projects/${project}/revisions/${targetId}/restore`, {method:'POST'})
+      const query=new URLSearchParams({expected_head:restoreTarget.expectedHead})
+      const result=await api(`/projects/${project}/revisions/${targetId}/restore?${query}`, {method:'POST'})
       setRestoreTarget(null)
-      openLatest()
-      await refresh()
-      setMessage({type:'good',text:`已将历史版本 ${shortId(targetId)} 恢复为当前版本。`})
+      await showSavedVersion(result,`已将历史版本 ${shortId(targetId)} 恢复为当前版本。`)
     })
   }
 
@@ -490,8 +516,8 @@ function Workspace({ user, onLogout }) {
             <div><strong>{NAV.find(n=>n.stage===i)?.label || stageName[i]}</strong>
               <small>{['','通式 · R 位 · 覆盖核算',layeringEnabled?'案例 · 本案依据 · 分层建议':'功能开发中','指定材料 · 对照 · 修订'][i]}</small></div>
             {i < 3 && <ChevronRight className="stage-arrow" size={18}/>}</div>)}</div>
-          {view === 'structure' && <StructureWorkspace key={project} {...{project,data,version,versionId,versionSwitching,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
-            onLatest={openLatest} onRestore={requestRestore} onLayering={layeringEnabled?()=>openStage(2):undefined} onPrior={openPrior}/>}
+          {view === 'structure' && <StructureWorkspace key={project} onScopeRefresh={()=>setScopeRefresh(i=>i+1)} {...{project,data,version,versionId,versionSwitching,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
+            onLatest={openLatest} onSaved={showSavedVersion} onRestore={requestRestore} onLayering={layeringEnabled?()=>openStage(2):undefined} onPrior={openPrior}/>}
           {layeringEnabled&&view === 'layering' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
             <Layering key={project} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}
               onLatest={openLatest} onRestore={requestRestore} onStructure={()=>openStage(1)} onHistory={()=>setTab('history')}
@@ -527,7 +553,7 @@ function Workspace({ user, onLogout }) {
     </Modal>}
     {restoreTarget && <Modal title="恢复历史版本" onClose={() => {if (!projectSaving) setRestoreTarget(null)}}>
       <form className="dialog-form" onSubmit={confirmRestore}>
-        <p>确定将历史版本 <strong>{shortId(restoreTarget.id)}</strong>（{stageName[restoreTarget.stage]}）恢复为当前版本？</p>
+        <p>确定将历史版本 <strong>{shortId(restoreTarget.id)}</strong>（{stageName[restoreTarget.stage]}）恢复为当前版本？当前版本为 {shortId(restoreTarget.expectedHead)}。</p>
         <p className="muted">系统会将该版本的通式、R 位规则和设置复制为新版本并重新核算，原有所有版本都会保留在版本记录中。</p>
         {projectFormError&&<div className="alert error" role="alert">{projectFormError}</div>}
         <div className="modal-footer">
@@ -545,8 +571,8 @@ function Workspace({ user, onLogout }) {
     {feedback && <FeedbackDialog page={view} admin={user.admin} onClose={() => setFeedback(false)}/>}
     {editing && <EditorErrorBoundary onClose={() => setEditing(null)}>
       <Suspense fallback={<Modal title="正在载入结构编辑器" onClose={() => setEditing(null)}><Busy>正在载入结构画板…</Busy></Modal>}>
-        <StructureEditor {...editing.options} value={editing.value} onClose={() => setEditing(null)} onSave={async value => {
-          await editing.onSave(value); setEditing(current=>current===editing?null:current)
+        <StructureEditor {...editing.options} value={editing.value} onClose={() => setEditing(current=>current===editing?null:current)} onSave={async (value,checkCanvas) => {
+          await editing.onSave(value,checkCanvas); setEditing(current=>current===editing?null:current)
         }}/>
       </Suspense>
     </EditorErrorBoundary>}

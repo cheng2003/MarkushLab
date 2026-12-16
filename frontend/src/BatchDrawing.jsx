@@ -1,0 +1,718 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Pencil } from 'lucide-react'
+import { api } from './api'
+import { Badge, Busy, Field, Modal, Mol } from './common'
+import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
+import Fragment from './AssignmentFragment'
+import DrawingReview, { DrawingSummary, SharedDecisions } from './DrawingReview'
+import ComparisonControls, {preselected} from './CutComparison'
+import './BatchDrawing.css'
+
+function atomChoices(text) {
+  if (!text.trim()) return null
+  const choices = {}
+  for (const pair of text.replace(/\s/g,'').toUpperCase().split(/[;；]/)) {
+    const match = /^(X[1-9]\d*)=(.+)$/.exec(pair)
+    if (!match || Object.hasOwn(choices,match[1])) {
+      throw new Error('每个 X 位只能定义一次，请按 X1=CH/N；X2=O/S 填写。')
+    }
+    const values = match[2].split('/')
+    if (values.some(v=>!['CH','C','N','O','S'].includes(v)) || new Set(values).size!==values.length) {
+      throw new Error(match[1]+' 的选项只能使用 CH、C、N、O、S，每种只写一次。')
+    }
+    choices[match[1]] = values
+  }
+  return choices
+}
+
+function toggle(set, key) {
+  const next = new Set(set)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  return next
+}
+
+function Exceptions({ids, excluded, undo, onExclude}) {
+  return <details className="drawing-exceptions">
+    <summary>逐行排除例外（已排除 {ids.filter(id=>excluded.has(id)&&!undo.has(id)).length} 条）</summary>
+    <div className="drawing-checks">{ids.map(id=><label key={id}>
+      <input type="checkbox" checked={excluded.has(id)&&!undo.has(id)} disabled={undo.has(id)}
+        onChange={()=>onExclude(id)}/>排除 {id}
+    </label>)}</div>
+  </details>
+}
+
+function AutomaticMatches({labels, assignments, records, ids, excluded, undo, onExclude}) {
+  const [sample,setSample] = useState(ids[0])
+  return <details className="drawing-list">
+    <summary>自动匹配的编号（{ids.length}）</summary>
+    <div className="drawing-sample">
+      <Mol compact monochrome smiles={records.get(sample)?.key} alt={'分子 '+sample}/>
+      <div>
+        <Field label="查看自动匹配结果"><select value={sample} onChange={e=>setSample(e.target.value)}>
+          {ids.map(id=><option key={id}>{id}</option>)}
+        </select></Field>
+        <div className="drawing-terms">
+          {assignments?.[sample]?.map((term,i)=><Fragment labels={labels} key={i} term={term}/>)}
+        </div>
+      </div>
+    </div>
+    <Exceptions {...{ids,excluded,undo,onExclude}}/>
+  </details>
+}
+
+function DrawingFamily({labels, family, index, records, choices, excluded, undo, onChoose, onExclude}) {
+  const [open,setOpen] = useState(index===0)
+  const [sample,setSample] = useState(family.ids[0])
+  const [highlight,setHighlight] = useState(0)
+  const alignments = family.alignments?.[sample]
+  const available = family.ids.filter(id=>!excluded.has(id)&&!undo.has(id))
+  const chosen = available.filter(id=>choices.has(id))
+  return <details className="drawing-family" open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>第 {index+1} 类 · {family.ids.length} 条 · {family.options.length} 种切法
+      <Badge tone={chosen.length?'good':'warn'}>{chosen.length?'已选 '+chosen.length+' 条':'待选择'}</Badge>
+    </summary>
+    {open&&<div className="drawing-family-body">
+      <div className="drawing-sample">
+        <Mol compact monochrome smiles={records.get(sample)?.key} atoms={alignments?.[highlight]} alt={'分子 '+sample}/>
+        <div>
+          <p>{family.reason}</p>
+          {alignments?.length>1 && <div>
+            <div className="form-strip">{alignments.map((_,i)=><button type="button" className="text-button" key={i}
+              aria-pressed={highlight===i} onClick={()=>setHighlight(i)}>骨架位置示例 {i+1}</button>)}</div>
+            <p>高亮部分为可能的骨架位置。采用取值后仍需核对原子归属。</p>
+          </div>}
+          <Field label="查看本类分子"><select value={sample} onChange={e=>{setSample(e.target.value);setHighlight(0)}}>
+            {family.ids.map(id=><option key={id} value={id}>{id}{undo.has(id)?'（撤回）':excluded.has(id)?'（已排除）':''}</option>)}
+          </select></Field>
+          {family.ids.length>1&&<Field label={'单独调整 '+sample}>
+            <select disabled={!available.includes(sample)} value={available.includes(sample)?choices.get(sample)||'':''}
+              onChange={e=>onChoose([sample],e.target.value)}>
+              <option value="">暂不采用</option>
+              {family.options.map((option,n)=><option key={option.key} value={option.key}>切法 {n+1}</option>)}
+            </select>
+          </Field>}
+        </div>
+      </div>
+      <Exceptions {...{excluded,undo,onExclude}} ids={family.ids}/>
+      <div className="drawing-options">
+        {family.options.map((option,n)=>{
+          const selected = chosen.filter(id=>choices.get(id)===option.key)
+          const previous = option.suggested_ids || []
+          const references = (option.reference_ids?.[sample] || []).filter(id=>!excluded.has(id)&&!undo.has(id))
+          const applied = available.length>0 && selected.length===available.length
+          return <div key={option.key} className={'drawing-option'+(selected.length?' selected':'')}>
+            <div className="form-strip">
+              <strong>切法 {n+1}{option.scope_label&&" · "+option.scope_label}</strong>
+              {!!selected.length && <Badge tone="good">已选 {selected.length} 条</Badge>}
+              {!!previous.length && <span>上次示教 {previous.length} 条</span>}
+              {!!references.length && <details>
+                <summary>同批参照 {references.length} 条，仍需确认</summary>
+                {references.join('、')}
+              </details>}
+              <button type="button" className="button secondary small" disabled={!available.length}
+                aria-pressed={applied} onClick={()=>onChoose(family.ids,option.key)}>
+                采用切法 {n+1}（{available.length} 条）
+              </button>
+            </div>
+            <div className="drawing-terms">
+              {option.assignments[sample].map((term,i)=><Fragment labels={labels} key={i} term={term}/>)}
+            </div>
+            {selected.length>0 && <details><summary>本次采用的编号</summary>{selected.join('、')}</details>}
+          </div>
+        })}
+      </div>
+      {!!chosen.length && <button type="button" className="text-button" onClick={()=>onChoose(family.ids,null)}>取消本类选择</button>}
+    </div>}
+  </details>
+}
+
+function initialChoices(families) {
+  const selected = new Map()
+  for (const family of families) {
+    for (const id of family.ids) {
+      const matches = family.options.filter(option=>option.suggested_ids?.includes(id))
+      if (matches.length===1) selected.set(id,matches[0].key)
+    }
+  }
+  return selected
+}
+
+function ComparedFragments({labels, comparison, families, records, selected, choose}) {
+  const plans = comparison.trials.filter(t=>t.passed)
+  const [sample,setSample] = useState('')
+  const ids = plans[0]?.proposal.picks.flatMap(p=>p.ids) || []
+  const id = ids.includes(sample) ? sample : ids[0]
+  if (!id) return null
+  const family = families.find(f=>f.ids.includes(id))
+  return <section className="drawing-family-body" aria-label="同一分子的归属对比">
+    <div className="drawing-sample">
+      <Mol compact monochrome smiles={records.get(id)?.key} alt={'对比分子 '+id}/>
+      <div>
+        <Field label="对照编号"><select value={id} onChange={e=>setSample(e.target.value)}>
+          {ids.map(k=><option key={k}>{k}</option>)}
+        </select></Field>
+        <p>下方对照同一分子在各方案中的相连变量。选择方案将同时作用于本次比较的 {ids.length} 条。</p>
+      </div>
+    </div>
+    <div className="drawing-options">
+      {plans.map(plan=>{
+        const pick = plan.proposal.picks.find(p=>p.ids.includes(id))
+        const parts = family.options.find(o=>o.key===pick.option).assignments[id]
+        const active = plan.trial===selected
+        return <div key={plan.trial} className={'drawing-option'+(active?' selected':'')}>
+          <button type="button" className="button secondary small" aria-pressed={active}
+            onClick={()=>choose(plan)}>查看方案 {plan.trial} 的归属</button>
+          <div className="drawing-terms">
+            {parts.filter(s=>/^R\d+=/.test(s)).map(term=><Fragment labels={labels} key={term} term={term}/>)}
+          </div>
+        </div>
+      })}
+    </div>
+  </section>
+}
+
+function DrawingComparison({path,trial,records,base,menu,busy,setBusy,onPick}) {
+  const [focus,setFocus] = useState(menu[0].key)
+  const [instruction,setInstruction] = useState('')
+  const [comparison,setComparison] = useState(null)
+  const [option,choose] = useState(null)
+  const [error,setError] = useState('')
+  function clear() {
+    setComparison(null)
+    choose(null)
+    setError('')
+  }
+  async function compare(mode,include) {
+    clear()
+    setBusy(mode==='local'?'正在逐个核对整批方案…':'正在比较候选，等待 WorkBuddy 返回…')
+    try {
+      const report=await api(path+'/compare',{method:'POST',body:{
+        ...base, family:focus||null, use_model:mode!=='local', model_mode:mode==='single'?'single':'multi',
+        include_structures:include, instruction:instruction.trim(),
+      }})
+      setComparison(report)
+      choose(preselected(report))
+    } catch (e) { setError(e.message) }
+    finally { setBusy('') }
+  }
+  const proposal = option?.proposal
+  const ids = proposal?.picks.flatMap(p=>p.ids) || []
+  return <section className="drawing-family">
+    <ComparisonControls title="比较整批切法" available={trial.available} busy={!!busy}
+      onCompare={compare} comparison={comparison} selectedTrial={option?.trial} chooseTrial={choose}>
+      <Field label="比较范围"><select value={focus} onChange={e=>{clear();setFocus(e.target.value)}}>
+        {menu.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}
+      </select></Field>
+      <Field label="希望如何拆分"><input maxLength={300} value={instruction} disabled={!!busy}
+        placeholder="可选，例如「内侧为亚乙基，外侧为甲氧基」"
+        onChange={e=>{clear();setInstruction(e.target.value)}}/></Field>
+    </ComparisonControls>
+    {error&&<p className="field-error" role="alert">{error}</p>}
+    {comparison&&<ComparedFragments labels={trial.result.site_labels} comparison={comparison} families={trial.result.families}
+      records={records} selected={option?.trial} choose={choose}/>}
+    {proposal&&<>
+      <details><summary>候选涉及 {ids.length} 条，查看对应切法</summary>
+        {proposal.picks.map(p=><p key={p.family+'-'+p.option}>
+          第 {Number(p.family.slice(1))} 类，切法 {Number(p.option.slice(1))} · {p.ids.join('、')}
+        </p>)}
+      </details>
+      <button type="button" className="button secondary small" disabled={!!busy}
+        onClick={()=>onPick(proposal)}>填入方案 {option.trial} 的 {ids.length} 条选择</button>
+      <p>填入后仍可逐条调整。预检并确认保存后才会生成新版本。</p>
+    </>}
+  </section>
+}
+
+function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, scratch, onClose}) {
+  const {jobId, result} = trial
+  const {auto_ids:auto, protected_ids:protectedIds, pending, families, undoable_ids:undoable=[]} = result
+  const positions = result.position_choices || []
+  const resume = trial.restored
+  const [position,setPosition] = useState(resume?.position||'')
+  const taught = useMemo(()=>initialChoices(families),[families])
+  const [initial] = useState(()=>{
+    const selected = new Map(taught)
+    for (const pick of trial.report?.selections||[]) {
+      for (const id of pick.ids) selected.set(id,pick.option)
+    }
+    return selected
+  })
+  const [individual,setIndividual] = useState(()=>resume?new Map(resume.individual):initial)
+  const [filter,setFilter] = useState('')
+  const [excluded,setExcluded] = useState(()=>new Set(resume?.excluded_ids||result.excluded_ids))
+  const [undo,setUndo] = useState(()=>new Set(resume?.undo_ids))
+  const [lock,setLock] = useState(false)
+  const [preview,setPreview] = useState(null)
+  const [useLimited,setUseLimited] = useState(false)
+  const chosenPlan = useLimited&&preview?.limited ? preview.limited : preview?.strict
+  const [saveError,setSaveError] = useState('')
+  const byId = useMemo(()=>new Map(records.map(row=>[row.id,row])),[records])
+  const available = id => !excluded.has(id)&&!undo.has(id)
+  const rule = positions.find(p=>p.id===position)
+  const matching = p => Object.keys(p.options_by_id).filter(id=>available(id)&&!individual.has(id))
+  const affected = rule ? matching(rule) : []
+  const choices = new Map(affected.map(id=>[id,rule.options_by_id[id]]))
+  for (const [id,option] of individual) {
+    if (option) choices.set(id,option)
+  }
+  const excludedIds = [...excluded].filter(id=>!undo.has(id))
+  const selections = []
+  for (const family of families) {
+    for (const option of family.options) {
+      const ids = family.ids.filter(id=>available(id)&&choices.get(id)===option.key)
+      if (ids.length) selections.push({family:family.key,option:option.key,ids})
+    }
+  }
+  const heldBack = [...individual].filter(([id,value])=>!value&&available(id)).map(([id])=>id)
+  const manual = selections.reduce((sum,item)=>sum+item.ids.length,0)
+  const count = auto.filter(available).length + manual
+  const released = result.excluded_ids.filter(id=>!excluded.has(id)&&!undo.has(id))
+  const suggestions = new Map()
+  for (const {id,suggested_core:core} of pending) {
+    if (core) suggestions.set(core,[...(suggestions.get(core)||[]),id])
+  }
+  const historical = new Set([...undoable,...result.excluded_ids])
+  const untouched = id=>available(id)&&!historical.has(id)&&!individual.has(id)&&!choices.has(id)
+  const menu = []
+  if (positions.length>=2 && Object.keys(positions[0].options_by_id).some(id=>
+    untouched(id)&&positions.every(p=>Object.hasOwn(p.options_by_id,id)))) {
+    menu.push({key:'',label:'跨类比较共同位置'})
+  }
+  families.forEach((f,i)=>{
+    if (f.options.length>=2&&!f.alignments&&f.ids.some(untouched)
+        &&f.options[0].assignments[f.ids[0]].some(term=>/^R\d+=/.test(term))) {
+      menu.push({key:f.key,label:'第 '+(i+1)+' 类 · '+f.ids.filter(untouched).length+' 条未选'})
+    }
+  })
+  const base = {expected_head:expectedHead,job_id:jobId,selections,excluded_ids:excludedIds,
+    undo_ids:[...undo],held_ids:[...individual.keys()]}
+  const unchanged = !resume&&individual===initial&&!position&&!undo.size&&!lock&&
+    excluded.size===result.excluded_ids.length&&result.excluded_ids.every(k=>excluded.has(k))
+  const [discardedAdvice,setDiscardedAdvice] = useState(false)
+  useEffect(()=>{ if (!unchanged) setDiscardedAdvice(true) },[unchanged])
+  const ready = unchanged&&trial.report?.preview_id
+  async function saveProgress() {
+    setBusy('正在暂存选择…')
+    setError('')
+    try {
+      await api(path+'/draft',{method:'POST',body:{
+        expected_head:expectedHead,job_id:jobId,instruction:trial.instruction,previous_token:scratch.token,
+        individual:[...individual],position,excluded_ids:[...excluded],undo_ids:[...undo],
+      }})
+      onClose()
+    } catch (e) { setError(e.message) }
+    finally { setBusy('') }
+  }
+  function applyCompared({picks,choice}) {
+    // Keep a shared position switchable. Never extend the server's picks to an
+    // extra row, such as a previous teaching or an individually cleared decision.
+    const shared = positions.find(p=>p.id===choice)
+    const proposed = new Map(picks.flatMap(p=>p.ids.map(id=>[id,p.option])))
+    if (shared && matching(shared).length===proposed.size &&
+        matching(shared).every(id=>proposed.get(id)===shared.options_by_id[id])) {
+      setPosition(shared.id)
+      setError('')
+      return
+    }
+    const next = new Map(individual)
+    for (const pick of picks) {
+      for (const id of pick.ids) {
+        if (untouched(id)) next.set(id,pick.option)
+      }
+    }
+    setIndividual(next)
+    setError('')
+  }
+
+  function choose(ids,option) {
+    const next = new Map(individual)
+    for (const id of ids) {
+      if (!available(id)) continue
+      // Explicitly clearing a row also holds it back from future shared actions.
+      next.set(id,option || '')
+    }
+    setIndividual(next)
+    setError('')
+  }
+  function exclude(id) {
+    setExcluded(toggle(excluded,id))
+    setError('')
+  }
+
+  async function check(scopeOption=null) {
+    setBusy('预检整批改动…')
+    setError('')
+    setSaveError('')
+    try {
+      const plan = await api(path+'/preview',{method:'POST',body:{
+        expected_head:expectedHead, job_id:jobId, selections, excluded_ids:excludedIds,
+        undo_ids:[...undo], lock:lock&&manual>0, instruction:trial.instruction,scope_option:scopeOption,
+      }})
+      setUseLimited(false)
+      setPreview(plan)
+    } catch (error) {
+      setError(error.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function save(direct=false) {
+    if (busy || (direct ? !ready : !preview || planBlocked(chosenPlan))) return
+    setBusy('正在保存…')
+    setSaveError('')
+    try {
+      const response = await api(path+'/apply',{method:'POST',body:{
+        expected_head:expectedHead, preview_id:direct?ready:preview.preview_id, confirmed:true,
+        choice:!direct&&useLimited?'limited':'strict',
+      }})
+      await onSaved(response)
+    } catch (error) {
+      if (error.status===409 || direct) {
+        setPreview(null)
+        setError(error.message)
+      } else setSaveError(error.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  return <>
+    <section className="drawing-results" aria-label="整批试算结果">
+      <div className="drawing-sample">
+        <Mol smiles={result.core} xSites={result.x_sites} monochrome alt="试算通式"/>
+        <div>
+          <strong>自动匹配 {auto.filter(available).length} 条 · {families.length} 类可核对</strong>
+          <p>同类只需选一次切法。可以排除例外，暂不选择的类留待之后处理。</p>
+          {!!released.length&&<p>已取消排除 {released.length} 条。没有选定切法的编号仍待核对。</p>}
+          {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
+        </div>
+      </div>
+      {resume&&<p role="status">已恢复暂存的偏好和选择。锁定、模型授权与保存确认需重新操作。</p>}
+      {trial.fallback&&<p role="status">{trial.fallback}</p>}
+      {unchanged&&<DrawingReview report={trial.report} advice={discardedAdvice?null:trial.advice} pending={pending.length}
+        onPick={applyCompared} onScope={check}/>}
+      <SharedDecisions items={trial.report?.shared} {...{untouched,choices,available,unchanged}} onPick={applyCompared}/>
+      {unchanged&&[...suggestions].map(([core,ids])=><div className="drawing-review" key={core}>
+        <div className="drawing-sample">
+          <Mol smiles={core} monochrome alt="待确认立体构型"/>
+          <div>
+            <strong>有 {ids.length} 条输入标明了此构型</strong>
+            <p>{ids.slice(0,6).join('、')}{ids.length>6?' 等':''}。当前通式未明确该构型，其他构型需另行核对。</p>
+            <button className="button secondary small" type="button" onClick={()=>retryCore(core)}>按此构型重新试算</button>
+          </div>
+        </div>
+      </div>)}
+      {auto.length>0&&<AutomaticMatches labels={result.site_labels} assignments={result.auto} records={byId} ids={auto}
+        excluded={excluded} undo={undo} onExclude={exclude}/>}
+      {protectedIds.length>0&&<details className="drawing-list">
+        <summary>受保护，保留原归属（{protectedIds.length}）</summary>
+        {protectedIds.join('、')}
+        <p>已锁定的编号如需修改，请先在分子追溯中解锁。</p>
+      </details>}
+      {pending.length>0&&<details className="drawing-list">
+        <summary>尚无可用切法（{pending.length}）</summary>
+        {pending.map(({id,reason},i)=><p key={i}>{id} · {reason}</p>)}
+      </details>}
+      {undoable.length>0&&<details className="drawing-list">
+        <summary>撤回上次示教并恢复原归属（已选 {undo.size} 条）</summary>
+        <div className="drawing-checks">{undoable.map(id=><label key={id}>
+          <input type="checkbox" checked={undo.has(id)} onChange={()=>{setUndo(toggle(undo,id));setError('')}}/>
+          撤回 {id}
+        </label>)}</div>
+      </details>}
+      {!!heldBack.length&&<div className="drawing-family">
+        <p>已明确暂不采用 {heldBack.length} 条，统一选择会跳过这些编号。</p>
+        <button type="button" className="text-button" onClick={()=>{
+          const next=new Map(individual)
+          heldBack.forEach(id=>{ if (!taught.has(id)) next.delete(id); else next.set(id,taught.get(id)) })
+          setIndividual(next)
+          setError('')
+        }}>取消暂不采用，恢复已有示教和统一选择</button>
+      </div>}
+      {positions.length>0&&<div className="drawing-family">
+        <Field label="跨类按位置选择">
+          <select value={position} onChange={e=>{setPosition(e.target.value);setError('')}}>
+            <option value="">不统一选择，逐类核对</option>
+            {positions.map(p=><option key={p.id} value={p.id}>{p.title} · {matching(p).length} 条</option>)}
+          </select>
+        </Field>
+        <p>仅填写尚未选择的编号。保留上次示教、单独调整和例外。切换位置可对比下方取值。</p>
+        {rule&&<strong>按此位置选择 {affected.length} 条</strong>}
+        {individual!==taught&&<button className="text-button" type="button"
+          onClick={()=>{setIndividual(taught);setError('')}}>撤销本次逐类和逐条调整</button>}
+      </div>}
+      {!!menu.length&&<DrawingComparison key={JSON.stringify(base)} records={byId} {...{path,trial,base,menu,busy,setBusy}}
+        onPick={applyCompared}/>}
+      {families.length>8&&<Field label="按编号查找要核对的类">
+        <input type="search" value={filter} onChange={e=>setFilter(e.target.value.trim())}/>
+      </Field>}
+      {families.map((family,index)=>!filter||family.ids.some(id=>id.includes(filter)) ?
+        <DrawingFamily labels={result.site_labels} key={family.key} {...{family,index,choices,excluded,undo}}
+          records={byId} onChoose={choose} onExclude={exclude}/> : null)}
+    </section>
+    <div className="drawing-footer">
+      {error&&<div role="alert" className="alert error">{error}</div>}
+      <div>
+        <strong>拟采用 {count} 条{undo.size>0&&' · 撤回 '+undo.size+' 条'}</strong>
+        {manual>0&&<label className="check-inline">
+          <input type="checkbox" checked={lock} onChange={e=>{setLock(e.target.checked);setError('')}}/>
+          锁定本次选择的 {manual} 条归属
+        </label>}
+      </div>
+      {busy ? <Busy>{busy}</Busy> : <div className="chips">
+        {scratch&&<button type="button" className="button secondary" onClick={saveProgress}
+          title="只暂存到当前账号和基础稿，不提交版本，不保存锁定或模型授权">暂存并关闭</button>}
+        <button type="button" className={'button '+(ready?'secondary':'primary')}
+          disabled={!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length))} onClick={()=>check()}>预检整批改动</button>
+        {ready&&<button type="button" className="button primary" onClick={()=>save(true)}>确认保存整批</button>}
+      </div>}
+    </div>
+    {preview&&<DecisionDialog title="确认整批拆分" busy={!!busy} onBack={()=>setPreview(null)}>
+      <p>当前草稿尚未修改。确认后将生成新版本。</p>
+      <div className="core-options"><section>
+        {preview.strict.scope_label&&<strong>整批将改为{preview.strict.scope_label}</strong>}
+        {!!preview.strict.released_ids?.length&&<p>取消排除 {preview.strict.released_ids.join('、')}</p>}
+        <DrawingSummary summary={preview.strict.drawing_summary}/>
+        {preview.limited&&<div className="notice">
+          <strong>自由组合会产生{!preview.limited.original_complete&&'至少'} {preview.limited.original_extras} 个额外结构</strong>
+          <p>如只保护已列搭配，可在本次保存时写入以下限定。每个编号的归属保持不变，限定后已核完整个范围，额外结构为 0。</p>
+          {preview.limited.limit_paragraphs.map((item,i)=><p key={i}>{item.text}</p>)}
+          <label><input type="checkbox" checked={useLimited} disabled={!!busy||planBlocked(preview.limited)}
+            onChange={event=>setUseLimited(event.target.checked)}/> 仅保留已列组合，写入关联限定</label>
+        </div>}
+        <SaveImpact item={chosenPlan}/>
+        {affected.length>0&&<p>其中 {affected.length} 条按位置统一选择，{rule.title}。</p>}
+        {!!preview.strict.applied_ids?.length && <details>
+          <summary>本次采用的编号（{preview.strict.applied_ids.length}）</summary>
+          {preview.strict.applied_ids.join('、')}
+        </details>}
+        {!!excludedIds.length && <details><summary>排除例外（{excludedIds.length}）</summary>{excludedIds.join('、')}</details>}
+        {!!undo.size && <span>撤回上次示教并恢复原归属 {[...undo].join('、')}</span>}
+        {lock&&manual>0&&<strong>同时锁定 {manual} 条人工选择的归属。</strong>}
+        {saveError&&<span className="field-error" role="alert">{saveError}</span>}
+      </section></div>
+      <div className="modal-footer">
+        <button type="button" className="button secondary" autoFocus disabled={!!busy} onClick={()=>setPreview(null)}>返回选择</button>
+        <button type="button" className="button primary" disabled={!!busy||planBlocked(chosenPlan)} onClick={()=>save()}>
+          {busy?'正在保存…':useLimited?'确认按已列组合保存':'确认保存新版本'}
+        </button>
+      </div>
+    </DecisionDialog>}
+  </>
+}
+
+function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice}) {
+  const [instruction,setInstruction] = useState('')
+  const pendingAdvice = useRef(null)
+  useEffect(()=>()=>pendingAdvice.current?.abort(),[])
+  const [allowAdvice,setAllowAdvice] = useState(!!autoAdvice)
+  // Persist an opaque job reference for this tab. Do not cache structures, free text or transfer consent.
+  const resumeKey = JSON.stringify(['drawing',root,batchId,expectedHead])
+  const [resumeId,setResumeId] = useState(()=>{
+    try { return sessionStorage.getItem(resumeKey) } catch { return null }
+  })
+  const [resuming,setResuming] = useState(false)
+  const [scratch,setScratch] = useState(null)
+  const [restored,setRestored] = useState(null)
+  const [core,setCore] = useState('')
+  const [atoms,setAtoms] = useState('')
+  const [jobId,setJobId] = useState(null)
+  const [available,setAvailable] = useState(false)
+  const [trial,setTrial] = useState(null)
+  const [busy,setBusy] = useState('')
+  const [error,setError] = useState('')
+  const path = root+'/batches/'+batchId+'/drawing'
+
+  useEffect(()=>{
+    let active=true
+    api(path+'/draft').then(saved=>{
+      if (active&&(!saved.draft||saved.draft.expected_head===expectedHead)) setScratch(saved)
+    }).catch(()=>{ if (active) setScratch({unavailable:true}) })
+    return ()=>{active=false}
+  },[path,expectedHead])
+
+  useEffect(()=>{
+    if (!jobId) return
+    let active = true
+    let timer
+    async function read() {
+      try {
+        const job = await api(root+'/jobs/'+jobId)
+        if (!active) return
+        if (job.status==='running'||job.status==='queued') {
+          timer = setTimeout(read,600)
+          return
+        }
+        if (job.status!=='done'||!job.result) throw new Error(job.error || '整批拆分未完成。')
+        const base = {expected_head:expectedHead,job_id:jobId}
+        const task = {jobId,restored,result:job.result,available,instruction:instruction.trim()}
+        setBusy('正在核对归属和成文范围…')
+        try {
+          task.report = await api(path+'/assist',{method:'POST',body:{...base,instruction:instruction.trim()}})
+        } catch (e) {
+          if (e.status===409 || e.status===403) throw e
+          task.fallback = '自动预检未完成，已保留原始候选。请手动预检后再保存。'
+        }
+        if (!active) return
+        const family = task.report?.follow_up
+        if (resuming) {
+          setCore(job.result.core)
+          setAtoms(Object.entries(job.result.atom_choices||{}).map(([k,v])=>k+'='+v.join('/')).join('；'))
+        }
+        if (!resuming&&family&&available&&autoAdvice&&allowAdvice) {
+          const controller = new AbortController()
+          pendingAdvice.current = controller
+          task.advice = {pending:true,stop:()=>{
+            controller.abort()
+            update({note:'已停止等待，后续建议不会填入。已发出的请求可能仍会完成。'})
+          }}
+          // A model reply is a suggestion for this mounted result only. Never replay on reopen.
+          const update = advice=>setTrial(current=>current===task?{...task,advice}:current)
+          api(path+'/compare',{method:'POST',signal:controller.signal,body:{
+            ...base, family, selections:task.report.selections, excluded_ids:job.result.excluded_ids,
+            instruction:instruction.trim(),use_model:true,model_mode:'multi',include_structures:false,interpret:true,
+          }}).then(reply=>{
+            if (!controller.signal.aborted) update({...reply,family})
+          }).catch(()=>{
+            if (!controller.signal.aborted) update({note:'建议未能取得，保留本机核对结果。'})
+          })
+        }
+        setTrial(task)
+      } catch (error) {
+        if (active) setError(error.message)
+      }
+      if (active) {
+        setJobId(null)
+        setBusy('')
+      }
+    }
+    read()
+    return ()=>{active=false;clearTimeout(timer)}
+  },[root,jobId,available,path,expectedHead,instruction,allowAdvice,resuming,autoAdvice,restored])
+
+  function change(setter,value) {
+    pendingAdvice.current?.abort()
+    setter(value)
+    setTrial(null)
+    setError('')
+  }
+
+  function draw() {
+    try {
+      const sites = Object.keys(atomChoices(atoms)||{}).length
+      openEditor(core.trim(),value=>{change(setCore,value);run(value)},{
+        title:'绘制整批通式',formulaInput:true,formulaXSites:sites||null,submitLabel:'使用此通式',
+      })
+    } catch (error) { setError(error.message) }
+  }
+
+  async function run(value=core) {
+    pendingAdvice.current?.abort()
+    setError('')
+    setTrial(null)
+    setBusy('正在逐条拆分并回拼…')
+    try {
+      const job = await api(path,{method:'POST',body:{
+        core:value.trim(), expected_head:expectedHead, atom_choices:atomChoices(atoms),
+        ...(instruction.trim()?{check_cut_preference:true}:{}),
+      }})
+      if (!job.job_id) throw new Error('未收到整批拆分任务编号，请重新试算。')
+      setRestored(null)
+      setResuming(false)
+      setResumeId(job.job_id)
+      try { sessionStorage.setItem(resumeKey,job.job_id) } catch { /* storage is optional */ }
+      setAvailable(!!job.ai_available)
+      setJobId(job.job_id)
+    } catch (error) {
+      setBusy('')
+      setError(error.message)
+    }
+  }
+
+  return <Modal wide title="画通式拆整批" onClose={()=>{if (!busy||jobId) onClose()}}>
+    <fieldset className="batch-drawing" disabled={!!busy||disabled}>
+      <p>按这张通式检查本批 {records.length} 条输入，确认前不会修改草稿。</p>
+      {formulas?.length>0&&<Field label="沿用本稿通式"><select value="" onChange={e=>{
+        const group = formulas[Number(e.target.value)]
+        if (!group) return
+        const count = group.x_sites || Number(!!group.x1)
+        setAtoms(Array.from({length:count},(_,i)=>{
+          const name = 'X'+(i+1)
+          return name+'='+(group.atom_choices?.[name] || ['CH','N']).join('/')
+        }).join('；'))
+        change(setCore, group.core)
+      }}>
+        <option disabled value="">选择已有通式，继续核对示教与例外</option>
+        {formulas.map((group,i)=><option key={group.name} value={i}>{group.name}</option>)}
+      </select></Field>}
+      {scratch?.unavailable&&<p role="status">暂存服务不可用，可以继续试算和预检。</p>}
+      {scratch?.draft&&!trial&&!core&&!busy&&<div>
+        <button type="button" className="button secondary small" onClick={()=>{
+          setResuming(true)
+          setRestored(scratch.draft)
+          setAllowAdvice(false)
+          setInstruction(scratch.draft.instruction)
+          setError('')
+          setBusy('正在恢复暂存选择…')
+          setJobId(scratch.draft.job_id)
+        }}>恢复暂存的选择</button>
+        <p>仅恢复当前账号在本稿暂存的偏好和选择，不会发送模型请求。</p>
+      </div>}
+      {resumeId&&!trial&&!core&&!busy&&<div>
+        <button type="button" className="button secondary small" onClick={()=>{
+          setResuming(true)
+          setAllowAdvice(false)
+          setRestored(null)
+          setInstruction('')
+          setError('')
+          setBusy('正在恢复本机试算…')
+          setJobId(resumeId)
+        }}>恢复上次手绘试算</button>
+        <p>恢复本标签页上次提交的图和本机候选。未保存的偏好、勾选和模型请求不会重放。</p>
+      </div>}
+      <div className="drawing-input">
+        <Field label="整批通式 SMILES">
+          <input className="mono" maxLength={4000} autoFocus value={core}
+            placeholder="支持 [*:1]、R1 或 *，也可以打开画布绘制"
+            onChange={e=>change(setCore,e.target.value)}/>
+        </Field>
+        <button type="button" className="button secondary" onClick={draw}><Pencil size={15}/>打开画布</button>
+        <button type="button" className="button primary" disabled={!core.trim()} onClick={()=>run()}>试算整批</button>
+      </div>
+      <Field label="本次整批拆分偏好（可选）">
+        <input value={instruction} maxLength={300} placeholder="例如 R1 为亚甲基，R2 为单键直连"
+          onChange={e=>change(setInstruction,e.target.value)}/>
+      </Field>
+      {autoAdvice&&<label className="check-inline">
+        <input type="checkbox" checked={allowAdvice} onChange={e=>change(setAllowAdvice,e.target.checked)}/>
+        本机无法判定时允许向 WorkBuddy 发送偏好原文、匿名切口特征与示教统计。不会自动附上结构式，请勿填写机密信息。
+      </label>}
+      <details className="drawing-atoms">
+        <summary>原子变量 X（选填）</summary>
+        <p>在骨架中用 [cH:1] 等原子映射标记 X1。每个 X 位各填一组，可选 CH、C、N、O、S。</p>
+        <Field label="X 位取值">
+          <input className="mono" maxLength={250} value={atoms} placeholder="X1=CH/N；X2=O/S"
+            onChange={e=>change(setAtoms,e.target.value)}/>
+        </Field>
+      </details>
+      {!trial&&error&&<div role="alert" className="alert error">{error}</div>}
+      {!trial&&busy&&<div role="status"><Busy>{busy}</Busy></div>}
+      {trial&&<DrawingResults key={trial.jobId} scratch={scratch?.unavailable?null:scratch} onClose={onClose} retryCore={value=>{change(setCore,value);run(value)}} {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError}}/>}
+    </fieldset>
+  </Modal>
+}
+
+export default function BatchDrawing({root,batchId,revisionId,records,formulas,openEditor,onSaved,disabled,autoAdvice}) {
+  const [opened,setOpened] = useState(null)
+  const expectedHead = revisionId || null
+  const source = JSON.stringify([root,batchId,expectedHead])
+  const close = ()=>setOpened(null)
+  return <>
+    <button type="button" className="button secondary small" disabled={disabled||!batchId||!records?.length}
+      onClick={()=>setOpened(source)}><Pencil size={15}/>画通式拆整批</button>
+    {opened===source&&<DrawingDialog {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice}} onClose={close}
+      onSaved={async result=>{close();await onSaved(result)}}/>}
+  </>
+}

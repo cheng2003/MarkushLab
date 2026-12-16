@@ -100,7 +100,7 @@ def test_cdxml_to_cdx_preserves_atoms_bonds_wavy_cuts_and_labels():
     fragments = [c for c in page_children if c[0] == CDX_OBJ_FRAGMENT]
     texts = [c for c in page_children if c[0] == CDX_OBJ_TEXT]
     assert len(fragments) == 1
-    assert len(texts) == 2
+    assert len(texts) == 1
 
     decoded_labels = []
     for _, _, t_props, _ in texts:
@@ -109,7 +109,7 @@ def test_cdxml_to_cdx_preserves_atoms_bonds_wavy_cuts_and_labels():
         run_count = struct.unpack_from("<H", raw, 0)[0]
         assert run_count == 1
         decoded_labels.append(raw[2 + 10 * run_count:].decode("utf-8"))
-    assert decoded_labels == ["X1", "式（I-1）"]
+    assert decoded_labels == ["式（I-1）"]
 
     nodes = [c for c in fragments[0][3] if c[0] == CDX_OBJ_NODE]
     bonds = [c for c in fragments[0][3] if c[0] == CDX_OBJ_BOND]
@@ -118,12 +118,14 @@ def test_cdxml_to_cdx_preserves_atoms_bonds_wavy_cuts_and_labels():
     assert elements == {0, 7, 8, 9, 17}
     assert charges == {-1, 1}
     assert any(struct.unpack("<h", b[2][CDX_PROP_BOND_DISPLAY])[0] == 3 for b in bonds if CDX_PROP_BOND_DISPLAY in b[2])
-    _, r_node, r_props, r_children = next(n for n in nodes if CDX_PROP_NODE_TYPE in n[2])
-    assert r_props[CDX_PROP_NODE_TYPE] == b"\x07\x00"
-    assert r_props[CDX_PROP_ATOM_GENERIC_NICKNAME] == b"\x00\x00R2"
-    assert r_children[0][2][CDX_PROP_TEXT].endswith(b"R2")
-    endpoint = struct.pack("<I", r_node)
-    assert sum(endpoint in (b[2][CDX_PROP_BOND_BEGIN], b[2][CDX_PROP_BOND_END]) for b in bonds) == 1
+    for index, name, degree in ((1, b"X1", 2), (3, b"R2", 1)):
+        _, node, props, children = nodes[index]
+        assert props[CDX_PROP_NODE_TYPE] == b"\x07\x00"
+        assert props[CDX_PROP_ATOM_GENERIC_NICKNAME] == b"\x00\x00" + name
+        assert props[CDX_PROP_NODE_ELEMENT] == b"\x00\x00"
+        assert children[0][2][CDX_PROP_TEXT].endswith(name)
+        endpoint = struct.pack("<I", node)
+        assert sum(endpoint in (b[2][CDX_PROP_BOND_BEGIN], b[2][CDX_PROP_BOND_END]) for b in bonds) == degree
 
     sub = Chem.MolFromSmiles("CC(=O)N[*:1]")
     sub_xml = cdxml(sub, substituent=True)

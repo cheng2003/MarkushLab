@@ -1,0 +1,139 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { api } from './api'
+import Fragment from './AssignmentFragment'
+import './AnchorReview.css'
+
+export function DecisionDialog({ title, busy, onBack, children, className = '' }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    const dialog = ref.current
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  return <dialog className={'core-decision '+className} ref={ref} aria-label={title}
+    onKeyDown={event=>event.stopPropagation()}
+    onCancel={event=>{event.preventDefault(); if (!busy) onBack()}}>
+    <h2>{title}</h2>
+    {children}
+  </dialog>
+}
+
+const checks = {
+  inputs:'输入编号', variables:'变量定义', reconstruction:'逐条回拼', assignments:'取值归属',
+  fragments:'正文片段', scope:'成文范围', reference:'参考通式对齐',
+}
+
+export const planBlocked = item => Boolean(item?.blocked_reasons?.length)
+
+export function migrationNotes(item) {
+  const distance = item?.history_distance
+  const history = distance > 1 ? [`按往前第 ${distance} 个版本的取值逐条回拼核对。`]
+    : distance === 1 || item?.history ? ['已用上一版取值逐条回拼核对。'] : []
+  return [...history, ...(item?.migrations || [])]
+}
+
+function AnchorExamples({ examples }) {
+  const [open, setOpen] = useState(false)
+  return <details className="anchor-examples" onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>对照不同归属（示例 {examples.length} 条）</summary>
+    {open && <p>两种归属都能回拼。确认后采用“本次拟保存”栏中的取值，组合限定仍需单独核对。</p>}
+    {open && examples.map(row=><div key={row.id}>
+      <strong>{row.group} · {row.id}</strong>
+      <div className="anchor-example-pair">
+        {[['本次拟保存',row.proposed],['另一种可回拼的归属',row.alternative]].map(([title,parts])=>
+          <div key={title}>
+            <span>{title}</span>
+            <div className="drawing-terms">
+              {parts.map((term,i)=><Fragment key={i} term={term} labels={row.labels}/>)}
+            </div>
+          </div>)}
+      </div>
+    </div>)}
+  </details>
+}
+
+export function SaveImpact({ item }) {
+  const pending = Object.keys(checks).filter(key=>item.checks?.[key]===false)
+  return <>
+    <b className={item.lost.length || !item.after ? 'core-loss' : ''}>回拼一致 {item.before} → {item.after} / {item.total}</b>
+    <span>成文已覆盖 {item.scope_covered} / {item.total}{!item.scope_complete && ' · 范围尚未核完'}</span>
+    {planBlocked(item) && <div role="alert" className="core-blocked">
+      <strong>此方案暂时无法保存</strong>
+      {item.blocked_reasons.map((reason,index)=><div key={index}>{reason}</div>)}
+    </div>}
+    {migrationNotes(item).map((note,index)=><span key={index} className="core-migration">{note}</span>)}
+    {item.risks?.map(risk=><strong key={risk} className="core-loss">{risk}</strong>)}
+    {!!item.anchor_examples?.length && <AnchorExamples examples={item.anchor_examples}/>}
+    {item.reasons?.map(({reason,count})=><span className="core-loss" key={reason}>{count} 条 · {reason}</span>)}
+    {!!item.extras && <span className="core-loss">发现额外结构示例 {item.extras} 个，
+      去重后共发现{!item.scope_complete&&'至少'} {item.extra_count ?? item.extras} 个额外结构，请核对组合范围。</span>}
+    {!!pending.length && <span className="core-loss">{pending.map(key=>checks[key]).join('、')}需核对</span>}
+    {[[item.lost,'不再回拼一致'],[item.scope_lost,'成文不再确认覆盖'],[item.gained,'新增回拼一致'],[item.changed,'取值变化'],
+      [item.anchor_moved_ids,'位置或切口变化'],[item.ambiguous_ids,'存在多种归属'],[item.anchor_unverified_ids,'位置待核对']]
+      .map(([ids,title])=>ids?.length>0 && <details key={title}><summary>{title}（{ids.length}）</summary>{ids.join('、')}</details>)}
+  </>
+}
+
+const applyPath=(root,id)=>root+'/revisions/'+id+'/changes/apply'
+
+export function applyConfirmedChange(root, baseId, previewId) {
+  if (!baseId || !previewId) throw new Error('缺少预检凭据，请重新试算。')
+  return api(applyPath(root,baseId),{method:'POST',body:{preview_id:previewId,choice:'strict',confirmed:true}})
+}
+
+// Each confirmation belongs to one request. Returning to editing always discards its token.
+export function useStage1Save(root) {
+  const [pending,setPending] = useState(null)
+  const request = useRef(null)
+  useEffect(()=>()=> {
+    request.current?.decide?.(false)
+    request.current = null
+  }, [root])
+
+  async function saveChange(baseId, path, body, checkCanvas) {
+    if (request.current) throw new Error('请先完成上一次保存。')
+    const current = {}
+    request.current = current
+    try {
+      return await api(path,{method:'POST',body})
+    } catch (error) {
+      const detail = error.detail
+      if (error.status!==409 || detail?.code!=='stage1_confirmation_required') throw error
+      if (!baseId || detail.apply_path!==applyPath(root,baseId) || !detail.preview_id || !detail.strict) {
+        throw new Error('无法核对本次保存对应的版本，请重新预检。')
+      }
+      if (request.current!==current) throw new DOMException('编辑已结束。','AbortError')
+      checkCanvas?.()
+      const confirmed = await new Promise(resolve=>{
+        current.decide = answer=>{
+          if (request.current!==current || !current.decide) return
+          current.decide = null
+          if (answer) setPending(previous=>({...previous,busy:true}))
+          resolve(answer)
+        }
+        setPending({item:detail.strict,decide:current.decide,busy:false})
+      })
+      if (!confirmed || request.current!==current || planBlocked(detail.strict)) throw new DOMException('已取消保存。','AbortError')
+      checkCanvas?.()
+      return await applyConfirmedChange(root,baseId,detail.preview_id)
+    } finally {
+      if (request.current===current) {
+        request.current = null
+        setPending(null)
+      }
+    }
+  }
+
+  const confirmation = pending && <DecisionDialog title="核对保存影响" className="save-confirmation"
+    busy={pending.busy} onBack={()=>pending.decide(false)}>
+    <p>当前版本尚未修改。确认后将生成新版本，未通过的核对项会保留在草稿中。</p>
+    <div className="core-options"><section><SaveImpact item={pending.item}/></section></div>
+    <div className="modal-footer">
+      <button type="button" className="button secondary" autoFocus disabled={pending.busy}
+        onClick={()=>pending.decide(false)}>返回编辑</button>
+      <button type="button" className="button primary" disabled={pending.busy || planBlocked(pending.item)}
+        onClick={()=>pending.decide(true)}>{pending.busy?'正在保存…':'确认并保存待核对稿'}</button>
+    </div>
+  </DecisionDialog>
+  return {saveChange,confirmation}
+}

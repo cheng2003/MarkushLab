@@ -2,6 +2,7 @@ import json
 
 from rdkit import Chem
 
+from .term_semantics import absent_site
 from .chemistry import (
     ASSIGNMENT_TERM,
     ATOM_VARIABLE,
@@ -35,7 +36,7 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None):
     hydrogen_anchors = {}
     for atom in query.GetAtoms():
         atom.SetIntProp("_trace_index", atom.GetIdx())
-        if atom.GetAtomicNum() == 1 and atom.GetDegree() == 1 and (term := _term_on(atom)):
+        if atom.GetAtomicNum() == 1 and not atom.GetIsotope() and atom.GetDegree() == 1 and (term := _term_on(atom)):
             hydrogen_anchors[term] = atom.GetNeighbors()[0].GetIdx()
     query = Chem.RemoveHs(query)
     Chem.AssignStereochemistry(query, cleanIt=True, force=True)
@@ -187,11 +188,11 @@ def _term_details(group, parts):
             defined.update(slot for slot in slots if slot not in layout)
         kind = "fragment"
         if fragment and not fragment.GetNumHeavyAtoms():
-            if any(atom.GetAtomicNum() == 1 for atom in fragment.GetAtoms()):
+            if any(atom.GetAtomicNum() == 1 and not atom.GetIsotope() for atom in fragment.GetAtoms()):
                 kind = "hydrogen"
             elif (direct := direct_bond_type(fragment)) is not None:
                 kind = str(direct).lower() + "_bond"
-            elif fragment.GetNumAtoms() == 1:
+            elif absent_site(term):
                 kind = "absent"
             if kind in ("hydrogen", "single_bond") and len(numbers) == 1 and numbers[0] in chain_sites:
                 kind = "repeat_zero"

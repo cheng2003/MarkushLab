@@ -15,6 +15,7 @@ from .chemistry import (
     serialize_draft_mol,
 )
 from .stage1_mutations import combo_key
+from .term_semantics import ChemicalExclusion
 
 
 MAX_SUBSTRUCT_MATCHES = 1024
@@ -298,7 +299,7 @@ def _cut_and_extract(mol, matched, cut_list, comp_owner, comp_atoms):
                     bond.SetIsAromatic(False)
             try:
                 Chem.Kekulize(working, clearAromaticFlags=True)
-            except (ValueError, RuntimeError):
+            except (Chem.AtomValenceException, Chem.KekulizeException, Chem.AtomKekulizeException):
                 return None, None
             cut = Chem.FragmentOnBonds(working, bond_indices, dummyLabels=dummy_labels)
         else:
@@ -569,7 +570,7 @@ def _solve_placement(mol, row_key, canonical, order, spec, deadline, budget):
                     try:
                         if rebuild(canonical, candidate) == row_key:
                             results.append((candidate, ownership))
-                    except ValueError:
+                    except ChemicalExclusion:
                         continue
                 return
             for cuts, hydrogens in anchor_choices[a_idx]:
@@ -666,6 +667,10 @@ def decompose_standalone(records, core_text, name="系列", selected_ids=None):
                         solution_orders[sol_key].append(list(order))
         except _SearchLimited:
             search_limited = True
+        except (ValueError, RuntimeError):
+            pending.append({"id":row["id"], "code":"calculation_failed", "core":canonical,
+                            "reason":"多端点候选核算发生异常，尚未核完本条归属。"})
+            continue
 
         if not search_limited and len(solutions) == 1:
             sol_key, candidate = next(iter(solutions.items()))

@@ -1,3 +1,4 @@
+from stage1_test_actions import core_edit
 """Regression coverage for multiple independent linked-R components."""
 
 from markush.chemistry import decompose, molecule, rebuild
@@ -145,7 +146,7 @@ def test_core_edit_migrates_combinations_and_keeps_input_trace(project_client):
     }])
     assert result["exact"]
 
-    edited = good(client.post(f"{project}/revisions/{revision_id}/core", json={
+    edited = good(core_edit(client, f"{project}/revisions/{revision_id}/core", json={
         "group": "series", "replacement": TWO_COMPONENT_CORE,
     }))
     outcome = wait_job(client, project, edited["job_id"])

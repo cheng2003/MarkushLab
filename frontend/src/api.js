@@ -1,14 +1,16 @@
-export async function api(path, { method = 'GET', body } = {}) {
+export async function api(path, { method = 'GET', body, signal } = {}) {
   const headers = method === 'GET' ? {} : { 'X-Markush-Request': '1' }
   if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json'
   const response = await fetch('/api' + path, {
-    method, headers, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
+    method, headers, signal, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
     const detail = Array.isArray(data.detail) ? data.detail.map(item => item.msg).join('；') : data.detail
-    const error = new Error(detail || '请求失败，请稍后重试。')
+    const message = typeof detail === 'string' ? detail : detail?.message
+    const error = new Error(message || '请求失败，请稍后重试。')
     error.status = response.status
+    error.detail = detail
     throw error
   }
   return data

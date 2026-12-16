@@ -1,5 +1,6 @@
 """Comprehensive regressions for standalone multi-port sites, validation_summary contract,
 direct multiple bonds, nested sub-variables, candidate cut risks, and Word export consistency."""
+from stage1_test_actions import confirm_change, core_edit, restore_revision
 
 import io
 import zipfile
@@ -188,14 +189,14 @@ def test_standalone_core_edit_validation_scope_and_word_export(project_client):
     assert res["exact"]
 
     new_core = "[*:2]c1ccc(C[*:1]Cc2ccncc2)cc1"
-    edited = good(client.post(f"{project}/revisions/{rev}/core", json={"group": "G", "replacement": new_core}))
+    edited = good(core_edit(client, f"{project}/revisions/{rev}/core", json={"group": "G", "replacement": new_core}))
     after = wait_job(client, project, edited["job_id"])
     assert after["exact"] and set(after["verified_ids"]) == {"A", "B", "C"}
     assert not after["validation"]["issues"]
 
-    # Default prose allows 3 cross-product extras (>= MAX_SCOPE_EXAMPLES), so status is partial until
-    # combination limits are enabled.
-    assert after["validation"]["status"] in {"expanded", "partial"}
+    # The three examples fit in the preview and the entire domain can be audited.
+    assert after["validation"]["status"] == "expanded"
+    assert after["draft_scope"]["complete"]
     assert len(after["draft_scope"]["extra_examples"]) >= 1
 
     # Trace confirms double_bond and triple_bond kinds.
@@ -204,7 +205,7 @@ def test_standalone_core_edit_validation_scope_and_word_export(project_client):
     assert any(t["kind"] == "double_bond" for t in trace_a["assignments"][0]["terms"])
     assert any(t["kind"] == "triple_bond" for t in trace_b["assignments"][0]["terms"])
 
-    # Enable write_combination_limits -> clean verified stage 1 and clean Word export!
+    # Program checks pass. The draft has not yet received a human review.
     view = good(client.get(f"{project}/revisions/{edited['revision_id']}"))
     data = view["revision"]["data"]
     limited = good(client.post(project + "/revisions", json={
@@ -217,7 +218,7 @@ def test_standalone_core_edit_validation_scope_and_word_export(project_client):
     docx_bytes = client.get(f"{project}/revisions/{limited['revision_id']}/word").content
     doc = Document(io.BytesIO(docx_bytes))
     full_text = "\n".join(p.text for p in doc.paragraphs)
-    assert "待核对稿" not in full_text
+    assert "待核对稿" in full_text and "程序核验通过。尚未人工确认。" in full_text
     assert "双键" in full_text and "三键" in full_text
     assert "本式各变量的取值须符合下列任一组限定" in full_text
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as archive:
@@ -252,7 +253,7 @@ def test_validation_summary_exposes_compact_abnormal_rows_without_per_atom_data(
     assert "terms" not in abnormal["assignments"][0]
     assert "atom_indices" not in str(validation["abnormal_rows"])
 
-    # Clean revision omits both rows and abnormal_rows.
+    # Correcting only the invalid row restores a clean draft without a second confirmation.
     clean_saved = good(client.post(project + "/revisions", json={
         "batch_id": batch, "parent_id": rev, "stage": 1, "title": "clean",
         "groups": [
@@ -353,7 +354,7 @@ def test_nested_two_level_subdefinition_atom_positions_and_word_export():
                       result, [])
     doc = Document(io.BytesIO(docx))
     text = "\n".join(p.text for p in doc.paragraphs)
-    assert "待核对稿" not in text
+    assert "待核对稿" in text and "程序核验通过。尚未人工确认。" in text
     assert "其中子变量符合下列任一组取值" in text
     assert "在上述" in text
 
@@ -447,27 +448,27 @@ def test_subdefinition_edit_undo_and_custom_rename_flow(project_client):
         opt["value"] for opt in sub_def["options"]
         if any(f["smiles"] == assignments["A"][0] for f in opt["fragments"])
     )
-    edited = good(client.post(f"{project}/revisions/{split['revision_id']}/fragment", json={
+    edited = good(confirm_change(client, client.post(f"{project}/revisions/{split['revision_id']}/fragment", json={
         "original": child_value,
         "replacement": "Br[*:2]",
         "format": "smiles",
         "group": "G",
         "split_id": sub_def["id"],
-    }))
+    })))
     edited_outcome = wait_job(client, project, edited["job_id"])
     # Molecule A's input was F, so editing its substituent to Br creates a mismatch (caught by validation!).
     assert not clean_stage1(edited_outcome)
     assert "A" not in edited_outcome["verified_ids"] and "B" in edited_outcome["verified_ids"]
 
     # Restore back to the split revision, then undo the sub-variable split cleanly.
-    restored = good(client.post(f"{project}/revisions/{split['revision_id']}/restore"))
+    restored = good(restore_revision(client, f"{project}/revisions/{split['revision_id']}/restore"))
     restored_outcome = wait_job(client, project, restored["job_id"])
     assert clean_stage1(restored_outcome)
 
-    removed = good(client.post(f"{project}/revisions/{restored['revision_id']}/fragment-split/remove", json={
+    removed = good(confirm_change(client, client.post(f"{project}/revisions/{restored['revision_id']}/fragment-split/remove", json={
         "split_id": sub_def["id"],
         "group": "G",
-    }))
+    })))
     removed_outcome = wait_job(client, project, removed["job_id"])
     assert clean_stage1(removed_outcome)
     after_view = good(client.get(f"{project}/revisions/{removed['revision_id']}"))
@@ -527,7 +528,7 @@ def test_standalone_core_edit_with_x_sites(project_client):
     assert res["exact"]
 
     new_core = "Fc1[cH:1]c(Cl)c([*:1]c2ccncc2)cc1"
-    edited = good(client.post(f"{project}/revisions/{rev}/core", json={"group": "G", "replacement": new_core}))
+    edited = good(core_edit(client, f"{project}/revisions/{rev}/core", json={"group": "G", "replacement": new_core}))
     after = wait_job(client, project, edited["job_id"])
     assert after["exact"] and set(after["verified_ids"]) == {"A", "B", "C"}
     assert not after["validation"]["issues"]

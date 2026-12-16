@@ -7,6 +7,7 @@ import random
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -73,10 +74,12 @@ class PriorityGate:
             }
 
     @contextmanager
-    def slot(self, priority=PRIORITY_INTERACTIVE, on_wait=None):
+    def slot(self, priority=PRIORITY_INTERACTIVE, on_wait=None, deadline=None):
         notified_wait = False
         token = None
         with self._cond:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise WorkBuddySDKError("等待模型通道超时。")
             limit = max_concurrency()
             if self._active < limit and not self._waiters:
                 self._active += 1
@@ -95,12 +98,14 @@ class PriorityGate:
                         finally:
                             self._cond.acquire()
                     while True:
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise WorkBuddySDKError("等待模型通道超时。")
                         limit = max_concurrency()
                         if self._active < limit and self._waiters and self._waiters[0] == token:
                             heapq.heappop(self._waiters)
                             self._active += 1
                             break
-                        self._cond.wait(timeout=0.5)
+                        self._cond.wait(timeout=0.5 if deadline is None else min(0.5, deadline-time.monotonic()))
                 except BaseException:
                     if token in self._waiters:
                         self._waiters.remove(token)
@@ -127,22 +132,31 @@ def available():
             and (RUNNER.parent / "node_modules" / "@tencent-ai" / "agent-sdk" / "package.json").is_file())
 
 
+@contextmanager
+def runner_environment(key):
+    """The parent owns a fresh temp root until the SDK and its child have exited."""
+    env = {k:v for k,v in os.environ.items() if not k.upper().startswith(
+        ("WORKBUDDY_", "CODEBUDDY_", "DEEPSEEK_", "ANTHROPIC_", "OPENAI_", "MARKUSH_"))}
+    with tempfile.TemporaryDirectory(prefix="markush-sdk-", ignore_cleanup_errors=True) as directory:
+        env.update(MARKUSH_STAGE1_SDK_KEY=key, CBC_CLI_EXIT_GRACE_MS="450",
+                   TMP=directory, TEMP=directory, TMPDIR=directory)
+        yield env
+
+
 def _run_once(node, key, requested, prompt, system_prompt, timeout, images, thinking):
     # The shell and the process command line never contain credentials or structures.
-    env = {name: value for name, value in os.environ.items()
-           if not name.upper().startswith(("WORKBUDDY_", "CODEBUDDY_", "DEEPSEEK_", "ANTHROPIC_", "OPENAI_"))}
-    env["MARKUSH_STAGE1_SDK_KEY"] = key
     payload = {"prompt": prompt, "systemPrompt": system_prompt, "model": requested}
     if images:
         payload["images"] = images
     if thinking:
         payload["thinking"] = thinking
     try:
-        reply = subprocess.run(
-            [node, str(RUNNER)], input=json.dumps(payload, ensure_ascii=False),
-            cwd=RUNNER.parent, env=env, text=True, encoding="utf-8", errors="replace",
-            capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False, timeout=timeout,
-        )
+        with runner_environment(key) as env:
+            reply = subprocess.run(
+                [node, str(RUNNER)], input=json.dumps(payload, ensure_ascii=False),
+                cwd=RUNNER.parent, env=env, text=True, encoding="utf-8", errors="replace",
+                capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False, timeout=timeout,
+            )
     except subprocess.TimeoutExpired:
         raise WorkBuddySDKError("WorkBuddy 模型调用超时，请稍后重试。") from None
     except OSError:
@@ -158,7 +172,8 @@ def _run_once(node, key, requested, prompt, system_prompt, timeout, images, thin
     output = data.get("output")
     if not isinstance(output, str) or not output.strip():
         return None, "WorkBuddy 未返回可用的内容。"
-    return (output, {name: data[name] for name in ("model", "seconds", "usage") if name in data}), None
+    fields = ("model", "seconds", "usage", "bootstrap_ms", "first_event_ms", "assistant_ms")
+    return (output, {name: data[name] for name in fields if name in data}), None
 
 
 def complete(
@@ -172,6 +187,7 @@ def complete(
     priority=PRIORITY_INTERACTIVE,
     retries=1,
     on_wait=None,
+    deadline=None,
 ):
     node = shutil.which("node")
     keys = api_keys()
@@ -182,12 +198,18 @@ def complete(
         raise WorkBuddySDKError("WorkBuddy 模型依赖或访问密钥尚未配置。")
     attempts = max(1, 1 + int(retries))
     last_error = "WorkBuddy 未能完成模型调用，请检查服务或额度后再试。"
+    queue_seconds = 0
     for attempt in range(attempts):
         key = _next_key(keys)
-        with GATE.slot(priority=priority, on_wait=on_wait if attempt == 0 else None):
-            result, error = _run_once(node, key, requested, prompt, system_prompt, timeout, images, thinking)
+        queued = time.monotonic()
+        with GATE.slot(priority=priority, on_wait=on_wait if attempt == 0 else None, deadline=deadline):
+            queue_seconds += time.monotonic()-queued
+            remaining = timeout if deadline is None else min(timeout, deadline-time.monotonic())
+            if remaining <= 0:
+                raise WorkBuddySDKError("模型调用超时。")
+            result, error = _run_once(node, key, requested, prompt, system_prompt, remaining, images, thinking)
         if result is not None:
-            return result
+            return result[0], {**result[1], "queue_ms":round(1000*queue_seconds)}
         last_error = error or last_error
         if attempt + 1 < attempts:
             time.sleep(1.5 + random.uniform(0.2, 1.0))

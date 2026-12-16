@@ -400,6 +400,7 @@ def calculate(records, rules, prior, progress, *, alignment=None):
             if relation in reasons and (relation not in {"empty", "equal"} or rules.get("stage") in (2, 3)):
                 claim_problems.append({"claim_id": claim["id"], "reason": reasons[relation]})
         claim_ranges.append({"claim_id": claim["id"], "parent": parent, "structure_count": len(products),
+                             "listing_truncated": result_for_claim["truncated"],
                              "complete": complete, "relation": relation, "structures": sorted(products),
                              "outside_parent_smiles": sorted(outside),
                              "parent_excluded_smiles": sorted(parent_products - products) if parent else []})
@@ -621,13 +622,18 @@ class Worker:
                     )
                 except HTTPException as exc:
                     raise ValueError(str(exc.detail)) from None
+            elif row["kind"] == "stage1_draw":
+                from .stage1_drawing import catalog
+                progress("按手绘通式逐条核对结构与切分候选")
+                result = catalog(payload)
             elif row["kind"] in {"decompose", "decompose_selection"}:
                 result = decompose(payload["records"], payload["core"], selected_ids=payload["input_ids"])
                 if row["kind"] == "decompose_selection":
                     check = coverage(payload["records"], result["groups"])
                     result["coverage"] = {key: check[key] for key in ("exact", "verified_ids", "missing_ids", "extras")}
             elif row["kind"] == "coverage":
-                result = calculate(payload["records"], payload["rules"], payload["prior"], progress)
+                result = calculate(payload["records"], payload["rules"], payload["prior"], progress,
+                                   alignment=payload.get("alignment"))
             elif row["kind"] == "pdf":
                 sections, result = parse_document(self.store, row["target"], progress)
             elif row["kind"] == "pdf_ocr":

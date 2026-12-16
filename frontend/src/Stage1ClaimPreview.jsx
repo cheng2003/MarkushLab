@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react'
-import { Download, FileText, Layers3 } from 'lucide-react'
+import React, { useEffect, useRef, useState } from 'react'
+import { ChevronDown, Download, FileText, Layers3 } from 'lucide-react'
 import { api, structureUrl } from './api'
 import { Modal, Mol, formatPatentText } from './common'
 import { ChainClassPreview } from './LinkedRChoices'
@@ -37,15 +37,15 @@ function LinkedReviewRow({ block, splitPath, onEdit }) {
   return <div className="draft-review-row">
     <div aria-live="polite">
       <strong>{counts?.pending ? `${target} 有 ${counts.pending} 条待处理` : `${target} 的取值待核对`}</strong>
-      {details.length>0&&<p>{details.join('，')}。</p>}
+      {details.length>0&&<span>{details.join('，')}</span>}
     </div>
     {onEdit&&<button type="button" className="button primary small" onClick={()=>onEdit(block.group)}>
-      {counts?.retainable ? '处理剩余分子' : (block.linked_chain || block.linked_graph) ? '查看分组' : '查看取值'}
+      {counts?.retainable ? '处理剩余分子' : (block.linked_chain || block.linked_graph) ? '批量处理切分' : '查看取值'}
     </button>}
   </div>
 }
 
-function AuditDetails({ issues, linked }) {
+function AuditDetails({ issues }) {
   const grouped = new Map()
   for (const issue of issues) {
     const boundary = issue.lastIndexOf(' · ')
@@ -55,7 +55,7 @@ function AuditDetails({ issues, linked }) {
     grouped.set(reason, locations)
   }
   return <details className="draft-review-details">
-    <summary>{linked?'查看成文差异原因':`成文核对详情（${issues.length} 处）`}</summary>
+    <summary>{`成文核对详情（${issues.length} 处）`}</summary>
     <ul>{[...grouped].map(([reason, locations])=><li key={reason}>
       <strong>{reason}{locations.length>1 && `（${locations.length} 处）`}</strong>
       {locations.some(Boolean)&&<ul className="draft-review-locations">
@@ -70,19 +70,35 @@ const checkNames = {inputs:'输入记录', variables:'变量定义', reconstruct
 const checkStatus = {verified:'完整核验通过', needs_correction:'存在待修正项',
   partial:'范围核算未完成', expanded:'成文范围有扩展'}
 
+export function AssessmentComparison({assessment,reviewedAt}) {
+  const {reassessed,original,current,reviewed}=assessment
+  if (!reassessed) return null
+  const priorReview=reviewed && reviewed.result_digest!==original.result_digest && reviewed.result_digest!==current.result_digest
+  const entries=[['原始核验',original],['当前复评',current]]
+  if (priorReview) entries.push(['审核时核验',reviewed])
+  return <section className="panel assessment-comparison" aria-label="核验结果对照">
+    <div className="panel-head"><div>
+      <h2>核验结果对照</h2>
+      <p>下方草稿与统计采用当前复评结果。原始核验记录已保留。</p>
+    </div></div>
+    <div className="panel-padding">
+      {entries.map(([label,summary])=><div key={label}>
+        <strong>{label}</strong>
+        {reviewed?.result_digest && reviewed.result_digest===summary.result_digest && <span className="chip">审核依据</span>}
+        <p>{checkStatus[summary.status]||'未记录核验结论'} · 回拼一致 {summary.verified??'—'} 条</p>
+        <p>成文范围{summary.scope_complete==null?'未记录':summary.scope_complete?'已核算完毕':'尚未核完'}</p>
+        <small>核验版本 {summary.version??'未记录'} · 成文版本 {summary.render_version??'未记录'}</small>
+      </div>)}
+    </div>
+    {reviewedAt&&!reviewed&&<p className="alert warn">历史审核未绑定具体核验结果，无法确认当时采用的核验依据。</p>}
+  </section>
+}
+
 function IntegrityReport({report, onLocate}) {
-  const [open,setOpen] = useState(false)
   const [filter,setFilter] = useState('')
   const items = report.fragments.filter(item=>!filter || [item.group,...item.sites,item.term,...item.input_ids]
     .some(text=>text.toLowerCase().includes(filter.toLowerCase())))
-  const hasFragmentProblem = report.fragments.some(item=>!item.emitted || item.pending_ids?.length)
-  return <details className="inline-details integrity-report compact-meta" onToggle={event=>setOpen(event.currentTarget.open)}>
-    <summary className={hasFragmentProblem?'integrity-warning':''}>
-      反查片段来源（{report.fragments.length}）{hasFragmentProblem?' · 有待核对片段':''}
-    </summary>
-    {open&&<>
-      <div className="chips">{Object.entries(report.checks).map(([key,ok])=>
-        <span key={key} className={'chip'+(ok?'':' integrity-warning')}>{checkNames[key]} · {ok?'通过':'待核对'}</span>)}</div>
+  return <div className="integrity-report">
       {report.equivalent_ids.length>0&&<p>{report.equivalent_ids.length} 条存在等价片段映射，已保留候选位置。</p>}
       <input type="search" value={filter} aria-label="筛选变量取值" placeholder="输入变量名、通式、编号或片段"
         onChange={event=>setFilter(event.target.value.trim())}/>
@@ -96,51 +112,122 @@ function IntegrityReport({report, onLocate}) {
         </div>)}
         {!items.length&&<p>没有符合条件的变量取值。</p>}
       </div>
-    </>}
-  </details>
+  </div>
 }
 
-function DraftScope({scope, inputCount}) {
+// A slice commits independently. Closing this view stops scheduling new slices.
+function useScopeContinuation(path, digest, refresh) {
+  const current = useRef(null)
+  const [running,setRunning] = useState(false)
+  const [pausing,setPausing] = useState(false)
+  const [message,setMessage] = useState('')
+  const [error,setError] = useState('')
+  useEffect(()=>{
+    setRunning(false)
+    setPausing(false)
+    return ()=>{ current.current=null }
+  },[path])
+  async function start() {
+    if (!path || !digest || current.current) return
+    const task = {paused:false}
+    current.current=task
+    setRunning(true)
+    setMessage('')
+    setError('')
+    let expected=digest
+    try {
+      do {
+        const step=await api(path,{method:'POST',body:{expected_result_digest:expected}})
+        if (task!==current.current) return
+        expected=step.result_digest
+        setMessage('已核对 '+step.checked+' 组取值，发现'+(step.complete?'':'至少 ')+step.extras+' 个额外结构。')
+        if (!step.resumable) break
+      } while (!task.paused)
+    } catch (error) {
+      if (task===current.current) setError(error.message)
+    } finally {
+      if (task===current.current) {
+        try { await refresh() }
+        catch { setError('无法刷新本稿，请重新打开查看已保存的核算进度。') }
+        if (task===current.current) {
+          current.current=null
+          setRunning(false)
+          setPausing(false)
+        }
+      }
+    }
+  }
+  function pause() {
+    if (current.current) current.current.paused=true
+    setPausing(true)
+  }
+  return {running,pausing,pause,start,message,error}
+}
+
+function DraftScope({scope, inputCount, expanded=false, children}) {
   const pending = scope.missing_ids.length || scope.unverified_ids.length
-  return <details className="inline-details compact-meta" aria-label="成文范围核对">
+  const checks = scope.claim_checks || []
+  const showChecks = checks.length>1 || checks.some(item=>!item.complete || item.extra_count>0 ||
+    item.matched_count!==item.expected_count || item.review?.length)
+  return <details className="inline-details scope-details" open={expanded} aria-label="成文范围核对">
     <summary>成文覆盖 {scope.covered_ids.length} / {inputCount}
-      {scope.extra_examples.length>0&&' · 可生成已列组合之外的结构（点击查看示例）'}
+      {scope.extra_examples.length>0&&' · 可生成已列组合之外的结构'}
     </summary>
-    {!!pending&&<p>
+    {showChecks&&<div role="group" aria-label="逐项成文范围">
+      {checks.map(item=><p key={item.claim_id}>
+        <strong>权利要求 {item.number}</strong>
+        {!item.complete&&<strong> · 核算未完成</strong>}
+        {' · 命中 '}{item.matched_count} / {item.expected_count} 个结构
+        {item.checked_combinations!=null&&<> · 已核对 {item.checked_combinations}
+          {item.candidate_combinations!=null&&<> / {item.candidate_combinations}</>} 组取值</>}
+        {item.extra_count>0&&<strong> · 已发现{!item.complete&&'至少'} {item.extra_count} 个额外结构</strong>}
+        {!!item.limited_groups?.length&&' · 已限定组合'}
+        {!!item.conditional_groups?.length&&' · 已注明适用条件'}
+        {item.review?.map(reason=><span key={reason}> · {reason}</span>)}
+        {item.stop_notes?.map(reason=><span key={reason}> · {reason}</span>)}
+      </p>)}
+      {checks.some(item=>item.checked_combinations!=null)&&
+        <p className="muted">取值按连接位统计，包含可能受化学条件限制的搭配。</p>}
+    </div>}
+    {children}
+    {!!pending&&<p className="scope-ids">
       {scope.complete?'未命中编号':'待核对编号'} {([...scope.missing_ids,...scope.unverified_ids]).join('、')}
     </p>}
-    {!!scope.limited_groups?.length&&<p>已按正文列出的关联条件核对允许组合。</p>}
+    {!showChecks&&!!scope.limited_groups?.length&&<p>已按正文列出的关联条件核对允许组合。</p>}
     {scope.child_combinations>0&&<p>另核对了 {scope.child_combinations} 组子变量独立搭配。</p>}
     {scope.input_issue_count>0&&<p>{scope.input_issue_count} 条输入待确认。</p>}
-    {scope.review.map(reason=><p key={reason}>{reason}</p>)}
-    {scope.work_limited&&<p>已达到组合核算上限。</p>}
+    {scope.review?.map(reason=><p key={reason}>{reason}</p>)}
+    {scope.work_limited&&!checks.some(item=>item.stop_notes?.length)&&<p>已达到组合核算上限。</p>}
     {!!scope.extra_examples.length&&<>
       <p>以下结构可由正文列出的变量取值组合生成。若需要保留特定搭配，请复核关联条件。</p>
       <div className="chips">{scope.extra_examples.map(example=>
         <Mol key={example.smiles} compact monochrome smiles={example.smiles} alt="已列组合之外的结构示例"/>)}
       </div>
     </>}
-    {scope.examples_limited&&<p>已列出部分新增结构示例。</p>}
+    {scope.examples_limited&&<p>这里只展示 {scope.extra_examples.length} 个额外结构示例。</p>}
   </details>
 }
 
 function LimitPreview({path, enable, before, total, busy, onSave, onClose}) {
   const [result,setResult]=useState(null)
   const [error,setError]=useState('')
+  const [saveError,setSaveError]=useState('')
+  const [attempt,setAttempt]=useState(0)
   useEffect(()=>{
     let active=true
     api(path+'?enable='+enable)
       .then(value=>{if (active) setResult(value)})
       .catch(err=>{if (active) setError(err.message)})
     return ()=>{active=false}
-  },[path,enable])
+  },[path,enable,attempt])
   const scope=result?.draft_scope
   const possible=scope && (!enable || scope.limited_groups.length>0)
-  return <Modal title={enable?'关联限定预览':'取消关联限定'} onClose={onClose}>
+  return <Modal title={enable?'关联限定预览':'取消关联限定'} onClose={()=>{if (!busy) onClose()}}>
     <div className="dialog-form">
       {error?<p role="alert" className="field-error">{error}</p>:!scope?<p role="status">正在试算成文范围…</p>:<>
         <strong>成文覆盖 {before.covered_ids.length} → {scope.covered_ids.length} / {total}</strong>
-        <p>{enable?'按已列组合约束变量搭配，可能收窄成文范围。':'取消正文中的关联限定后，可能产生额外结构。'}</p>
+        <p>{enable?'按已列组合约束变量搭配，可能收窄成文范围。':'取消可选的关联限定后，可能产生额外结构。从属项中明确指定的配对和化学适用条件仍会保留。'}</p>
+        {result.risks?.map(risk=><p key={risk} className="alert warn">{risk}</p>)}
         <DraftScope scope={scope} inputCount={total}/>
         {result.status!=='verified'&&<p role="status">{checkStatus[result.status]||'仍需核对'}，保存后仍为待核对稿。</p>}
         {result.issues.length>0&&<AuditDetails issues={result.issues}/>}
@@ -148,10 +235,14 @@ function LimitPreview({path, enable, before, total, busy, onSave, onClose}) {
           <p key={index}>{index===0||line.group!==result.paragraphs[index-1].group?<strong>{line.group} · </strong>:null}
             {formatPatentText(line.text,'limit-'+index)}</p>)}</div>}
         {!possible?<p role="alert">未能生成可核对的限定，请核对变量和片段。</p>:
+          saveError||!result.preview_id?<p role="alert" className="field-error">{saveError||'缺少预检凭据，请重新试算。'}</p>:
           <button className="button primary" type="button" disabled={busy} onClick={async()=>{
-            await onSave(enable);onClose()
+            try { await onSave(enable,result.preview_id);onClose() }
+            catch (err) { setSaveError(err.message) }
           }}>{busy?'正在保存…':enable?'写入限定并生成新版本':'取消限定并生成新版本'}</button>}
       </>}
+      {(error||saveError||(possible&&!result.preview_id))&&<button type="button" className="button secondary" disabled={busy}
+        onClick={()=>{setError('');setSaveError('');setResult(null);setAttempt(n=>n+1)}}>重新试算</button>}
     </div>
   </Modal>
 }
@@ -167,7 +258,7 @@ function RepairCoverage({preview, onLocate, labels}) {
     <strong>预计回拼一致 {preview.before} → {preview.after} / {preview.total}</strong>
     {!!preview.protected&&<span> · 保留原有 {preview.protected} 条</span>}
     {!preview.scope_complete&&<p>成文范围仍需核对。</p>}
-    {!!preview.extra_count&&<p>成文范围含额外结构，已列出 {preview.extra_count} 个示例。</p>}
+    {!!preview.extra_count&&<p>已发现{!preview.scope_complete&&'至少'} {preview.extra_count} 个额外结构。</p>}
     {preview.reason&&<p>{preview.reason} {locate(preview.withheld_ids||[])}</p>}
     {!!preview.equivalent_ids?.length&&<details>
       <summary>局部对称分支等价 · {preview.equivalent_ids.length} 条</summary>
@@ -231,7 +322,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
         await onApply(report.job_id,selected.flatMap(item=>item.ids))
       }
     }
-    catch (err) { setError(err.message) }
+    catch (err) { if (err.name!=='AbortError') setError(err.message) }
     finally { setBusy(false) }
   }
   async function reclassify() {
@@ -355,7 +446,7 @@ function FragmentDialog({ fragment, onClose, onRemoveSplit }) {
       await onRemoveSplit({ id: fragment.sub_definition_id, group: fragment.sub_group })
       onClose()
     } catch (err) {
-      setError(err.message || '撤销失败，请重试。')
+      if (err.name!=='AbortError') setError(err.message || '撤销失败，请重试。')
     } finally {
       setRemoving(false)
     }
@@ -391,14 +482,18 @@ function FragmentInputs({ fragment }) {
 export default function Stage1ClaimPreview({ draft, version, outcome, source, selectedGroup, onSelectGroup, onLocate,
                                              onEditFigure, onEditLinked, linkedSplitPath, onRemoveSplit, wordPath, schemeLabel,
                                              comparing, totalCheck, alignment, chainAiJob, chainReport, onApplyChain,
-                                             onSaveChainRepair, onToggleLimits, limitsPath, limitsBusy, limitsEnabled, issueCount = 0, onJumpToIssues }) {
+                                             onSaveChainRepair, onToggleLimits, limitsPath, limitsBusy: editing, limitsEnabled,
+                                             continuationPath, onScopeRefresh, issueCount = 0, coreGroups = [], onReviewCore }) {
   const [fragment, setFragment] = useState(null)
   const [removingSplitId, setRemovingSplitId] = useState(null)
+  const [removeError, setRemoveError] = useState('')
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState('')
   const [limitChange,setLimitChange]=useState(null)
   const assigning = ['queued','running'].includes(chainAiJob?.status)
-  const wordReady = Boolean(wordPath && version.job.status === 'done'&&!assigning)
+  const progress = useScopeContinuation(continuationPath,version.stage1_assessment?.current?.result_digest,onScopeRefresh)
+  const limitsBusy = editing || progress.running
+  const wordReady = Boolean(wordPath && version.job.status === 'done'&&!assigning&&!progress.running)
   const positionReview = (totalCheck || alignment) && (alignment?.status !== 'consistent' ||
     Boolean(alignment?.review_ids?.length || alignment?.unassessed_ids?.length))
   const verified = totalCheck?.verified ?? outcome?.verified_ids?.length
@@ -415,9 +510,43 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     !(reviewingChain&&block.group===chainReport.group))
     .map(block=>[block.group,block])).values()]
   const auditIssues = draft.text_audit?.issues || []
-  const reviewCard = pendingLinked.length>0 || auditIssues.length>0 || positionReview
-  const coverageText = verified!=null ? `回拼一致 ${verified} / ${source?.records.length??'—'}` : ''
+  const [panel,setPanel] = useState(null)
+  const [showAllActions,setShowAllActions] = useState(false)
+  const count = source?.records.length ?? '—'
+  const coverageText = verified!=null ? `回拼一致 ${verified} / ${count}` : ''
+  const verifiedIds = (totalCheck || outcome)?.verified_ids
+  const covered = scope && new Set(scope.covered_ids)
+  const different = scope && verified!=null && (verified!==scope.covered_ids.length ||
+    verifiedIds?.some(id=>!covered.has(id)))
+  const expanded = Boolean(scope?.extra_examples.length)
+  const partial = scope && (!scope.complete || scope.work_limited)
+  const scopeSignals = [
+    different && (partial?'已核对编号有差异':'回拼与成文覆盖不一致'),
+    partial && '未算完', expanded && '有额外结构',
+    limitsEnabled && '已限定组合',
+  ].filter(Boolean)
+  const allClean = validation?.status==='verified' && Object.values(validation.checks).every(Boolean) &&
+    !issueCount && !positionReview && !auditIssues.length && !pendingLinked.length && !partial && !different && !expanded
+  const reviewSignals = [
+    positionReview && '连接位置待核对',
+    auditIssues.length>0 && `正文 ${auditIssues.length} 处`,
+    chainAiJob?.status==='failed' && '自动归属未完成',
+    !totalCheck && outcome?.scope==='open' && '部分核算',
+    !totalCheck && !!outcome?.extras?.length && `额外覆盖 ${outcome.extras.length} 条`,
+  ].filter(Boolean)
+  function panelButton(key, label, tone='') {
+    return <button type="button" className={'review-toggle '+tone} aria-expanded={panel===key}
+      onClick={()=>setPanel(panel===key?null:key)}>
+      {label}<ChevronDown size={14} aria-hidden="true"/>
+    </button>
+  }
   const wordUrl = new URL('/api'+wordPath, window.location.origin)
+  // Only the saved revision itself can use its review. Derived previews have separate URLs.
+  const reviewedDigest = version.stage1_assessment?.reviewed?.result_digest
+  const confirmedWord = !totalCheck && !version.automatic_grouping &&
+    wordPath?.endsWith('/revisions/'+version.revision.id+'/word') && version.revision.reviewed_at &&
+    reviewedDigest && reviewedDigest===version.stage1_assessment?.current?.result_digest &&
+    allClean && scope?.complete && draft.text_audit?.ok
   wordUrl.searchParams.set('chemdraw', 'true')
   wordUrl.searchParams.set('image_fallback', 'true')
 
@@ -451,8 +580,9 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
 
   async function removeSplit(split) {
     if (!onRemoveSplit || removingSplitId) return
-    setRemovingSplitId(split.id)
+    setRemovingSplitId(split.id);setRemoveError('')
     try { await onRemoveSplit(split) }
+    catch (err) { if (err.name!=='AbortError') setRemoveError(err.message) }
     finally { setRemovingSplitId(null) }
   }
 
@@ -523,82 +653,94 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   return <section className="draft-preview draft-document" aria-label="基础权利要求草稿">
     <div className="draft-document-head">
       <h3><FileText size={18}/>{comparing&&schemeLabel?schemeLabel+' · 基础权利要求草稿':'基础马库什权利要求草稿'}</h3>
+      <div className="draft-tools">
+        {(validation||auditIssues.length>0||reviewSignals.length>0)&&panelButton('checks',
+          allClean?'✓ 全部核验通过':reviewSignals.length?`核验详情 · ${reviewSignals.join(' · ')}`:
+          validation?.status==='expanded'?'核验详情':'核验待处理', allClean?'passed':'attention')}
+        {validation&&panelButton('trace',`片段溯源（${validation.fragments.length}）`)}
+        {scope&&panelButton('scope',scopeSignals.length?`成文范围 · ${scopeSignals.join(' · ')}`:'成文范围',
+          (partial||different||expanded)?'attention':'')}
+      </div>
       {wordReady&&<div className="title-actions"><a className="button secondary small" href={wordUrl.pathname+wordUrl.search}
         aria-disabled={exporting||undefined} onClick={exportSchemeWord}>
-        <Download size={16}/>{exporting?'正在导出…':!totalCheck&&version.revision.reviewed_at&&validation?.status==='verified'&&!positionReview&&draft.text_audit?.ok?'导出已确认稿 Word':'导出待核对稿 Word'}
+        <Download size={16}/>{exporting?'正在导出…':confirmedWord?'导出已确认稿 Word':'导出待核对稿 Word'}
       </a></div>}
     </div>
     {exportError&&<p className="field-error" role="alert">{exportError}</p>}
-    <p className="draft-scope-note">{onEditFigure
-      ? '点击片段图可修改结构，悬停可拆子位点。'
-      : '点击片段图可查看结构及对应编号。'}</p>
-    {validation&&(()=>{
-      const failedChecks=Object.entries(validation.checks||{}).filter(([,ok])=>!ok)
-      const needsLimits=Boolean(onToggleLimits&&!limitsEnabled&&!matrix?.canLimit&&scope?.extra_examples?.length)
-      const canUnsetLimits=Boolean(onToggleLimits&&limitsEnabled)
-      const allClean=failedChecks.length===0&&validation.status==='verified'&&!issueCount&&!positionReview&&!auditIssues.length
-      return <div className={'stage1-action-banner status-'+(validation.status||'pending')+(allClean?' compact':'')} role="region" aria-label="第一步核验与快捷操作">
-        <div className="stage1-checks-row">
-          {allClean
-            ? <span className="stage1-clean-summary"><i aria-hidden="true">✓</i>全部核验通过{coverageText?` · ${coverageText}`:''}</span>
-            : <>
-                {failedChecks.map(([key])=>
-                  <span key={key} className="check-pill warn">
-                    <i>!</i>{checkNames[key]||key}待核对
-                  </span>)}
-                {!failedChecks.length&&<span className="check-pill warn"><i>!</i>
-                  {positionReview?'参考连接位置待核对':auditIssues.length?'正文待核对':issueCount?'输入待核对':checkStatus[validation.status]||'待核对'}
-                </span>}
-              </>}
-        </div>
-        {(needsLimits||canUnsetLimits||(issueCount>0&&onJumpToIssues))&&<div className="stage1-quick-actions">
-          {needsLimits&&
-            <button type="button" className="button primary small" disabled={limitsBusy}
-              onClick={()=>setLimitChange(true)}>
-              {limitsBusy?'正在写入…':'预览关联限定'}
-            </button>}
-          {canUnsetLimits&&
-            <button type="button" className="text-button" disabled={limitsBusy}
-              onClick={()=>setLimitChange(false)}>
-              {limitsBusy?'处理中…':'取消关联限定'}
-            </button>}
-          {issueCount>0&&onJumpToIssues&&
-            <button type="button" className="button secondary small" onClick={onJumpToIssues}>
-              处理待确认分子（{issueCount}）
-            </button>}
-        </div>}
+    {panel==='checks'&&<section className="draft-inspector" aria-label="核验详情">
+      <div className="draft-check-counts">
+        <strong>{coverageText}</strong>
+        {scope&&<strong>成文覆盖 {scope.covered_ids.length} / {count}</strong>}
+        {different&&verified===scope.covered_ids.length&&<span>数量相同，命中的编号不同。</span>}
       </div>
+      <div className="chips">{Object.entries(validation?.checks||{}).map(([key,ok])=>
+        <span key={key} className={'chip'+(ok?'':' warn')}>{checkNames[key]||key} · {ok?'通过':'待核对'}</span>)}</div>
+      {positionReview&&<p className="muted">通式连接位置待核对，请核对上方通式与原图的连接位点。</p>}
+      {chainAiJob?.status==='failed'&&<p className="field-error">本次自动归属未完成，请查看待处理分组。</p>}
+      {auditIssues.length>0&&<AuditDetails issues={auditIssues}/>}
+      <p className="muted">{onEditFigure?'点击片段图可修改结构，悬停可拆子位点。':'点击片段图可查看结构及对应编号。'}</p>
+    </section>}
+    {panel==='trace'&&validation&&<section className="draft-inspector" aria-label="片段溯源">
+      <IntegrityReport report={validation} onLocate={onLocate}/>
+    </section>}
+    {panel==='scope'&&scope&&<section className="draft-inspector" aria-label="成文范围">
+      {different&&<strong>{coverageText}</strong>}
+      {scope.continuation&&<p>本稿已保存 {scope.continuation.proofs} 条核验记录，含子变量和化学排除记录。</p>}
+      {continuationPath&&<div className="scope-continuation">
+        <p>可分段核对剩余组合，进度自动保存。续算不会改变取值或收窄正文。</p>
+        <button type="button" className="button secondary small"
+          disabled={progress.running?progress.pausing:editing||exporting}
+          onClick={progress.running?progress.pause:progress.start}>
+          {progress.running?(progress.pausing?'本段结束后暂停':'暂停核算'):'继续核算成文范围'}
+        </button>
+        {progress.running&&<span role="status"> 正在核算… {progress.message}</span>}
+      </div>}
+      {progress.error&&<p role="alert" className="field-error">{progress.error}</p>}
+      <DraftScope scope={scope} inputCount={count} expanded>
+        {matrix&&<CombinationMatrix data={matrix} {...{scope,onLocate,limitsEnabled,limitsBusy}}
+          onToggleLimits={onToggleLimits ? setLimitChange : undefined}/>}
+        {onToggleLimits&&(limitsEnabled||(!matrix?.canLimit&&expanded))&&
+          <button type="button" className="button secondary small" disabled={limitsBusy}
+            onClick={()=>setLimitChange(!limitsEnabled)}>
+            {limitsEnabled?'取消关联限定':'预览按已列组合收窄范围'}
+          </button>}
+      </DraftScope>
+    </section>}
+    {!assigning&&(coreGroups.length>0||pendingLinked.length>0)&&(()=>{
+      const batchItems=[
+        ...coreGroups.map(item=>({kind:'core',key:'core:'+item.key,item})),
+        ...pendingLinked.map(block=>({kind:'linked',key:'linked:'+block.group,block})),
+      ]
+      const limit=2
+      const visible=showAllActions?batchItems:batchItems.slice(0,limit)
+      const hiddenCount=batchItems.length-visible.length
+      return <section className="draft-batch-actions" aria-label={coreGroups.length&&!pendingLinked.length?'母核与变量处理':!coreGroups.length?'相连变量处理':'待处理分组'}>
+        {visible.map(entry=>entry.kind==='core'
+          ? <div key={entry.key} className="draft-review-row">
+              <div><strong>{entry.item.reason} · {entry.item.rows.length} 条</strong>
+                {groups.length>1&&<span>{entry.item.name}</span>}</div>
+              {onReviewCore&&<button type="button" className="button primary small" onClick={()=>onReviewCore(entry.item)}>核对母核与变量</button>}
+            </div>
+          : <LinkedReviewRow key={entry.key} block={entry.block} splitPath={linkedSplitPath} onEdit={onEditLinked}/>)}
+        {batchItems.length>limit&&<div className="draft-review-more">
+          <button type="button" className="text-button" aria-expanded={showAllActions}
+            onClick={()=>setShowAllActions(!showAllActions)}>
+            {showAllActions?'收起其余待处理分组':`另有 ${hiddenCount} 组待处理`}
+            <ChevronDown size={14} aria-hidden="true"/>
+          </button>
+        </div>}
+      </section>
     })()}
     {assigning&&<GenerationProgress job={chainAiJob}/>}
     {!assigning&&chainReport&&<LinkedChainReport key={chainReport.job_id+chainReport.status} report={chainReport}
       structure={draft.structures[chainReport.group]} onApply={onApplyChain}
       splitPath={linkedSplitPath} onSaveRepair={onSaveChainRepair} onEditLinked={onEditLinked} onLocate={onLocate}/>}
-    {matrix&&<details className="inline-details matrix-section" open={Boolean(scope.extra_examples.length)}>
-      <summary>查看两位点组合 · {matrix.rows.length} × {matrix.cols.length}</summary>
-      <CombinationMatrix data={matrix} {...{scope,onLocate,limitsEnabled,limitsBusy}}
-        onToggleLimits={onToggleLimits ? setLimitChange : undefined}/>
-    </details>}
-    {limitChange!==null&&onToggleLimits&&<LimitPreview path={limitsPath} enable={limitChange}
+    {limitChange!==null&&onToggleLimits&&<LimitPreview key={limitsPath+':'+limitChange} path={limitsPath} enable={limitChange}
       before={scope} total={source?.records.length??'—'} busy={limitsBusy}
       onSave={onToggleLimits} onClose={()=>setLimitChange(null)}/>}
-    {(validation||scope)&&<div className="stage1-meta-bar">
-      {validation&&<IntegrityReport report={validation} onLocate={onLocate}/>}
-      {scope&&<DraftScope scope={scope} inputCount={source?.records.length??'—'}/>}
-    </div>}
-    {!assigning&&reviewCard&&<section className="draft-review-card" aria-label="草稿待核对">
-      <div className="draft-review-meta">
-        {!pendingLinked.length&&auditIssues.length>0&&<strong>成文待核对</strong>}
-        {coverageText&&<span>{coverageText}</span>}
-        {outcome?.scope==='open'&&<span>部分核算</span>}
-        {!!outcome?.extras?.length&&<span>额外覆盖 {outcome.extras.length} 条</span>}
-        {positionReview&&<span>通式连接位置待核对</span>}
-        {chainAiJob?.status==='failed'&&<span>本次自动归属未完成，请查看待处理分组。</span>}
-      </div>
-      {pendingLinked.map(block=><LinkedReviewRow key={block.group} block={block} splitPath={linkedSplitPath} onEdit={onEditLinked}/>)}
-      {auditIssues.length>0&&<AuditDetails issues={auditIssues} linked={pendingLinked.length>0}/>}
-    </section>}
     {subDefinitions.length>0&&<div className="draft-sub-definitions" aria-label="已拆分的子 R 位">
       <strong>已拆分的子 R 位：</strong>
+      {removeError&&<p role="alert" className="field-error">{removeError}</p>}
       <div className="chips">
         {subDefinitions.map(split=><span className="chip split-summary-chip" key={split.id}>
           <span>{split.formula_label} · {split.site_label || `R${split.site}`} → {split.variables.join('、')}（覆盖 {split.matched_count} 种片段）</span>

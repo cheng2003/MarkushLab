@@ -1,6 +1,7 @@
-import React, {useEffect, useState} from 'react'
+import React, {useEffect, useRef, useState} from 'react'
 import {api, issueName} from './api'
 import {Busy, Mol} from './common'
+import {TraceDecision} from './AssignmentDecisions'
 
 const statusLabels = {
   rebuilt: '回拼一致',
@@ -116,11 +117,19 @@ function shortValueLabel(term) {
   return text.length > 18 ? text.slice(0, 16) + '…' : text
 }
 
-export default function InputAssignmentTrace({path, line, refreshKey, onHighlight, activeAtoms}) {
+export default function InputAssignmentTrace({path, line, refreshKey, onHighlight, activeAtoms, onDecide, busy, locate}) {
+  const trace = useRef(null)
   const [opened,setOpened] = useState(false)
   const [result,setResult] = useState(null)
   const [error,setError] = useState('')
   const [highlight,setHighlight] = useState(null)
+  useEffect(()=>{
+    if (locate) {
+      trace.current.open = true
+      trace.current.querySelector('summary').focus()
+      trace.current.scrollIntoView({block:'center'})
+    }
+  },[locate])
   useEffect(()=>{
     let active = true
     setError('')
@@ -204,7 +213,7 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         })}
       </div>}
     </div>}
-    <details className="inline-details input-assignment-trace" onToggle={event=>setOpened(event.currentTarget.open)}>
+    <details ref={trace} className="inline-details input-assignment-trace" onToggle={event=>setOpened(event.currentTarget.open)}>
       <summary>查看逐分子取值与追溯</summary>
       {opened&&!result&&!error&&<Busy>正在核对原始结构与取值…</Busy>}
       {error&&<p role="alert" className="field-error">{error}</p>}
@@ -214,6 +223,7 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         {draftCoverageLabels[result.draft_coverage]&&<p>{draftCoverageLabels[result.draft_coverage]}</p>}
         {result.issues?.map((issue,index)=><p className="field-error" key={index}>{issue.sites.join('、')} {issue.reason}</p>)}
         {result.problems.map(reason=><p key={reason}>{issueName[reason]||reason}</p>)}
+        <TraceDecision trace={result} {...{line, onDecide, busy}}/>
         <PartialEvidence entries={result.partial_evidence}/>
         {result.assignments.map(item=><Assignment key={item.group} item={item} onHighlight={atoms=>{setHighlight(atoms); onHighlight?.(atoms)}}/>)}
         {result.previous_assignment&&<details>

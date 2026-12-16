@@ -231,7 +231,6 @@ input::placeholder,textarea::placeholder { color: #829092; }
 .draft-paper .draft-line.choice, .draft-paper .draft-line.choice-heading { text-indent: 0; padding-inline-start: 2em; }
 .draft-paper .draft-line.subchoice { text-indent: 0; padding-inline-start: 3.5em; }
 .draft-scope-note { margin: 8px 0; color: var(--muted); font-size: 13px; }
-.draft-review-card { display: grid; gap: 9px; margin: 10px 0; padding: 12px 14px; border: 1px solid #e7dac0; border-radius: 9px; background: #fdfbf6; font-size: 13px; }
 .chain-review-card { display: grid; gap: 12px; margin: 12px 0; padding: 14px; border: 1px solid #d0e2d9; border-radius: 12px; background: #f6faf7; }
 .chain-review-card-head, .chain-review-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .chain-review-title { display: flex; align-items: flex-start; min-width: 0; gap: 10px; }
@@ -268,11 +267,6 @@ input::placeholder,textarea::placeholder { color: #829092; }
   .chain-review-card-head { flex-wrap: wrap; }
   .chain-review-card { padding: 11px; }
 }
-.draft-review-meta,.draft-review-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.draft-review-meta { color: #634a26; }
-.draft-review-row { justify-content: space-between; }
-.draft-review-row strong { color: var(--ink); font-size: 14px; }
-.draft-review-row p { margin: 3px 0 0; color: var(--muted); }
 .draft-review-details { color: var(--muted); }
 .draft-review-details summary { cursor: pointer; width: fit-content; }
 .draft-review-details ul { margin-block: 6px; padding-inline-start: 20px; }
@@ -766,18 +760,6 @@ select.layer-model { padding: 6px 11px; border-color: #d7e2de; color: #294348; f
 .trace-chip:disabled { opacity: .78; cursor: default; }
 .trace-pos-btn { padding: 2px 6px; border: 1px solid #d5e2de; border-radius: 5px; background: #fff; color: var(--brand); font-size: 11px; font-weight: 600; }
 .trace-pos-btn.active { background: var(--brand); color: #fff; border-color: var(--brand); }
-.stage1-action-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 10px 14px; margin: 10px 0 6px; border: 1px solid #d4e4de; border-radius: 9px; background: #f4faf7; }
-.stage1-action-banner.compact { padding: 7px 12px; background: #f7fbf9; border-color: #dcebe5; }
-.stage1-action-banner.status-needs_correction { border-color: #ebd0a7; background: #fffaf2; }
-.stage1-action-banner.status-expanded, .stage1-action-banner.status-partial { border-color: #d7e4df; background: #f6fbf9; }
-.stage1-checks-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.stage1-clean-summary { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: #0e5d4a; }
-.stage1-clean-summary i { font-style: normal; font-weight: 800; }
-.check-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid transparent; }
-.check-pill i { font-style: normal; font-weight: 800; }
-.check-pill.ok { background: #e3f4ec; border-color: #bde0d0; color: #0e5d4a; }
-.check-pill.warn { background: #fef3dc; border-color: #ebd09b; color: #8c4d0f; }
-.stage1-quick-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .chain-review-actions-left { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .chain-adjust-panel { margin-top: 10px; padding: 10px 12px; border: 1px dashed #c6dcd4; border-radius: 8px; background: #f8fcfa; display: flex; flex-direction: column; gap: 8px; }
 .chain-adjust-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -790,7 +772,29 @@ select.layer-model { padding: 6px 11px; border-color: #d7e2de; color: #294348; f
 .finding-row { gap: 8px; }
 .scheme-preview-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 10px 14px; margin: 0 0 14px; border: 1px solid #c7dfd7; border-radius: 9px; background: #eef7f4; color: #193b35; font-size: 13px; }
 .scheme-preview-banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.stage1-meta-bar { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 16px; margin: 2px 0 8px; }
-.stage1-meta-bar .compact-meta { margin: 0; font-size: 12px; color: var(--muted); }
-.stage1-meta-bar .compact-meta[open] { flex: 1 0 100%; }
-.stage1-meta-bar .compact-meta > summary { padding: 2px 0; font-size: 12px; font-weight: 500; color: var(--muted); }
+
+.core-decision { width: min(920px,95vw); max-height: 90vh; overflow: auto; color: var(--ink); border: 0; border-radius: 14px; padding: 22px; }
+.core-decision::backdrop { background: #10242db3; }
+.core-decision h2 { margin: 0; font-size: 19px; }
+.core-decision p { margin: 6px 0 14px; font-size: 14px; }
+.core-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,315px),1fr)); gap: 14px; margin-bottom: 16px; }
+.core-options section { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); padding: 15px; display: flex; gap: 7px; flex-direction: column; font-size: 14px; }
+.core-options section .mol { height: clamp(135px,24vh,230px); }
+.core-options section button { margin-top: auto; }
+.core-options b { font-size: 17px; color: var(--brand); }
+.core-options .core-loss { color: #964110; }
+.core-options details { max-height: 88px; overflow: auto; overflow-wrap: anywhere; color: var(--muted); }
+.core-options summary { cursor: pointer; color: var(--brand-dark); }
+.core-decision.save-confirmation { width: min(560px,95vw); }
+.core-decision .modal-footer { flex-wrap: wrap; gap: 8px; }
+.assessment-comparison .panel-padding { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,265px),1fr)); gap: 12px; font-size: 13px; }
+.assessment-comparison .chip { margin-left: 8px; }
+.assessment-comparison p { margin: 3px 0; }
+.assessment-comparison small { color: var(--muted); }
+.assessment-comparison .alert { margin: 0 16px 14px; }
+
+.chain-compare { margin-top: 10px; }
+.chain-compare .chips { margin: 8px 0; gap: 8px; }
+.chain-trial { display: flex; justify-content: space-between; flex-wrap: wrap; width: 100%; border: 1px solid var(--line); gap: 6px; padding: 9px 12px; background: white; border-radius: 8px; color: var(--ink); margin: 6px 0; font-size: 13px; }
+.chain-trial[aria-pressed=true] { border-color: var(--brand); color: var(--brand-dark); background: #e8f6ed; }
+.chain-trial small { width: 100%; text-align: left; }

@@ -1,0 +1,477 @@
+"""Batch and edited drawings share the same finite, round-trip checked row candidates."""
+from collections import defaultdict
+from itertools import combinations, islice, permutations, product
+from math import prod
+
+from rdkit import Chem, rdBase
+
+from .chemistry import (ATOM_VARIABLE, ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count, atom_variable_positions,
+                        decompose, draft_attachment_atoms, molecule, rebuild, serialize_draft_mol, set_x1_element)
+from .term_semantics import (CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain,
+                             remove_vacant, vacant_endpoint)
+from .stage1_mutations import _remap_ports, combo_key, term_key
+
+MAX_ROW_CHOICES = 64
+MAX_X_COMBINATIONS = 16
+MAX_CONCRETE_TRIALS = 64
+MAX_PLACEMENT_TRIALS = 256
+
+
+def concrete_core(group, values):
+    core = molecule(group["core"])
+    count = atom_variable_count(group)
+    if count:
+        positions = atom_variable_positions(core, count, atom_choices=group.get("atom_choices"))
+        choices = dict(term.split("=", 1) for term in values)
+        for i, atom in positions.items():
+            symbol = choices.get(f"X{i}")
+            if symbol not in ELEMENT_VALUES:
+                raise ValueError(f"缺少 X{i} 取值")
+            atom.SetAtomMapNum(0)
+            set_x1_element(atom, ELEMENT_VALUES[symbol])
+    return core
+
+
+def possible_absences(core, choices):
+    if not choices:
+        return
+    for site, atom in draft_attachment_atoms(core).items():
+        if atom.GetDegree() != 1:
+            continue
+        try:
+            vacant_endpoint(core, site, choices)
+        except ChemicalExclusion:
+            continue
+        yield site
+
+
+def concrete_variants(group, domains):
+    """Sanitize only after removing each possible subset of absent aromatic N ports.
+
+    Two subsets with the same unlabelled graph can assign a substituent to
+    different sites. Keep both. Charge even rejected variants to one budget.
+    """
+    if not domains:
+        yield group["core"], [], []
+        return
+    choices = group.get("atom_choices")
+    remaining = MAX_CONCRETE_TRIALS
+    for option in product(*domains):
+        variables = [f"X{i}={s}" for i, s in enumerate(option, 1)]
+        base = concrete_core(group, variables)
+        possible = sorted(possible_absences(base, choices))
+        remaining -= 1 << len(possible)
+        if remaining < 0:
+            raise CandidateSearchLimit("X 取值与局部缺位组合超过搜索上限，请缩小取值范围。")
+        for size in range(len(possible) + 1):
+            for vacant in combinations(possible, size):
+                concrete = remove_vacant(Chem.Mol(base), vacant, choices)
+                with rdBase.BlockLogs():
+                    try:
+                        Chem.SanitizeMol(concrete)
+                    except (Chem.AtomValenceException, Chem.KekulizeException, Chem.AtomKekulizeException):
+                        continue
+                yield serialize_draft_mol(concrete), variables, [f"[*:{i}]" for i in vacant]
+
+
+def _stereo_count(mol):
+    return (sum(bool(a.GetChiralTag()) for a in mol.GetAtoms()),
+            sum(bool(b.GetStereo()) for b in mol.GetBonds()))
+
+
+def _without_stereo(mol):
+    # Only a comparison key. Never return a stripped structure as a candidate.
+    copy = Chem.Mol(mol)
+    Chem.RemoveStereochemistry(copy)
+    return serialize_draft_mol(copy)
+
+
+def _stereo_extension(before, after):
+    if after is None or _without_stereo(before) != _without_stereo(after):
+        return False
+    if sum(_stereo_count(after)) <= sum(_stereo_count(before)):
+        return False
+    # RDKit's substructure match by itself ignores atom map numbers. Require
+    # one exact labelled isomorphism that also respects all existing stereo.
+    return any(all(before.GetAtomWithIdx(i).GetAtomMapNum() == after.GetAtomWithIdx(j).GetAtomMapNum()
+                   for i,j in enumerate(order))
+               for order in after.GetSubstructMatches(before, useChirality=True, uniquify=False, maxMatches=128))
+
+
+def _stereo_gap(original, completed, parts, target, *, can_suggest):
+    """A subcore inferred during decomposition is never authority to edit the drawing."""
+    before, after = molecule(original), molecule(completed)
+    if not _stereo_extension(before, after):
+        return None
+    observed = rebuild(original, parts)
+    if observed == target or _without_stereo(molecule(observed)) != _without_stereo(molecule(target)):
+        return None
+    if rebuild(completed, parts) != target:
+        return None
+    before_counts, after_counts = _stereo_count(before), _stereo_count(after)
+    missing = "及".join(label for label, old, new in zip(("手性", "双键 E/Z"), before_counts, after_counts,
+                                                        strict=True) if old < new)
+    return {"code":"stereo_missing", "reason":f"输入已指定{missing}，当前母核未标明。请确认后补图并重新试算。",
+            **({"suggested_core":completed} if can_suggest else {})}
+
+
+def drawing_assignments(split, records, concrete, *, can_suggest):
+    """Keep inferred stereochemistry in review and out of the drawn assignments."""
+    keys = {row["id"]:row["key"] for row in records}
+    for sub in split["groups"]:
+        completed = sub.get("core")
+        for key, parts in sub["assignments"].items():
+            if completed and completed != concrete:
+                try:
+                    gap = _stereo_gap(concrete, completed, parts, keys[key], can_suggest=can_suggest)
+                except (RuntimeError, ValueError):
+                    gap = {"code":"calculation_failed", "reason":"补图构型核对发生异常，尚未核完本条归属。"}
+                if gap:
+                    split["pending"].append({"id":key, **gap})
+                    continue
+            yield key, parts
+
+
+def split_concrete(group, records, concrete, variables, vacancies):
+    """Return concrete cuts in the port namespace of the original drawing.
+
+    Removing an X map or vacant position frees an integer. Canonicalization
+    can also reorder bonds. Only a named R–R edge with the same bond type
+    identifies an internal port across these two representations.
+    """
+    from .linked_r_graph import internal_connections
+
+    mapping = {}
+    if concrete != group["core"]:
+        original = internal_connections(molecule(group["core"]))
+        actual = internal_connections(molecule(concrete))
+        if original.keys() != actual.keys():
+            raise ReconstructionUncertain("具体化后相连 R 位或键型改变，无法对应原通式端口。")
+        mapping = {port: original[edge] for edge, port in actual.items() if port != original[edge]}
+
+    def restore(parts):
+        return [*variables, *vacancies, *_remap_ports(parts, mapping)]
+
+    split = decompose(records, concrete, collect_choices=True)
+    can_suggest = concrete == group["core"] and not variables and not vacancies
+    assignments = [(key, restore(parts)) for key, parts in drawing_assignments(
+        split, records, concrete, can_suggest=can_suggest)]
+    for item in split["pending"]:
+        if item.get("fragments"):
+            item["fragments"] = restore(item["fragments"])
+        if item.get("candidate_groups"):
+            item["candidate_groups"] = [restore(parts) for parts in item["candidate_groups"]]
+    return assignments, split["pending"]
+
+
+def stereo_conflict(core, mol, bare, sites):
+    """Diagnose a disagreement only with an actual labelled cut and the same constitution."""
+    if not any(_stereo_count(core)) or not sites:
+        return False
+    orders = mol.GetSubstructMatches(bare, useChirality=False, uniquify=False, maxMatches=128)
+    choices = aligned_terms(core, mol, orders, sites)
+    if not choices:
+        return False
+    original = serialize_draft_mol(core)
+    expected = _without_stereo(mol)
+    for parts in choices:
+        try:
+            built = rebuild(original, parts)
+        except ChemicalExclusion:
+            continue
+        if built != serialize_draft_mol(mol) and _without_stereo(molecule(built)) == expected:
+            return True
+    return False
+
+
+def aligned_terms(core, mol, orders, sites):
+    """Enumerate cuts at explicit ports, including two labelled branches on the same atom.
+
+    Mappings exchanging a fixed group with a variable stay manual even when the
+    resulting term sets coincide. None indicates an unfinished search.
+    """
+    ports = [a.GetAtomMapNum() for a in core.GetAtoms() if not a.GetAtomicNum()]
+    found = {}
+    trials = 0
+    for order in orders:
+        mapped = set(order)
+        slots = defaultdict(list)
+        for (anchor, kind), port in zip(sites, ports, strict=True):
+            slots[order[anchor], kind].append(port)
+        edges = defaultdict(list)
+        for index in order:
+            for bond in mol.GetAtomWithIdx(index).GetBonds():
+                if bond.GetOtherAtomIdx(index) not in mapped:
+                    edges[index, bond.GetBondType()].append(bond.GetIdx())
+        if any(len(bonds) > len(slots.get(label, ())) for label, bonds in edges.items()):
+            continue
+        possibilities = []
+        for label, ids in slots.items():
+            n = len(edges[label])
+            possibilities.append(list(islice(permutations(ids, n), MAX_PLACEMENT_TRIALS+1)))
+        # Symmetry can generate many placements of a single assignment. Work
+        # and distinct complete choices have separate bounds.
+        if trials + prod(map(len, possibilities)) > MAX_PLACEMENT_TRIALS:
+            return None
+        for placement in product(*possibilities):
+            trials += 1
+            cuts = {bond:p for label, values in zip(slots, placement, strict=True)
+                    for bond, p in zip(edges[label], values, strict=True)}
+            parts = [f"[H][*:{p}]" for p in ports if p not in cuts.values()]
+            if cuts:
+                broken = Chem.FragmentOnBonds(mol, list(cuts), dummyLabels=[(v,v) for v in cuts.values()])
+                for atom in list(broken.GetAtoms())[mol.GetNumAtoms():]:
+                    atom.SetAtomMapNum(atom.GetIsotope())
+                    atom.SetIsotope(0)
+                for indices in Chem.GetMolFrags(broken):
+                    if not mapped.intersection(indices):
+                        parts.append(Chem.MolFragmentToSmiles(broken, atomsToUse=list(indices), isomericSmiles=True))
+            found[combo_key(parts)] = sorted(parts)
+            if len(found) > MAX_ROW_CHOICES:
+                return None
+    return list(found.values())
+
+
+def _linked_assignments(row, initial):
+    """Reconstitute each complete proposed assignment, keeping unrelated branches."""
+    keep = [part for part in initial if term_key(part) != row["original"]]
+    if len(initial) - len(keep) != 1:
+        return
+    for key in ("cuts", "optional_bond_cuts", "ring_hydrogen_cuts"):
+        for cut in row.get(key, ()):
+            yield [*keep, *(f"{site}={part}" for site, part in zip(row["sites"], cut, strict=True))]
+
+
+def linked_terms(row, initial):
+    """The advisor pairs these entries with the original cuts by index."""
+    terms = list(islice(_linked_assignments(row, initial), MAX_ROW_CHOICES + 1))
+    return terms if len(terms) <= MAX_ROW_CHOICES else []
+
+
+def linked_drawing_choices(row, initial):
+    """Two strategies may propose the same allocation. Count it only once."""
+    choices = {}
+    for parts in _linked_assignments(row, initial):
+        choices.setdefault(combo_key(parts), parts)
+        if len(choices) > MAX_ROW_CHOICES:
+            return [], True
+    return list(choices.values()), False
+
+
+def solve_rows(group, records):
+    """Keep ambiguous alignments separate from unique solutions, even across X choices."""
+    count = atom_variable_count(group)
+    choices = group.get("atom_choices")
+    core = molecule(group["core"])
+    if not core:
+        raise ValueError("当前通式无法解析。")
+    if count:
+        atom_variable_positions(core, count, atom_choices=choices)
+    domains = [(choices or {}).get(f"X{i}", ("CH","N")) for i in range(1, count+1)]
+    rows = {r["id"]:r for r in records if not r["problems"]}
+    if not rows:
+        return {}, {}
+    if prod(map(len,domains)) > MAX_X_COMBINATIONS:
+        return {}, {key:dict(code="search_limited", reason="X 取值组合超过试算上限，请缩小取值范围。", options=[])
+                    for key in rows}
+    found = defaultdict(dict)
+    diagnostics, uncertain, incomplete, alignments = {}, set(), set(), {}
+    exclusions, failed = {}, set()
+    sources = defaultdict(list)
+
+    def accept(identifier, parts):
+        if len(parts) > 100 or any(len(t) > 4000 for t in parts):
+            incomplete.add(identifier)
+            return
+        try:
+            built = rebuild(group["core"], parts, x_sites=count, atom_choices=choices)
+            target = rows[identifier]["key"]
+            if built != target:
+                # Competing cuts at one atom can require different stereo
+                # drawings. Explain the gap without choosing the R numbering.
+                product_mol, input_mol = molecule(built), molecule(target)
+                if (_without_stereo(product_mol) == _without_stereo(input_mol)
+                        and sum(_stereo_count(product_mol)) < sum(_stereo_count(input_mol))):
+                    diagnostics[identifier] = dict(code="stereo_missing",
+                        reason="输入已指定立体构型。请核对变量方向，补画手性或双键 E/Z 后重新试算。")
+                return
+            signature = combo_key(parts)
+        except ChemicalExclusion as error:
+            exclusions.setdefault(identifier, str(error))
+            return
+        except (ValueError, RuntimeError):
+            failed.add(identifier)
+            return
+        values = found[identifier]
+        if signature in values:
+            return
+        if len(values) >= MAX_ROW_CHOICES:
+            incomplete.add(identifier)
+        else:
+            values[signature] = parts
+
+    try:
+        variants = list(concrete_variants(group, domains))
+    except CandidateSearchLimit as exc:
+        return {}, {key:dict(code="search_limited", reason=str(exc), options=[]) for key in rows}
+    except (ValueError, RuntimeError):
+        variants = []
+        failed.update(rows)
+    for concrete, variables, vacancies in variants:
+        try:
+            assignments, pending_rows = split_concrete(group, list(rows.values()), concrete, variables, vacancies)
+        except CandidateSearchLimit:
+            incomplete.update(rows)
+            break
+        except (ValueError, RuntimeError):
+            # A failed concrete drawing may have supplied another valid alternative.
+            failed.update(rows)
+            break
+        for key, terms in assignments:
+            sources[key].append(None)
+            accept(key, terms)
+        for item in pending_rows:
+            key = item["id"]
+            code = item.get("code")
+            if item.get("alignments"):
+                alignments[key] = item["alignments"]
+            if item.get("candidate_groups") or item.get("atoms"):
+                uncertain.add(key)
+                sources[key].append(item.get("fragments") or None)
+                for terms in item.get("candidate_groups", ()):
+                    accept(key, terms)
+            if code == "calculation_failed":
+                failed.add(key)
+            if item.get("candidates_truncated") or code == "search_limited":
+                incomplete.add(key)
+            if key not in diagnostics or code in ("stereo_missing", "stereo_conflict"):
+                diagnostics[key] = item
+    auto, pending = {}, {}
+    for key in rows:
+        options = list(found[key].values())
+        if key in failed:
+            pending[key] = dict(code="calculation_failed", reason="候选核算发生异常，未能核完全部归属，请重新试算或单独核对。", options=[])
+        elif key in incomplete:
+            pending[key] = dict(code="search_limited", reason="搜索达到上限，未能核完全部归属，请单独核对。", options=[])
+        elif len(options) == 1 and key not in uncertain:
+            auto[key] = options[0]
+        else:
+            item = diagnostics.get(key, {})
+            code = ("stereo_missing" if not options and item.get("code") == "stereo_missing" else
+                    "ambiguous_assignment" if options or key in uncertain else
+                    "chemical_exclusion" if key in exclusions or not variants else item.get("code", "template_mismatch"))
+            reason = ("有多种可回拼的归属，请确认各位置的取值。" if len(options)>1 else
+                      "同一取值有多个骨架对齐位置，仍需核对连接位置。" if options else
+                      "当前 X 取值与母核的连接或芳香性不兼容。" if not variants else
+                      item["reason"] if code == "stereo_missing" else
+                      exclusions.get(key) or item.get("reason", "无法按当前画法完整回拼。"))
+            pending[key] = dict(code=code, reason=reason, options=options, alignments=alignments.get(key, []))
+            if code == "stereo_missing" and item.get("suggested_core"):
+                pending[key]["suggested_core"] = item["suggested_core"]
+            # A position rule can resolve a cut, never a competing scaffold or X assignment.
+            if len(options) > 1 and len(sources[key]) == 1 and sources[key][0]:
+                pending[key]["unsplit"] = sources[key][0]
+    return auto, pending
+
+
+def drawing_positions(group, records, pending, families):
+    """A shortcut may only select exact options already verified for each numbered row."""
+    from .linked_r_batch import linked_r_chain, position_choices
+
+    originals = {k:v["unsplit"] for k,v in pending.items() if v.get("unsplit")}
+    if len(originals) < 2 or len(linked_r_chain(molecule(group["core"]))) != 1:
+        return []
+    choices = {(key, combo_key(parts)): option["key"]
+               for family in families for option in family["options"]
+               for key,parts in option["assignments"].items() if key in originals}
+    proposals = position_choices({**group, "assignments":originals}, records, verified_options=choices)
+    return [p for p in proposals if p["matching"] >= 2]
+
+
+def supplement_cuts(group, pending, inputs, history, *, review):
+    """Recheck optional links even if several ordinary heavy-atom cuts exist.
+
+    Only a known single starting fragment can be recut. Never conflate
+    competing scaffold orientations, X values or independently moving sites.
+    """
+    from .drawing_alternatives import reviewed_cuts
+    from .linked_r_batch import linked_r_chain
+
+    if len(linked_r_chain(molecule(group["core"]))) != 1:
+        return
+    for key, item in pending.items():
+        if not item.get("unsplit") or not item["options"] or item.get("alignments"):
+            continue
+        choices = {combo_key(parts):parts for parts in item["options"]}
+        lesson = history.get(key, {}).get("chosen")
+        if not review and (not lesson or tuple(lesson) in choices):
+            continue
+        for parts in reviewed_cuts(group, item["options"][0], inputs[key]):
+            choices.setdefault(combo_key(parts), parts)
+        if len(choices) > MAX_ROW_CHOICES:
+            pending[key] = dict(code="search_limited", reason="补充切口后超过候选上限，请单独核对。", options=[])
+        elif lesson and tuple(lesson) not in choices:
+            pending[key] = dict(code="prior_unresolved", reason="原示教未能按本图重现，请核对原归属。", options=[])
+        else:
+            item["options"] = list(choices.values())
+
+
+def _shape(term):
+    """A class is a presentation aid, never permission to adopt an assignment."""
+    if ATOM_VARIABLE.fullmatch(term):
+        return ("X",term)
+    linked = LINKED_R_VALUE.fullmatch(term)
+    value = linked[2] if linked else term
+    mol = molecule(value)
+    site = linked[1] if linked else "R"
+    if (not linked or any(a.GetIsotope() or a.GetFormalCharge() or a.GetChiralTag() for a in mol.GetAtoms())
+            or any(b.GetStereo() for b in mol.GetBonds())):
+        return (site,term_key(term))
+    if not mol.GetNumHeavyAtoms():
+        return (site,term_key(term))
+    # Abstract terminal substituents and one-atom links. Keep the exact
+    # longer inner fragments, bond types and numbered connection ports.
+    ports = [a for a in mol.GetAtoms() if not a.GetAtomicNum()]
+    if len(ports) == 2 and mol.GetNumHeavyAtoms() == 1:
+        return (site, "link", tuple(sorted((p.GetAtomMapNum(), str(p.GetBonds()[0].GetBondType())) for p in ports)))
+    if len(ports) != 1:
+        return (site,term_key(term))
+    port, = ports
+    near = port.GetNeighbors()[0]
+    return (site, "tail", port.GetAtomMapNum(), str(port.GetBonds()[0].GetBondType()),
+            mol.GetNumHeavyAtoms(), mol.GetRingInfo().NumRings(), near.GetIsAromatic(),
+            near.IsInRing(), near.GetDegree(), str(near.GetHybridization()) if near.IsInRing() else "")
+
+
+def grouped_choices(pending):
+    """Share a button only if every option has a unique counterpart in every member."""
+    families = {}
+    for identifier, item in pending.items():
+        if not item["options"]:
+            continue
+        signatures = [tuple(sorted(_shape(t) for t in parts)) for parts in item["options"]]
+        if len(set(signatures)) != len(signatures):
+            signatures = [combo_key(parts) for parts in item["options"]]
+        ordered = sorted(zip(signatures, item["options"], strict=True), key=lambda pair:pair[0])
+        signature = tuple(k for k,_ in ordered)
+        # At most one variable may differ within each proposed cut. Recompute
+        # the intersection against every member, not only the first example.
+        if existing := families.get(signature):
+            for option, (_, parts) in zip(existing["options"], ordered, strict=True):
+                common = option["common"] & set(combo_key(parts))
+                if len(common) < len(parts)-1:
+                    signature = ("exact", tuple(combo_key(p) for _,p in ordered))
+                    break
+        family = families.setdefault(signature, {"key":f"F{len(families)+1}", "reason":item["reason"], "ids":[],
+            "options":[dict(key=f"O{i}", assignments={}, suggested_ids=[]) for i in range(1,len(ordered)+1)]})
+        family["ids"].append(identifier)
+        if item.get("alignments"):
+            family.setdefault("alignments", {})[identifier] = item["alignments"]
+        for option, (_, parts) in zip(family["options"], ordered, strict=True):
+            option["assignments"][identifier] = parts
+            keys = set(combo_key(parts))
+            option["common"] = option.get("common", keys) & keys
+    for family in families.values():
+        for option in family["options"]:
+            del option["common"]
+    return list(families.values())

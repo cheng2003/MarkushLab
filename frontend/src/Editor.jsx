@@ -6,6 +6,7 @@ import { Focus, ImageIcon, ScanLine, Type } from 'lucide-react'
 import 'ketcher-react/dist/index.css'
 import { Field, Modal, Mol } from './common'
 import { api } from './api'
+import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
 import { CHEMDRAW_CANVAS_SETTINGS, installKetcherLocalization, KETCHER_SIMPLIFIED_BUTTONS } from './ketcherConfig'
 
 const provider = new StandaloneStructServiceProvider()
@@ -226,16 +227,108 @@ function showFragmentAttachments(render, attachmentSites) {
   }
 }
 
-export default function StructureEditor({ value, onSave, onClose, title = 'Ketcher 结构编辑',
+function UnassignedScan({ scan, inclusion, canChoose, include, onInclude, busy }) {
+  if (!scan && !inclusion) return null
+  const ids = inclusion?.include_ids || scan.eligible_ids
+  const reasons = new Map()
+  for (const {id,reason} of scan?.pending || []) {
+    if (!reasons.has(reason)) reasons.set(reason, [])
+    reasons.get(reason).push(id)
+  }
+  return <>
+    {scan?.total>0 && <span>本批有 {scan.total} 条未归组，其他组的分子不会移入本组。</span>}
+    {ids.length>0 && <details>
+      <summary>可补入的编号（{ids.length}）</summary>
+      {ids.join('、')}
+    </details>}
+    {reasons.size>0 && <details>
+      <summary>暂不补入的编号及原因（{scan.pending.length}）</summary>
+      {[...reasons].map(([reason,items])=><div key={reason}>{items.join('、')} · {reason}</div>)}
+    </details>}
+    {scan?.note && <span className="core-loss">{scan.note}</span>}
+    {inclusion && canChoose && <label className="check-inline">
+      <input type="checkbox" disabled={busy} checked={include} onChange={event=>onInclude(event.target.checked)}/>
+      同时补入 {ids.length} 条未归组分子
+    </label>}
+  </>
+}
+
+function CutPositions({options, selected, busy, onChoose}) {
+  return <div role="group" aria-label="按位置试算切法">
+    <p>选择切分位置后会重新试算整批影响。暂不选择时，多种切法都能回拼的分子留待核对。</p>
+    <div className="core-options">
+      {options.map(option=>{
+        const active = option.id===selected
+        return <button type="button" key={option.id} className={'position-strategy-card'+(active?' selected':'')}
+          aria-label={option.title} aria-pressed={active} disabled={busy} onClick={()=>{if (!active) onChoose(option.id)}}>
+          <div className="position-strategy-head">
+            <strong>{option.title}</strong>
+            <span className="chip">{active?'已选择':'可试算'} · 匹配 {option.matching} 条</span>
+          </div>
+          <small className="muted">{option.description}</small>
+          <div className="linked-r-split-preview position-multi-preview">
+            {[['靠近骨架',option.sample_near],['外侧基团',option.sample_far]].map(([label,samples])=>
+              <div key={label}>
+                <small>{label}示例</small>
+                <Mol smiles={samples[0]} compact monochrome substituent alt={label+'示例'}/>
+              </div>)}
+          </div>
+        </button>
+      })}
+    </div>
+    {selected&&<button type="button" className="text-button" disabled={busy} onClick={()=>onChoose(null)}>取消选择，暂不切分</button>}
+  </div>
+}
+
+function CoreDecision({ plan, busy, error, onBack, onApply, onPosition }) {
+  const [includePreview, setIncludePreview] = useState(null)
+  const include = includePreview===plan.preview_id
+  const inclusion = plan.include_unassigned
+  const current = inclusion && (include || plan.strict.unchanged) ? 'include_unassigned' : 'strict'
+  return <DecisionDialog title="核对母核变化" busy={busy} onBack={onBack}>
+    <p>{plan.strict.retry ? '重算的是已保存的通式，未使用画布上未保存的修改。' : '当前版本尚未修改。'}
+      保存后会同步更新通式和权利要求草稿。</p>
+    {!!plan.strict.position_choices?.length && plan.replacement &&
+      <CutPositions options={plan.strict.position_choices} selected={plan.strict.selected_position} busy={busy} onChoose={onPosition}/>}
+    <div className="core-options">
+      {[current,'alternative'].map(choice => {
+        const item = plan[choice]
+        if (!item) return null
+        const alt = choice === 'alternative'
+        const label = alt ? '备选 · 补回连接位 R'+item.port : item.retry ? '沿用已保存的图' : '按当前画法'
+        const action = choice === 'include_unassigned' ? `确认补入 ${item.include_ids.length} 条并保存`
+          : alt ? '确认改图并保存备选' : item.retry ? '保存重算结果'
+          : plan.strict.selected_position ? '按此切法保存' : '按画布保存待核对稿'
+        return <section key={alt?'alternative':'strict'}>
+          <strong>{label}</strong>
+          <Mol smiles={item.core} xSites={item.x_sites} monochrome alt={label}/>
+          {!alt && <UnassignedScan scan={plan.strict.unassigned_scan} inclusion={inclusion}
+            canChoose={!plan.strict.unchanged} include={include} busy={busy}
+            onInclude={checked=>setIncludePreview(checked?plan.preview_id:null)}/>}
+          <SaveImpact item={item}/>
+          {alt && <span>将原来连接 {item.removed.map(n=>'R'+n).join('、')} 的部分移入取代基。请确认新增位置。</span>}
+          {!item.unchanged&&<button type="button" className="button secondary" disabled={busy || planBlocked(item)} onClick={()=>onApply(choice)}>
+            {action}</button>}
+        </section>
+      })}
+    </div>
+    {error && <p role="alert" className="field-error">{error}</p>}
+    <button type="button" className="button primary" autoFocus disabled={busy} onClick={onBack}>返回画布</button>
+  </DecisionDialog>
+}
+
+export default function StructureEditor({ value, previewCore, retrySavedCore, onSave, onClose, title = 'Ketcher 结构编辑',
                                           hint, submitLabel = '使用此结构', direct = false, cdxmlUrl,
                                           formulaXSites = null, fragmentSites = null, fragmentConnectionNote, splitConfig = null,
                                           outputMolfile = false, formulaInput = false, initialMode = 'replace' }) {
   const instance = useRef(null)
   const shellRef = useRef(null)
+  const canvasVersion = useRef(0)
   const customPortsRef = useRef(new Map())
   const scaffoldXCleanupRef = useRef(null)
   const [ready, setReady] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [corePlan, setCorePlan] = useState(null)
   const [error, setError] = useState('')
   const [smilesInput, setSmilesInput] = useState(value || '')
   const [mode, setMode] = useState(initialMode === 'split' && splitConfig ? 'split' : 'replace')
@@ -267,7 +360,8 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
       return !m || Number(m[1]) > formulaXSites
     })
   const suggestedLabels = splitSite ? [1, 2, 3, 4].filter(n => n !== splitSite).slice(0, 2).map(n => `R${n}`).join('、') : 'R1、R2'
-  const close = () => { if (!saving && !previewing) onClose() }
+  const backToCanvas = () => { setCorePlan(null); setError('') }
+  const close = () => { if (!saving && !previewing) corePlan ? backToCanvas() : onClose() }
 
   useEffect(() => {
     const shell = shellRef.current
@@ -314,11 +408,15 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
 
   useEffect(() => {
     const ketcher = instance.current
-    if (!ready || !canSplit || !ketcher) return
-    const clearPreview = () => setSplitPreview(null)
+    if (!ready || !ketcher) return
+    const clearPreview = () => {
+      canvasVersion.current++
+      setSplitPreview(null)
+      setCorePlan(null)
+    }
     ketcher.changeEvent.add(clearPreview)
     return () => ketcher.changeEvent.remove(clearPreview)
-  }, [ready, canSplit])
+  }, [ready])
 
   useEffect(() => () => {
     scaffoldXCleanupRef.current?.()
@@ -357,9 +455,15 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     return () => ketcher.changeEvent.remove(keepXLabels)
   }, [ready, formulaXSites])
 
-  async function setMolecule(smiles) {
+  function checkCanvas(version) {
+    if (!shellRef.current) throw new DOMException('编辑已结束。','AbortError')
+    if (version!==canvasVersion.current) throw new Error('画布已修改，请按当前画法重新核对。')
+  }
+
+  async function setMolecule(smiles, version=canvasVersion.current) {
+    const ketcher=instance.current
     if (!useMolfile) {
-      await instance.current.setMolecule(smiles)
+      await ketcher.setMolecule(smiles)
       return
     }
     const response = await fetch('/api/structure/molfile?'+new URLSearchParams({
@@ -374,9 +478,12 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     // RDKit can write numbered CXSMILES placeholders as "NOT [H]" query atoms.
     // Ketcher accepts the same R-group records with an explicit R# atom type.
     const compatibleMolfile = molfile.replace(/^(M  V30 \d+ )"NOT \[H\]"(?= [^\r\n]* RGROUPS=\(1 \d+\))/gm, '$1R#')
-    const editor = instance.current.editor
+    checkCanvas(version)
+    if (ketcher!==instance.current) throw new DOMException('画板已切换。','AbortError')
+    const editor = ketcher.editor
     const previous = editor.struct()
-    await instance.current.setMolecule(compatibleMolfile)
+    await ketcher.setMolecule(compatibleMolfile)
+    if (ketcher!==instance.current || !shellRef.current) throw new DOMException('画板已切换。','AbortError')
     const struct = editor.struct()
     // Ketcher resolves the load promise even when its converter rejects a molecule.
     if (struct===previous || !struct.atoms.size) {
@@ -561,34 +668,95 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
     applyCustomVar(`C${minVal}-C${maxVal}`)
   }
 
+  async function retrySaved() {
+    if (!ready || saving || previewing) return
+    const version=canvasVersion.current
+    setSaving(true);setError('')
+    try {
+      const plan=await retrySavedCore()
+      checkCanvas(version)
+      setCorePlan({...plan,canvasVersion:version})
+    }
+    catch (err) { setError(err.message || '未能重算已保存的通式。') }
+    finally { setSaving(false) }
+  }
+
+  async function choosePosition(strategy) {
+    if (saving || !corePlan?.replacement) return
+    const {replacement,canvasVersion:version} = corePlan
+    setSaving(true); setError('')
+    try {
+      checkCanvas(version)
+      const plan = await previewCore(replacement,strategy)
+      checkCanvas(version)
+      if (!plan.preview_id || plan.preview_id===corePlan.preview_id || (plan.strict.selected_position??null)!==strategy) {
+        throw new Error('未能核对所选切法，请重新试算。')
+      }
+      setCorePlan({...plan,replacement,canvasVersion:version})
+    } catch (error) {
+      setCorePlan(null)
+      setError(error.message || '所选切法试算失败，请重新核对。')
+    } finally { setSaving(false) }
+  }
+
+  async function approveCore(choice) {
+    if (saving || !corePlan?.[choice] || corePlan[choice].unchanged || planBlocked(corePlan[choice])) return
+    setSaving(true); setError('')
+    try {
+      checkCanvas(corePlan.canvasVersion)
+      await onSave({ preview_id:corePlan.preview_id, choice, confirmed:true })
+    } catch (error) {
+      if (error.status===409 || corePlan.canvasVersion!==canvasVersion.current) setCorePlan(null)
+      setError(error.message || '未能保存，请返回画布重新核对。')
+    }
+    finally { setSaving(false) }
+  }
+
   async function save() {
-    if (saving || previewing) return
+    if (!ready || saving || previewing || corePlan) return
+    const version=canvasVersion.current
     setSaving(true); setError('')
     try {
       const structure = useMolfile
         ? await exportMolfileWithAliases(instance.current, customPortsRef.current)
         : await instance.current.getSmiles()
+      checkCanvas(version)
       if (!structure) { setError('请先绘制结构。'); return }
       if (mode === 'split' && canSplit) {
-        await splitConfig.onApplySplit(structure, displayMode)
+        await splitConfig.onApplySplit(structure, displayMode, ()=>checkCanvas(version))
         onClose()
+      } else if (previewCore) {
+        const plan = await previewCore(structure)
+        checkCanvas(version)
+        if (plan.strict.requires_confirmation || planBlocked(plan.strict) || plan.alternative ||
+            plan.include_unassigned || plan.strict.position_choices?.length) {
+          setCorePlan({...plan,replacement:structure,canvasVersion:version})
+        }
+        else await onSave({ preview_id:plan.preview_id, choice:'strict' })
       } else {
         const result = formulaInput ? await api('/structure/molfile-to-smiles', {
           method:'POST', body:{molfile:structure, formula:true},
         }) : null
-        await onSave(result?.smiles ?? structure)
+        checkCanvas(version)
+        await onSave(result?.smiles ?? structure, ()=>checkCanvas(version))
       }
-    } catch (error) { setError(error.message || '无法保存当前结构，请检查连接位置。') }
+    } catch (error) {
+      if (error.name!=='AbortError') setError(error.message || '无法保存当前结构，请检查连接位置。')
+    }
     finally { setSaving(false) }
   }
 
   async function previewSplit() {
-    if (saving || previewing || !canSplit) return
+    if (!ready || saving || previewing || !canSplit) return
+    const version=canvasVersion.current
     setPreviewing(true); setError('')
     try {
       const structure = await exportMolfileWithAliases(instance.current, customPortsRef.current)
+      checkCanvas(version)
       if (!structure) { setError('请先在画布上编辑拆分模板。'); return }
-      setSplitPreview(await splitConfig.onPreviewSplit(structure, displayMode))
+      const preview=await splitConfig.onPreviewSplit(structure, displayMode)
+      checkCanvas(version)
+      setSplitPreview(preview)
     } catch (error) {
       setSplitPreview(null)
       setError(error.message || '无法匹配当前模板，请检查骨架与新放置的 R 位。')
@@ -614,12 +782,14 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
 
   async function loadFormulaImage() {
     if (!formulaImage || !ready || saving || previewing) return
+    const version=canvasVersion.current
     setPreviewing(true); setError(''); setImageResult(null)
     try {
       const body = new FormData()
       body.append('file', formulaImage)
       const result = await api(`/structure/image-to-formula?x_sites=${formulaXSites || 0}`, {method:'POST', body})
-      await setMolecule(result.smiles)
+      checkCanvas(version)
+      await setMolecule(result.smiles,version)
       setSmilesInput(result.smiles)
       setImageResult(result)
     } catch (error) {
@@ -706,7 +876,7 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
         {allowCustomVar&&panelButton('variables','变量','变量设置',Type)}
       </div>
     </div>
-    <div className={'structure-editor-workspace'+(drawingPanel?' with-drawing-panel':'')}>
+    <div inert={saving || previewing || !ready ? '' : undefined} className={'structure-editor-workspace'+(drawingPanel?' with-drawing-panel':'')}>
       <div className="drawing-sidebar" id={panelId} ref={panelRef} hidden={!drawingPanel}>
         {isFormula&&<section className="drawing-panel" hidden={drawingPanel!=='image'} aria-label="图片识别">
           <h3>从图片识别通式</h3>
@@ -840,14 +1010,18 @@ export default function StructureEditor({ value, onSave, onClose, title = 'Ketch
         </div>)}
       </div>
     </section>}
+    {corePlan && <CoreDecision plan={corePlan} busy={saving} error={error} onBack={backToCanvas}
+      onApply={approveCore} onPosition={choosePosition}/>}
     <div className="modal-footer">
       {error&&<span className="field-error" role="alert">{error}</span>}
+      {retrySavedCore&&<button type="button" className="button secondary" disabled={!ready||saving||previewing}
+        onClick={retrySaved}>重算已保存的图</button>}
       {cdxmlUrl&&mode!=='split'&&<a className="button secondary" href={cdxmlUrl}>下载当前版本 CDXML</a>}
       <button type="button" className="button secondary" disabled={saving||previewing} onClick={close}>取消</button>
       {mode==='split'&&canSplit&&<button type="button" className="button secondary" disabled={!ready||saving||previewing}
         onClick={previewSplit}>{previewing?'正在匹配…':'预览拆分效果'}</button>}
       <button className="button primary" disabled={!ready||saving||previewing} onClick={save}>
-        {saving?'正在保存…':mode==='split'?'保存拆分方案':submitLabel}
+        {saving?(previewCore?'正在核对…':'正在保存…'):mode==='split'?'保存拆分方案':submitLabel}
       </button>
     </div>
   </Modal>

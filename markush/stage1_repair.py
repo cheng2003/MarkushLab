@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from copy import deepcopy
 
+from .stage1_changes import edit_alignment, normalize_evidence
 from .stage1_mutations import combo_key, migrate_limits
 from .stage1_validation import check_repair, repair_issue_details
 from .work import calculate
@@ -94,8 +95,9 @@ def evaluate_repair(rules, records, previous, name, assignments, selected):
     for identifier in changed:
         group["assignments"][identifier] = assignments[identifier]
     migrate_limits(original, group, rules["claims"], draft["claims"], records)
+    normalize_evidence(draft)
     # Keep nested definitions intact. A repair that invalidates them needs human review.
-    outcome = calculate(records, draft, [], lambda _: None)
+    outcome = calculate(records, draft, [], lambda _: None, alignment=edit_alignment(rules, draft, previous))
     try:
         check_repair(previous, outcome, changed)
     except ValueError as error:
@@ -193,5 +195,5 @@ def preview_repair(rules, records, previous, working, proposal):
                           and r["id"] not in verified],
         "reason": reason or (f"已保留 {len(withheld)} 条原取值。" + repair_issue_details(diagnostics) if withheld else ""),
         "status": outcome["validation"]["status"], "scope_complete": scope["complete"],
-        "extra_count": len(scope["extra_examples"]),
+        "extra_count": scope["extra_count"],
     }}

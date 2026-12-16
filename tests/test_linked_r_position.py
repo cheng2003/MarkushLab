@@ -1,3 +1,4 @@
+from stage1_test_actions import confirm_change, core_edit, restore_revision
 import csv
 import io
 import json
@@ -162,7 +163,7 @@ def test_edit_linked_figure_by_group_and_site_keeps_other_references(tmp_path):
         assert client.post(path + "/fragment", json={**body, "replacement": "S[*:3]"}).status_code == 400
         assert client.post(path + "/fragment", json={**body, "replacement": "[*:1]C([*:3])[*:4]"}).status_code == 400
         assert client.post(path + "/fragment", json={**body, "linked_site": 8}).status_code == 404
-        edited = good(client.post(path + "/fragment", json=body))
+        edited = good(confirm_change(client, client.post(path + "/fragment", json=body)))
         result = _wait_job_long(client, project, edited["job_id"])
         assert result["verified_ids"] == ["C"]
         assert result["missing_ids"] == ["A", "B"] and len(result["extras"]) == 1
@@ -339,7 +340,7 @@ def test_branch_core_edit_splits_unique_rows_and_reviews_ambiguous_rows_through_
         for atom in new_core.GetAtoms():
             if atom.GetAtomMapNum() in (14, 22, 31):
                 atom.SetProp("atomLabel", {14: "L", 22: "Ra", 31: "Rb"}[atom.GetAtomMapNum()])
-        edited = good(client.post(f"{project}/revisions/{initial['revision_id']}/core", json={
+        edited = good(core_edit(client, f"{project}/revisions/{initial['revision_id']}/core", json={
             "group": "series", "replacement": serialize_draft_mol(new_core),
         }))
         outcome = _wait_job_long(client, project, edited["job_id"])
@@ -360,9 +361,9 @@ def test_branch_core_edit_splits_unique_rows_and_reviews_ambiguous_rows_through_
         assert _wait_job_long(client, project, edited["job_id"])["verified_ids"] == ["A"]
         rules = before["revision"]["data"]
         rules["groups"][0]["assignments"].update(confirmed["assignments"])
-        saved = good(client.post(project + "/revisions", json={
+        saved = good(confirm_change(client, client.post(project + "/revisions", json={
             **rules, "parent_id": edited["revision_id"], "write_combination_limits": True,
-        }))
+        })))
         result = _wait_job_long(client, project, saved["job_id"])
         assert result["exact"] and result["draft_scope"]["complete"]
         assert result["draft_scope"]["covered_ids"] == ["A", "B", "C"]
@@ -404,7 +405,7 @@ def test_multi_anchor_graph_splits_a_bridge_and_keeps_explicit_combinations(tmp_
                         "combinations": list(originals.values())}],
         }))
         assert _wait_job_long(client, project, initial["job_id"])["exact"]
-        edited = good(client.post(f"{project}/revisions/{initial['revision_id']}/core", json={
+        edited = good(core_edit(client, f"{project}/revisions/{initial['revision_id']}/core", json={
             "group": "series", "replacement": new_core,
         }))
         outcome = _wait_job_long(client, project, edited["job_id"])
@@ -479,7 +480,7 @@ def test_cycle_core_edit_and_review_preserve_custom_limits_and_word_endpoints(tm
             "batch_id": batch, "stage": 1, "title": "原环状片段", "groups": [group], "write_combination_limits": True,
         }))
         assert _wait_job_long(client, project, initial["job_id"])["exact"]
-        edited = good(client.post(f"{project}/revisions/{initial['revision_id']}/core", json={
+        edited = good(core_edit(client, f"{project}/revisions/{initial['revision_id']}/core", json={
             "group": "series", "replacement": "Oc1ccc([*:14]2[*:22][*:31]2)cc1",
         }))
         assert _wait_job_long(client, project, edited["job_id"])["verified_ids"] == ["A"]
@@ -530,7 +531,7 @@ def test_extending_a_chain_to_a_branch_keeps_confirmed_prefix_after_port_renumbe
             "groups": [{"name": "series", "core": old_core, "assignments": originals}],
         }))
         assert _wait_job_long(client, project, initial["job_id"])["exact"]
-        edited = good(client.post(f"{project}/revisions/{initial['revision_id']}/core", json={
+        edited = good(core_edit(client, f"{project}/revisions/{initial['revision_id']}/core", json={
             "group": "series", "replacement": new_core,
         }))
         assert _wait_job_long(client, project, edited["job_id"])["verified_ids"] == ["A"]
@@ -577,7 +578,7 @@ def test_extend_existing_chain_preserves_first_cut_groups_ambiguity_and_exports(
         for atom in core.GetAtoms():
             if atom.GetAtomMapNum() in (8, 1):
                 atom.SetProp("atomLabel", {8: "R3a", 1: "R3b"}[atom.GetAtomMapNum()])
-        edited = good(client.post(base + "/core", json={"group": "式 I", "replacement": serialize_draft_mol(core)}))
+        edited = good(core_edit(client, base + "/core", json={"group": "式 I", "replacement": serialize_draft_mol(core)}))
         assert _wait_job_long(client, project, edited["job_id"])["verified_ids"] == ["A"]
         path = f"{project}/revisions/{edited['revision_id']}"
         detail = good(client.get(path))
@@ -673,7 +674,7 @@ def test_save_automatically_resolves_chain_without_overwriting_newer_draft(tmp_p
         assert _wait_job_long(client, project, first["job_id"])["exact"]
         base = f"{project}/revisions/{first['revision_id']}"
         try:
-            saved = good(client.post(base + "/core", json={"group": "式 I", "replacement": "Oc1ccc([*:3][*:8][*:9])cc1"}))
+            saved = good(core_edit(client, base + "/core", json={"group": "式 I", "replacement": "Oc1ccc([*:3][*:8][*:9])cc1"}))
             assert started.wait(5)
             model_job = good(client.get(f"{project}/jobs/{saved['chain_ai_job_id']}"))
             assert model_job["progress"] == "正在等待 WorkBuddy 返回归类建议"
@@ -682,7 +683,7 @@ def test_save_automatically_resolves_chain_without_overwriting_newer_draft(tmp_p
             assert _wait_job_long(client, project, saved["job_id"])["verified_ids"] == ["A"]
             assert good(client.get(project))["project"]["head_id"] == saved["revision_id"]
             if scenario == "stale":
-                newer = good(client.post(base + "/restore"))
+                newer = good(restore_revision(client, base + "/restore"))
                 assert _wait_job_long(client, project, newer["job_id"])["exact"]
         finally:
             resume.set()
@@ -741,7 +742,7 @@ def test_chain_retains_ring_as_a_second_formula_and_fills_unique_terminal_hydrog
             }],
         }))
         assert _wait_job_long(client, project, first["job_id"])["exact"]
-        edited = good(client.post(f"{project}/revisions/{first['revision_id']}/core", json={
+        edited = good(core_edit(client, f"{project}/revisions/{first['revision_id']}/core", json={
             "group": "式 I", "replacement": "Oc1ccc([*:3][*:8][*:9])cc1",
         }))
         outcome = _wait_job_long(client, project, edited["job_id"])
@@ -814,7 +815,7 @@ def test_chain_offers_middle_single_bond_and_traces_the_saved_choice(tmp_path, m
         }))
         assert _wait_job_long(client, project, first["job_id"])["exact"]
         path = f"{project}/revisions/{first['revision_id']}"
-        edited = good(client.post(path + "/core", json={
+        edited = good(core_edit(client, path + "/core", json={
             "group": "式 I", "replacement": "Oc1ccc([*:3][*:8][*:9])cc1",
         }))
         assert not _wait_job_long(client, project, edited["job_id"])["verified_ids"]
@@ -889,7 +890,7 @@ def test_ai_terminal_hydrogen_rule_builds_a_new_cut_and_checks_every_input(tmp_p
         }))
         assert _wait_job_long(client, project, initial["job_id"])["exact"]
         core = "Oc1ccc([*:3][*:8][*:9])cc1"
-        edited = good(client.post(f"{project}/revisions/{initial['revision_id']}/core", json={
+        edited = good(core_edit(client, f"{project}/revisions/{initial['revision_id']}/core", json={
             "group": "series", "replacement": core,
         }))
         assert not _wait_job_long(client, project, edited["job_id"])["verified_ids"]
@@ -1016,18 +1017,42 @@ def test_hzx_146_position_split_covers_all_146_in_one_click_and_rewrites_draft(t
         assert _wait_job_long(client, project, saved["job_id"])["exact"]
         rev1 = saved["revision_id"]
 
-        # Attaching a displayed R3a to R3 covers the entire batch with one position rule.
+        # Both "after first unit" and "before last unit" cover all 146.
+        # Coverage cannot decide the 142 conflicting assignments.
         linked_core = molecule("C(#C[*:1])c1c([*:2])c2cnc([*:3][*:5])[cH:1]c2n([*:4])c1=[O:2]")
         new_site = next(atom for atom in linked_core.GetAtoms() if atom.GetAtomMapNum() == 5)
         new_site.SetProp("atomLabel", "R3a")
-        edited = good(client.post(f"{project}/revisions/{rev1}/core", json={
+        edited = good(core_edit(client, f"{project}/revisions/{rev1}/core", json={
             "group": "式 I",
             "replacement": serialize_draft_mol(linked_core),
             "format": "smiles",
         }))
-        job2 = _wait_job_long(client, project, edited["job_id"])
+        initial = _wait_job_long(client, project, edited["job_id"])
+        assert not initial["exact"] and len(initial["verified_ids"]) == 4
+        assert len(initial["missing_ids"]) == 142
+        pending_path = f"{project}/revisions/{edited['revision_id']}"
+        pending = good(client.post(pending_path + "/linked-r-splits", json={"group": "式 I"}))
+        assert pending["preserved"] == 4 and pending["remaining"] == 142
+        assert {key for row in pending["pending_groups"] for key in row["ids"]} == set(initial["missing_ids"])
+        assert {"after_unit_1", "before_last_unit"} <= {
+            row["id"] for row in pending["position_strategies"] if row["matching"] == 142
+        }
+        selected = good(client.post(pending_path + "/linked-r-splits", json={
+            "group": "式 I", "strategy": "after_unit_1",
+        }))
+        assert set(selected["assignments"]) == set(initial["missing_ids"])
+        rules = good(client.get(pending_path))["revision"]["data"]
+        original, = rules["groups"]
+        chosen = {**original, "assignments": {**original["assignments"], **selected["assignments"]}}
+        adoption = client.post(project + "/revisions", json={
+            **rules, "parent_id": edited["revision_id"], "groups": [chosen],
+        })
+        assert adoption.status_code == 409
+        assert adoption.json()["detail"]["strict"]["after"] == 146
+        adopted = good(confirm_change(client, adoption))
+        job2 = _wait_job_long(client, project, adopted["job_id"])
         assert job2["exact"] and len(job2["verified_ids"]) == 146, job2
-        rev2 = edited["revision_id"]
+        rev2 = adopted["revision_id"]
 
         # Catalog on already-split rev2 still exposes all position strategies for 1-click switching!
         catalog = good(client.post(f"{project}/revisions/{rev2}/linked-r-splits", json={"group": "式 I"}))
@@ -1114,9 +1139,9 @@ def test_hzx_146_position_split_covers_all_146_in_one_click_and_rewrites_draft(t
         # Test a single finite draft assembled from explicit trial choices.
         # The round-trip check does not select the intended patent positions.
         rules = detail["revision"]["data"]
-        checked = good(client.post(project+"/revisions", json={
+        checked = good(confirm_change(client, client.post(project+"/revisions", json={
             **rules, "parent_id": rev2, "groups": [{**rules["groups"][0], "assignments": complete_assignments}],
-        }))
+        })))
         coverage = _wait_job_long(client, project, checked["job_id"])
         assert coverage["exact"] and len(coverage["verified_ids"]) == 146
         assert len(coverage["draft_scope"]["covered_ids"]) == 146

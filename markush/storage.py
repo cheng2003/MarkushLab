@@ -65,6 +65,16 @@ CREATE TABLE IF NOT EXISTS jobs(
 CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(status,created);
 CREATE INDEX IF NOT EXISTS jobs_project_created ON jobs(project_id,created DESC);
 CREATE INDEX IF NOT EXISTS jobs_project_kind_target ON jobs(project_id,kind,target);
+CREATE TABLE IF NOT EXISTS stage1_review_assessments(
+    revision_id TEXT PRIMARY KEY REFERENCES revisions(id),
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    coverage_job_id TEXT NOT NULL REFERENCES jobs(id),
+    rules_digest TEXT NOT NULL, source_digest TEXT NOT NULL,
+    assessment_key TEXT NOT NULL, result_digest TEXT NOT NULL,
+    validation_version INTEGER NOT NULL, render_version INTEGER NOT NULL,
+    summary TEXT NOT NULL, reassessment TEXT,
+    acknowledged INTEGER NOT NULL CHECK(acknowledged IN (0,1))
+);
 CREATE TABLE IF NOT EXISTS packets(
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), task TEXT NOT NULL,
     revision_id TEXT REFERENCES revisions(id), body TEXT NOT NULL, created INTEGER NOT NULL
@@ -90,6 +100,35 @@ CREATE TABLE IF NOT EXISTS feedback(
 CREATE INDEX IF NOT EXISTS feedback_created ON feedback(created DESC);
 CREATE TABLE IF NOT EXISTS audit(
     id INTEGER PRIMARY KEY, project_id TEXT, user_id TEXT, action TEXT NOT NULL, target TEXT NOT NULL, created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stage1_change_receipts(
+    preview_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+    parent_id TEXT NOT NULL REFERENCES revisions(id), actor TEXT NOT NULL REFERENCES users(id),
+    endpoint TEXT NOT NULL, source TEXT NOT NULL, choice TEXT NOT NULL,
+    rule_digest TEXT NOT NULL, outcome_digest TEXT NOT NULL, confirmed INTEGER NOT NULL,
+    response TEXT NOT NULL, created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stage1_assignment_decisions(
+    revision_id TEXT NOT NULL REFERENCES revisions(id),
+    input_id TEXT NOT NULL, line INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('lock','reject_history')),
+    source_revision TEXT NOT NULL REFERENCES revisions(id),
+    PRIMARY KEY(revision_id,input_id), UNIQUE(revision_id,line)
+);
+CREATE TABLE IF NOT EXISTS stage1_scope_progress(
+    revision_id TEXT PRIMARY KEY REFERENCES revisions(id), assessment_key TEXT NOT NULL,
+    generation TEXT NOT NULL, result TEXT NOT NULL, evidence BLOB NOT NULL,
+    evidence_digest TEXT NOT NULL, updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stage1_drawing_scratch(
+    project_id TEXT NOT NULL REFERENCES projects(id), actor TEXT NOT NULL REFERENCES users(id),
+    batch_id TEXT NOT NULL REFERENCES batches(id), parent_id TEXT NOT NULL,
+    token TEXT NOT NULL, drawing_digest TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
+    PRIMARY KEY(project_id, actor, batch_id, parent_id)
+);
+CREATE TABLE IF NOT EXISTS stage1_drawing_history(
+    revision_id TEXT PRIMARY KEY REFERENCES revisions(id),
+    decisions TEXT NOT NULL
 );
 """
 
@@ -222,7 +261,11 @@ def enqueue(db, project, kind, target, payload, key):
 
 
 def save_revision(db, project, actor, rules, records, prior, action="revision.save", outcome=None, *,
-                  auto_total=False):
+                  auto_total=False, alignment=None, decision_change=None, lock_proof=None, teaching=None):
+    if rules["stage"] == 1:
+        from .stage1_names import naming_issues
+        if conflicts := naming_issues(rules):
+            raise ValueError(conflicts[0]["reason"])
     if any(group.get("partial_evidence") for group in rules["groups"]):
         from .partial_evidence import clear_stale_partial_evidence
         rules = {**rules, "groups": [clear_stale_partial_evidence(group) for group in rules["groups"]]}
@@ -230,10 +273,17 @@ def save_revision(db, project, actor, rules, records, prior, action="revision.sa
     db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?,NULL,NULL)", (
         identifier, project, rules["batch_id"], rules["parent_id"], rules["stage"], encode(rules), actor, now(),
     ))
+    if rules["stage"] == 1 and (rules["parent_id"] or decision_change or teaching):
+        from .stage1_decisions import inherit_decisions
+        from .stage1_drawing import inherit_teaching
+        parent = inherit_decisions(db, project, identifier, rules, records, outcome, decision_change, lock_proof,
+                                   restoring=action == "revision.restore")
+        inherit_teaching(db, identifier, rules, teaching, parent=parent)
     db.execute("UPDATE projects SET head_id=? WHERE id=?", (identifier, project))
-    job = enqueue(db, project, "coverage", identifier,
-                  {"records": records, "rules": rules, "prior": prior, "auto_total": auto_total},
-                  "coverage:" + identifier)
+    payload = {"records": records, "rules": rules, "prior": prior, "auto_total": auto_total}
+    if alignment is not None:
+        payload["alignment"] = alignment
+    job = enqueue(db, project, "coverage", identifier, payload, "coverage:" + identifier)
     if outcome is not None:
         db.execute("UPDATE jobs SET status='done',progress='已完成',result=? WHERE id=?", (encode(outcome), job))
     audit(db, project, actor, action, identifier)

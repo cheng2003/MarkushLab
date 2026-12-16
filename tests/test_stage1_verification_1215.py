@@ -1,6 +1,7 @@
 """Comprehensive Stage 1 verification tests covering local symmetry, row-level isolation,
 standalone partial evidence, readonly scheme preview/adoption guards, and 2x2 combination limits.
 """
+from stage1_test_actions import core_edit, restore_revision
 import io
 import json
 
@@ -442,7 +443,7 @@ def test_standalone_core_edit_partial_evidence_lifecycle(project_client, monkeyp
     assert res1["exact"]
 
     new_core = "[*:2]c1ccc([*:1]c2ccc([*:3])cc2)cc1"
-    edited = good(client.post(f"{project}/revisions/{rev1}/core", json={"group": "S", "replacement": new_core}))
+    edited = good(core_edit(client, f"{project}/revisions/{rev1}/core", json={"group": "S", "replacement": new_core}))
     rev2 = edited["revision_id"]
     res2 = wait_job(client, project, edited["job_id"])
     assert set(res2["verified_ids"]) == {"OK"}
@@ -481,13 +482,13 @@ def test_standalone_core_edit_partial_evidence_lifecycle(project_client, monkeyp
     # Check search limit case on a fresh core edit
     monkeypatch.setattr(standalone_sites, "MAX_PORT_STATES", 1)
     # Restore rev1 first so we can re-run core edit with search limit
-    restored = good(client.post(f"{project}/revisions/{rev1}/restore"))
+    restored = good(restore_revision(client, f"{project}/revisions/{rev1}/restore"))
     rev3 = restored["revision_id"]
     res3 = wait_job(client, project, restored["job_id"])
     assert res3["exact"]
     assert good(client.get(f"{project}/revisions/{rev3}"))["revision"]["data"]["groups"][0].get("partial_evidence", {}) == {}
 
-    edited_lim = good(client.post(f"{project}/revisions/{rev3}/core", json={"group": "S", "replacement": new_core}))
+    edited_lim = good(core_edit(client, f"{project}/revisions/{rev3}/core", json={"group": "S", "replacement": new_core}))
     rev4 = edited_lim["revision_id"]
     wait_job(client, project, edited_lim["job_id"])
     pe_lim = good(client.get(f"{project}/revisions/{rev4}"))["revision"]["data"]["groups"][0]["partial_evidence"]
@@ -547,7 +548,7 @@ def test_standalone_core_edit_with_x_variable_preserves_partial_evidence(project
     assert res1["exact"]
 
     new_core = "[cH:1]1ccccc1[*:1]c2ccccc2"
-    edited = good(client.post(f"{project}/revisions/{rev1}/core", json={"group": "XS", "replacement": new_core}))
+    edited = good(core_edit(client, f"{project}/revisions/{rev1}/core", json={"group": "XS", "replacement": new_core}))
     rev2 = edited["revision_id"]
     res2 = wait_job(client, project, edited["job_id"])
     assert set(res2["verified_ids"]) == {"SYM"}
@@ -696,7 +697,10 @@ def test_scheme_preview_readonly_and_adoption_guards(project_client):
     assert "通式的参考连接位置" in text
 
     # Acknowledge differences review succeeds while preserving non-verified validation status
-    good(client.post(f"{project}/revisions/{u_rev}/review", json={"acknowledge_differences": True}))
+    good(client.post(f"{project}/revisions/{u_rev}/review", json={
+        "acknowledge_differences": True,
+        "expected_result_digest": u_preview["stage1_assessment"]["current"]["result_digest"],
+    }))
     u_after = good(client.get(f"{project}/revisions/{u_rev}"))
     assert u_after["job"]["result"]["validation"]["status"] == "needs_correction"
 
@@ -705,7 +709,7 @@ def test_scheme_preview_readonly_and_adoption_guards(project_client):
 # Item 6: Synthetic pyridine 2x2 combinations, readonly preview, POST new revision, restore
 # =============================================================================
 
-def test_pyridine_2x2_combination_limits_and_review_gate(project_client):
+def test_pyridine_2x2_combination_limits_and_review_gate(project_client, monkeypatch):
     """Synthetic pyridine 2x2 missing one cell -> 1 extra structure:
     - GET combination-limits is strictly readonly;
     - Normal review blocks extra structures & incomplete scope;
@@ -771,7 +775,12 @@ def test_pyridine_2x2_combination_limits_and_review_gate(project_client):
     assert unlim_preview["draft_scope"]["limited_groups"] == []
     assert good(client.get(project))["project"]["head_id"] == rev2
 
-    saved_unlim = client.post(f"{project}/revisions/{rev2}/combination-limits?enable=false")
+    blocked = client.post(f"{project}/revisions/{rev2}/combination-limits?enable=false")
+    assert blocked.status_code == 409 and blocked.json()["detail"]["strict"]["risks"] == unlim_preview["risks"]
+    assert good(client.get(project))["project"]["head_id"] == rev2
+    saved_unlim = client.post(f"{project}/revisions/{rev2}/changes/apply", json={
+        "preview_id": unlim_preview["preview_id"], "choice": "strict", "confirmed": True,
+    })
     assert saved_unlim.status_code == 202
     rev3 = saved_unlim.json()["revision_id"]
     v3 = good(client.get(f"{project}/revisions/{rev3}"))
@@ -779,15 +788,14 @@ def test_pyridine_2x2_combination_limits_and_review_gate(project_client):
     assert client.post(f"{project}/revisions/{rev3}/review", json={}).status_code == 409
 
     # Restore previous version (rev2) returns to verified limited state and allows clean review
-    restored = good(client.post(f"{project}/revisions/{rev2}/restore"))
+    restored = good(restore_revision(client, f"{project}/revisions/{rev2}/restore"))
     rev4 = restored["revision_id"]
     res4 = wait_job(client, project, restored["job_id"])
     assert res4["validation"]["status"] == "verified"
     assert clean_stage1(res4) is True
     good(client.post(f"{project}/revisions/{rev4}/review", json={}))
 
-    # Explicit combinations + incomplete scope check (partial) must still block normal review
-    # 3x3 diagonal (missing 6 cells -> scope work/examples or partial when scope is truncated)
+    # The example display limit is independent of the actual audit budget.
     big_asg = {
         "B1": ["F[*:1]", "C[*:2]"],
         "B2": ["Cl[*:1]", "CC[*:2]"],
@@ -795,7 +803,18 @@ def test_pyridine_2x2_combination_limits_and_review_gate(project_client):
     }
     big_csv = ("id,SMILES\n" + "".join(f"{k},{rebuild(core, v)}\n" for k, v in big_asg.items())).encode()
     batch2 = _upload(client, project, big_csv)
-    rev_part, res_part = save_rules(client, project, batch2, [_series(core, big_asg, name="吡啶3x3")])
+    rev_full, res_full = save_rules(client, project, batch2, [_series(core, big_asg, name="吡啶3x3")])
+    assert res_full["draft_scope"]["complete"] and res_full["draft_scope"]["extra_count"] == 6
+    assert res_full["validation"]["status"] == "expanded"
+    assert client.post(f"{project}/revisions/{rev_full}/review", json={}).status_code == 409
+
+    # A genuinely interrupted search must also block clean review.
+    from functools import partial
+    from markush import stage1_validation
+    monkeypatch.setattr(stage1_validation, "audit_stage1_scope", partial(stage1_validation.audit_stage1_scope, limit=4))
+    batch3 = _upload(client, project, big_csv)
+    rev_part, res_part = save_rules(client, project, batch3, [_series(core, big_asg, name="吡啶限额")])
     assert res_part["draft_scope"]["complete"] is False
+    assert res_part["draft_scope"]["stop_reasons"] == ["budget"]
     assert res_part["validation"]["status"] == "partial"
     assert client.post(f"{project}/revisions/{rev_part}/review", json={}).status_code == 409

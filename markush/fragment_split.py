@@ -19,6 +19,7 @@ from .chemistry import (
     molecule,
     read_molfile_with_custom_labels,
 )
+from .stage1_names import group_name_issues
 from .storage import uid
 from .upper_layering import UPPER_PORT, canonical, join_branch, normalized_fragment, option_values
 
@@ -750,10 +751,9 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
         parent_id=parent_id, parent_index=parent_index,
     )
     variables = definition["variables"]
-    existing_names = {name for item in target_group.get("sub_definitions", ()) for name in item["variables"]}
-    existing_names.update(core_site_labels(target_group["core"]).values())
-    if len(set(variables)) != len(variables) or existing_names.intersection(variables):
-        raise ValueError("子变量名称与当前通式中的已有变量重复，请改用其他名称。")
+    proposed = {**target_group, "sub_definitions": [*target_group.get("sub_definitions", ()), definition]}
+    if conflict := next(group_name_issues(proposed), None):
+        raise ValueError(conflict["reason"])
     site_name = parent["variables"][parent_index] if parent else core_site_labels(target_group["core"]).get(site, f"R{site}")
     per_variable_values = []
     for index, var_name in enumerate(variables):
@@ -820,11 +820,18 @@ def prune_group_sub_definitions(group):
                 updated_options.append({**option, "fragments": remaining_frags})
         if not updated_options:
             continue
+        # Older drafts may store an alias only in the figure and variables.
+        # Recognize the whole default sequence from sub_variable_name, since
+        # removing a sibling shifts offsets (R2c may now become R2a).
+        custom = item.get("custom_variables") or [
+            None if re.fullmatch(rf"R{site}(?:[a-z]|a[1-9]\d*)", name) else name
+            for name in item["variables"]
+        ]
         rebuilt = named_sub_definition(
             group["name"], site, item["scaffold"], updated_options,
             offset=offsets[site], definition_id=item.get("id"),
             display_mode=item.get("display_mode", "independent"),
-            custom_variables=item.get("custom_variables"),
+            custom_variables=custom,
             parent_id=parent_id, parent_index=parent_index,
         )
         offsets[site] += len(rebuilt["variables"])

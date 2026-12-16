@@ -1,0 +1,509 @@
+"""User-drawn batch proposals. A selection names server-verified candidates, never raw fragments."""
+from collections import defaultdict
+from copy import deepcopy
+import json
+
+from fastapi import HTTPException
+
+from .chemistry import atom_variable_count, core_site_labels, is_atom_variable, molecule, rebuild, split_linked_r_values
+from .contracts import AssignmentDecision, Group, Revision
+from .linked_r_batch import _chain_pattern, chain_sites, linked_r_chain
+from .site_mapping import LinkedMapping, pair_groups, remap_terms, site_map
+from .stage1_candidates import drawing_positions, grouped_choices, solve_rows
+from .stage1_changes import edit_alignment, normalize_evidence, summarize_change
+from .stage1_mutations import combo_key
+from .storage import decode, digest, encode
+
+DRAW_VERSION = 9  # Expanded linked-cut catalog. Never reuse a pre-expansion drawing job.
+
+
+def _hash(value):
+    return digest(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",",":")).encode())
+
+
+def _owners(groups):
+    result = defaultdict(list)
+    for group in groups:
+        for key in group["assignments"]:
+            result[key].append(group)
+    return result
+
+
+def _formula(group):
+    return dict(core=group["core"], x_sites=atom_variable_count(group) or None, atom_choices=group.get("atom_choices"))
+
+
+def drawing_key(group):
+    from .chemistry import normalize_markush_smiles
+    formula = _formula(group)
+    formula["core"] = normalize_markush_smiles(formula["core"])
+    if formula["atom_choices"]:
+        formula["atom_choices"] = {k:sorted(v) for k,v in formula["atom_choices"].items()}
+    return _hash(formula)
+
+
+def _owner(groups, identifier):
+    if not groups:
+        return None
+    if len(groups) != 1:
+        return {"conflict":True}
+    group, = groups
+    return dict(name=group["name"], formula=_formula(group), parts=group["assignments"][identifier])
+
+
+def _eligible(group):
+    return group.get("combinations") is None and not group.get("sub_definitions")
+
+
+def history_for(db, revision):
+    if not revision or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage1_drawing_history'").fetchone():
+        return {}
+    row = db.execute("SELECT decisions FROM stage1_drawing_history WHERE revision_id=?", (revision,)).fetchone()
+    return decode(row["decisions"]) if row else {}
+
+
+def excluded_drawings(item):
+    """Read both the first release's single exception and per-drawing exceptions."""
+    excluded = set(item.get("excluded_drawings", ()))
+    if item.get("excluded") and item.get("drawing"):
+        excluded.add(item["drawing"])
+    return excluded
+
+
+def _exceptions(item, *, moves=None, exclude=None, release=None):
+    """An exception follows proven edits, but retries of its original drawing also remain excluded.
+
+    Keep independently excluded drawings separate. Releasing one exception must
+    clear every alias of that exception, without clearing unrelated decisions.
+    """
+    blocked = excluded_drawings(item)
+    families = [blocked.intersection(group) for group in item.get("exclusion_aliases", ())]
+    families.extend({sig} for sig in blocked.difference(*families))
+    if exclude and exclude not in blocked:
+        families.append({exclude})
+    if moves:
+        for group in families:
+            group.update({dest for sig in group for dest in moves.get(sig, ()) if dest not in blocked})
+    retained = [group for group in families if group and release not in group]
+    if not retained:
+        return {}
+    result = dict(excluded_drawings=sorted(set.union(*retained)))
+    if aliases := sorted(sorted(group) for group in retained if len(group) > 1):
+        result["exclusion_aliases"] = aliases
+    return result
+
+
+def _for_drawing(history, signature):
+    """A row has one current lesson, but can be excluded from several other drawings."""
+    scoped = {}
+    for key, item in history.items():
+        chosen = item.get("chosen") if item.get("drawing") == signature else None
+        excluded = signature in excluded_drawings(item)
+        if chosen or excluded:
+            scoped[key] = {"chosen":chosen, "excluded":excluded}
+    return scoped
+
+
+def history_protection(group, history):
+    """Return protected and reusable taught rows for this group only, before hard locks."""
+    if not history:
+        return set(), set()
+    scoped = _for_drawing(history, drawing_key(group))
+    protected = group["assignments"].keys() & scoped.keys()
+    taught = {key for key in protected if not scoped[key]["excluded"] and scoped[key]["chosen"]
+              and scoped[key]["chosen"] == list(combo_key(group["assignments"][key]))}
+    return protected, taught
+
+
+def check_switch_history(db, head, target):
+    """Switching pointers has no inheritance step. Never reactivate a stale lesson."""
+    current, other = history_for(db, head), history_for(db, target)
+    target_drawings = None
+    for key in current.keys() | other.keys():
+        active, archived = current.get(key, {}), other.get(key, {})
+        conflict = excluded_drawings(active) != excluded_drawings(archived)
+        if archived.get("chosen"):
+            conflict |= not active.get("chosen") or active.get("source") != archived.get("source")
+        elif active.get("chosen"):
+            # Independent formulas may have different ordinary splits. An
+            # older copy of the same drawing must not forget an explicit cut.
+            if target_drawings is None:
+                row = db.execute("SELECT data FROM revisions WHERE id=?", (target,)).fetchone()
+                target_drawings = {drawing_key(g) for g in decode(row["data"])["groups"]}
+            conflict |= active["drawing"] in target_drawings
+        if conflict:
+            raise HTTPException(409, "两个方案的排除或示教决定不同。为保留当前决定，请在版本记录中"
+                                "核对目标方案后恢复为新版本。")
+
+
+def exclusion_signatures(before, after):
+    """An edit of this very group can inherit exceptions. A separate redraw cannot."""
+    signatures = {drawing_key(after)}
+    if before["core"] != after["core"] and site_map(before, after, allow_linked=True):
+        signatures.add(drawing_key(before))
+    return signatures
+
+
+def same_formula(left, right):
+    """Equivalent SMILES traversal alone must not create a fresh group.
+
+    An identical canonical drawing can hide a different ordering of the
+    internal joins. Reusing its *raw* assignments requires identical ports.
+    """
+    if _formula(left) == _formula(right):
+        return True
+    try:
+        if drawing_key(left) != drawing_key(right):
+            return False
+    except (ValueError, RuntimeError, OverflowError):
+        return False
+    mapping = site_map(left, right, allow_linked=True)
+    if mapping is None or any(n != m for n,m in mapping.items()):
+        return False
+    return not isinstance(mapping, LinkedMapping) or all(n == m for n,m in mapping.ports.items())
+
+
+def _drawing_transfers(previous, current):
+    """Map both the chosen cut and its undo target, including renamed surviving groups."""
+    old, new = ({g["name"]:g for g in groups} for groups in (previous, current))
+    moves, signatures = {}, defaultdict(set)
+    for name, before in pair_groups(old, new).items():
+        after = new[name]
+        left, right = _formula(before), _formula(after)
+        if left == right:
+            if before["name"] != name:
+                moves[before["name"]] = (left, name, right, None)
+            continue
+        mapping = site_map(before, after, allow_linked=True)
+        if mapping:
+            moves[before["name"]] = (left, name, right, mapping)
+            signatures[drawing_key(before)].add(drawing_key(after))
+    return moves, signatures
+
+
+def _move_owner(owner, moves):
+    if not owner or owner.get("name") not in moves:
+        return owner
+    left, name, right, mapping = moves[owner["name"]]
+    if owner["formula"] != left:
+        return owner
+    parts = remap_terms(owner["parts"], mapping) if mapping else owner["parts"]
+    if parts is None:
+        return owner
+    return dict(name=name, formula=right, parts=parts)
+
+
+def _same_cut(state, owner):
+    return (state and owner and not state.get("conflict") and not owner.get("conflict")
+            and state["name"] == owner["name"] and state["formula"] == owner["formula"]
+            and combo_key(state["parts"]) == combo_key(owner["parts"]))
+
+
+def inherit_teaching(db, revision, rules, updates, *, parent):
+    """An exclusion belongs to a drawing and row. A positive lesson also needs an unchanged owner."""
+    previous = history_for(db, parent["id"]) if parent else {}
+    if not previous and not updates:
+        return
+    def context_of(data):
+        return _hash([data["batch_id"], data["scope"], data["claims"]])
+
+    context = context_of(rules)
+    owners = _owners(rules["groups"])
+    decisions = {}
+    if previous:
+        data = decode(parent["data"])
+        # Accept legacy digests only against the actual parent that created them.
+        legacy = _hash([data["batch_id"],data["scope"],data["claims"],data.get("write_combination_limits")])
+        same_scope = context == context_of(data)
+        moves, signatures = _drawing_transfers(data["groups"], rules["groups"])
+        for key, item in previous.items():
+            state = _owner(owners[key], key)
+            entry = dict(source=item["source"], state=state, context=context)
+            entry.update(_exceptions(item, moves=signatures))
+            if (same_scope and item.get("chosen") and item["context"] in (context, legacy)
+                    and _same_cut(state, _move_owner(item["state"], moves))
+                    and all(_eligible(g) and key not in g.get("partial_evidence", {}) for g in owners[key])
+                    and item["chosen"] == list(combo_key(item["state"]["parts"]))):
+                drawing = item["drawing"]
+                if drawing in signatures:
+                    drawing = drawing_key(state["formula"])
+                entry.update(drawing=drawing,
+                             chosen=list(combo_key(state["parts"])), before=_move_owner(item["before"], moves))
+            if entry.get("excluded_drawings") or entry.get("chosen"):
+                decisions[key] = entry
+    for key, item in (updates or {}).items():
+        if item is None:
+            decisions.pop(key, None)
+        elif item != decisions.get(key):
+            old = decisions.get(key, {})
+            same_lesson = item.get("chosen") and all(old.get(k) == item.get(k) for k in ("drawing","chosen","before"))
+            decisions[key] = dict(item, state=_owner(owners[key], key),
+                                  source=old["source"] if same_lesson else revision, context=context)
+    if decisions:
+        db.execute("INSERT INTO stage1_drawing_history VALUES (?,?)",(revision, encode(decisions)))
+
+
+def drawing_context(rules, decisions, history):
+    """A whole-batch regrouping must not rewrite a custom claim or a defined fragment."""
+    protected = {d["id"] for d in decisions}
+    if rules:
+        claims = rules["claims"]
+        if (len(claims) != 1 or claims[0].get("groups") is not None or claims[0].get("text")
+                or claims[0].get("combinations") or rules["scope"] != "finite"):
+            raise HTTPException(409, "当前稿有单独的条款范围，请从对应母核编辑并保留限定。")
+        protected.update(k for k, groups in _owners(rules["groups"]).items()
+                         if len(groups) != 1 or not _eligible(groups[0]) or groups[0].get("partial_evidence", {}).get(k))
+    return dict(protected=sorted(protected), history=history)
+
+
+def _reference_hints(group, auto, families, history):
+    """Show only actual, complete, independent references. Hints never preselect options."""
+    if not auto or not families:
+        return
+    edges = linked_r_chain(molecule(group["core"]))
+    if not edges:
+        return
+    sites = chain_sites(edges)
+
+    def pattern(parts):
+        # Match only within the same X domain and concrete element assignment.
+        variables = tuple(sorted(t for t in parts if is_atom_variable(t)))
+        return variables, _chain_pattern(parts, sites)
+
+    by_value = defaultdict(set)
+    for key, parts in auto.items():
+        if key in history:
+            continue
+        variables, values = pattern(parts)
+        if all(values):
+            for index, value in enumerate(values):
+                by_value[variables, index, value].add(key)
+    for family in families:
+        for option in family["options"]:
+            for key, parts in option["assignments"].items():
+                variables, values = pattern(parts)
+                if None not in values:
+                    continue
+                matches = [by_value[variables, i, v] for i,v in enumerate(values) if v is not None]
+                if matches and (refs := set.intersection(*matches)):
+                    option.setdefault("reference_ids", {})[key] = sorted(refs)
+
+
+def catalog(payload):
+    group = payload["formula"]
+    rows = payload["records"]
+    protected = set(payload["protected"])
+    signature = drawing_key(group)
+    history = _for_drawing(payload["history"], signature)
+    # Releasing a lock can change the available reference molecules. Never
+    # substitute a newly inferred cut for a previous deliberate choice.
+    active = [r for r in rows if r["id"] not in protected and not r["problems"]]
+    auto, undecided = solve_rows(group, active)
+    reopened = None
+    if history and auto:
+        from .drawing_alternatives import reopen_scope_family
+        reopened = reopen_scope_family(group, auto, active, payload["history"])
+        if reopened:
+            for key in reopened["ids"]:
+                del auto[key]
+    # A single conventional cut is not necessarily the only possible assignment.
+    # Keep the preference itself out of the reusable job. An explicit preference
+    # must be checked before classifying any linked cut as an automatic result.
+    review = payload.get("check_cut_preference")
+    if review or history:
+        from .drawing_alternatives import reviewed_cuts
+        from .stage1_candidates import supplement_cuts
+        inputs = {r["id"]:r["key"] for r in active}
+        supplement_cuts(group, undecided, inputs, history, review=review)
+        for key, parts in list(auto.items()):
+            lesson = history.get(key,{}).get("chosen")
+            if not lesson and not (review and split_linked_r_values(parts)[0]):
+                continue
+            del auto[key]
+            options = reviewed_cuts(group,parts,inputs[key])
+            if lesson and not any(list(combo_key(o))==lesson for o in options):
+                undecided[key] = dict(code="prior_unresolved",reason="原示教未能按本图重现，请核对原归属。",options=[])
+                continue
+            reason = ("已有人工示教，请核对本次归属。" if lesson else
+                      "请核对相连变量是否符合本次偏好，常规切口也需验证。")
+            undecided[key] = dict(reason=reason, options=options)
+    families = grouped_choices(undecided)
+    if reopened:
+        families.append(dict(reopened, key=f"F{len(families)+1}"))
+    _reference_hints(group, auto, families, history)
+    positions = drawing_positions(group, active, undecided, families)
+    undoable = []
+    for family in families:
+        for choice in family["options"]:
+            for key, parts in choice["assignments"].items():
+                prior = history.get(key)
+                if prior and prior.get("chosen") == list(combo_key(parts)):
+                    choice["suggested_ids"].append(key)
+                    undoable.append(key)
+    available = set(auto) | {k for family in families for k in family["ids"]}
+    excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
+    labels = {f"R{i}":name for i,name in core_site_labels(group["core"]).items()}
+    return {**group, "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
+            "position_choices":positions, "cut_ids":[k for k,item in undecided.items() if item.get("unsplit")],
+            "protected_ids":[r["id"] for r in rows if r["id"] in protected and not r["problems"]],
+            "undoable_ids":undoable, "pending":[dict(id=k, reason=v["reason"],
+                    code=v.get("code","template_mismatch"), suggested_core=v.get("suggested_core"))
+                    for k,v in undecided.items() if not v["options"]] + [
+                dict(id=r["id"], code="invalid_input", reason="、".join(r["problems"])) for r in rows if r["problems"]]}
+
+
+def _choices(trial, body, *, allow_empty=False):
+    options = {(f["key"],o["key"]):o["assignments"] for f in trial["families"] for o in f["options"]}
+    available = set(trial["auto"]) | {k for f in trial["families"] for k in f["ids"]}
+    undo = set(body.undo_ids)
+    requested = (body.excluded_ids if "excluded_ids" in body.model_fields_set
+                 else [k for k in trial["excluded_ids"] if k not in undo])
+    excluded = set(requested)
+    if (len(excluded | undo) != len(requested)+len(body.undo_ids)
+            or not excluded <= available or not undo <= set(trial["undoable_ids"])):
+        raise HTTPException(409, "排除或撤回的编号不在当前试算中，或重复选择。")
+    manual = {}
+    for item in body.selections:
+        pool = options.get((item.family,item.option), {})
+        for key in item.ids:
+            if key not in pool or key in manual or key in excluded or key in undo:
+                raise HTTPException(409, "同一编号只能采用本类的一种有效切法，不能同时排除或撤回。")
+            manual[key] = pool[key]
+    if body.lock and not manual:
+        raise HTTPException(409, "请选择需要锁定的人工归属。")
+    applied = {k:v for k,v in trial["auto"].items() if k not in excluded}
+    applied.update(manual)
+    if not allow_empty and not (applied or undo or excluded or trial["excluded_ids"]):
+        raise HTTPException(409, "请先选定要采用的归属或例外。")
+    return applied, manual, excluded, undo
+
+
+def _merge(previous, formula, applied, undo, history):
+    groups = deepcopy(previous["groups"]) if previous else []
+    existing = {g["name"]:g for g in groups}
+    # Identity includes the X domain, not simply the SMILES or the group name.
+    matches = [g for g in groups if _eligible(g) and same_formula(g, formula)]
+    target = matches[0] if len(matches) == 1 else None
+    if applied and not target:
+        reserved = {item["before"]["name"] for item in history.values() if item.get("before")}
+        unavailable = existing.keys() | reserved
+        name = next(f"手绘通式 {n}" for n in range(1,len(unavailable)+2) if f"手绘通式 {n}" not in unavailable)
+        target = Group(name=name, **formula, assignments={}).model_dump()
+        groups.append(target)
+    affected = set(applied) | undo
+    touched = set()
+    for group in groups:
+        for key in affected.intersection(group["assignments"]):
+            touched.add(group["name"])
+            del group["assignments"][key]
+    if applied:
+        target["assignments"].update(applied)
+    for key in sorted(undo):
+        old = history[key]["before"]
+        if not old:
+            continue
+        name = old["name"]
+        if name not in existing:
+            restored = Group(name=name, **old["formula"], assignments={}).model_dump()
+            groups.append(restored)
+            existing[name] = restored
+        destination = existing[name]
+        if not _eligible(destination) or not same_formula(destination, old["formula"]):
+            raise HTTPException(409, "原通式已改变，不能直接撤回示教，请先核对当前归属。")
+        destination["assignments"][key] = old["parts"]
+    groups = [g for g in groups if g["assignments"] or g["name"] not in touched]
+    if not groups or len(groups)>1000:
+        raise HTTPException(409, "撤回或拆分后需保留至少一套通式，且不超过 1000 套。")
+    return groups
+
+
+def drawing_summary(records, trial, groups, applied, manual, excluded, undo, outcome):
+    """Keep one row per imported line. Its disposition and where it ended up are independent."""
+    owners = _owners(groups)
+    blocked = set(trial["protected_ids"])
+    pending = {p["id"]:p["reason"] for p in trial["pending"]}
+    concerns = {i.get("id") for i in outcome["validation"]["issues"]}
+    rows = []
+    for r in records:
+        key = r["id"]
+        status = ("invalid" if r["problems"] else "protected" if key in blocked else
+                  "excluded" if key in excluded else "undo" if key in undo else
+                  "selected" if key in manual else "automatic" if key in applied else
+                  "unmatched" if key in pending else "undecided")
+        retained = ([g["name"] for g in owners[key]]
+                    if not r["problems"] and key not in applied and key not in undo else [])
+        rows.append(dict(line=r["line"], id=key, status=status, retained=retained,
+                         review=key in concerns, reason="、".join(r["problems"]) or pending.get(key, "")))
+    return dict(total=len(rows), applied=len(applied), verified=len(outcome["verified_ids"]),
+                retained=sum(bool(r["retained"]) for r in rows), rows=rows)
+
+
+def make_plan(batch, previous, records, prior, history, trial, body, *, decisions=(), limit_pairs=False):
+    from .work import calculate
+
+    if body.scope_option:
+        from .drawing_alternatives import scope_plan
+        return scope_plan(batch, previous, records, prior, history, decisions, trial, body)
+
+    applied, manual, excluded, undo = _choices(trial, body)
+    released = set(trial["excluded_ids"]) - excluded - undo
+    formula = _formula(trial)
+    signature = drawing_key(formula)
+    rows = {r["id"]:r for r in records if not r["problems"]}
+    for key, terms in applied.items():
+        if key not in rows or rebuild(formula["core"], terms, x_sites=atom_variable_count(formula),
+                                     atom_choices=formula["atom_choices"]) != rows[key]["key"]:
+            raise HTTPException(409, "有取值未能按编号回拼，不能应用该方案。")
+    groups = _merge(previous, formula, applied, undo, history)
+    reason = f"整批手绘拆分，采用 {len(applied)} 条，人工选择 {len(manual)} 条，排除 {len(excluded)} 条，撤回 {len(undo)} 条"
+    if released:
+        reason += f"，取消排除 {len(released)} 条"
+    if previous:
+        draft = {**previous, "parent_id":body.expected_head, "groups":groups, "reason":reason}
+        draft["scheme"] = "unique" if len(groups)==1 else "grouped"
+    else:
+        draft = Revision(batch_id=batch, stage=1, title="手绘通式基础稿", groups=groups,reason=reason).model_dump()
+    if limit_pairs:
+        draft["write_combination_limits"] = True
+        draft["reason"] += "，仅保留已列组合"
+    normalize_evidence(draft)
+    alignment = edit_alignment(previous,draft,prior) if previous else None
+    outcome = calculate(records,draft,[],lambda _:None,alignment=alignment)
+    if not set(applied) <= set(outcome["verified_ids"]):
+        raise HTTPException(409, "整批试算未能核对所有选中编号。")
+    if previous is None:
+        previous = dict(groups=[], claims=[], scope="finite")
+        prior = dict(verified_ids=[], generated_smiles=[], validation={"checks":{}}, claim_ranges=[],
+                     draft_scope=dict(complete=False, covered_ids=[], extra_examples=[]))
+    summary = summarize_change(previous,draft,prior,outcome,len(records),force=True,records=records)
+    summary["drawing_summary"] = outcome["drawing_summary"] = drawing_summary(
+        records, trial, groups, applied, manual, excluded, undo, outcome)
+    summary.update(applied_ids=list(applied), manual_ids=list(manual), excluded_ids=sorted(excluded),
+                   undo_ids=sorted(undo), released_ids=sorted(released))
+    if applied and body.instruction.strip():
+        from .cut_preferences import check_preference
+        match, conflict = check_preference(body.instruction, formula["core"],
+                                            dict(assignments=applied, classes=[formula]),atom_choices=formula.get("atom_choices"))
+        if match is not True:
+            summary["preference_review"] = conflict or "无法完整验证所填偏好，请人工核对实际取值。"
+            summary["risks"].append("本次采用的归属需确认。" + summary["preference_review"])
+    if summary["lost"]:
+        summary["risks"].append("撤回后部分编号需要重新核对，请检查减少的回拼结果。")
+    owners = _owners(previous["groups"])
+    updates = {}
+    for key in set(applied) | excluded | undo | released:
+        old = history.get(key, {})
+        item = {}
+        # Only adopting a replacement or explicitly undoing it revokes a lesson.
+        if key not in applied and key not in undo and old.get("chosen"):
+            item = {field:old[field] for field in ("drawing","chosen","before")}
+        if key in manual:
+            before = (old["before"] if old.get("chosen") and old["drawing"] == signature
+                      else _owner(owners[key], key))
+            item = dict(drawing=signature, chosen=list(combo_key(applied[key])), before=before)
+        item.update(_exceptions(old, exclude=signature) if key in excluded else _exceptions(old, release=signature))
+        updates[key] = item or None
+    return dict(summary=summary, rules=draft, outcome=outcome, teaching=updates,
+                decision_change=AssignmentDecision(action="lock", lines=[rows[k]["line"] for k in manual])
+                if body.lock else None)
