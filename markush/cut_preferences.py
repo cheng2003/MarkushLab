@@ -38,7 +38,9 @@ _GROUPS = {
     **{name: (symbol, 1) for name, symbol in zip("氟氯溴碘", ("F", "Cl", "Br", "I"))},
 }
 _QUERIES = {name: (Chem.MolFromSmarts(smarts), n) for name, (smarts, n) in _GROUPS.items()}
-_GROUP = "(" + "|".join([*_GROUPS, *cut_rules.SPECIAL, "单键直连"]) + ")"
+_QUERIES.update({name:(query,query.GetNumAtoms()) for name,query in cut_rules.WHOLE_GROUPS.items()})
+_GROUP = "(" + "|".join([*_QUERIES, *cut_rules.SPECIAL, "单键直连"]) + ")"
+_WHOLE = re.compile("|".join(sorted(cut_rules.WHOLE_GROUPS, key=len, reverse=True)))
 _PLACE = (r"(R[1-9]\d*|第[一二三四五六七八九1-9][段位]|靠近?母核|贴近母核|最?内侧|近端|"
           r"中间段?|最?外侧|远端|最?末端|末位|最后一?[段位]?)")
 _ASSIGN = re.compile(_PLACE + r"(?:变量)?(?:必须)?((?:只|仅)?(?:保留|留|放|填)|是|为|=)" + _GROUP)
@@ -59,6 +61,8 @@ _PORT = re.compile(r"R[1-9]\d*")
 
 def site_instruction(text, labels):
     """Resolve visible site names before local parsing or sharing anonymous tool evidence."""
+    text = re.sub(r"(?<!\d)1[,，]([234])[-–－]亚苯基",
+                  lambda m:"邻间对"[int(m[1])-2]+"亚苯基",text)
     lookup = {name: key for key, name in labels.items()}
     if len(lookup) != len(labels):
         return None
@@ -168,7 +172,7 @@ def _row_checks(core, parts, sites, requirements, atom_choices=None):
             yield any((m == target if exact else m <= target) for m in matches for target in targets)
 
 
-INTERPRETABLE = (*_GROUPS, *cut_rules.SPECIAL, "单键直连")
+INTERPRETABLE = (*_QUERIES, *cut_rules.SPECIAL, "单键直连")
 
 
 # The model protocol carries a single positive rule for all selected rows.
@@ -206,6 +210,11 @@ def fact_grounded(value, text):
     """Require textual evidence for an exact fragment or a model's refinement."""
     name = value.removeprefix("仅").removeprefix("含").removeprefix("从").removeprefix("到")
     name = name.removesuffix("起").removesuffix("止")
+    if name in cut_rules.WHOLE_GROUPS:
+        return name in _WHOLE.findall(text)
+    # A component of a named unit is not an independent request. In
+    # particular, halomethyl is neither a lone halogen nor a methyl.
+    text = _WHOLE.sub(" ", text)
     if name in ("甲基", "乙基"):
         text = text.replace("亚"+name, "")
     if value == "仅碳":
@@ -241,12 +250,11 @@ def available_conditions(vocabulary, text):
             return True
         if word.startswith("仅") or word.endswith("直连") or word in ("氢","氘","氚"):
             return False
-        # Containment is weaker than an exact fragment. The rebuilt graph can
-        # still refine a requested group, e.g. an amide N.
-        if word == "含碳" and any(w in text for w in ("烷", "亚甲基", "亚乙基")):
+        # A general carbon boundary must include carbonyl and aromatic
+        # carbons too. A shared character never licenses a narrower type.
+        if word in ("含环","含芳环") and any(w in text for w in ("芳基","苯环")):
             return True
-        return (word.startswith(("含","从","到")) and
-                any(w in word and w in text for w in ("环","羰基","碳","氮","氧","硫")))
+        return word == "含碳" and any(w in text for w in ("烷", "亚甲基", "亚乙基"))
 
     result = {}
     for site, words in vocabulary.items():
@@ -301,6 +309,10 @@ def fact_conditions(raw, vocabulary, resolved, core):
             conditions[key] = frozenset(values)
     if not any(conditions.values()):
         raise ValueError
+    # Neither the first turn nor a refinement may drop a named unit.
+    asserted = {v[1:] for words in conditions.values() for v in words if v.startswith(("仅", "含"))}
+    if not set(_WHOLE.findall(resolved)) <= asserted:
+        raise ValueError
     for match in _ZERO_ATOMS.finditer(re.sub(r"\s+", "", resolved)):
         sites = chain_sites(linked_r_chain(molecule(core)))
         if not sites or "单键直连" not in conditions.get(_site(match[1], sites), ()):
@@ -336,6 +348,8 @@ def verify_interpretation(conditions, core, trials, original, *, atom_choices=No
             or ("其余" in conditions.values() and
                 (set(conditions)!=set(sites) or conditions.get(sites[-1])!="其余"
                  or list(conditions.values()).count("其余")!=1))):
+        raise ValueError
+    if not set(_WHOLE.findall(original)) <= set(conditions.values()):
         raise ValueError
     clauses = [f"{k}为{conditions[k]}" for k in sites if k in conditions and conditions[k] != "其余"]
     if not clauses:

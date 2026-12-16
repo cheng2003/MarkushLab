@@ -227,3 +227,33 @@ def test_conventional_choices_also_need_verified_cuts_when_applying_across_group
     body = dict(job_id=job,expected_head=None)
     report = ask((client,root,path,body,trial),"R7 只取对亚苯基，R4 收其余部分")
     assert report["combined"]["ids"]==list("ABC")
+
+
+def test_compound_noun_cannot_be_split_or_ignored_by_a_rule(project_client, model):
+    data = drawing(project_client,("CC(Cl)Cl","CCC(Cl)Cl","C(C)C(Cl)Cl"))
+    text = "侧链末端二氯甲基分一栏，前段碳链另算"
+    model[0].extend([match(R4=["仅氯"]),match(R7=["从碳起"]),match(R4=["仅二氯甲基"])])
+    for _ in range(2):
+        report = ask(data,text)
+        assert not report.get("combined") and report["model_status"]=="invalid"
+    menu = model[1][0]["facts"]["R4"]
+    assert "仅二氯甲基" in menu and not set(menu).intersection({"仅氯","含氯","仅甲基","含氯甲基"})
+    report = ask(data,text)
+    assert report["combined"]["ids"]==list("ABC")
+
+
+def test_carbon_boundary_cannot_be_narrowed_to_a_saturated_carbon(project_client, model):
+    data = drawing(project_client,("N2CCCCC2C(=O)C","N2CCCCC2CC","N2CCCCC2C(=O)CC"))
+    model[0].append(match(R7=["含环"],R4=["从饱和碳起"]))
+    report = ask(data,"R7 留整个环，紧邻环的第一个碳开始归 R4")
+    assert "从饱和碳起" not in model[1][0]["facts"]["R4"]
+    assert "从碳起" in model[1][0]["facts"]["R4"]
+    assert report["model_status"]=="invalid" and not report.get("combined")
+
+
+def test_phenylene_locants_use_the_ring_distance_not_the_first_digit():
+    from markush.cut_preferences import site_instruction
+
+    for n, expected in enumerate("邻间对", 2):
+        assert site_instruction(f"R1 为 1,{n}-亚苯基",{}) == f"R1 为 {expected}亚苯基"
+    assert site_instruction("R1 为 11,2-亚苯基",{})=="R1 为 11,2-亚苯基"

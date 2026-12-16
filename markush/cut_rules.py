@@ -209,6 +209,18 @@ _ELEMENTS = {6:"碳", 7:"氮", 8:"氧", 9:"氟", 15:"磷", 16:"硫", 17:"氯", 3
 _CENTRES = {k:QUERIES[k] for k in ("胺氮","酰胺氮","磺酰胺氮","醚氧","羰基碳","饱和碳")}
 _CENTRES["磺酰基硫"] = Chem.MolFromSmarts("[SX4;+0](=[OX1])(=[OX1])")
 
+# Whole multi-atom units, shared with the explicit clause checker. Every
+# atom in a match must be owned by the same site, including the halogens.
+WHOLE_GROUPS = {
+    "脲桥": Chem.MolFromSmarts("[NX3;+0]-[CX3;+0](=[OX1;+0])-[NX3;+0]"),
+    "氰基": Chem.MolFromSmarts("[CX2;+0]#[NX1;+0]"),
+    "硝基": Chem.MolFromSmarts("[NX3;+1](=[OX1;+0])-[OX1;-1]"),
+    "磺酰基": _CENTRES["磺酰基硫"],
+    **{prefix+element+"甲基": Chem.MolFromSmarts(f"[CX4;+0;H{3-count}]" + f"(-[{atom}X1;+0])"*count)
+       for element,atom in zip("氟氯溴碘", ("F","Cl","Br","I"))
+       for count,prefix in enumerate(("", "二", "三"), 1)},
+}
+
 
 def _local_groups(mol, members):
     """A centre can qualify from its neighbours even when the whole group is split."""
@@ -216,7 +228,8 @@ def _local_groups(mol, members):
     for a in members:
         symbol = _ELEMENTS.get(a.GetAtomicNum(), a.GetSymbol())
         names.append({symbol, "环"+symbol} if a.IsInRing() else {symbol})
-    groups = []
+    groups = [(name, set(hit)) for name, query in WHOLE_GROUPS.items() if name != "磺酰基"
+              for hit in _matches(mol, query)]
     for kind, query in _CENTRES.items():
         for hit in _matches(mol, query):
             names[hit[0]].add(kind)

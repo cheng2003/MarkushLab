@@ -144,3 +144,33 @@ def test_two_attachments_require_a_complete_exact_fragment(middle,kind):
     facts = segment_facts(PAIR,["R8=[*:8]"+term, "R9=O[*:1]"])["R8"]
     check = {"仅"+s for s in ("邻亚苯基","间亚苯基","对亚苯基","碳碳三键","碳碳双键","NH")}
     assert facts & check == ({"仅"+kind} if kind else set())
+
+
+@pytest.mark.parametrize("middle, name", [
+    ("NC(=O)N", "脲桥"), ("S(=O)(=O)", "磺酰基"),
+])
+def test_named_bridge_must_include_both_ends(middle, name):
+    facts = segment_facts(PAIR, [f"R8=[*:8]{middle}[*:1]", "R9=[*:1]C"])
+    assert "仅"+name in facts["R8"]
+
+
+@pytest.mark.parametrize("tail, expected", [
+    ("C(F)(F)F", "三氟甲基"), ("C(Cl)Cl", "二氯甲基"), ("CBr", "溴甲基"),
+    ("C#N", "氰基"), ("[N+](=O)[O-]", "硝基"),
+])
+def test_exact_terminal_units_have_identical_atom_sets_in_both_checkers(tail, expected):
+    from markush.cut_preferences import check_preference
+
+    parts = ["R8=[*:8]C[*:1]", "R9=[*:1]"+tail]
+    facts = segment_facts(PAIR, parts)
+    assert "仅"+expected in facts["R9"]
+    assert check_preference("R9为"+expected,PAIR,dict(assignments={"a":parts},classes=[{}]))[0] is True
+    assert check_preference("R8为"+expected,PAIR,dict(assignments={"a":parts},classes=[{}]))[0] is False
+
+
+def test_splitting_one_halogen_does_not_match_the_intact_group():
+    from markush.cut_preferences import check_preference
+
+    parts = ["R8=[*:8]CC(F)(F)[*:1]", "R9=[*:1]F"]
+    assert all("含三氟甲基" not in facts for facts in segment_facts(PAIR, parts).values())
+    assert check_preference("R9为三氟甲基",PAIR,dict(assignments={"a":parts},classes=[{}]))[0] is False
