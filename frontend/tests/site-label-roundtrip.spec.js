@@ -16,7 +16,7 @@ test('环变量和普通 R 位反复改名后不交换归属', async ({page}, te
   const draft = page.getByRole('region',{name:'基础权利要求草稿'})
   const editor = page.getByRole('dialog',{name:/编辑结构/})
   const canvas = editor.getByTestId('canvas')
-  const coverage = page.locator('.stat').filter({hasText:'覆盖核对'}).locator('strong')
+  const coverage = page.locator('.stat').filter({hasText:'整稿回拼'}).locator('strong')
   const line = name => draft.locator('.draft-line').filter({hasText:name+'选自'})
   await expect(coverage).toHaveText('3 / 3')
   const original = await Promise.all(['R1','R2'].map(name=>line(name).innerText()))

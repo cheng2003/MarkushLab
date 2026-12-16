@@ -1,8 +1,8 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowRight, BookOpen, ChevronRight, CircleCheck, Eye, EyeOff, FlaskConical, Folder, Hexagon, History, LayoutGrid, LogOut, MessageSquare, Plus, SearchCheck, ShieldCheck, Trash2, Upload, UserRound, Users, X } from 'lucide-react'
+import { ArrowRight, BookOpen, ChevronDown, ChevronRight, CircleCheck, Eye, EyeOff, FlaskConical, Folder, Hexagon, History, LayoutGrid, LogOut, MessageSquare, Plus, ShieldCheck, Trash2, Upload, UserRound, Users, X } from 'lucide-react'
 import { api, dateTime, shortId, stageName } from './api'
-import { Badge, Busy, Empty, Field, Modal } from './common'
+import { ActionStatus, Badge, Busy, Empty, Field, Modal } from './common'
 import StructureWorkspace from './structures'
 import Materials from './materials'
 import Reviews from './reviews'
@@ -10,12 +10,9 @@ import Layering from './layering'
 import PriorArt from './priorArt'
 import FeedbackDialog from './feedback'
 import './styles.css'
+import './Stage1Status.css'
 
 const StructureEditor = lazy(() => import('./Editor'))
-window.addEventListener('vite:preloadError', event => {
-  event.preventDefault()
-  window.location.reload()
-})
 
 class EditorErrorBoundary extends React.Component {
   constructor(props) {
@@ -157,6 +154,43 @@ function HistoryPanel({ versions, opinions = [], headId, onVersion, layeringEnab
   </section>
 }
 
+function ProjectActions({ local, onOpen }) {
+  const [open, setOpen] = useState(false)
+  const trigger = useRef(null)
+  function choose(action) {
+    setOpen(false)
+    onOpen(action)
+  }
+  return <div className="project-actions" onBlur={event=>{
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+  }} onKeyDown={event=>{
+    if (open && event.key==='Escape') {
+      setOpen(false)
+      trigger.current.focus()
+    }
+  }}>
+    <button ref={trigger} type="button" className="button secondary small" aria-expanded={open}
+      onClick={()=>setOpen(!open)}>项目管理<ChevronDown size={14}/></button>
+    {open&&<div className="project-actions-list">
+      {!local&&<button type="button" onClick={()=>choose('member')}><Users size={15}/>项目成员</button>}
+      <button type="button" className="danger" onClick={()=>choose('deleteProject')}><Trash2 size={15}/>删除项目</button>
+    </div>}
+  </div>
+}
+
+function VersionIdentity({ version, historical }) {
+  const {revision, stage1_assessment:assessment, job} = version
+  const reviewed = assessment?.reviewed?.result_digest
+  const review = job.status==='failed' ? '核算失败' : job.status!=='done' ? '核算中'
+    : !revision.reviewed_at ? '待人工复核'
+    : !reviewed || reviewed!==assessment.current?.result_digest ? '复核依据待核对'
+    : assessment.current.status==='verified' ? '已人工复核' : '已复核 · 差异待核对'
+  return <>
+    <span className="revision-identity" title={revision.id}>{historical?'历史版':'当前版'} {shortId(revision.id)}</span>
+    <span className="revision-review">{review}</span>
+  </>
+}
+
 function Workspace({ user, onLogout }) {
   const [projects, setProjects] = useState([])
   const [project, setProject] = useState(null)
@@ -170,12 +204,17 @@ function Workspace({ user, onLogout }) {
   const [message, setMessage] = useState(null)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [listError, setListError] = useState('')
+  const [projectError, setProjectError] = useState('')
+  const [versionError, setVersionError] = useState(null)
+  const [savedId, setSavedId] = useState(null)
   const [projectSaving, setProjectSaving] = useState(false)
   const [projectFormError, setProjectFormError] = useState('')
   const [projectFilter, setProjectFilter] = useState('')
   const [restoreTarget, setRestoreTarget] = useState(null)
   const [feedback, setFeedback] = useState(false)
   const projectSelection = useRef(null)
+  const [importingProject,setImportingProject] = useState(null)
   const moleculeInput = useRef(null)
   const projectStorageKey = 'markushlab.project.' + user.id
 
@@ -192,14 +231,18 @@ function Workspace({ user, onLogout }) {
   const openProject = useCallback((id, tab = null, versionId = null) => {
     if (projectSelection.current?.id === id) return
     projectSelection.current = {id, requested:0, applied:0}
+    setProjectError(''); setVersionError(null); setSavedId(null)
     setRestoreTarget(null); setEditing(null)
     setData(null); setVersionId(versionId); setVersion(null); setSelectedRefs([])
     setProject(id); setTab(tab)
   }, [])
 
-  useEffect(() => {
-    run(async () => {
+  const loadProjects = useCallback(async () => {
+    setLoading(true)
+    setListError('')
+    try {
       const list = await api('/projects')
+      if (!Array.isArray(list)) throw new Error('未收到项目列表。')
       setProjects(list)
       if (projectSelection.current) return
       let saved
@@ -215,8 +258,13 @@ function Workspace({ user, onLogout }) {
       } else {
         openProject(list[0]?.id ?? null)
       }
-    }).finally(() => setLoading(false))
-  }, [openProject, projectStorageKey, run])
+    } catch (error) {
+      if (error.status===401) onLogout()
+      else setListError(error.message)
+    } finally { setLoading(false) }
+  }, [openProject, projectStorageKey, onLogout])
+
+  useEffect(() => { loadProjects() }, [loadProjects])
 
   useEffect(() => {
     if (projectSelection.current?.id !== project) return
@@ -230,23 +278,28 @@ function Workspace({ user, onLogout }) {
     const selection = projectSelection.current
     if (!project || selection?.id !== project) return
     const request = ++selection.requested
-    const result = await api('/projects/' + project)
-    if (selection === projectSelection.current && request > selection.applied) {
-      selection.applied = request
-      setData(result)
+    try {
+      const result = await api('/projects/' + project)
+      if (result?.project?.id!==project) throw new Error('返回的项目与当前选择不符。')
+      if (selection === projectSelection.current && request > selection.applied) {
+        selection.applied = request
+        setData(result)
+        setProjectError('')
+      }
+      return result
+    } catch (error) {
+      if (selection === projectSelection.current && request > selection.applied) {
+        selection.applied = request
+        if (error.status===401) onLogout()
+        else setProjectError(error.message)
+      }
+      throw error
     }
-    return result
-  }, [project])
+  }, [project,onLogout])
 
   useEffect(() => {
-    let active = true
-    if (project) refresh().catch(error => {
-      if (!active) return
-      if (error.status === 401) onLogout()
-      else setMessage({type:'error',text:error.message})
-    })
-    return () => { active = false }
-  }, [project, refresh, onLogout])
+    if (project) refresh().catch(()=>{}) // refresh also reports errors from background polling.
+  }, [project, refresh])
 
   const fastPending = data?.jobs.some(j => (j.status === 'queued' || j.status === 'running') &&
     !['pdf_ocr', 'pdf_ai_ocr', 'upper_layering', 'total_formula_assisted', 'chain_ai'].includes(j.kind))
@@ -258,9 +311,7 @@ function Workspace({ user, onLogout }) {
     const tick = () => {
       if (busy || document.hidden) return
       busy = true
-      refresh().catch(error => {
-        if (error.status === 401) onLogout()
-      }).finally(() => { busy = false })
+      refresh().catch(()=>{}).finally(() => { busy = false })
     }
     const interval = fastPending ? 1000 : 2200
     const timer = setInterval(tick, interval)
@@ -270,7 +321,7 @@ function Workspace({ user, onLogout }) {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [project, pending, fastPending, refresh, onLogout])
+  }, [project, pending, fastPending, refresh])
 
   const activeData = data?.project.id === project
   const layeringEnabled = data?.layering_enabled === true
@@ -281,39 +332,62 @@ function Workspace({ user, onLogout }) {
   const selectedVersion = activeData && versionId
     ? data.versions.find(item => item.id === versionId && (layeringEnabled || item.stage === 1))
     : null
-  const currentVersion = activeData ? (selectedVersion?.id ?? latestAvailable?.id) : null
-  const currentMeta = activeData ? data?.versions.find(item => item.id === currentVersion) : null
-  const keepPreviousVersion = Boolean(
-    currentVersion && loadedVersion && activeData
-    && data?.versions.some(item => item.id === loadedVersion.revision.id)
-    && loadedVersion.revision.stage === currentMeta?.stage
-  )
-  const version = loadedVersion?.revision.id === currentVersion ? loadedVersion : (keepPreviousVersion ? loadedVersion : null)
-  const versionSwitching = Boolean(currentVersion && loadedVersion?.revision.id !== currentVersion)
+  // A failed history request must never expose another revision's controls or download URL.
+  const awaitingProject = savedId && !data?.versions.some(item=>item.id===savedId)
+  const currentVersion = activeData ? (versionId || (awaitingProject ? savedId : latestAvailable?.id)) : null
+  const currentMeta = data?.versions.find(item=>item.id===currentVersion && (layeringEnabled || item.stage===1))
+  const previous = loadedVersion && data?.versions.find(item=>item.id===loadedVersion.revision.id &&
+    item.id!==currentVersion && (layeringEnabled || item.stage===1))
+  const version = currentMeta && loadedVersion?.revision.id===currentVersion ? loadedVersion : null
+  const versionSwitching = Boolean(currentVersion && !version)
+  const unavailable = currentVersion && !currentMeta && !awaitingProject
+  const revisionFailure = unavailable ? '此版本不在可查看的项目版本中。'
+    : versionError && versionError.id===currentVersion ? versionError.message : ''
   const currentJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'coverage')?.status
   const currentChainJobStatus = data?.jobs.find(j => j.target === currentVersion && j.kind === 'linked_chain_ai')?.status
   const [scopeRefresh,setScopeRefresh] = useState(0)
-  const currentReviewed = data?.versions.find(v => v.id === currentVersion)?.reviewed_at
+  const currentReviewed = currentMeta?.reviewed_at
+  const requestedVersion = currentMeta?.id
   useEffect(() => {
     let active = true
     const selection = projectSelection.current
-    if (project && currentVersion) api('/projects/' + project + '/revisions/' + currentVersion)
+    if (project && requestedVersion) api('/projects/' + project + '/revisions/' + requestedVersion)
       .then(value => {
         if (!active || selection!==projectSelection.current) return
-        if (selection.awaitingRevision===currentVersion) selection.awaitingRevision=null
+        if (value?.revision?.id!==requestedVersion || value.revision.project_id!==project) {
+          throw new Error('返回的版本与当前选择不符。')
+        }
+        setSavedId(null)
+        setVersionError(null)
         setVersion(value)
       })
       .catch(error => {
         if (!active || selection!==projectSelection.current) return
-        if (selection.awaitingRevision===currentVersion) showSavedWarning(currentVersion)
-        else setMessage({type:'error',text:error.message})
+        if (error.status===401) return onLogout()
+        setVersion(prior=>prior?.revision.id===requestedVersion ? null : prior)
+        setVersionError({id:requestedVersion,message:error.message})
       })
     return () => { active = false }
-  }, [project, currentVersion, currentJobStatus, currentChainJobStatus, currentReviewed, scopeRefresh])
+  }, [project, requestedVersion, currentJobStatus, currentChainJobStatus, currentReviewed, scopeRefresh, onLogout])
+
+  function retryProject() {
+    setProjectError('')
+    refresh().catch(()=>{})
+  }
+
+  function retryVersion() {
+    if (unavailable) return retryProject()
+    setVersionError(null)
+    setScopeRefresh(i=>i+1)
+  }
 
   const selectVersion = id => {
     const selected = data.versions.find(item=>item.id===id)
     if (!selected || (selected.stage>1&&!layeringEnabled)) return
+    if (id===currentVersion && revisionFailure) retryVersion()
+    setVersionError(null)
+    setSavedId(null)
+    setMessage(null)
     setVersionId(id === data?.project.head_id ? null : id)
     setTab(stageWorkspace[selected.stage])
   }
@@ -328,32 +402,31 @@ function Workspace({ user, onLogout }) {
     setTab(stageWorkspace[stage])
   }
   function openLatest() {
+    setVersionError(null)
     setVersionId(null)
     setTab(null)
-  }
-  function showSavedWarning(id) {
-    setMessage({type:'warn',text:'版本 '+shortId(id)+' 已保存，但工作台刷新失败。请刷新页面查看，无需重复保存。'})
   }
   async function showSavedVersion(result, success) {
     const selection=projectSelection.current
     if (selection?.id!==project) return
-    selection.awaitingRevision=result.revision_id
+    setSavedId(result.revision_id)
     openLatest()
     setMessage(success ? {type:'good',text:success} : null)
-    try { await refresh() }
-    catch {
-      if (selection===projectSelection.current && selection.awaitingRevision===result.revision_id) {
-        showSavedWarning(result.revision_id)
-      }
-    }
+    await refresh().catch(()=>{}) // Keep the saved receipt visible with the retry action.
   }
   const openEditor = (value, onSave, options) => setEditing({ value, onSave, options })
   const reviewable = user.admin || data?.project.role === 'reviewer'
   const status = data?.jobs.find(j => j.status === 'running' || j.status === 'queued')
-  const phase = data?.versions.find(item=>item.id===currentVersion)?.stage ?? 1
+  const phase = currentMeta?.stage ?? 1
   const progressPhase = latestAvailable?.stage ?? 1
   const allowedTab = !layeringEnabled && (tab === 'layering' || tab === 'prior') ? null : tab
   const view = allowedTab === 'review' && !layeringEnabled ? 'history' : allowedTab || stageWorkspace[phase]
+  const stage1 = view==='structure' && phase===1
+  const filename = currentMeta && currentMeta.batch_id!==data.batch?.id ? '历史批次' : data?.batch?.filename
+  const projectFailure = listError || projectError
+  const loadingError = projectFailure || revisionFailure
+  const versionView = view!=='history' && view!=='materials'
+  const savedNotice = savedId && '版本 '+shortId(savedId)+' 已保存，无需重复保存。'
   const hasPriorWork = layeringEnabled &&
     Boolean(data?.documents.some(item=>item.kind==='prior') || data?.versions.some(item=>item.stage===3 || item.reviewed_at))
   const openPrior = hasPriorWork ? ()=>setTab('prior') : undefined
@@ -411,10 +484,11 @@ function Workspace({ user, onLogout }) {
   }
 
   function generateDraft(body) {
+    setImportingProject(project)
     run(async () => {
       await api(`/projects/${project}/imports?auto_draft=true`, {method:'POST',body})
       setVersionId(null); setTab('structure'); await refresh()
-    })
+    }).finally(()=>setImportingProject(null))
   }
 
   function requestRestore(target) {
@@ -455,7 +529,7 @@ function Workspace({ user, onLogout }) {
             onChange={event => setProjectFilter(event.target.value)}/>
         </div>}
         <div className="project-list" role="listbox" aria-label="选择项目">
-          {!projects.length && <p className="project-empty">尚无项目</p>}
+          {!projects.length && !listError && !loading && <p className="project-empty">尚无项目</p>}
           {projects.length > 0 && !visibleProjects.length && <div className="project-empty">
             <span>未找到匹配项目</span>
             <button type="button" className="project-clear-search" onClick={() => setProjectFilter('')}>清空筛选</button>
@@ -464,14 +538,19 @@ function Workspace({ user, onLogout }) {
             aria-label={item.name} data-project={item.id}
             title={[item.name, user.admin && item.owner ? '创建人：' + item.owner : '', item.created ? '创建于 ' + dateTime(item.created) : ''].filter(Boolean).join(' · ')}
             className={'project-item' + (item.id === project ? ' selected' : '')}
-            onClick={() => { setMessage(null); openProject(item.id) }}>
+            onClick={() => {
+              setMessage(null)
+              if (item.id===project && projectError) retryProject()
+              else if (item.id===project && revisionFailure) retryVersion()
+              else openProject(item.id)
+            }}>
             <Folder size={15}/>
             <span className="project-text"><strong>{item.name}</strong>
               {Boolean(user.admin) && item.owner && <small>{item.owner}</small>}</span>
             {!user.admin && item.role === 'reviewer' && <em className="project-role">审核人</em>}
           </button>)}
         </div>
-        <button className="side-new" disabled={loading} onClick={() => openProjectDialog('project')}><Plus size={16}/>新建项目</button>
+        <button className="side-new" disabled={loading||!!listError} onClick={() => openProjectDialog('project')}><Plus size={16}/>新建项目</button>
       </div>
       <div className="side-label nav-label">工作台</div>
       <nav aria-label="项目工作台">
@@ -487,47 +566,70 @@ function Workspace({ user, onLogout }) {
           await api('/logout',{method:'POST'}); onLogout()
         })}><LogOut size={17}/></button>}</div>
     </aside>
-    <main className="main">
+    <main className={'main'+(stage1?' stage1-main':'')}>
       <header className="topbar"><div className="breadcrumb"><LayoutGrid size={16}/>工作台
         <ChevronRight size={13}/><strong>{NAV.find(n => n.id === view)?.label || workspaceLabel[view]}</strong></div>
-        <div className="top-actions">{status ? <Busy>{status.progress}</Busy> : <span className="online"><i/>工作台在线</span>}
-        {project && activeData && reviewable && !user.local_preview && <button className="button secondary small" onClick={() => setDialog('member')}><Users size={15}/>项目成员</button>}
-        {project && activeData && reviewable && <button className="button secondary small danger" onClick={() => openProjectDialog('deleteProject')}><Trash2 size={15}/>删除项目</button>}</div>
+        <div className="top-actions">{loadingError ? <span className="field-error">数据未同步</span>
+          : status ? !(stage1&&status.kind==='linked_chain_ai'&&status.target===version?.revision.id)&&<Busy>{status.progress}</Busy>
+          : !loading && (!project || activeData) && !versionSwitching && <span className="online"><i/>工作台在线</span>}
+        {project && activeData && reviewable && (stage1 ?
+          <ProjectActions key={project} local={user.local_preview} onOpen={openProjectDialog}/> : <>
+          {!user.local_preview&&<button className="button secondary small" onClick={() => setDialog('member')}><Users size={15}/>项目成员</button>}
+          <button className="button secondary small danger" onClick={() => openProjectDialog('deleteProject')}><Trash2 size={15}/>删除项目</button>
+        </>)}</div>
       </header>
       <div className="content">
       {message && <div className={'alert ' + message.type} role="status">{message.text}<button className="icon-button" aria-label="关闭通知" onClick={() => setMessage(null)}><X size={17}/></button></div>}
-      {loading || (project && !activeData) ? <div className="loading"><Busy>正在加载项目…</Busy></div> : !project ?
+      {projectFailure&&<div className="alert error load-problem" role="alert">
+        <span>{savedNotice}{listError?'项目列表加载失败':activeData?'项目刷新失败':'项目加载失败'}。{projectFailure}</span>
+        <button type="button" className="button secondary small" onClick={listError?loadProjects:retryProject}>重试</button>
+      </div>}
+      {projectFailure&&!activeData ? null : loading || (project && !activeData) ? <div className="loading"><Busy>正在加载项目…</Busy></div> : !project ?
         <div className="welcome"><div className="welcome-mark"><FlaskConical size={44}/></div>
           <h1>小分子专利工作台</h1><p>创建项目后即可导入带编号的 SMILES，查看候选通式和覆盖核算。</p>
           <button className="button primary" onClick={() => openProjectDialog('project')}><Plus size={18}/>新建项目</button></div> :
         <>
-          <div className="page-title"><div><div className="eyebrow"><span/> {data.batch ? data.batch.filename : '等待导入分子'}</div>
-            <h1>{data.project.name}</h1>{data.project.description && <p>{data.project.description}</p>}</div>
+          <div className={'page-title'+(stage1?' stage1-project-title':'')}><div>
+            <div className="eyebrow" title={filename}>{!stage1&&<span/>}{filename || '等待导入分子'}</div>
+            <h1 title={data.project.name}>{data.project.name}</h1>
+            {stage1&&version&&<VersionIdentity version={version} historical={version.revision.id!==data.project.head_id}/>}
+            {data.project.description && <p>{data.project.description}</p>}</div>
             {view==='structure'&&phase===1&&!data.batch&&<div className="title-actions">
               <input ref={moleculeInput} type="file" hidden aria-label="Excel 或 CSV 分子文件" accept=".xlsx,.csv" onChange={event=>{
                 const file=event.target.files[0]
                 event.target.value=''
                 if (file) {const form=new FormData(); form.append('file',file); generateDraft(form)}
               }}/>
-              <button className="button primary" disabled={busy} onClick={() => moleculeInput.current.click()}><Upload size={17}/>导入分子</button></div>}
+              <button className="button primary" disabled={busy} onClick={() => moleculeInput.current.click()}><Upload size={17}/>{importingProject===project?'正在导入…':'导入分子'}</button>
+              {importingProject===project&&<ActionStatus floating>正在导入并检查分子结构…</ActionStatus>}
+            </div>}
           </div>
-          <div className="stage-track">{[1,2,3].map(i => <div key={i} className={'stage ' + stageStatus(i)}>
+          {!stage1&&<div className="stage-track">{[1,2,3].map(i => <div key={i} className={'stage ' + stageStatus(i)}>
             <span className="stage-number">{i===3&&!hasPriorWork?'后续':i!==activeStage&&completedStages.has(i)?<CircleCheck size={18}/>:'0'+i}</span>
             <div><strong>{NAV.find(n=>n.stage===i)?.label || stageName[i]}</strong>
               <small>{['','通式 · R 位 · 覆盖核算',layeringEnabled?'案例 · 本案依据 · 分层建议':'功能开发中','指定材料 · 对照 · 修订'][i]}</small></div>
-            {i < 3 && <ChevronRight className="stage-arrow" size={18}/>}</div>)}</div>
+            {i < 3 && <ChevronRight className="stage-arrow" size={18}/>}</div>)}</div>}
+          {versionView&&versionSwitching&&!projectFailure&&(revisionFailure ?
+            <div className="alert error load-problem" role="alert">
+              <span>{savedNotice}版本 {shortId(currentVersion)} 加载失败。{revisionFailure}</span>
+              <button type="button" className="button secondary small" onClick={retryVersion}>重试</button>
+              {previous ? <button type="button" className="text-button" onClick={()=>selectVersion(previous.id)}>
+                返回已载入版本 {shortId(previous.id)}</button>
+                : versionId && <button type="button" className="text-button" onClick={openLatest}>返回当前版本</button>}
+            </div> :
+            <div className="alert" role="status"><Busy>正在打开版本 {shortId(currentVersion)}…</Busy></div>)}
           {view === 'structure' && <StructureWorkspace key={project} onScopeRefresh={()=>setScopeRefresh(i=>i+1)} {...{project,data,version,versionId,versionSwitching,selectedRefs,reviewable,run,refresh,openEditor,selectVersion}}
             onLatest={openLatest} onSaved={showSavedVersion} onRestore={requestRestore} onLayering={layeringEnabled?()=>openStage(2):undefined} onPrior={openPrior}/>}
-          {layeringEnabled&&view === 'layering' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
+          {layeringEnabled&&view === 'layering' && !versionSwitching &&
             <Layering key={project} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}
               onLatest={openLatest} onRestore={requestRestore} onStructure={()=>openStage(1)} onHistory={()=>setTab('history')}
-              onPrior={openPrior}/>)}
-          {layeringEnabled&&view === 'prior' && (currentVersion&&!version?<div className="alert" role="status"><Busy>正在打开草稿版本…</Busy></div>:
+              onPrior={openPrior}/>}
+          {layeringEnabled&&view === 'prior' && !versionSwitching &&
             <PriorArt key={project+':'+currentVersion} {...{project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}}
               onLatest={openLatest} onRestore={requestRestore} onLayering={()=>openStage(2)} onHistory={()=>setTab('history')}
-              onStructure={()=>setTab('structure')}/>)}
+              onStructure={()=>setTab('structure')}/>}
           {view === 'materials' && <Materials key={project} {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}/>}
-          {view === 'review' && <Reviews key={project} {...{project,data,version,selectedRefs,reviewable,run,refresh}} onMaterials={() => setTab('materials')}/>}
+          {view === 'review' && !versionSwitching && <Reviews key={project} {...{project,data,version,selectedRefs,reviewable,run,refresh}} onMaterials={() => setTab('materials')}/>}
           {view === 'history' && <HistoryPanel versions={data.versions} opinions={data.opinions}
             headId={data.project.head_id} layeringEnabled={layeringEnabled} onVersion={selectVersion} onReview={()=>setTab('review')}/>}
         </>}
@@ -551,7 +653,7 @@ function Workspace({ user, onLogout }) {
         </div>
       </form>
     </Modal>}
-    {restoreTarget && <Modal title="恢复历史版本" onClose={() => {if (!projectSaving) setRestoreTarget(null)}}>
+    {restoreTarget && <Modal title="恢复历史版本" pending={projectSaving&&'正在恢复版本并重新核算…'} onClose={() => {if (!projectSaving) setRestoreTarget(null)}}>
       <form className="dialog-form" onSubmit={confirmRestore}>
         <p>确定将历史版本 <strong>{shortId(restoreTarget.id)}</strong>（{stageName[restoreTarget.stage]}）恢复为当前版本？当前版本为 {shortId(restoreTarget.expectedHead)}。</p>
         <p className="muted">系统会将该版本的通式、R 位规则和设置复制为新版本并重新核算，原有所有版本都会保留在版本记录中。</p>
@@ -567,7 +669,7 @@ function Workspace({ user, onLogout }) {
       run(async () => {await api('/projects/'+project+'/members',{method:'PUT',body}); setDialog(null)}, '成员权限已更新。')
     }}><Field label="现有账号"><input name="username" required autoFocus/></Field>
       <Field label="项目角色"><select name="role"><option value="editor">编辑</option><option value="reviewer">IP 审核</option></select></Field>
-      <button className="button primary" disabled={busy}>保存权限</button></form></Modal>}
+      <button className="button primary" disabled={busy}>{busy?'正在保存…':'保存权限'}</button></form></Modal>}
     {feedback && <FeedbackDialog page={view} admin={user.admin} onClose={() => setFeedback(false)}/>}
     {editing && <EditorErrorBoundary onClose={() => setEditing(null)}>
       <Suspense fallback={<Modal title="正在载入结构编辑器" onClose={() => setEditing(null)}><Busy>正在载入结构画板…</Busy></Modal>}>

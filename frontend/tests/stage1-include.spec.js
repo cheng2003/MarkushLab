@@ -99,7 +99,7 @@ for (const expand of [false,true]) {
     await expect(decision).toContainText('回拼一致 1 → 1 / 3')
     await include.check()
     await expect(decision).toContainText('回拼一致 1 → 3 / 3')
-    await expect(decision).toContainText('发现额外结构示例')
+    await expect(decision).toContainText('个额外结构')
     await expect(decision.locator('img')).toHaveCount(1)
     await checkUnchanged()
     await button(decision,'返回画布').click()

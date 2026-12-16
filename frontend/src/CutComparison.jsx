@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from './api'
 
 const toolLabels = {inspect:'检查切口与示教', compare:'比较归属差异', trial:'重新试算整批',
@@ -9,10 +9,41 @@ export function preselected(report) {
   return report.trials.find(t=>t.passed && t.trial===id)
 }
 
+// Only for read-only previews. A stopped request must never unlock a newer one or apply late results.
+export function usePreviewRequest(onBusy, onError) {
+  const active = useRef(null)
+  useEffect(()=>()=>active.current?.abort(),[])
+  return async (message,path,body,accept)=>{
+    if (active.current) return
+    const controller = new AbortController()
+    active.current=controller
+    const stop=()=>{
+      if (active.current!==controller) return
+      active.current=null
+      controller.abort()
+      onBusy('')
+    }
+    onError('')
+    onBusy({message,stop})
+    try {
+      const response=await api(path,{method:'POST',body,signal:controller.signal})
+      if (!controller.signal.aborted) accept(response)
+    } catch (error) {
+      if (!controller.signal.aborted) onError(error.message)
+    } finally {
+      if (active.current===controller) {
+        active.current=null
+        onBusy('')
+      }
+    }
+  }
+}
+
 // A preview and its selection expire together. Each caller still owns the
 // scope of the request, what may be filled in and when the draft is saved.
 export function useCutComparison({path, body, instruction, onBusy, onError}) {
   const [preview, setPreview] = useState(null)
+  const runPreview = usePreviewRequest(onBusy,onError)
   const request = useRef(0)
   const clear = useCallback(()=>{
     request.current++
@@ -25,33 +56,42 @@ export function useCutComparison({path, body, instruction, onBusy, onError}) {
   async function compare(mode, include) {
     clear()
     const id = request.current
-    onError('')
-    onBusy(true,mode)
-    try {
-      const comparison = await api(path+'/compare',{method:'POST',body:{
-        ...body, instruction:instruction.trim(), use_model:mode!=='local',
-        model_mode:mode==='single'?'single':'multi', include_structures:mode!=='local' && include,
-      }})
-      if (request.current===id) setPreview({comparison,trial:preselected(comparison)})
-    } catch (error) {
-      if (request.current===id) onError(error.message)
-    } finally {
-      onBusy(false)
-    }
+    const message=mode==='local'?'本机正在比较切法并逐条回拼…'
+      : mode==='multi'?'正在请求 WorkBuddy AI 多轮试算…':'正在检查单轮推荐的候选切法…'
+    await runPreview(message,path+'/compare',{
+      ...body, instruction:instruction.trim(), use_model:mode!=='local',
+      model_mode:mode==='single'?'single':'multi', include_structures:mode!=='local' && include,
+    },comparison=>{
+      if (request.current===id) setPreview({comparison:{...comparison,mode},trial:preselected(comparison)})
+    })
   }
   return {comparison:preview?.comparison, trial:preview?.trial, chooseTrial, compare, clear}
 }
 
-export default function ComparisonControls({title='比较其他切法',children,available,busy,held=[],onClear,onCompare,comparison,selectedTrial,chooseTrial}) {
+export default function ComparisonControls({title='比较其他切法',children,available,busy,held=[],onClear,onCompare,comparison,selectedTrial,chooseTrial,emptyHint,advanced=false}) {
   const [share,setShare] = useState(false)
+  const resultRef=useRef(null)
+  useEffect(()=>{
+    if (!comparison || !resultRef.current) return
+    resultRef.current.closest('details').open=true
+    resultRef.current.scrollIntoView({block:'center'})
+  },[comparison])
+  const empty=comparison?.candidates===0 && !comparison.trials.length
+  const requested=comparison && comparison.mode!=='local'
+  const heading=empty ? (requested&&comparison.rounds===0?'没有可比较的整批方案，未调用 AI':'没有可比较的整批方案')
+    : !requested ? '' : comparison.model_status==='abstained'?'AI 未推荐切法'
+    : comparison.model_status==='overridden'?'AI 建议未通过本机优先级核对'
+    : comparison.model_status==='recommended'&&comparison.preselected!=null
+      ? 'AI 推荐方案 '+comparison.preselected+'，请核对后再填入'
+    : comparison.rounds===0?'本次未取得 AI 建议':'未自动选定切法，请核对'
   const run = mode=>{
     const include = share && mode!=='local'
     setShare(false)
     onCompare(mode,include)
   }
   return <details className="chain-compare inline-details">
-    <summary>{title}{held.length>0?' · 已留人工 '+held.length+' 条':''}</summary>
-    <p>先在本机逐条回拼并核对整批草稿。已选取值和受保护的编号保持原状。选择方案仅用于预览。</p>
+    <summary>{advanced&&'高级设置 · '}<span>{title}</span>{held.length>0?' · 已留人工 '+held.length+' 条':''}</summary>
+    <p>仅预览可回拼的方案，保留已选取值和受保护的编号。</p>
     {children}
     <div className="chips">
       <button type="button" className="button secondary small" disabled={busy}
@@ -65,13 +105,17 @@ export default function ComparisonControls({title='比较其他切法',children,
       {held.length>0&&<button type="button" className="text-button" disabled={busy}
         onClick={onClear}>取消保留 {held.length} 条</button>}
     </div>
-    {available&&<small className="muted">以上 AI 按钮会向 WorkBuddy 发送偏好、匿名切口特征、示教匹配数和试算汇总。单轮只选方案，多轮可查询本地工具，最多 3 轮。请勿在偏好中填写机密信息。</small>}
+    {available&&<small className="muted">AI 比较会向 WorkBuddy 发送偏好、匿名切口特征、示教匹配数和试算汇总。请勿填写机密信息。</small>}
     {available&&<label className="ai-checkbox-row">
       <input type="checkbox" disabled={busy} checked={share} onChange={e=>setShare(e.target.checked)}/>
       仅本次比较向 WorkBuddy 提供最多 3 条分子结构和对应候选片段
     </label>}
     {held.length>0&&<p>本次比较留给人工的编号为 {held.join('、')}。关闭编辑窗口后清除。</p>}
     {!!comparison&&<div role="region" aria-label="切法比较结果">
+      <div ref={resultRef} className={heading?'comparison-result':''} role="status">
+        {heading&&<strong>{heading}</strong>}
+        {empty&&emptyHint ? '。'+emptyHint : comparison.note&&<p>{comparison.note}</p>}
+      </div>
       <div className="chips">
         {comparison.local_selected&&<small>{comparison.local_preview===undefined || comparison.local_preview===comparison.local_selected
           ? '本机优先方案' : '未计偏好时排序首项'} {comparison.local_selected}
@@ -84,7 +128,6 @@ export default function ComparisonControls({title='比较其他切法',children,
         {!!comparison.timing&&<small>用时 {((comparison.timing.request_ms??comparison.timing.total_ms)/1000).toFixed(1)} 秒
           {comparison.timing.cache_hits>0&&' · 复用 '+comparison.timing.cache_hits+' 次本机核验'}</small>}
       </div>
-      {comparison.note&&<p role="status">{comparison.note}</p>}
       {!!comparison.skipped&&<p>另有 {comparison.skipped} 个候选类别超出本次比较上限。</p>}
       {!!comparison.history?.length&&<details>
         <summary>查看模型调用记录</summary>

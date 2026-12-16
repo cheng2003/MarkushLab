@@ -1,0 +1,16 @@
+.trace-chip-list .trace-chip-group { max-width: 100%; flex-wrap: wrap; }
+.trace-chip-list .trace-chip-group .trace-chip.active { background: var(--brand); }
+.trace-chip.with-fragment {
+  max-width: 100%;
+  border-radius: 7px;
+  padding: 3px 5px 3px 8px;
+}
+.trace-chip.with-fragment img {
+  display: block;
+  width: clamp(126px, 11vw, 154px);
+  min-width: 0;
+  aspect-ratio: 340 / 205;
+  border-radius: 4px;
+  background: white;
+  object-fit: contain;
+}

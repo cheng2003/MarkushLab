@@ -88,7 +88,7 @@ test('合成吡啶 2x2 组合矩阵、只读关联限定预览、写入、取消
   await expect(limModal).toHaveCount(0)
 
   const draft = page.getByRole('region', { name: '基础权利要求草稿' })
-  await expect(draft.getByText(/全部核验通过/)).toBeVisible()
+  await expect(draft.getByText(/程序核验通过/)).toBeVisible()
   await draft.getByRole('button',{name:/^成文范围.*已限定组合/}).click()
   await expect(matrix.getByText('已启用关联限定', { exact: true })).toBeVisible()
   await expect(matrix.getByRole('button', { name: '未列入限定', exact: true })).toBeVisible()
@@ -118,7 +118,7 @@ test('合成吡啶 2x2 组合矩阵、只读关联限定预览、写入、取消
   const { revision_id: restoredId } = await restoreResp.json()
   await waitCoverageDone(page, project, restoredId)
   await page.reload()
-  await expect(draft.getByText(/全部核验通过/)).toBeVisible()
+  await expect(draft.getByText(/程序核验通过/)).toBeVisible()
 })
 
 test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷新不变', async ({ page }) => {
@@ -154,6 +154,7 @@ test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷�
 
   await page.reload()
   const beforeState = await (await page.request.get(root)).json()
+  await expect(page.getByRole('button',{name:'收起方案',exact:true})).toHaveAttribute('aria-expanded','true')
   const uniqueCard = page.getByRole('article', { name: '唯一通式' })
   await expect(uniqueCard.getByRole('button', { name: '查看唯一通式草稿', exact: true })).toBeVisible()
 
@@ -170,6 +171,7 @@ test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷�
   expect(afterClose.versions.length).toBe(beforeState.versions.length)
 
   // Now explicitly adopt unique scheme
+  await expect(page.getByRole('button',{name:'收起方案',exact:true})).toHaveAttribute('aria-expanded','true')
   await uniqueCard.getByRole('button', { name: '查看唯一通式草稿', exact: true }).click()
   await expect(modal).toBeVisible()
   await modal.getByRole('button', { name: '采用此方案', exact: true }).click()
@@ -290,7 +292,7 @@ test('局部对称等价分子在浏览器追溯面板展示等价说明与位�
 
   await page.reload()
   const draft = page.getByRole('region', { name: '基础权利要求草稿' })
-  await expect(draft.getByText(/全部核验通过/)).toBeVisible()
+  await expect(draft.getByText(/程序核验通过/)).toBeVisible()
   // Quick trace bar shows 位1 / 位2 highlight toggles
   const quickBar = page.locator('.trace-quick-bar')
   await expect(quickBar).toContainText('回拼一致')
@@ -478,7 +480,7 @@ test('多组独立 R 位缺值防堆叠、母核对比弹窗、全部通过绿�
   expect(up.ok()).toBe(true)
   const { batch_id } = await up.json()
 
-  // Revision 1: all 3 groups pass 100% (6/6), verifying green "全部核验通过" with no redundant coverage count in header.
+  // Revision 1: all 3 groups pass 100% (6/6), verifying "程序核验通过" with no redundant coverage count in header.
   const rev1Resp = await page.request.post(`${root}/revisions`, {
     headers: HEADERS,
     data: {
@@ -513,7 +515,7 @@ test('多组独立 R 位缺值防堆叠、母核对比弹窗、全部通过绿�
   await page.reload()
   const draft = page.getByRole('region', { name: '基础权利要求草稿', exact: true })
   const head = draft.locator('.draft-document-head')
-  await expect(head.getByRole('button', { name: '✓ 全部核验通过' })).toBeVisible()
+  await expect(head.getByRole('button', { name: '程序核验通过' })).toBeVisible()
   await expect(head).not.toContainText('6 / 6')
   await expect(draft.locator('.draft-batch-actions')).toHaveCount(0)
 

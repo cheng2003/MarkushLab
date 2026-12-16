@@ -40,8 +40,11 @@
 }
 
 .draft-document .draft-document-head { align-items: center; padding: 10px 16px; gap: 6px 16px; }
-.draft-document .draft-document-head .title-actions { margin-left: auto; }
-@media (max-width: 1280px) {
+.draft-heading { margin-right: auto; }
+.draft-heading p { margin: 4px 0 0; color: #895021; font-size: 13px; }
+.draft-document .draft-document-head { container-type: inline-size; }
+@container (max-width: 900px) {
+  .draft-document .draft-document-head .title-actions { margin-left: auto; }
   .draft-document .draft-document-head .draft-tools { order: 3; flex: 1 0 100%; margin-right: 0; }
 }
 .draft-tools, .draft-review-row, .draft-review-row > div, .draft-check-counts,
@@ -51,7 +54,7 @@
   flex-wrap: wrap;
   gap: 6px 14px;
 }
-.draft-tools { margin-right: auto; gap: 3px; }
+.draft-tools { gap: 3px; }
 .review-toggle {
   display: inline-flex;
   align-items: center;

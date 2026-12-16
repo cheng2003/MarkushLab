@@ -1,7 +1,9 @@
 import React, {useEffect, useRef, useState} from 'react'
-import {api, issueName} from './api'
+import {api, issueName, structureUrl} from './api'
 import {Busy, Mol} from './common'
 import {TraceDecision} from './AssignmentDecisions'
+import {simpleFragmentName} from './FormulaSubstituents'
+import './InputAssignmentTrace.css'
 
 const statusLabels = {
   rebuilt: '回拼一致',
@@ -26,6 +28,15 @@ const draftCoverageLabels = {
   unverified:'成文覆盖待核对',
 }
 
+function FragmentDetail({term, label}) {
+  if (term.kind!=='fragment' || !term.value || simpleFragmentName(term.value)) return null
+  return <details>
+    <summary>查看 {label} 片段图</summary>
+    <Mol smiles={term.value} monochrome substituent alt={label+' 的片段结构'}/>
+    <small className="muted">波浪线标示连接端。{term.term && term.term!==term.value && '相连变量的连接关系见草稿正文。'}</small>
+  </details>
+}
+
 function Assignment({item, onHighlight}) {
   return <div>
     <strong>{item.group} · {statusLabels[item.status]}</strong>
@@ -34,7 +45,7 @@ function Assignment({item, onHighlight}) {
     {item.terms.length>0&&<ul>{item.terms.map((term,index)=>{
       const position = (term.atom_indices?.length ? term.atom_indices : term.attachment_atoms) || []
       return <li key={index}>
-        <span>{term.sites.join('、')||'片段'}　{valueLabels[term.kind]||term.value}</span>
+        <span>{term.sites.join('、')||'片段'}　{valueLabels[term.kind]||(term.kind==='fragment' && term.term)||term.value}</span>
         {term.alignment==='unique'&&position.length>0&&
           <button className="text-button" type="button" onClick={()=>onHighlight(position)}>高亮原分子位置</button>}
         {term.alignment==='ambiguous'&&<small> · 存在多个原子映射</small>}
@@ -43,6 +54,7 @@ function Assignment({item, onHighlight}) {
         {term.mapping_examples?.map((view,i)=>
           <button type="button" className="text-button" key={i}
             onClick={()=>onHighlight(view.atom_indices.length?view.atom_indices:view.attachment_atoms)}>位置 {i+1}</button>)}
+        <FragmentDetail term={term} label={term.sites.join('、')}/>
         {term.alignment==='limit'&&<small> · 原子映射超出搜索上限</small>}
         {term.alignment==='unavailable'&&<small> · 原子映射待核对</small>}
       </li>
@@ -66,6 +78,7 @@ function Assignment({item, onHighlight}) {
             {position?.mapping_examples?.map((view,i)=><button type="button" className="text-button" key={i}
               onClick={()=>onHighlight(view.atom_indices.length?view.atom_indices:view.attachment_atoms)}>位置 {i+1}</button>)}
             {['limit','unavailable'].includes(position?.alignment)&&<small> · 原子位置待核对</small>}
+            <FragmentDetail term={value} label={value.name}/>
           </li>
         })}</ul>
       </li>)}</ul>
@@ -111,10 +124,13 @@ function sameAtoms(left, right) {
   return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, i) => value === right[i])
 }
 
-function shortValueLabel(term) {
-  if (valueLabels[term.kind]) return valueLabels[term.kind]
-  const text = term.value || ''
-  return text.length > 18 ? text.slice(0, 16) + '…' : text
+function quickValue(term, verified) {
+  const raw = term.term || term.value
+  const name = term.kind==='fragment' && term.value && simpleFragmentName(term.value)
+  // The backend splits "R1=..." into the original term and a drawable value.
+  // Use that exact value without inferring which end is left or right.
+  return {raw, value:valueLabels[term.kind] || name || term.value || '待核对',
+    fragment:verified && term.kind==='fragment' && !name && term.value}
 }
 
 export default function InputAssignmentTrace({path, line, refreshKey, onHighlight, activeAtoms, onDecide, busy, locate}) {
@@ -122,29 +138,25 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
   const [opened,setOpened] = useState(false)
   const [result,setResult] = useState(null)
   const [error,setError] = useState('')
-  const [highlight,setHighlight] = useState(null)
+  const [retry,setRetry] = useState(0)
   useEffect(()=>{
-    if (locate) {
-      trace.current.open = true
-      trace.current.querySelector('summary').focus()
-      trace.current.scrollIntoView({block:'center'})
-    }
+    if (locate) trace.current.open = true
   },[locate])
   useEffect(()=>{
-    let active = true
+    const controller = new AbortController()
+    const {signal} = controller
+    setResult(null)
     setError('')
-    api(path).then(value=>{if (active) setResult(value)})
-      .catch(err=>{if (active) setError(err.message)})
-    return ()=>{active = false}
-  },[path, refreshKey])
+    api(path,{signal}).then(value=>{
+      if (value.source?.line!==line) throw new Error('返回的取值与当前输入行不匹配。')
+      if (!signal.aborted) setResult(value)
+    }).catch(err=>{if (!signal.aborted) setError(err.message)})
+    return ()=>controller.abort()
+  },[path, line, refreshKey, retry])
 
   function toggleHighlight(atoms) {
     if (!atoms?.length) return
-    if (onHighlight) {
-      onHighlight(sameAtoms(activeAtoms, atoms) ? null : atoms)
-    } else {
-      setHighlight(current => sameAtoms(current, atoms) ? null : atoms)
-    }
+    onHighlight(sameAtoms(activeAtoms, atoms) ? null : atoms)
   }
 
   const primary = result?.assignments?.length === 1 ? result.assignments[0] : null
@@ -155,7 +167,7 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
       quickItems.push({
         key: 't-' + term.term,
         label: term.sites.join('、') || '片段',
-        value: shortValueLabel(term),
+        ...quickValue(term, primary.status==='rebuilt'),
         atoms: term.alignment === 'unique' ? atoms : [],
         examples: term.mapping_examples || [],
         warn: ['ambiguous', 'limit', 'unavailable'].includes(term.alignment),
@@ -170,7 +182,7 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         quickItems.push({
           key: `s-${def.id}-${i}`,
           label: val.name,
-          value: val.kind === 'hydrogen' ? 'H' : (val.value ? (val.value.length > 16 ? val.value.slice(0, 14) + '…' : val.value) : '待核对'),
+          ...quickValue(val, def.status==='verified'),
           atoms: pos?.alignment === 'unique' ? atoms : [],
           examples: pos?.mapping_examples || [],
           warn: def.status !== 'verified' || (pos && pos.alignment !== 'unique'),
@@ -186,8 +198,9 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         <span className={'trace-status-dot ' + (result.status === 'rebuilt' && !result.issues?.length ? 'ok' : 'warn')}>
           {statusLabels[result.status] || result.status}
         </span>
-        {onHighlight && quickItems.some(item => item.atoms.length > 0 || item.examples.length > 0) &&
-          <small className="muted">点击变量直接高亮上方原分子位置</small>}
+        {onHighlight && quickItems.some(item => item.atoms.length > 0) &&
+          <small className="muted">点选高亮</small>}
+        {quickItems.some(item => item.fragment) && <small className="muted">波浪线标示连接端</small>}
         {onHighlight && activeAtoms?.length > 0 &&
           <button type="button" className="text-button" onClick={()=>onHighlight(null)}>清除高亮</button>}
       </div>
@@ -196,16 +209,19 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
           const clickable = item.atoms.length > 0
           const active = clickable && sameAtoms(activeAtoms, item.atoms)
           return <span key={item.key} className={'trace-chip-group' + (item.sub ? ' sub' : '')}>
-            <button type="button" disabled={!clickable}
-              className={'trace-chip' + (active ? ' active' : '') + (item.warn ? ' warn' : '')}
-              title={clickable ? '点击在上方原分子图高亮对应原子' : item.value}
+            <button type="button" disabled={!clickable} aria-pressed={active}
+              className={'trace-chip' + (item.fragment ? ' with-fragment' : '') + (active ? ' active' : '') + (item.warn ? ' warn' : '')}
+              title={item.raw||item.value}
               onClick={()=>toggleHighlight(item.atoms)}>
               <strong>{item.label}</strong>
-              <span>{item.value}</span>
+              {item.fragment
+                ? <img src={structureUrl(item.fragment, null, true, 0, true)} alt="片段结构"/>
+                : <span>{item.value}</span>}
             </button>
             {item.examples.length > 0 && item.examples.map((view, idx) => {
               const viewAtoms = view.atom_indices?.length ? view.atom_indices : view.attachment_atoms
               return <button key={idx} type="button"
+                aria-pressed={sameAtoms(activeAtoms, viewAtoms)}
                 className={'trace-pos-btn' + (sameAtoms(activeAtoms, viewAtoms) ? ' active' : '')}
                 onClick={()=>toggleHighlight(viewAtoms)}>位{idx+1}</button>
             })}
@@ -213,10 +229,12 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         })}
       </div>}
     </div>}
+    {error&&<p role="alert" className="field-error">取值追溯加载失败。{error}
+      <button type="button" className="text-button" onClick={()=>setRetry(n=>n+1)}>重新加载追溯</button>
+    </p>}
     <details ref={trace} className="inline-details input-assignment-trace" onToggle={event=>setOpened(event.currentTarget.open)}>
       <summary>查看逐分子取值与追溯</summary>
       {opened&&!result&&!error&&<Busy>正在核对原始结构与取值…</Busy>}
-      {error&&<p role="alert" className="field-error">{error}</p>}
       {result&&<>
         <p>输入第 {line} 行 · {statusLabels[result.status]}</p>
         {coverageLabels[result.listed_coverage]&&<p>{coverageLabels[result.listed_coverage]}</p>}
@@ -225,12 +243,13 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         {result.problems.map(reason=><p key={reason}>{issueName[reason]||reason}</p>)}
         <TraceDecision trace={result} {...{line, onDecide, busy}}/>
         <PartialEvidence entries={result.partial_evidence}/>
-        {result.assignments.map(item=><Assignment key={item.group} item={item} onHighlight={atoms=>{setHighlight(atoms); onHighlight?.(atoms)}}/>)}
+        {result.assignments.map(item=><Assignment key={item.group} item={item} onHighlight={onHighlight}/>)}
         {result.previous_assignment&&<details>
           <summary>{result.previous_assignment.version_distance===1?'上一版本':'更早版本'}可回拼的完整取值</summary>
-          <Assignment item={result.previous_assignment} onHighlight={atoms=>{setHighlight(atoms); onHighlight?.(atoms)}}/>
+          <Assignment item={result.previous_assignment} onHighlight={onHighlight}/>
         </details>}
-        {highlight&&<Mol compact smiles={result.source.raw||result.source.key} atoms={highlight} alt="原分子中的片段位置"/>}
+        {activeAtoms?.length>0&&<Mol compact monochrome smiles={result.source.raw||result.source.key}
+          atoms={activeAtoms} alt="原分子中的片段位置"/>}
       </>}
     </details>
   </>

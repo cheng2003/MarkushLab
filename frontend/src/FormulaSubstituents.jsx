@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
-import { Field, Mol } from './common'
+import { ChevronDown, ZoomIn } from 'lucide-react'
+import { Field, Modal, Mol } from './common'
 import { linkedRValue } from './LinkedRChoices'
 
 const sitePattern = /\[(?:\d+)?\*:(\d+)\]/g
@@ -14,38 +15,74 @@ const simpleFragments = new Map([
   ['FC(F)(F)[*]', '三氟甲基'], ['[*]C(F)(F)F', '三氟甲基'],
 ])
 
-export default function FormulaSubstituents({ combinations, assignment, moleculeId, draftFragments = [], siteLabels = null }) {
+export function simpleFragmentName(smiles) {
+  const bond=smiles.match(/^\[\*:\d+\]([-=#]?)\[\*:\d+\]$/)
+  if (bond) return bond[1]==='='?'双键直连':bond[1]==='#'?'三键直连':'单键直连'
+  return simpleFragments.get(smiles.replace(sitePattern,'[*]'))
+}
+
+function describePart(part) {
+  const atom=part.match(/^(X\d+)=(.+)$/)
+  if (atom) return {atom:atom[1],name:atom[2],smiles:part,sites:[]}
+  const linked=part.match(linkedRValue)
+  const smiles=linked ? linked[2] : part
+  const sites=linked ? [Number(linked[1].slice(1))]
+    : [...smiles.matchAll(sitePattern)].map(match=>Number(match[1])).sort((a,b)=>a-b)
+  return {smiles,sites,name:simpleFragmentName(smiles),linked:Boolean(linked)}
+}
+
+function listedValues(combinations,siteName) {
+  const groups=new Map()
+  for (const parts of combinations) {
+    for (const part of parts) {
+      const {atom,sites,name}=describePart(part)
+      if (!atom&&!sites.length) return []
+      const key=atom || sites.map(site=>`R${site}`).join(',')
+      if (!groups.has(key)) groups.set(key,{key,label:atom||sites.map(siteName).join('、'),values:new Set()})
+      groups.get(key).values.add(name||part)
+    }
+  }
+  return [...groups.values()].sort((a,b)=>a.key.localeCompare(b.key,'en',{numeric:true}))
+    .map(({key,label,values})=>({key,label,text:values.size>5 || [...values].some(v=>v.includes('*')||v.includes('='))
+      ? `${values.size} 项` : [...values].join('、')}))
+}
+
+export default function FormulaSubstituents({ combinations, assignment, moleculeId, draftFragments = [], siteLabels = null, hasAtoms = false }) {
   const siteName = site => siteLabels?.[String(site)] || `R${site}`
+  const [zoom,setZoom] = useState(null)
+  const listed=listedValues(combinations,siteName)
   const [choice,setChoice] = useState(assignment ? 'assigned' : '0')
   const parts = (choice==='assigned' ? assignment : combinations[Number(choice)]) ?? []
-  const fragments = parts.map(part=>{
-    const linked=part.match(linkedRValue)
-    if (linked) return {smiles:linked[2],sites:[Number(linked[1].slice(1))],linked:true}
-    const smiles=part
-    const sites = [...smiles.matchAll(sitePattern)].map(match=>Number(match[1])).sort((a,b)=>a-b)
-    return {smiles,sites,name:simpleFragments.get(smiles.replace(sitePattern,'[*]'))}
-  }).sort((a,b)=>(a.sites[0]??Infinity)-(b.sites[0]??Infinity))
+  const fragments = parts.map(describePart).sort((a,b)=>(a.sites[0]??Infinity)-(b.sites[0]??Infinity))
   const hasFragmentDrawing = fragments.some(fragment => !fragment.name)
   const endOrders = new Map(draftFragments.map(fragment=>[fragment.smiles,fragment.end_order]))
 
-  return <section className="formula-substituents" aria-label="通式取代基">
+  return <section className="formula-substituents" aria-label={hasAtoms?'通式变量':'通式取代基'}>
     <details className="formula-substituent-details">
-      <summary>整组取代基组合 · {combinations.length} 组</summary>
+      <summary className="listed-values" title="查看取值组合与片段">
+        <small>{listed.length?'已列取值':'查看取值'}</small>
+        {listed.map(({key,label,text})=><span key={key}><b>{label}</b>{text}</span>)}
+        <ChevronDown size={15} aria-hidden="true"/>
+      </summary>
       <div className="formula-substituent-body">
-        {(assignment||combinations.length>0)&&<Field label="查看取代基组合"><select aria-label="查看取代基组合" value={choice}
+        {(assignment||combinations.length>0)&&<Field label={`取值组合（${combinations.length} 组）`}><select aria-label="查看取代基组合" value={choice}
           onChange={event=>setChoice(event.target.value)}>
           {assignment&&<option value="assigned">分子 {moleculeId} 的取代基</option>}
           {combinations.map((_,index)=><option key={index} value={String(index)}>第 {index+1} 组允许组合</option>)}
         </select></Field>}
         {fragments.length ? <>
           <ul className="substituent-grid">
-            {fragments.map(({smiles,sites,name,linked},index)=>{
-              const position = sites.map(siteName).join('、') || '待核对'
+            {fragments.map(({smiles,sites,name,linked,atom},index)=>{
+              const position = atom || sites.map(siteName).join('、') || '待核对'
               const endOrder = linked ? null : endOrders.get(smiles) || (sites.length === 2 ? sites : null)
               return <li key={index} className={'substituent'+(name?'':' with-structure')+(sites.length>1?' bridge':'')}>
                 <strong>{position}</strong>
                 {name ? <span>{name}</span> : <>
-                  <Mol smiles={smiles} compact monochrome substituent alt={`${position} 的取代基结构`}/>
+                  <button className="fragment-zoom" type="button" aria-haspopup="dialog" aria-label={`放大 ${position} 的取代基`}
+                    onClick={()=>setZoom({smiles,position,endOrder})}>
+                    <Mol smiles={smiles} compact monochrome substituent alt={`${position} 的取代基结构`}/>
+                    <ZoomIn size={16}/>
+                  </button>
                   {sites.length>1&&endOrder&&<small className="muted">波浪线端自左至右连接 {endOrder.map(siteName).join('、')}</small>}
                 </>}
               </li>
@@ -54,11 +91,18 @@ export default function FormulaSubstituents({ combinations, assignment, molecule
           {hasFragmentDrawing&&<small className="muted">{fragments.some(fragment=>fragment.linked)
             ? '相连 R 位的每个波浪线端对应的连接位置见草稿正文。' : '波浪线标出片段接回通式的位置。'}</small>}
           <details className="structure-smiles">
-            <summary>取代基 SMILES</summary>
+            <summary>{hasAtoms?'X 位与取代基 SMILES':'取代基 SMILES'}</summary>
             {fragments.map(({smiles},index)=><code className="smiles" key={index}>{smiles}</code>)}
           </details>
         </> : <small className="muted">{assignment||combinations.length?'当前组合无取代片段。':'暂无允许组合。'}</small>}
       </div>
     </details>
+    {zoom&&<Modal title={zoom.position+' 取代基'} onClose={()=>setZoom(null)} wide>
+      <div className="scheme-original">
+        <Mol smiles={zoom.smiles} monochrome substituent alt={zoom.position+' 取代基放大图'}/>
+        {zoom.endOrder?.length>1&&<p>波浪线端自左至右连接 {zoom.endOrder.map(siteName).join('、')}</p>}
+        <code className="smiles">{zoom.smiles}</code>
+      </div>
+    </Modal>}
   </section>
 }

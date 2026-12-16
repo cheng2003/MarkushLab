@@ -51,7 +51,7 @@ function clampBox(box, bounds = viewportBounds()) {
   }
 }
 
-export function Modal({ title, onClose, children, wide, captureEscape = false, adjustable = false }) {
+export function Modal({ title, onClose, children, wide, captureEscape = false, adjustable = false, pending }) {
   const modalRef = useRef(null)
   const dragRef = useRef(null)
   const [box, setBox] = useState(null)
@@ -168,6 +168,7 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
         }}
         title={adjustable ? '拖动标题栏可移动窗口，双击可最大化/还原' : undefined}>
         <h2>{title}</h2>
+        {pending&&<ActionStatus>{pending.message||pending}</ActionStatus>}
         <div className="modal-header-actions">
           {adjustable && <button type="button" className="icon-button"
             aria-label={maximized ? '还原窗口' : '最大化窗口'}
@@ -175,7 +176,8 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
             onClick={() => setMaximized(v => !v)}>
             {maximized ? <Minimize2 size={18}/> : <Maximize2 size={18}/>}
           </button>}
-          <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}><X size={20}/></button>
+          <button type="button" className="icon-button" aria-label="关闭" title={pending?.stop?'停止等待并关闭':undefined}
+            onClick={onClose}><X size={20}/></button>
         </div>
       </header>
       {children}
@@ -208,6 +210,25 @@ export function Mol({ smiles, atoms, compact = false, monochrome = false, xSites
 
 export function Busy({ children }) {
   return <span className="busy"><LoaderCircle size={16} className="spin"/>{children}</span>
+}
+
+// Keep the clock local so a long task doesn't rerender the workspace or drawing canvas.
+export function ActionStatus({ children, floating = false }) {
+  const [seconds,setSeconds] = useState(null)
+  useEffect(()=>{
+    const start = performance.now()
+    const delay = window.setTimeout(()=>setSeconds(0),250)
+    const timer = window.setInterval(()=>setSeconds(Math.floor((performance.now()-start)/1000)),1000)
+    return ()=>{
+      window.clearTimeout(delay)
+      window.clearInterval(timer)
+    }
+  },[])
+  return <span role="status" className={'action-status'+(floating?' floating':'')}>
+    {seconds!==null&&<Busy>{children}
+      {seconds>=2&&<span className="action-elapsed" aria-hidden="true">已用 {seconds} 秒</span>}
+    </Busy>}
+  </span>
 }
 
 export function Field({ label, children }) {

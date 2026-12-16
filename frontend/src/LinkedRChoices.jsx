@@ -2,7 +2,7 @@ import React, { useEffect, useId, useState } from 'react'
 import { Pencil } from 'lucide-react'
 import { api } from './api'
 import { Busy, Field, Modal, Mol } from './common'
-import ComparisonControls, {useCutComparison} from './CutComparison'
+import ComparisonControls, {useCutComparison, usePreviewRequest} from './CutComparison'
 
 export const linkedRValue = /^(R[1-9][0-9]*)=(.+)$/
 const portPattern = /\[(?:\d+)?\*:(\d+)\]/g
@@ -220,7 +220,7 @@ function PositionComparison({path, name, assignments, instruction, available, la
   </>
 }
 
-function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply, onReplaceAll, onReset, onBusy}) {
+function LinkedRBatch({path, name, assignments, canReset, saving, busy, mode, onApply, onReplaceAll, onReset, onBusy}) {
   const [catalog,setCatalog]=useState(null)
   const [selectedStrategy,setSelectedStrategy]=useState('')
   const [selected,setSelected]=useState('')
@@ -231,9 +231,9 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
   const [exceptionAdvice,setExceptionAdvice]=useState(null)
   const [includeRepairStructures,setIncludeRepairStructures]=useState(false)
   const [reuse,setReuse]=useState(null)
-  const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const assignmentsKey=JSON.stringify(assignments)
+  const runPreview=usePreviewRequest(onBusy,setError)
 
   useEffect(()=>{
     let active=true
@@ -254,7 +254,7 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
 
   async function applyPosition() {
     if (!activeStrategy) return
-    setBusy(true);onBusy(true);setError('');setReviewMessage('');setExceptionAdvice(null)
+    onBusy('本机正在按位置拆分并回拼…');setError('');setReviewMessage('');setExceptionAdvice(null)
     setReuse(null)
     try {
       const needRemerge=(catalog?.remaining ?? 0)===0
@@ -271,11 +271,11 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
         title:activeStrategy.title,
       })
     } catch (err) { setError(err.message) }
-    finally { setBusy(false);onBusy(false) }
+    finally { onBusy('') }
   }
 
   async function applyReviewCut(reviewGroup, cut) {
-    setBusy(true);onBusy(true);setError('');setReviewMessage('');setExceptionAdvice(null)
+    onBusy('本机正在核对所选切口…');setError('');setReviewMessage('');setExceptionAdvice(null)
     setReuse(null)
     try {
       const selectedAssignments=Object.fromEntries(reviewGroup.ids.map(id=>[id, assignments[id]]))
@@ -290,30 +290,27 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
       ]}))
       setReviewMessage(`本组 ${count} / ${reviewGroup.ids.length} 条通过回拼校验。`)
     } catch (err) { setError(err.message) }
-    finally { setBusy(false);onBusy(false) }
+    finally { onBusy('') }
   }
 
   async function suggestRingHydrogen() {
-    setBusy(true);onBusy(true);setError('');setReviewMessage('');setExceptionAdvice(null)
+    setReviewMessage('');setExceptionAdvice(null)
     setReuse(null)
-    try {
-      const includeStructures=includeRepairStructures
-      setIncludeRepairStructures(false)
-      const subset = Object.fromEntries(ringReviewGroups.flatMap(item=>item.ids.map(id=>[id,assignments[id]])))
-      const result = await api(path,{method:'POST',body:{
-        group:name, assignments:subset, ai_assign:true, review_exceptions:true,
-        include_repair_structures:includeStructures, instruction:instruction.trim(),
-      }})
+    setIncludeRepairStructures(false)
+    const subset = Object.fromEntries(ringReviewGroups.flatMap(item=>item.ids.map(id=>[id,assignments[id]])))
+    await runPreview('正在请求 WorkBuddy 的环上位点建议…',path,{
+      group:name, assignments:subset, ai_assign:true, review_exceptions:true,
+      include_repair_structures:includeRepairStructures, instruction:instruction.trim(),
+    },result=>{
       if (result.recommendations.length||result.repair_preview) setExceptionAdvice(result)
       else setReviewMessage(result.skipped_groups
         ? `${result.skipped_groups} 组超出模型输入上限，原片段已保留。`
         : '暂无可核对的 AI 建议。可继续手动选择环上位置。')
-    } catch (err) { setError(err.message) }
-    finally { setBusy(false);onBusy(false) }
+    })
   }
 
   async function previewRingReuse(item, cut, source) {
-    setBusy(true);onBusy(true);setError('');setReuse(null)
+    onBusy('本机正在核对同类分子…');setError('');setReuse(null)
     try {
       const subset = Object.fromEntries(ringReviewGroups.flatMap(group=>group.ids.map(id=>[id,assignments[id]])))
       const result = await api(path,{method:'POST',body:{
@@ -321,7 +318,7 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
       }})
       setReuse({source,id:item.ids[0],cut:JSON.stringify(cut),result})
     } catch (err) { setError(err.message) }
-    finally { setBusy(false);onBusy(false) }
+    finally { onBusy('') }
   }
 
   function applyRingAssignments(accepted, fromAdvice=false) {
@@ -339,13 +336,11 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
   }
 
   async function applyAi() {
-    setBusy(true);onBusy(true);setError('');setReviewMessage('');setExceptionAdvice(null)
+    setReviewMessage('');setExceptionAdvice(null)
     setReuse(null)
-    try {
-      const needRemerge=(catalog?.remaining ?? 0)===0
-      const result=await api(path,{method:'POST',body:{
-        group:name, ai_assign:true, instruction:instruction.trim(), assignments, remerge:needRemerge,
-      }})
+    await runPreview(catalog.ai_available?'正在进行 AI 辅助归属与回拼…':'本机正在分配片段并回拼…',path,{
+      group:name, ai_assign:true, instruction:instruction.trim(), assignments, remerge:(catalog?.remaining ?? 0)===0,
+    },result=>{
       onApply(result.assignments)
       const appliedCount=Object.keys(result.assignments || {}).length
       setReport({
@@ -356,23 +351,22 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
         summary:result.summary,
         aiSource:result.ai_source,
       })
-    } catch (err) { setError(err.message) }
-    finally { setBusy(false);onBusy(false) }
+    })
   }
 
   async function applyExact() {
     if (!choice) return
-    setBusy(true);onBusy(true);setError('');setExceptionAdvice(null)
+    onBusy('本机正在按所选拆法回拼…');setError('');setExceptionAdvice(null)
     try {
       const result=await api(path,{method:'POST',body:{group:name,retained_fragment:choice.retained_fragment,assignments}})
       const applied=onApply(result.assignments)
       setReport({kind:'exact', applied, pending:result.pending, preserved:result.preserved+Object.keys(result.assignments).length-applied})
     } catch (err) { setError(err.message) }
-    finally { setBusy(false);onBusy(false) }
+    finally { onBusy('') }
   }
 
   async function rechoose() {
-    setBusy(true);onBusy(true);setError('');setReport(null);setReviewMessage('');setExceptionAdvice(null)
+    onBusy('本机正在重新分析切分位置…');setError('');setReport(null);setReviewMessage('');setExceptionAdvice(null)
     setReuse(null)
     try {
       const result=await api(path,{method:'POST',body:{group:name,assignments,remerge:true}})
@@ -380,7 +374,7 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
       setCatalog(result)
       setSelected('')
     } catch (err) { setError(err.message) }
-    finally { setBusy(false);onBusy(false) }
+    finally { onBusy('') }
   }
 
   function reset() {
@@ -445,7 +439,7 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
 
         <div className="position-apply-row">
           <button type="button" className="button primary small" disabled={saving||busy||!activeStrategy} onClick={applyPosition}>
-            {busy?'正在按位置逐条回拼校验…':`按此位置一键拆分 ${activeStrategy?.matching || 0} 条`}
+            {`按此位置一键拆分 ${activeStrategy?.matching || 0} 条`}
           </button>
           {remaining===0&&!canReset&&<small className="muted">当前已按默认位置拆完；点此可直接一键切换成所选位置。</small>}
         </div>
@@ -490,12 +484,12 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
             placeholder={`可选：如「连接基和第一个环归 ${nearDisplay}，外侧基团归 ${farDisplay}」`}
             onChange={event=>{setInstruction(event.target.value);setExceptionAdvice(null)}}/>
           <button type="button" className="button secondary small" disabled={saving||busy} onClick={applyAi}>
-            {busy?'正在智能归属…':'一键智能归属'}
+            一键智能归属
           </button>
         </div>
         {remaining>0&&<PositionComparison key={JSON.stringify([path,name,assignmentsKey,instruction])}
           {...{path,name,assignments,instruction,labels,onApply}} available={catalog.exception_ai_available}
-          busy={busy||saving} onBusy={value=>{setBusy(value);onBusy(value)}}/>}
+          busy={busy||saving} onBusy={onBusy}/>}
       </div>}
 
       {error&&<p className="field-error" role="alert">{error}</p>}
@@ -534,7 +528,7 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
                 <small className="muted">默认仅发送候选片段、诊断摘要和要求；勾选仅用于本次请求。</small>
               </div>
               <button type="button" className="button primary small ai-action-btn" disabled={saving||busy} onClick={suggestRingHydrogen}>
-                {busy?'正在分析…':'生成 AI 异常建议'}
+                生成 AI 异常建议
               </button>
             </div>
             <LinkedRepairPreview preview={exceptionAdvice?.repair_preview}/>
@@ -620,7 +614,7 @@ function LinkedRBatch({path, name, assignments, canReset, saving, mode, onApply,
       {choice.hydrogen>0&&<small>{choice.hydrogen} 条短片段以氢作为 {farDisplay} 的取值。</small>}
       {choice.bridged>0&&<small>{choice.bridged} 条保留与 {choice.other_sites.join('、')} 的连接。</small>}
       <button type="button" className="button secondary" disabled={saving||busy} onClick={applyExact}>
-        {busy?'正在逐条回拼…':'按这个拆法批量填写'}
+        按这个拆法批量填写
       </button>
     </>}
     {error&&<p className="field-error" role="alert">{error}</p>}
@@ -691,23 +685,23 @@ function LinkedRepairPreview({preview}) {
   </div>
 }
 
-function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onBusy, onRetain, graph=false,
+function LinkedChainBatch({path, name, assignments, labels, saving, busy, onApply, onBusy, onRetain, graph=false,
                            staged, setStaged, held, setHeld}) {
   const [catalog,setCatalog]=useState(null)
   const [error,setError]=useState('')
-  const [busy,setBusy]=useState(false)
   const [message,setMessage]=useState('')
   const [activeGroup,setActiveGroup]=useState(null)
+  const [analysisMode,setAnalysisMode]=useState('regular')
+  const runPreview=usePreviewRequest(onBusy,setError)
   const [instruction,setInstruction]=useState('')
   const [includeRepairStructures,setIncludeRepairStructures]=useState(false)
   const [advice,setAdvice]=useState(null)
   const [reuse,setReuse]=useState(null)
   const {comparison,trial,chooseTrial,compare,clear}=useCutComparison({
     path,body:{group:name,assignments,excluded_ids:held},instruction,onError:setError,
-    onBusy:active=>{
-      setBusy(active)
-      onBusy(active)
-      if (active) {setAdvice(null);setReuse(null);setMessage('')}
+    onBusy:pending=>{
+      onBusy(pending)
+      if (pending) {setAdvice(null);setReuse(null);setMessage('')}
     },
   })
   // Only the separate classification workflow can keep unfilled classes.
@@ -729,7 +723,7 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
 
   async function confirm(group, cut) {
     clearComparison()
-    setBusy(true);onBusy(true);setError('');setMessage('')
+    onBusy('本机正在核对所选切口…');setError('');setMessage('')
     try {
       const selected = Object.fromEntries(group.ids.map(id=>[id,effectiveAssignments[id]]))
       const result = await api(path,{method:'POST',body:{group:name,assignments:selected,review_cut:cut}})
@@ -744,7 +738,7 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
       if (!Object.keys(partial).length)
         setMessage(`本组 ${Object.keys(result.assignments).length} / ${group.ids.length} 条通过回拼校验。`)
     } catch (err) { setError(err.message) }
-    finally { setBusy(false);onBusy(false) }
+    finally { onBusy('') }
   }
 
   function resetStaged() {
@@ -764,14 +758,13 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
 
   async function suggest(exceptions=false) {
     clearComparison()
-    setBusy(true);onBusy(true);setError('');setMessage('')
-    try {
-      const includeStructures=exceptions&&includeRepairStructures
-      if (exceptions) setIncludeRepairStructures(false)
-      const method = exceptions
-        ? {ai_assign:true,review_exceptions:true,include_repair_structures:includeStructures}
-        : {ai_classify:true}
-      const result = await api(path,{method:'POST',body:{group:name,assignments,...method,instruction:instruction.trim()}})
+    setMessage('')
+    if (exceptions) setIncludeRepairStructures(false)
+    const method = exceptions
+      ? {ai_assign:true,review_exceptions:true,include_repair_structures:includeRepairStructures}
+      : {ai_classify:true}
+    const pending=exceptions?'正在请求 WorkBuddy 的异常建议…':catalog.ai_available?'正在请求 WorkBuddy 归类建议…':'本机正在按共同切口归类…'
+    await runPreview(pending,path,{group:name,assignments,...method,instruction:instruction.trim()},result=>{
       if (exceptions) {
         const labels = {'ring_hydrogen':'环上 H 位点建议','single_bond':'单键直连建议',
           'terminal_ring_hydrogen':'末端环取 H 的新切法','graph_cut':'连接段切法建议'}
@@ -784,19 +777,18 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
       else setMessage(result.skipped_groups||result.skipped_families
         ? '部分候选超出模型输入上限，本次没有通过校验的建议。可在下方核对待处理分组。'
         : '这批片段没有生成通过校验的建议。可在下方核对待处理分组。')
-    } catch (err) { setError(err.message) }
-    finally { setBusy(false);onBusy(false) }
+    })
   }
 
   async function previewReuse(group, cut, source) {
-    setBusy(true);onBusy(true);setError('');setMessage('');setReuse(null)
+    onBusy('本机正在核对同类分子…');setError('');setMessage('');setReuse(null)
     try {
       const result = await api(path,{method:'POST',body:{
         group:name, assignments, reference_id:group.ids[0], review_cut:cut,
       }})
       setReuse({source,groupId:group.ids[0],cut:JSON.stringify(cut),result})
     } catch (err) { setError(err.message) }
-    finally { setBusy(false);onBusy(false) }
+    finally { onBusy('') }
   }
 
   function applyReuse() {
@@ -856,70 +848,49 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
     })
   }
   const regularCount = choices.filter(group=>group.cuts.length>0).reduce((sum,group)=>sum+group.ids.length,0)
-  const exceptionCount = choices.filter(group=>!group.cuts.length&&(group.ring_hydrogen_cuts?.length||group.optional_bond_cuts?.length)).reduce((sum,group)=>sum+group.ids.length,0)
-  const progressPct = catalog.total ? Math.round((catalog.preserved / catalog.total) * 100) : 100
+  const exceptions=hasExceptions&&(!hasRegular||analysisMode==='exceptions')
+  const graphIds=graph?choices.filter(row=>!row.more_segments&&row.cuts.length>1).flatMap(row=>row.ids):[]
+  const analysisLabel=graph
+    ? '可分析 '+graphIds.length+' 条'+(graphIds.length<=4?'（编号 '+graphIds.join('、')+'）':'')
+    : exceptions?'特殊环与单键省略':'常规切法 · '+regularCount+' 条'
   return <section className="linked-r-batch" aria-label={graph?'相连变量按端点拆分':'串联变量按位置拆分'}>
-    <div className="linked-chain-progress">
-      <div className="linked-chain-progress-top">
-        <p role="status">已拆完并回拼通过 <strong>{catalog.preserved} / {catalog.total}</strong> 条。</p>
-        <div className="linked-chain-badges">
-          {regularCount>0&&<span className="chip">常规多切法 {regularCount} 条</span>}
-          {exceptionCount>0&&<span className="chip warn">特殊环/单键 {exceptionCount} 条</span>}
-          {choiceCount===0&&manualCount===0&&<span className="chip good">已全部完成</span>}
-        </div>
-      </div>
-      <div className="linked-chain-bar" aria-hidden="true"><span style={{width:`${progressPct}%`}}/></div>
+    <div className="linked-counts" role="status">
+      <span>已回拼 <strong>{catalog.preserved} / {catalog.total}</strong></span>
+      {choiceCount>0&&<span>有候选 <strong>{choiceCount} 条</strong></span>}
+      {manualCount>0&&<span>暂无切法 <strong>{manualCount} 条</strong></span>}
     </div>
     {stagedIds.length>0&&<div className="linked-r-original-box">
       <p className="muted">已暂存当前段的切法。{stagedIds.length} 条还需确认其他相连段，整条回拼通过后才会写入草稿。</p>
       <button type="button" className="button secondary small" disabled={busy||saving} onClick={resetStaged}>重置未完成的分段选择</button>
     </div>}
     {available>0&&<div className="linked-chain-quick-row">
-      <span className="muted">有 {available} 条分子只有唯一可回拼切法，可直接一键填入：</span>
+      <span className="muted">仅一种切法能回拼</span>
       <button type="button" className="button primary small" disabled={busy||saving}
         onClick={()=>{clearComparison();onApply(catalog.assignments)}}>应用 {available} 条唯一切法</button>
     </div>}
-    {(hasRegular||hasExceptions||canCompare)&&stagedIds.length===0&&<div className="ai-linked-split-box" role="region" aria-label="相似片段归类">
-      <div className="ai-linked-split-head">
-        <strong>{hasExceptions&&!hasRegular?'AI 异常建议（特殊环 / 单键省略）':catalog.ai_available?'AI 辅助拆分':'按共同切口归类'}</strong>
-        <small className="muted">{catalog.ai_available
-          ? '所有 AI 建议均先经程序逐条回拼校验，确认后再写入草稿。'
-          : 'WorkBuddy 尚未配置，可先在本机按共同切口分组。'}</small>
-      </div>
-      {(catalog.ai_available||canCompare)&&<div className="ai-linked-input-row">
-        <input aria-label="串联变量归属要求" value={instruction} maxLength={300} disabled={busy||saving}
-          placeholder="可选，例如「内侧为亚甲基，羰基单列，外侧为甲氧基」"
-          onChange={event=>{setInstruction(event.target.value);clearComparison()}}/>
+    {(hasRegular||hasExceptions||canCompare)&&stagedIds.length===0&&<div className="ai-linked-split-box cut-analysis" role="region" aria-label="相似片段归类">
+      {(hasRegular||hasExceptions)&&<div className="cut-analysis-row">
+        {hasRegular&&hasExceptions ? <select aria-label="分析范围" disabled={busy||saving} value={analysisMode}
+          onChange={event=>{setAnalysisMode(event.target.value);setIncludeRepairStructures(false);clearComparison();setError('');setMessage('')}}>
+          <option value="regular">常规切法 · {regularCount} 条</option>
+          <option value="exceptions">特殊环与单键省略</option>
+        </select> : <strong>{analysisLabel}</strong>}
+        {catalog.ai_available&&<input aria-label="串联变量归属要求" value={instruction} maxLength={300} disabled={busy||saving}
+          placeholder="归属偏好（选填）" onChange={event=>{setInstruction(event.target.value);clearComparison();setError('');setMessage('')}}/>}
+        <button type="button" className="button primary small" disabled={busy||saving||held.length>0}
+          onClick={()=>suggest(exceptions)}>{catalog.ai_available?'智能分析':'本机归类'}</button>
       </div>}
-      <div className="ai-linked-actions-list">
-        {hasRegular&&<div className="ai-linked-action-row">
-          <div className="ai-linked-action-meta">
-            <strong>批量归类常规分子（{regularCount} 条）</strong>
-            <small className="muted">把能正常切出各段的分子按结构分成几大类，核对代表图后一次采用。</small>
-          </div>
-          <button type="button" className="button primary small ai-action-btn" disabled={busy||saving||held.length>0} onClick={()=>suggest()}>
-            {busy?'正在归类…':catalog.ai_available?'生成 AI 归类建议':'生成本地归类'}
-          </button>
-        </div>}
-        {hasExceptions&&<div className="ai-linked-action-row">
-          <div className="ai-linked-action-meta">
-            <strong>{graph?'处理复杂相连段切法':'处理特殊环取 H / 单键省略（'+(exceptionCount||choiceCount)+' 条）'}</strong>
-            <small className="muted">{catalog.terminal_rule_available
-              ? '专门针对切不出常规段的环系或单键省略情况，由 AI 给出环上 H 位点或单键建议。'
-              : '专门针对待核对的特殊切法（如单键直连、环上取 H 或支链切口）生成建议。'}</small>
-            <label className="ai-checkbox-row"><input type="checkbox" aria-label="向 WorkBuddy 提供通式和示例分子结构"
-              checked={includeRepairStructures} disabled={busy||saving}
-              onChange={event=>setIncludeRepairStructures(event.target.checked)}/>
-              <span>向 WorkBuddy 提供通式和示例分子结构（可选，默认仅传片段与诊断）</span>
-            </label>
-          </div>
-          <button type="button" className={'button '+(hasRegular?'secondary':'primary')+' small ai-action-btn'}
-            disabled={busy||saving||held.length>0} onClick={()=>suggest(true)}>
-            {busy?'正在分析…':'生成 AI 异常建议'}
-          </button>
-        </div>}
-      </div>
+      {catalog.ai_available&&(hasRegular||hasExceptions)&&<div className="cut-sharing">
+        <small>WorkBuddy 将接收偏好、候选片段及{exceptions?'诊断信息':'切口特征'}。</small>
+        {exceptions&&<label className="ai-checkbox-row"><input type="checkbox" aria-label="向 WorkBuddy 提供通式和示例分子结构"
+          checked={includeRepairStructures} disabled={busy||saving} onChange={event=>setIncludeRepairStructures(event.target.checked)}/>
+          本次附上通式和示例分子结构
+        </label>}
+      </div>}
+      {held.length>0&&<small className="muted">已留 {held.length} 条给人工。取消保留后可整批归类。</small>}
       {canCompare&&<ComparisonControls {...{held,comparison}} selectedTrial={trial?.trial}
+        advanced
+        emptyHint={graph&&!held.length&&`请展开“待确认 ${choiceCount} 条”逐组核对。${manualCount?'另有 '+manualCount+' 条暂无候选。':''}`}
         chooseTrial={option=>{chooseTrial(option);setReuse(null)}}
         busy={busy||saving} available={catalog.ai_available} onCompare={compare} onClear={()=>holdForReview([])}/>}
       {proposal&&<div className="linked-r-batch-report">
@@ -945,7 +916,6 @@ function LinkedChainBatch({path, name, assignments, labels, saving, onApply, onB
     </div>}
     {choiceCount>0&&<details className="inline-details linked-chain-section">
       <summary>待确认 {choiceCount} 条（{choices.length} 组）</summary>
-      <p className="muted">不用 AI 也可手动逐组点选切法，或点「预览同类分子」把 1 组的切法批量套用到其他同类组；选完后点右下角「保存并重新核算」。</p>
       {choices.map(group=>{
         const opened = group===focusedGroup
         const recommended = suggested.get(group.ids[0])
@@ -1005,7 +975,8 @@ export function LinkedRDialog({group, splitPath, hasClaimRestrictions, openEdito
   const [held,setHeld]=useState([])
   const repairIds=Object.keys(adopted).filter(id=>adopted[id]===draft.assignments[id])
   const [tab,setTab]=useState(splitPath ? 'position' : 'manual')
-  const [batchBusy,setBatchBusy]=useState(false)
+  const [batchMessage,setBatchMessage]=useState('')
+  const batchBusy=Boolean(batchMessage)
   const [stagedCuts,setStagedCuts]=useState({})
   const staged=React.useMemo(()=>Object.fromEntries(Object.entries(stagedCuts)
     .filter(([id,entry])=>entry.base===draft.assignments[id])),[stagedCuts,draft.assignments])
@@ -1083,14 +1054,23 @@ export function LinkedRDialog({group, splitPath, hasClaimRestrictions, openEdito
     else onFullRules(draft)
   }
 
-  return <Modal title="设置相连变量拆分" onClose={()=>{if (!saving&&!batchBusy) onClose()}}>
+  function requestClose() {
+    if (saving) return
+    if (batchMessage?.stop) batchMessage.stop()
+    else if (batchBusy) return
+    onClose()
+  }
+  return <Modal title="设置相连变量拆分" pending={saving?'正在保存拆分结果…':batchMessage} onClose={requestClose}>
     <form className="dialog-form linked-r-editor" inert={saving?'':undefined} onSubmit={save}>
       {layout?.error ? <p className="field-error" role="alert">{layout.error}</p> : !sites ? <Busy>正在读取连接端点…</Busy> : <>
+        <div className="linked-r-layout">
         <div className="linked-r-overview">
+          <strong>当前通式</strong>
           <Mol smiles={group.core} atoms={anchor==null?null:[anchor]} xSites={group.x_sites??Number(Boolean(group.x1))}
-            alt="当前通式" compact monochrome/>
-          <p className="linked-r-intro">通式中的相连变量为 <strong>{displayComponents.join(' / ')}</strong>。保存取值后会更新草稿。</p>
+            alt="当前通式" monochrome/>
+          <p className="linked-r-intro">相连变量　<strong>{displayComponents.join(' / ')}</strong></p>
         </div>
+        <div className="linked-r-work">
         {activeTab==='manual'&&<LinkedRGuide sites={sites} siteLabels={siteLabels} listId={listId}
           options={existingOptions} onHighlight={setAnchor} compact/>}
         {batchPath&&<>
@@ -1104,11 +1084,11 @@ export function LinkedRDialog({group, splitPath, hasClaimRestrictions, openEdito
           </div>
           {tab!=='manual'&&(grouped ? <LinkedChainBatch path={batchPath} name={group.name} assignments={draft.assignments}
             staged={staged} setStaged={setStagedCuts} held={held} setHeld={setHeld}
-            labels={siteLabels} saving={saving} onApply={applyAssignments} onBusy={setBatchBusy} onRetain={saveWithOriginal} graph={graph}/> :
+            labels={siteLabels} saving={saving} onApply={applyAssignments} busy={batchBusy} onBusy={setBatchMessage} onRetain={saveWithOriginal} graph={graph}/> :
           <LinkedRBatch path={batchPath} name={group.name} assignments={draft.assignments}
             canReset={draft!==group} saving={saving} mode={tab}
             onApply={applyAssignments} onReplaceAll={merged=>setDraft(old=>({...old,assignments:merged}))}
-            onReset={()=>{setDraft(group);setAdopted({})}} onBusy={setBatchBusy}/>)}
+            onReset={()=>{setDraft(group);setAdopted({})}} busy={batchBusy} onBusy={setBatchMessage}/>)}
         </>}
         {activeTab==='manual'&&<>
         {batchPath&&<p className="muted">优先使用{graph?'「按端点拆分」':'「按位置拆分」'}，个别特殊分子可在这里微调。</p>}
@@ -1141,13 +1121,16 @@ export function LinkedRDialog({group, splitPath, hasClaimRestrictions, openEdito
         {!current&&<p className="muted">在完整规则中添加{rowName}后即可填写取值。</p>}
         {(needsFullRules||!current)&&<button type="button" className="text-button" onClick={openFullRules}>在完整规则中核对其他取代基或条款</button>}
         </>}
+        </div>
+        </div>
       </>}
       {error&&<p className="field-error" role="alert">{error}</p>}
       <div className="modal-footer">
-        <button type="button" className="button secondary" disabled={saving||batchBusy} onClick={onClose}>取消</button>
         {incomplete&&tab==='manual'
           ? <small className="muted">请回到按端点拆分，完成或重置暂存的选择。</small>
-          : draft!==group&&<small className="muted">已有未保存的拆分修改，点击右侧按钮生效。</small>}
+          : draft!==group ? <small className="muted">有未保存的修改</small>
+          : !batchBusy&&siteNames.length>0&&<small className="muted">选择切法或修改取值后可保存</small>}
+        <button type="button" className="button secondary" disabled={saving||(batchBusy&&!batchMessage.stop)} onClick={requestClose}>取消</button>
         <button className="button primary linked-save-current" disabled={!siteNames.length||draft===group||saving||batchBusy||incomplete}>{saving?'保存中…':'保存并重新核算'}</button>
       </div>
     </form>

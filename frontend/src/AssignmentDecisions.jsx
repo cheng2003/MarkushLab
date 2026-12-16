@@ -24,7 +24,8 @@ function DecisionButton({action, kind, lines, onDecide, busy, batch = false}) {
     catch (error) { setError(error.message) }
   }
   return <>
-    <button type="button" className="button secondary small" disabled={busy || !lines.length} onClick={submit}>
+    <button type="button" className="button secondary small" disabled={busy || !lines.length}
+      title={!lines.length?'请先勾选要处理的分子':undefined} onClick={submit}>
       {label}{batch && `（${lines.length} 条）`}
     </button>
     {error && <span className="field-error" role="alert">{error}</span>}
@@ -73,7 +74,7 @@ function DecisionRows({group, groups, onLocate, onDecide, busy}) {
     setSelection(next)
   }
   return <>
-    {canSelect && <span>{action === 'clear' ? info.undo : info.effect}所选分子将一次保存为新版本。</span>}
+    {canSelect && <span>{action === 'clear' ? info.undo : info.effect}勾选分子后可一次保存为新版本。</span>}
     {rows.length > 8 && <input type="search" aria-label="筛选分子归属" placeholder="按编号、通式或取值筛选"
       value={filter} disabled={busy} onChange={e=>{setFilter(e.target.value);setSelection(new Set())}}/>}
     {canSelect && <label className="check-inline">

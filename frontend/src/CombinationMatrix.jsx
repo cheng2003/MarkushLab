@@ -1,14 +1,10 @@
 import React, {useState} from 'react'
 import {Mol} from './common'
+import {simpleFragmentName} from './FormulaSubstituents'
 import './CombinationMatrix.css'
 
 const portPattern = /\[(?:\d+)?\*:(\d+)\]/g
-const simpleNames = new Map([
-  ['F[*]','氟'], ['Cl[*]','氯'], ['Br[*]','溴'], ['I[*]','碘'], ['C[*]','甲基'],
-  ['CC[*]','乙基'], ['O[*]','羟基'], ['CO[*]','甲氧基'], ['CCO[*]','乙氧基'], ['[H][*]','氢'],
-  ['[*]F','氟'], ['[*]Cl','氯'], ['[*]Br','溴'], ['[*]I','碘'], ['[*]C','甲基'],
-  ['[*]CC','乙基'], ['[*]O','羟基'], ['[*]OC','甲氧基'], ['[*]OCC','乙氧基'], ['[*][H]','氢'],
-])
+
 
 function singlePort(term) {
   if (typeof term !== 'string' || /^(?:R\d+|X\d+)=/.test(term)) return null
@@ -17,7 +13,7 @@ function singlePort(term) {
 }
 
 function valueLabel(term) {
-  return simpleNames.get(term.replace(portPattern, '[*]')) || term
+  return simpleFragmentName(term) || term
 }
 
 export function matrixData(groups, records, scope) {
