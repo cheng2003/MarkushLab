@@ -47,6 +47,19 @@ def test_cxsmiles_bounds_are_part_of_chain_mapping_proof():
         assert site_map(group, changed, allow_linked=True) is None
 
 
+def test_timeout_recovery_requires_independent_unambiguous_projection():
+    from markush.formula_design import check_ownership
+
+    rows = rows_for(["Fc1ccncc1", "Clc1ccncc1"])
+    group = {"core":"[*:1]c1ccncc1", "name":"sample", "assignments":{"s0":["F[*:1]"], "s1":["Cl[*:1]"]}}
+    alignment = dict(status="incomplete", review_ids=[], unassessed_ids=["s1"])
+    assert check_ownership(rows, group, alignment)["status"] == "incomplete"
+    provisional = {**alignment, "provisional_ids":["s1"]}
+    assert check_ownership(rows, group, provisional)["status"] == "consistent"
+    group["assignments"]["s1"] = ["F[*:1]"]
+    assert check_ownership(rows, group, provisional)["review_ids"] == ["s1"]
+
+
 def test_authorization_can_expire_while_runner_initializes(monkeypatch):
     class Runner:
         def initialize(self, _):

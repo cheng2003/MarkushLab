@@ -19,6 +19,7 @@ function SearchDetails({result}) {
       {trace.exact_candidates||0} 个不同骨架通过整批回拼。{trace.reused_rows>0&&'复用同版已完成的位置对齐 '+trace.reused_rows+' 条。'}</p>
     {limited&&<p>部分尝试未完成，仍可能有其他共同骨架。可继续深度分析，或从代表分子指定母核。已核验的方案可以单独查看。</p>}
     {rows.map(([label,ids])=><details key={label}><summary>{label} · {ids.length} 条</summary><p>{ids.join('、')}</p></details>)}
+    {result.alignment?.provisional_ids?.length>0&&result.alignment.status==='consistent'&&<p>{result.alignment.message}</p>}
     {trace.scaffold_timeout&&<p>共同结构搜索达到时限，保留已发现的候选。</p>}
     {trace.deadline&&<p>到达本轮模板比较时限。</p>}
     {trace.truncated>0&&<p>{trace.truncated} 个模板未进入本轮比较。</p>}
@@ -52,7 +53,9 @@ function Summary({stats}) {
       {stats.largest_ring>0&&' · 最大环至少 '+stats.largest_ring+' 元'}
       {stats.max_fragment>0&&' · 最大片段 '+stats.max_fragment+' 个重原子'}
     </div>
-    <span className={stats.clean?'design-pass':'design-risk'}>{stats.clean?'位置与成文核验通过':stats.risks.join(' ')}</span>
+    <span className={stats.clean?'design-pass':'design-risk'}>{stats.clean?(stats.reason||'位置与成文核验通过'):stats.risks.join(' ')}</span>
+    {stats.flagged_ids?.length>0&&<details className="design-ids"><summary>需核对 {stats.flagged_ids.length} 条</summary>
+      {stats.flagged_ids.join('、')}</details>}
     {stats.stereo_warnings>0&&<div className="design-risk">{stats.stereo_warnings} 条按输入保留未指定的立体信息。</div>}
   </>
 }

@@ -4,6 +4,8 @@
 .design-tools summary { color: var(--brand-dark); cursor: pointer; }
 .design-tools > details[open] > :not(summary) { margin: 6px 0 4px 12px; }
 .design-details p { overflow-wrap: anywhere; max-height: 9em; overflow-y: auto; }
+.design-ids { font-size: 12px; max-height: 7em; overflow: auto; overflow-wrap: anywhere; }
+.design-ids summary { color: var(--brand-dark); cursor: pointer; }
 .design-instruction label, .design-instruction small { display: block; }
 .design-instruction textarea { width: 100%; margin-top: 5px; min-height: 52px; resize: vertical; }
 .design-instruction small { margin: 4px 0 8px; color: var(--muted); }

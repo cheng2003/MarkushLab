@@ -142,6 +142,8 @@ def alignment_summary(rows, selected, alignment, size):
     states = alignment.get("states", ["matched"] * len(rows))
     unassessed = [row["id"] for row, (_, compared), state in zip(rows, selected, states, strict=True)
                   if compared < size or state not in {"reference", "matched"}]
+    provisional = [row["id"] for row, (matched, compared), state in zip(rows, selected, states, strict=True)
+                   if matched == compared == size and state == "timeout"]
     if review:
         message = f"参考位置对齐待复核：{len(review)} 个分子的固定部分与共同参考的位置对应不一致。"
     elif unassessed:
@@ -150,7 +152,8 @@ def alignment_summary(rows, selected, alignment, size):
         message = "参考位置对齐通过：固定部分在整批中与共同参考的位置对应一致。"
     return {"status": "review" if review else "incomplete" if unassessed else "consistent",
             "reference_id": alignment["reference_id"], "review_ids": review,
-            "unassessed_ids": unassessed, "message": message}
+            "unassessed_ids": unassessed, "message": message,
+            **({"provisional_ids": provisional} if provisional else {})}
 
 
 def shared_ring_anchors(mols):
@@ -693,8 +696,14 @@ def checked_total_candidate(records, group, alignment):
     metrics["fixed_parts"] = len(Chem.GetMolFrags(molecule(group["core"])))
     metrics["x_sites"] = group.get("x_sites", 0)
     fragments = {part for combo in group["assignments"].values() for part in combo if not is_atom_variable(part)}
-    metrics["max_fragment_atoms"] = max((molecule(m[2] if (m := LINKED_R_VALUE.fullmatch(part)) else part)
-                                          .GetNumHeavyAtoms() for part in fragments), default=0)
+    sizes = []
+    for part in fragments:
+        linked = LINKED_R_VALUE.fullmatch(part)
+        fragment = molecule(linked[2] if linked else part)
+        if fragment is None:
+            return None
+        sizes.append(fragment.GetNumHeavyAtoms())
+    metrics["max_fragment_atoms"] = max(sizes, default=0)
     return {"status": "verified", "group": group, "metrics": metrics,
             "algorithm_version": ALIGNMENT_VERSION, "alignment": alignment,
             "check": {"verified": len(result["verified_ids"]), "missing": len(result["missing_ids"]),

@@ -40,10 +40,17 @@ def shape(candidate):
 
 def check_ownership(records, group, alignment):
     """A fixed reference orientation must not hide a second valid row assignment."""
+    from .assignment_trace import input_assignment_trace
     from .stage1_candidates import solve_rows
     from .stage1_mutations import combo_key
 
-    if not consistent_reference(alignment):
+    provisional = set(alignment.get("provisional_ids", ()))
+    # A canceled MCS does not establish maximality. Its partial mapping may
+    # still cover *every* fixed atom of this specific drawing. Only a separate
+    # unique decomposition and atom projection can close that gap.
+    retry = (alignment["status"] == "incomplete" and bool(provisional) and not alignment.get("review_ids")
+             and set(alignment["unassessed_ids"]) == provisional)
+    if not consistent_reference(alignment) and not retry:
         return alignment
     review, incomplete = [], []
     for offset in range(0, len(records), 32):
@@ -54,11 +61,25 @@ def check_ownership(records, group, alignment):
             if key in solved:
                 if combo_key(solved[key]) != combo_key(group["assignments"][key]):
                     review.append(key)
+                elif key in provisional:
+                    trace = input_assignment_trace(record, {"groups": [group]})
+                    if trace["status"] != "rebuilt" or len(trace["assignments"]) != 1:
+                        incomplete.append(key)
+                        continue
+                    assignment = trace["assignments"][0]
+                    positions = {term["alignment"] for term in assignment["terms"]}
+                    if "ambiguous" in positions:
+                        review.append(key)
+                    elif assignment["missing_sites"] or positions - {"unique", "equivalent", "not_applicable"}:
+                        incomplete.append(key)
             elif pending.get(key, {}).get("code") == "ambiguous_assignment":
                 review.append(key)
             else:
                 incomplete.append(key)
     if not review and not incomplete:
+        if retry:
+            return {**alignment, "status": "consistent", "unassessed_ids": [],
+                    "message": "部分搜索达到时限，已独立复核整批唯一拆分及相关编号的原子位置。"}
         return alignment
     return {**alignment, "status": "review" if review else "incomplete",
             "review_ids": review, "unassessed_ids": incomplete,
@@ -89,11 +110,14 @@ def assess(records, groups, alignment, kind, limits):
     if not scope["complete"]:
         risk.append("部分取值组合尚未核完，不能确认完整范围。")
     if scope["extra_count"]:
-        risk.append(f"正文还会包含 {scope['extra_count']} 种输入以外的结构。")
+        qualifier = "" if scope["complete"] else "至少"
+        risk.append(f"正文还会包含{qualifier} {scope['extra_count']} 种输入以外的结构。")
     if not text_ok:
         risk.append("图与正文的取值待复核。")
     if not clean and not risk:
         risk.append("请核对变量归属、片段或立体信息。")
+    flagged = sorted(set(alignment.get("review_ids", ())) | set(alignment.get("unassessed_ids", ())) |
+                     {issue["id"] for issue in check["validation"]["issues"] if issue.get("id")})
     stereo = len(check.get("unspecified_stereo_ids", ()))
     variables = metrics["r_sites"] + sum(atom_variable_count(g) for g in groups)
     title = LABELS[kind]
@@ -106,7 +130,7 @@ def assess(records, groups, alignment, kind, limits):
                    variables=variables, largest_ring=largest, extra=scope["extra_count"],
                    complete=scope["complete"], clean=clean, stereo_warnings=stereo,
                    validation=check["validation"]["status"],
-                   title=title, risks=risk)
+                   title=title, risks=risk, flagged_ids=flagged)
     return dict(id=digest(encode(groups).encode())[:20], kind=kind, groups=groups, alignment=alignment,
                 summary=summary)
 
@@ -188,6 +212,16 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
     trace["deadline"] = monotonic() >= comparison_deadline
     trace["comparison_window"] = 22 if challenge else None
     cache = {"fingerprint": fingerprint, **trace.pop("_cache", {})}
+    partial = None
+    if (len(groups) > 1 and (not pool or deep or not any(consistent_reference(c["alignment"])
+                                                           for _, c in pool.values()))):
+        try:
+            partial = merge_groups(records, groups, deadline, deep, limits, trace)
+            if partial and len(partial["groups"]) == 1:
+                collect(partial["kind"], checked_total_candidate(records, partial["groups"][0], partial["alignment"]))
+                partial = None
+        except (ValueError, RuntimeError):
+            trace["merge_failed"] = True
     trace["exact_candidates"] = len(pool)
     progress("比较成文范围、闭环和取代基大小", completed=2, total=3)
     shortlist = []
@@ -227,6 +261,11 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
     if audited:
         _, best, winner = audited[0]
         best["summary"] = winner["summary"]
+        if best["summary"]["clean"]:
+            smaller = any(option["summary"]["largest_ring"] < best["summary"]["largest_ring"]
+                          for _, _, option in audited[1:])
+            best["summary"]["reason"] = ("优先保留较大的闭环，同时覆盖整批。" if smaller else
+                                         "整批可由一张通式表达，位置明确且未扩大成文范围。")
         position = best["alignment"]
         trace["position_review"] = position["review_ids"]
         trace["position_incomplete"] = position["unassessed_ids"]
@@ -234,17 +273,10 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
         best = direct if direct["status"] != "verified" else {
             "status": "search_limited", "message": "完整核算未通过，请保留当前分组并核对编号。"}
     designs = [item for _, _, item in audited[1:4]]
-    if len(groups) > 1 and Counter(k for g in groups for k in g["assignments"]) == Counter(r["id"] for r in records):
-        if audited:
-            trace["whole"] = {"groups": len(groups), "rows": len(records), "kind": best["kind"]}
-        if not audited or (len(groups) > 2 and (deep or not best["summary"]["clean"])):
-            try:
-                partial = merge_groups(records, groups, deadline, deep, limits, trace)
-            except (ValueError, RuntimeError):
-                partial = None
-                trace["merge_failed"] = True
-            if partial and len(partial["groups"]) > 1:
-                designs = [partial, *designs[:2]]
+    if audited and len(groups) > 1:
+        trace["whole"] = {"groups": len(groups), "rows": len(records), "kind": best["kind"]}
+    if partial:
+        designs = [partial, *designs[:2]]
     if trace.get("audit_failed") or trace.get("merge_failed"):
         trace["calculation_failed"] = trace.get("calculation_failed", 0) + 1
     trace["limited"] = _limited(trace) or bool(trace.get("calculation_failed"))
@@ -280,7 +312,7 @@ def merge_groups(records, groups, deadline, deep, limits, trace):
         scores = DataStructs.BulkTanimotoSimilarity(fp[i], [fp[j] for j in others])
         edges.extend(sorted((-score, i, j) for score, j in zip(scores, others, strict=True)
                             if score >= .25)[:8 if deep else 4])
-    steps, tried = [], set()
+    steps, tried, last_accepted = [], set(), None
     owner = {i: (i,) for i in ids}
     for _, i, j in sorted(edges):
         a, b = owner[i], owner[j]
@@ -303,6 +335,7 @@ def merge_groups(records, groups, deadline, deep, limits, trace):
             if not checked or not checked["summary"]["clean"]:
                 continue
             del nodes[a], nodes[b]
+            last_accepted = checked
             nodes[union] = candidate["group"]
             for n in union:
                 owner[n] = union
@@ -312,6 +345,8 @@ def merge_groups(records, groups, deadline, deep, limits, trace):
     if not steps:
         return None
     trace["merge_steps"] = steps
+    if len(nodes) == 1:
+        return last_accepted
     merged = [{**g, "name": f"系列 {idx}"} for idx, (_, g) in enumerate(sorted(nodes.items()), 1)]
     # Unchanged groups did not participate in the new projection proof. Keep
     # their unresolved positions visible even when the union is exact.
