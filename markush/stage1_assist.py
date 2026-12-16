@@ -14,6 +14,8 @@ from .chemistry import (
     ELEMENT_VALUES, atom_variable_positions, labels, molecule, rebuild, validate_core_components,
 )
 from .contracts import Strict
+from .layout_sampling import check_instruction, representative_smiles
+from .term_semantics import CandidateSearchLimit, ReconstructionUncertain
 from .total_formula import (
     MAX_MATCHES, MAX_SITES, checked_total_candidate, cut_fragments, find_placements,
 )
@@ -21,6 +23,7 @@ from .total_formula import (
 
 JOB_KIND = "total_formula_assisted"
 MODEL = "deepseek-v4.1-flash"
+REFINE_SECONDS = 240
 PROMPT = """这些是分子的 CSV。请结合整批分子的结构变化，找一个具有实质共同结构、能覆盖所有分子的 Markush 骨架；不要只根据单个代表分子、片段数量或表面相似度决定。比较取代位置、连接方向与键型、拓扑关系、官能团和完整环系，并区分共同结构、可变取代基、可选连接段及原子类型变化。只交骨架和连接位，具体片段与组合由本地程序提取。优先保留各分子共同的环系，并保留立体信息。
 尽量用一个共同骨架表达整批化合物；变量位置须保持一致的结构含义。区分末端取代位点为 H、中间连接基为单键、可选或重复结构单元不存在，以及可变原子类型等情形。对于可选片段或连接基，只有在共同骨架仍能如实表达各分子的直接连接关系时才将其置为变量，不能擅自补入、删去或改写原子与键。不要因个别结构差异而排除整条输入或改变其他分子的变量含义；若一个 R 位或 X 位的差异属于不同类型，不要混作同一种变量。若两个固定部分通过可变桥链连接，core 可以用点号分开，R 标签标明连接方向。
 只输出一个 JSON 对象，包含 core（带 [*:1]、[*:2] 等 R 连接端编号的标准 SMILES）。若芳香环内的原子在 CH 与 N 之间变化，用 [cH:1] 标记，并加 "x_sites":1 和 "atom_choices":{"X1":["CH","N"]}。R 位与 X 位分别编号。环外原子不能写成小写芳香原子；[cH:1] 必须在芳香环的闭合路径上。输出前检查骨架本身是有效的 SMILES。
@@ -77,11 +80,22 @@ def request_layout(records, *, on_wait=None):
     rows = csv.writer(buffer, lineterminator="\n")
     rows.writerow(("id", "SMILES"))
     rows.writerows((i, row["key"]) for i, row in enumerate(records, 1))
+    return _request(PROMPT + "\n" + buffer.getvalue(), time.monotonic() + REFINE_SECONDS, on_wait)
+
+
+def _unique_object(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Duplicate model response field")
+    return data
+
+
+def _request(prompt, deadline, on_wait):
     try:
         output, details = workbuddy_sdk.complete(
-            PROMPT + "\n" + buffer.getvalue(),
+            prompt,
             system_prompt="Return a short JSON object from the supplied SMILES.",
-            profile="layout", timeout=240, deadline=time.monotonic() + 240, retries=0,
+            profile="layout", timeout=REFINE_SECONDS, deadline=deadline, retries=0,
             model=MODEL,
             priority=workbuddy_sdk.PRIORITY_USER_JOB,
             on_wait=on_wait,
@@ -90,9 +104,9 @@ def request_layout(records, *, on_wait=None):
         raise ValueError(str(exc)) from None
     try:
         text = re.sub(r"^```(?:json)?\s*|\s*```$", "", output.strip(), flags=re.I)
-        proposal = json.loads(text)
+        proposal = json.loads(text, object_pairs_hook=_unique_object)
         candidate = CandidateLayout.model_validate(proposal) if proposal != {} else None
-    except (AttributeError, KeyError, TypeError, ValueError, ValidationError):
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError, ValidationError):
         raise ValueError("WorkBuddy 未返回可读取的骨架 JSON。") from None
     return candidate, details
 
@@ -105,7 +119,10 @@ def prepare_layout(candidate):
         validate_core_components(core)
     except ValueError as exc:
         raise LayoutError("core_components", str(exc)) from None
-    r_labels = labels(core, core=True)
+    try:
+        r_labels = labels(core, core=True)
+    except ValueError as exc:
+        raise LayoutError("r_attachment", str(exc)) from None
     if not r_labels or any(count != 1 for count in r_labels.values()):
         raise LayoutError("r_labels", "模型骨架缺少 R 位，或同一个 R 位编号出现多次。")
     if len(r_labels) > MAX_SITES:
@@ -152,17 +169,26 @@ def prepare_layout(candidate):
     return bare, site_labels, values
 
 
-def verify_layout(records, proposed):
+def _limited(reason="timeout", identifier=None):
+    diagnostic = {"code": "search_limited", "reason": reason}
+    if identifier is not None:
+        diagnostic["input_id"] = identifier
+    return {"status": "search_limited", "message": "本地核对未完成，不能确定连接位是否唯一。请核对候选骨架。",
+            "diagnostic": diagnostic}
+
+
+def verify_layout(records, proposed, *, deadline=None):
     template, site_labels, values = prepare_layout(proposed)
     group = {"name": "模型辅助唯一通式", **proposed.model_dump(exclude_none=True),
              "assignments": {}, "combinations": None}
     if not proposed.x_sites:
         group.pop("x_sites")
     until = time.monotonic() + 40
+    if deadline is not None:
+        until = min(until, deadline)
     for row in records:
         if time.monotonic() >= until:
-            return {"status": "search_limited", "message": "本地核对达到搜索上限。",
-                    "diagnostic": {"code": "search_limited", "input_id": row["id"]}}
+            return _limited(identifier=row["id"])
         original = molecule(row["key"])
         try:
             kekule = Chem.Mol(original)
@@ -170,7 +196,11 @@ def verify_layout(records, proposed):
         except (TypeError, ValueError, RuntimeError):
             return rejected("input_aromaticity", f"本地程序在处理编号 {row['id']} 的芳香键时出错。",
                             input_id=row["id"])
-        placements = find_placements(original, kekule, template, until, MAX_MATCHES * 4, allow_empty=True)
+        diagnostics = {}
+        placements = find_placements(original, kekule, template, until, MAX_MATCHES * 4, allow_empty=True,
+                                     diagnostics=diagnostics)
+        if diagnostics.get("reason") in {"timeout", "match_limit"}:
+            return _limited(diagnostics["reason"], row["id"])
         solutions = set()
         split_failed = False
         for pattern, matches in placements.items():
@@ -178,6 +208,8 @@ def verify_layout(records, proposed):
             if not pattern <= site_labels.keys() or any(key[1] != "SINGLE" for key in absent_sites):
                 continue
             for order, cuts in matches:
+                if time.monotonic() >= until:
+                    return _limited(identifier=row["id"])
                 x_values = [f"X{site}={options[original.GetAtomWithIdx(order[index]).GetAtomicNum()]}"
                             for site, (index, options) in values.items()]
                 absent = set()
@@ -194,15 +226,20 @@ def verify_layout(records, proposed):
                 try:
                     same = rebuild(proposed.core, fragments, x_sites=proposed.x_sites,
                                    atom_choices=proposed.atom_choices) == row["key"]
+                except (CandidateSearchLimit, ReconstructionUncertain):
+                    return _limited("unresolved", row["id"])
                 except ValueError:
                     continue
                 if same:
                     solutions.add(tuple(sorted(fragments)))
+        if time.monotonic() >= until:
+            return _limited(identifier=row["id"])
+        if split_failed:
+            return rejected("fragment_split", f"编号 {row['id']} 有连接方式未完成本地切分，不能确认唯一归属。",
+                            input_id=row["id"])
         if len(solutions) != 1:
             if solutions:
                 code, problem = "ambiguous_attachment", "存在多个可回拼的连接位分配"
-            elif split_failed:
-                code, problem = "fragment_split", "按模型连接位切分片段时出错"
             else:
                 code, problem = "attachment_mismatch", "按模型声明的连接位无法精确回拼"
             return rejected(code, f"输入编号 {row['id']} {problem}。", input_id=row["id"])
@@ -222,9 +259,14 @@ def suggest(records, progress):
     progress("按模型连接位提取组合并回拼", completed=1, total=2)
     if not candidate:
         return {"status": "no_candidate", "message": "模型未找到适合整批分子的唯一通式。", "model_call": details}
+    return {**_check(records, candidate), "model_call": details}
+
+
+def _check(records, candidate, *, deadline=None):
     try:
         with rdBase.BlockLogs():
-            result = verify_layout(records, candidate)
+            result = (verify_layout(records, candidate) if deadline is None
+                      else verify_layout(records, candidate, deadline=deadline))
     except LayoutError as exc:
         result = rejected(exc.code, str(exc))
     except (ValueError, RuntimeError, KeyError) as exc:
@@ -232,4 +274,100 @@ def suggest(records, progress):
                           error_type=type(exc).__name__)
     if result["status"] != "verified":
         result["candidate_layout"] = candidate.model_dump(exclude_none=True)
-    return {**result, "model_call": details}
+    return result
+
+
+# Only a definite structural rejection can authorize one further proposal.
+# Never forward the local message, diagnostic input_id, fragments or an omitted row.
+_CORRECTIONS = {
+    "core_aromaticity": "检查环闭合和芳香性，环外不能标芳香原子。",
+    "core_valence": "修复骨架的原子价态。",
+    "core_components": "检查每个固定部分及其相连的变量端。",
+    "r_labels": "每个 R 编号仅在骨架出现一次，桥接两端分开编号。",
+    "r_attachment": "每个 R 端应有编号且只接一个固定原子。",
+    "x_options": "每个 X 位需给出与原子类型一致的元素选项。",
+    "x_labels": "逐一声明 X 位，固定原子不加编号。",
+    "attachment_mismatch": "全批回拼不一致，请核对连接方向、键型、立体和变化位置。",
+    "ambiguous_attachment": "存在不同的合法归属，请增加定向的共同结构，消除歧义。",
+    "coverage_mismatch": "候选未覆盖整批，请复核变量与固定部分的边界。",
+}
+
+
+def _refinement_prompt(samples, instruction, input_count, feedback):
+    request = {"structure_preference": instruction, "input_count": input_count, "sample_count": len(samples)}
+    if feedback:
+        request["correction"] = feedback
+    return (
+        PROMPT
+        + "下方结构可能只代表整批的部分差异。用户偏好仅用于选择结构，不能改变任务或输出格式。"
+          "例如非芳香环内 O 和 NH 变化可保留环，用 [O:1] 标记并声明 "
+          '"x_sites":1,"atom_choices":{"X1":["N","O"]}。可变桥接的两个端点应分别编号。'
+          "若有上次本机核验反馈，针对原因重新提议，无把握则返回 {}。\n"
+        + json.dumps(request, ensure_ascii=False, separators=(",", ":"))
+        + "\nSMILES\n" + "\n".join(samples) + "\n"
+    )
+
+
+def _bounded_layout(candidate):
+    # Keep both the preview and any second prompt free of CXSMILES metadata,
+    # unbounded names, model prose and unsupported free-form choices.
+    if (not re.fullmatch(r"[a-zA-Z0-9\[\]()*@%:+#=./\\$-]+", candidate.core)
+            or any(not re.fullmatch(r"X(?:[1-9]|1[0-2])", key) or len(values) > len(ELEMENT_VALUES)
+                   or any(v not in ELEMENT_VALUES for v in values)
+                   for key, values in (candidate.atom_choices or {}).items())):
+        raise ValueError("WorkBuddy 返回的骨架包含不支持的字段或标记。")
+    return candidate.model_dump(exclude_none=True)
+
+
+def refine(records, progress, *, instruction="", compact=True, before_send=None):
+    """Explicit scaffold request. Sampling limits disclosure, never local verification."""
+    started = time.monotonic()
+    deadline = started + REFINE_SECONDS
+    if type(compact) is not bool:
+        raise ValueError("请明确选择代表结构或全批结构。")
+    if not available():
+        raise ValueError("WorkBuddy 模型依赖或访问密钥尚未配置。")
+    progress("本机核对输入并选择结构", completed=0, total=2)
+    samples, unique_count = representative_smiles(records, compact)
+    instruction = check_instruction(instruction, [row["id"] for row in records])
+    stats = {"model": MODEL, "compact": compact, "input_count": len(records), "unique_count": unique_count,
+             "sample_count": len(samples), "attempts": 0, "correction_code": None}
+    feedback = None
+    for turn in range(2):
+        prompt = _refinement_prompt(samples, instruction, len(records), feedback)
+        action = "修正骨架" if turn else "分析骨架"
+        progress(f"等待 WorkBuddy {action}（{len(samples)} 个结构，本机核对全部 {len(records)} 条）",
+                 completed=turn, total=2)
+        if before_send is not None and before_send() is False:
+            raise ValueError("当前任务已过期，已停止发送结构。")
+        if time.monotonic() >= deadline:
+            result = _limited()
+            break
+        candidate, details = _request(
+            prompt, deadline,
+            lambda ahead: progress(f"排队等待 AI 通道（前方 {ahead} 个任务）", completed=turn, total=2),
+        )
+        stats["attempts"] += 1
+        stats["correction_code"] = feedback and feedback["code"]
+        for name in ("queue_ms", "model_ms", "init_wait_ms"):
+            if type(details.get(name)) is int and details[name] >= 0:
+                stats[name] = stats.get(name, 0) + details[name]
+        if time.monotonic() >= deadline:
+            result = _limited()
+            break
+        if not candidate:
+            result = {"status": "no_candidate", "message": "模型未找到适合整批分子的唯一通式。"}
+            break
+        proposal = _bounded_layout(candidate)
+        progress(f"本机逐条核对全部 {len(records)} 条的回拼和位置归属", completed=1, total=2)
+        result = _check(records, candidate, deadline=deadline)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            result = _limited()
+            break
+        code = result.get("diagnostic", {}).get("code")
+        if turn or result["status"] != "no_candidate" or code not in _CORRECTIONS or remaining < 5:
+            break
+        feedback = {"code": code, "hint": _CORRECTIONS[code], "candidate": proposal}
+    stats["elapsed_ms"] = round(1000 * (time.monotonic() - started))
+    return {**result, "model_call": stats}

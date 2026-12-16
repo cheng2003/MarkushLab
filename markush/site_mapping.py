@@ -33,7 +33,7 @@ def pair_groups(old_groups, new_groups):
 def _marked_graphs(group, allow_linked):
     """Each signature marks exactly one R position. Preserve real X atom maps and stereo."""
     mol = molecule(group["core"])
-    if mol is None or mol.GetStereoGroups() or chain_length_sites(mol):
+    if mol is None or mol.GetStereoGroups():
         return None
     validate_core_components(mol)
     atom_variable_positions(mol, atom_variable_count(group), atom_choices=group.get("atom_choices"))
@@ -60,10 +60,17 @@ def site_map(before, after, *, allow_linked=False):
             or before.get("atom_choices") != after.get("atom_choices")):
         return None
     try:
-        left, right = _marked_graphs(before, allow_linked), _marked_graphs(after, allow_linked)
+        before_chains = chain_length_sites(molecule(before["core"]))
+        after_chains = chain_length_sites(molecule(after["core"]))
+        # A pure length-site renumbering also needs an ordered port map. An
+        # ordinary SMILES comparison alone would lose the CXSMILES bounds.
+        linked = allow_linked or bool(before_chains and after_chains)
+        left, right = _marked_graphs(before, linked), _marked_graphs(after, linked)
         if not left or not right or left[0] != right[0] or left[1].keys() != right[1].keys():
             return None
         mapping = {old: right[1][key] for key, old in left[1].items()}
+        if {mapping[n]: bounds for n, bounds in before_chains.items()} != after_chains:
+            return None
         # Finally prove the entire numbered graph, including stereocentres
         # involving more than one attachment, under this single permutation.
         relabeled = molecule(before["core"])
@@ -72,10 +79,12 @@ def site_map(before, after, *, allow_linked=False):
         target = molecule(after["core"])
         if Chem.MolToSmiles(relabeled) != Chem.MolToSmiles(target):
             return None
-        if allow_linked and linked_r_layout(target):
+        if linked and linked_r_layout(target):
+            if not allow_linked and any(int(name[1:]) not in after_chains for name in linked_r_layout(target)):
+                return None
             return _linked_mapping(mapping, molecule(before["core"]), target)
         return mapping
-    except (ValueError, RuntimeError, OverflowError):
+    except (ValueError, RuntimeError, OverflowError, KeyError):
         return None
 
 

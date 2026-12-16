@@ -20,6 +20,7 @@ from .fragment_split import molfile_to_mapped_smiles
 from .formula_image import IMAGE_LIMIT, recognize_formula_image
 from .routes import install_routes
 from .stage1_api.previews import install_previews, preview_user
+from .stage1_api.selection import install_selection
 from .model_policy import local_only
 from .stage1_changes import Stage1Conflict
 from .spreadsheet import molecule_template_xlsx
@@ -284,6 +285,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         return {"smiles": convert(body.molfile)}
 
     install_previews(api, current)
+    install_selection(api, current)
 
     @api.post("/api/structure/image-to-formula")
     def structure_image(file: UploadFile = File(...), x_sites: int = Query(0, ge=0, le=12), user=Depends(preview_user(current))):

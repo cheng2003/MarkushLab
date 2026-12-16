@@ -1,0 +1,16 @@
+.canvas-selection-tools, .canvas-selection-preview {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.canvas-selection-tools .chips { gap: 5px; align-items: center; }
+.canvas-selection-tools .chip, .canvas-selection-tools select {
+  padding: 4px 7px;
+  font-size: 12px;
+}
+.canvas-selection-preview > div { display: grid; justify-items: center; gap: 4px; }
+.canvas-selection-preview .mol.compact { width: 100%; height: 135px; }
+.canvas-selection-tools .text-button, .canvas-selection-preview .text-button { font-size: 12px; justify-self: start; }
