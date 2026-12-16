@@ -621,7 +621,13 @@ test('载入相连的 R 位、逐编号设置取值并导出 Word', async ({page
     await expect(canvas.getByText('R3',{exact:true})).toBeVisible()
     await expect(canvas.getByText('R6',{exact:true})).toBeVisible()
     await save.click()
-    if (smiles==='CC[*:3][*:6]') {
+    if (smiles==='CC([R3])[R6]') {
+      const impact = page.getByRole('dialog',{name:'核对母核变化'})
+      await expect(impact).toContainText('2 条在新图中有多种可回拼的归属')
+      await impact.getByText(/对照不同归属/).click()
+      await expect(impact.getByText('另一种可回拼的归属').first()).toBeVisible()
+      await impact.getByRole('button',{name:'按画布保存待核对稿'}).click()
+    } else {
       const impact = page.getByRole('dialog',{name:'核对母核变化'})
       await expect(impact).toContainText('切分归属改变')
       await expect(impact).toContainText('回拼一致 2 → 1 / 2')

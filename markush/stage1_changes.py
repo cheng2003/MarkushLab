@@ -7,8 +7,10 @@ from collections import Counter
 
 from .chemistry import linked_r_layout, molecule
 from .partial_evidence import clear_stale_partial_evidence
+from .site_mapping import verified_relabeling
+from .stage1_anchor_review import review_anchors
 from .stage1_mutations import combo_key
-from .stage1_validation import clean_stage1
+from .stage1_validation import clean_stage1, consistent_reference
 
 
 def normalize_evidence(rules):
@@ -24,8 +26,21 @@ def edit_alignment(before, after, prior):
     fields = ("core", "assignments", "x1", "x_sites", "atom_choices")
     def positions(groups):
         return {g["name"]: [g.get(k) for k in fields] for g in groups}
-    if positions(before["groups"]) == positions(after["groups"]):
+    same_batch = before.get("batch_id") == after.get("batch_id")
+    old, new = positions(before["groups"]), positions(after["groups"])
+    if same_batch and old == new:
         return reference
+    # A bijective relabeling can carry a clean reference only after rechecking
+    # the entire numbered graph, every transferred cut and its rebuilt product.
+    checks = prior.get("validation", {}).get("checks", {})
+    if (same_batch and before.get("batch_id") and old.keys() == new.keys()
+            and checks.get("assignments") and checks.get("reference") and consistent_reference(reference)):
+        originals = {g["name"]: g for g in before["groups"]}
+        verified = set(prior["verified_ids"])
+        if all(group["assignments"].keys() <= verified and (
+                old[group["name"]] == new[group["name"]]
+                or verified_relabeling(originals[group["name"]], group)) for group in after["groups"]):
+            return reference
     return {"status": "unchecked", "message": "结构或归属已变更，请重新核对参考连接位置。",
             "review_ids": reference.get("review_ids", []), "unassessed_ids": reference.get("unassessed_ids", [])}
 
@@ -97,7 +112,7 @@ def _linked(core):
     return bool(mol and linked_r_layout(mol))
 
 
-def summarize_change(before, after, prior, outcome, total, *, pending=(), force=False, migration=None):
+def summarize_change(before, after, prior, outcome, total, *, pending=(), force=False, migration=None, records=()):
     old_ids, new_ids = set(prior["verified_ids"]), set(outcome["verified_ids"])
     lost = sorted(old_ids - new_ids)
     old_terms, new_terms = _ownership(before["groups"]), _ownership(after["groups"])
@@ -179,7 +194,10 @@ def summarize_change(before, after, prior, outcome, total, *, pending=(), force=
            for k in groups_changed):
         risks.append("已有分子的切分归属改变，仍能回拼，请核对切口与变量位置。")
 
+    anchors = review_anchors(old_groups, new_groups, prior, outcome, records)
+    risks.extend(anchors.warnings())
     summary = dict(before=len(old_ids), after=len(new_ids), total=total, lost=lost,
+                **anchors.summary(),
                 gained=sorted(new_ids-old_ids), changed=changed, scope_lost=scope_lost,
                 reasons=[dict(reason=reason, count=n) for reason,n in reasons.most_common(5)],
                 scope_covered=len(scope["covered_ids"]), scope_complete=scope["complete"],

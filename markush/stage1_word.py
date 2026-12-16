@@ -8,20 +8,38 @@ from docx.oxml.ns import qn
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 
 
+# Preserve each drawing's position in the visible prose without substituting
+# its alternative text. Identical images can carry different internal labels.
+_PICTURE = "\ufffc"
+
+
 def _expected(prefix, blocks):
     for text in prefix:
-        yield text, 0
+        yield text, ()
     for block in blocks:
         if block["kind"] == "formula":
-            yield "", 1
-            yield block["label"], 0
+            yield _PICTURE, ("",)
+            yield block["label"], ()
         elif block["kind"] == "fixed":
             for figure in block["figures"]:
-                yield figure["label"], 0
-                yield "", 1
+                yield figure["label"], ()
+                yield _PICTURE, ("",)
+        elif block.get("display_parts"):
+            visible, original, labels = [], [], []
+            for part in block["display_parts"]:
+                if "text" in part:
+                    visible.append(part["text"])
+                    original.append(part["text"])
+                else:
+                    for entry in part["structures"]:
+                        visible.append(_PICTURE + entry["separator"])
+                        original.append(entry["label"] + entry["separator"])
+                        labels.append(entry["label"])
+            if "".join(original) != block["text"]:
+                raise ValueError("Word 正文的图文引用与核验结果不一致，无法导出。")
+            yield "".join(visible), tuple(labels)
         else:
-            images = sum(len(part.get("structures", ())) for part in block.get("display_parts", ()))
-            yield block["text"], images
+            yield block["text"], ()
 
 
 class WordCheck:
@@ -67,7 +85,7 @@ class WordCheck:
                     value = node.text or ""
                     if value in self.markers:
                         images.append((value, self.markers[value]))
-                        value = self.markers[value]
+                        value = _PICTURE
                     text.append(value)
                 elif node.tag == qn("w:drawing"):
                     label, = node.iter(qn("wp:docPr"))
@@ -77,13 +95,16 @@ class WordCheck:
                         digests[target] = sha256(archive.read("word/" + target)).digest()
                     description = label.get("descr", "")
                     images.append((digests[target], description))
-                    text.append(description)
+                    text.append(_PICTURE)
+                elif node.tag in (qn("w:vanish"), qn("w:webHidden"), qn("w:specVanish")):
+                    if node.get(qn("w:val"), "1") not in {"0", "false", "off"}:
+                        raise ValueError("Word 正文含有隐藏内容。")
                 elif node.tag == qn("w:tab"):
                     text.append("\t")
                 elif node.tag in (qn("w:object"), qn("w:pict")):
                     raise ValueError("Word 正文出现了未登记的图形对象。")
             if text or len(images) > before:
-                rows.append(("".join(text), len(images) - before))
+                rows.append(("".join(text), tuple(label for _, label in images[before:])))
         return rows, images
 
     def verify(self, data, prefix, blocks):
@@ -96,7 +117,7 @@ class WordCheck:
             raise ValueError("Word 正文的片段图、通式图或排列与画稿不一致，无法导出。")
         # Layout wraps may add soft breaks. Blank cells and Word's terminal
         # paragraph after a table do not carry claims.
-        intended = [(text.replace("\r", "").replace("\n", ""), count)
-                    for text, count in _expected(prefix, blocks) if text or count]
+        intended = [(text.replace("\r", "").replace("\n", ""), labels)
+                    for text, labels in _expected(prefix, blocks) if text or labels]
         if rows != intended:
             raise ValueError("Word 正文的条款、取值、配对或图文顺序与预览不一致，无法导出。")

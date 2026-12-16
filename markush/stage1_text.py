@@ -4,7 +4,7 @@ from hashlib import sha256
 from itertools import product
 
 from .chemistry import (ATOM_VARIABLE, DIRECT_BONDS, ELEMENT_VALUES, LINKED_R_VALUE, core_site_labels,
-                        direct_bond_type, fragment_endpoint_order, labels, linked_r_outer_bonds, molecule)
+                        direct_bond_type, fragment_endpoint_order, labels, linked_r_layout, linked_r_outer_bonds, molecule)
 from .term_semantics import absent_site
 
 
@@ -160,12 +160,70 @@ def audit_formula_text(sites, fragments, combinations, paragraphs, figures):
     return matched
 
 
-def read_combination_limits(paragraphs, values_by_site, combinations, *, local=False):
+def _read_linked_order(value, connections, external, site):
+    multiple = sum(p["atom_index"] is not None for p in connections) > 1
+    targets = {}
+    for p in connections:
+        target = p["target"]
+        if multiple and p["atom_index"] is not None:
+            target = f"骨架端点 {p['port']}"
+        elif target.startswith("R") and target[1:].isdigit():
+            target = site(int(target[1:]))
+        targets[p["port"]] = target
+    targets.update({port: site(port) for port in external})
+    order = fragment_endpoint_order(value)
+    if len(order) != len(targets) or set(order) != targets.keys():
+        raise ValueError("片段图存在缺失或未定义的波浪线端点。")
+    return tuple(targets[port] for port in order)
+
+
+def _limit_figure_orders(values_by_site, core, figures):
+    """Resolve actual cut marks and destination labels independently of the writer."""
+    names = core_site_labels(core) if core is not None else {}
+    layout = linked_r_layout(core) if core is not None else {}
+    outer = linked_r_outer_bonds(core, layout) if core is not None else {}
+
+    def site(number):
+        return names.get(number, f"R{number}")
+
+    directions = {}
+    for label, options in values_by_site.items():
+        for name, part in options.items():
+            if not name.startswith("片段 A"):
+                continue
+            link = LINKED_R_VALUE.fullmatch(part)
+            value = link[2] if link else part
+            fragment = molecule(value)
+            if fragment is None or not figures or figures.get(value) != name:
+                raise ValueError("组合限定引用的结构图与取值不一致。")
+            ports = labels(fragment)
+            if link:
+                if link[1] not in layout:
+                    raise ValueError("组合限定中的相连变量在通式中不存在。")
+                external = [p for p in ports if p in outer]
+                occupied = sorted([int(link[1][1:]), *external])
+                order = _read_linked_order(value, layout[link[1]], external, site)
+            else:
+                occupied = sorted(ports)
+                ends = fragment_endpoint_order(value)
+                if sorted(ends) != occupied:
+                    raise ValueError("组合限定的片段图未完整标出连接端点。")
+                order = tuple(map(site, ends))
+            shown = "、".join(map(site, occupied))
+            if label != (shown if len(occupied) == 1 else f"连接{shown}的基团"):
+                raise ValueError("组合限定的图示位置与通式不一致。")
+            if len(order) > 1:
+                directions[part] = order
+    return directions
+
+
+def read_combination_limits(paragraphs, values_by_site, combinations, *, local=False, core=None, figures=None):
     """Read the emitted OR of AND conditions and check its whole combinations."""
     if not paragraphs or paragraphs[0]["text"] != (APPLICABILITY_INTRO if local else COMBINATION_LIMIT_INTRO):
         raise ValueError("正文缺少组合限定的适用条件。")
     lookups = {label + verb: (label, options) for label, options in values_by_site.items()
                for verb in ("为", "选自")}
+    directions = _limit_figure_orders(values_by_site, core, figures)
     prefixes = sorted(lookups, key=len, reverse=True)
     remaining = set(combinations)
     matched = []
@@ -181,9 +239,15 @@ def read_combination_limits(paragraphs, values_by_site, combinations, *, local=F
             if prefix is None:
                 raise ValueError("组合限定引用了通式中无法辨认的变量。")
             label, options = lookups[prefix]
-            names = condition[len(prefix):].split("或")
+            values, separator, tail = condition[len(prefix):].partition("（图中波浪线端自左至右依次连接")
+            if separator and not tail.endswith("）"):
+                raise ValueError("组合限定的端点顺序说明不完整。")
+            order = tuple(tail[:-1].split("、")) if separator else ()
+            names = values.split("或")
             if label in used or any(name not in options for name in names):
                 raise ValueError("组合限定重复定义变量或引用了未列出的取值。")
+            if any(directions.get(options[name], ()) != order for name in names):
+                raise ValueError(f"{label} 的组合限定未写明正确的图示端点顺序。")
             used.add(label)
             choices.append([options[name] for name in names])
         for parts in product(*choices):
@@ -246,20 +310,7 @@ def read_site_terms(paragraphs, core, layout, figures, short_name):
             if simple := short_name(value, len(layout[link[1]]) if link else 1):
                 return label, simple, ()
         if link:
-            connections = layout[link[1]]
-            multiple = sum(p["atom_index"] is not None for p in connections) > 1
-            targets = {}
-            for p in connections:
-                target = p["target"]
-                if multiple and p["atom_index"] is not None:
-                    target = f"骨架端点 {p['port']}"
-                elif target.startswith("R") and target[1:].isdigit():
-                    target = site(int(target[1:]))
-                targets[p["port"]] = target
-            targets.update({port:site(port) for port in external})
-            direction = tuple(targets.get(port) for port in fragment_endpoint_order(value))
-            if None in direction:
-                raise ValueError("片段图存在未定义的波浪线端点。")
+            direction = _read_linked_order(value, layout[link[1]], external, site)
         if value not in figures:
             raise ValueError(f"{label} 的取值缺少对应结构图。")
         return label, figures[value], direction

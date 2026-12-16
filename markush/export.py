@@ -745,6 +745,29 @@ def stage1_formula_content(group, fragment_labels):
     return fragments, combinations, paragraphs
 
 
+def _linked_figure_order(smiles, ports, extra_sites, names):
+    """Translate internal joins into the destinations visible on this formula."""
+    multiple_anchors = sum(port["atom_index"] is not None for port in ports) > 1
+    destinations = {number: names.get(number, f"R{number}") for number in extra_sites}
+    for port in ports:
+        target = port["target"]
+        if multiple_anchors and port["atom_index"] is not None:
+            target = f"骨架端点 {port['port']}"
+        elif target.startswith("R") and target[1:].isdigit():
+            target = names.get(int(target[1:]), target)
+        destinations[port["port"]] = target
+    order = fragment_endpoint_order(smiles)
+    if len(order) != len(destinations) or set(order) != destinations.keys():
+        raise ValueError("片段图的波浪线端点与通式不一致。")
+    return tuple(destinations[port] for port in order)
+
+
+def _direction_note(order):
+    if len(order) == 1:
+        return f"（波浪线端连接{order[0]}）"
+    return "（图中波浪线端自左至右依次连接" + "、".join(order) + "）"
+
+
 def combination_limit_content(combinations, core, layout, fragment_labels, linked_figures, *, local=False):
     """Return the written conditions and vocabulary for the separate reader."""
     if core is None or not combinations:
@@ -766,7 +789,7 @@ def combination_limit_content(combinations, core, layout, fragment_labels, linke
                 raise ValueError("组合限定的取代基无法解析。")
             marks = fragment_sites(smiles)
             external = tuple(number for number in marks if number in outer)
-            numbers = (int(linked[1][1:]), *external) if linked else marks
+            numbers = tuple(sorted((int(linked[1][1:]), *external))) if linked else marks
             if not numbers:
                 raise ValueError("组合限定缺少取代基的连接位置。")
             variable_names = "、".join(sites.get(number, f"R{number}") for number in numbers)
@@ -786,11 +809,15 @@ def combination_limit_content(combinations, core, layout, fragment_labels, linke
                 value = {"氢": "H", "不存在": "无取代基"}.get(simple, simple) or short_substituent_name(smiles)
             if value is None or (value in options[label] and options[label][value] != part):
                 value = fragment_labels.setdefault(smiles, f"片段 A{len(fragment_labels)+1}")
-            if linked and value.startswith("片段 A"):
-                linked_figures.add(smiles)
             fragments[part] = (numbers, value)
-            if len(numbers) > 1:
-                directions[part] = fragment_endpoint_order(smiles)
+            if value.startswith("片段 A"):
+                if linked:
+                    linked_figures.add(smiles)
+                    endpoints = _linked_figure_order(smiles, layout[linked[1]], external, sites)
+                else:
+                    endpoints = tuple(sites.get(n, f"R{n}") for n in fragment_endpoint_order(smiles))
+                if len(endpoints) > 1:
+                    directions[part] = endpoints
         if value in options[label] and options[label][value] != part:
             raise ValueError(f"{label} 的组合限定存在同名取值。")
         options[label][value] = part
@@ -803,7 +830,10 @@ def combination_limit_content(combinations, core, layout, fragment_labels, linke
             parts = sorted(row, key=order.__getitem__)
             label = terms[parts[0]][0]
             values = [terms[part][1] for part in parts]
-            conditions.append(f"{label}{'选自' if len(values) > 1 else '为'}{'或'.join(values)}")
+            # Only alternatives with the same visible destinations are factored together.
+            # Opposite atom maps can produce identical PNGs, so the order must be printed.
+            suffix = _direction_note(directions[parts[0]]) if parts[0] in directions else ""
+            conditions.append(f"{label}{'选自' if len(values) > 1 else '为'}{'或'.join(values)}{suffix}")
         paragraphs.append({"text": f"{index}）{'，'.join(conditions)}。", "role": "choice"})
     return paragraphs, options
 
@@ -1183,11 +1213,6 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
     def display(site_num):
         return names.get(site_num, f"R{site_num}")
 
-    def display_target(target):
-        if target.startswith("R") and target[1:].isdigit():
-            return display(int(target[1:]))
-        return target
-
     other_bonds = linked_r_outer_bonds(core, layout)
     other_sites = Counter(other_bonds.keys())
     matches, mappings, issues = {}, [], []
@@ -1202,10 +1227,15 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
         try:
             values, ordinary = split_linked_r_values(combo)
             molecules = validate_linked_r_values(layout, values, other_bonds)
-            occupied = Counter(site for value in values.values() for site in fragment_sites(value) if site in other_bonds)
+            external = {site: tuple(port for port in fragment_sites(value) if port in other_bonds)
+                        for site, value in values.items()}
+            occupied = Counter(port for ports in external.values() for port in ports)
             occupied.update(site for part in ordinary for site in fragment_sites(part))
             if occupied != other_sites:
                 raise ValueError("其余取代基须逐一对应未拆分的 R 位，请核对原来的整段片段是否已替换。")
+            # Validate a full row before any of its values enter the shared vocabulary.
+            orders = {site: _linked_figure_order(value, layout[site], external[site], names)
+                      for site, value in values.items()}
         except ValueError as exc:
             message = re.sub(r"\bR([1-9]\d*)\b", lambda match: display(int(match[1])), str(exc))
             issues.append(f"第 {index} 组取值 · {message}")
@@ -1229,7 +1259,7 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
                 mappings.append((site_disp, bond_name, value))
                 scope_values[site_num][bond_name].add(f"{site}={value}")
                 continue
-            extra_sites = tuple(sorted(number for number in fragment_sites(value) if number in other_bonds))
+            extra_sites = external[site]
             if not extra_sites:
                 short = (short_substituent_name(value) if len(ports) == 1
                          else short_divalent_name(value) if len(ports) == 2 else None)
@@ -1240,12 +1270,7 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
                     continue
             label = fragment_labels.setdefault(value, f"片段 A{len(fragment_labels)+1}")
             linked_figures.add(value)
-            multiple_anchors = sum(port["atom_index"] is not None for port in ports) > 1
-            destinations = {port["port"]: f"骨架端点 {port['port']}" if multiple_anchors and port["atom_index"] is not None
-                            else display_target(port["target"]) for port in ports}
-            destinations.update({number: display(number) for number in extra_sites})
-            order = tuple(destinations[port] for port in fragment_endpoint_order(value))
-            linked_groups[site_num][(extra_sites, order)][label] = None
+            linked_groups[site_num][(extra_sites, orders[site])][label] = None
             mappings.append((site_disp, label, value))
             scope_values[site_num][label].add(f"{site}={value}")
 
@@ -1260,11 +1285,6 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
     def alternatives(values):
         values = list(values)
         return "、".join(values[:-1]) + "或" + values[-1] if len(values) > 1 else values[0]
-
-    def direction_note(order):
-        if len(order) == 1:
-            return f"（波浪线端连接{order[0]}）"
-        return "（图中波浪线端自左至右依次连接" + "、".join(order) + "）"
 
     # Build clean per-site paragraphs: X sites first, then all single R sites (ordinary + linked) in numeric order, then bridges.
     paragraphs = []
@@ -1336,7 +1356,7 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
                     items = prefix + items
                 verb = "选自" if len(items) > 1 else "为"
                 para = {
-                    "text": f"{lead}{site}{verb}{alternatives(items)}{direction_note(order)}。",
+                    "text": f"{lead}{site}{verb}{alternatives(items)}{_direction_note(order)}。",
                     "role": "limit",
                     "scope_terms": sorted({part for item in items for part in scope_values[site_num][item]}),
                     "fragment_edit": {"group": group_name, "linked_site": site_num, "site_label": site,
@@ -1367,7 +1387,7 @@ def linked_formula_content(combinations, core, layout, fragment_labels, linked_f
             joint = "、".join(display(n) for n in sorted((site_num, *extra)))
             verb = "选自" if len(lbls) > 1 else "为"
             paragraphs.append({
-                "text": f"{lead}连接{joint}的基团{verb}{alternatives(lbls)}{direction_note(order)}。",
+                "text": f"{lead}连接{joint}的基团{verb}{alternatives(lbls)}{_direction_note(order)}。",
                 "role": "limit",
                 "scope_terms": sorted({part for item in lbls for part in scope_values[site_num][item]}),
                 "fragment_edit": {"group": group_name, "linked_site": site_num, "site_label": site,
@@ -1471,13 +1491,14 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                     read_vacancy_rules(extra, anchors, names)
                 if whole:
                     lines, options = combination_limit_content(combinations, core, layout, fragment_labels, linked_figures)
-                    limits = read_combination_limits(lines, options, combinations)
+                    limits = read_combination_limits(lines, options, combinations, core=core, figures=fragment_labels)
                     extra.extend(lines)
                 for projection in local:
                     subset = {part for row in projection for part in row}
                     lines, options = combination_limit_content(projection, core, layout, fragment_labels,
                                                               linked_figures, local=subset != emitted)
-                    conditions.append(read_combination_limits(lines, options, projection, local=subset != emitted))
+                    conditions.append(read_combination_limits(lines, options, projection, local=subset != emitted,
+                                                              core=core, figures=fragment_labels))
                     extra.extend(lines)
                 # Keep the original whole-row limits in a review draft even if a split fails readback.
                 children = read_manual_definitions(paragraphs, definitions, core, fragment_labels,

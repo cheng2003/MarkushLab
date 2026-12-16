@@ -535,11 +535,18 @@ def test_added_and_linked_r_sites_can_be_saved_without_claiming_coverage(project
     revision, result = save_rules(client, project, batch, [group])
     assert result["exact"]
 
-    # Adding R6 on a core carbon immediately re-decomposes matching molecules and rewrites the draft.
+    # Both substituents can occupy either of the two sites on the same carbon.
     molfile = client.get("/api/structure/molfile", params={"smiles": "CC([R3])[R6]"})
     assert molfile.status_code == 200
     route = f"{project}/revisions/{revision}"
-    added = good(client.post(route + "/core", json={"group": "series", "format": "molfile", "replacement": molfile.text}))
+    edit = {"group": "series", "format": "molfile", "replacement": molfile.text}
+    response = client.post(route + "/core", json=edit)
+    assert response.status_code == 409
+    plan = response.json()["detail"]
+    assert plan["strict"]["ambiguous_ids"] == ["A", "B"]
+    assert good(client.get(project))["project"]["head_id"] == revision
+    added = good(client.post(route + "/core/apply", json={"preview_id": plan["preview_id"],
+                                                         "choice": "strict", "confirmed": True}))
     result = wait_job(client, project, added["job_id"])
     assert result["exact"]
     added_route = f"{project}/revisions/{added['revision_id']}"

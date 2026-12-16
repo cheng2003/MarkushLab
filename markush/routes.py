@@ -741,6 +741,10 @@ def install_routes(api, store, worker, current):
             display_result = result or None
             if row["stage"] == 1 and result:
                 display_result = {**result, "validation": validation_summary(result)}
+                if assessment and assessment.reassessment:
+                    # Preserve the saved task disposition separately from the fresh chemistry assessment.
+                    if saved := decode(job["result"]).get("drawing_summary"):
+                        display_result["drawing_summary"] = saved
             decisions = decisions_for(db, revision) if row["stage"] == 1 else []
             options = []
             if (assessment and not row["reviewed_at"] and proj["head_id"] == revision
@@ -1640,15 +1644,37 @@ def install_routes(api, store, worker, current):
             source = replace(source, drawing_job=body.job_id, drawing_digest=fingerprint(job["payload"]+":"+job["result"]))
         return source, previous, records, prior, history, decisions, decode(job["result"])
 
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/assist")
+    def assist_drawing(project: str, batch: str, body: c.DrawingAssist, user=Depends(current)):
+        from .drawing_assist import assist
+
+        source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
+        def compare(request):
+            return drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,request)
+        report = assist(batch,previous,records,prior,history,decisions,trial,body,compare)
+        if drawing_snapshot(project,batch,body,user)[0] != source:
+            raise HTTPException(409, "整批试算依据已更新，请重新核对。")
+        if plan := report.pop("ready_plan"):
+            owner = draw_owner(project,batch,body.expected_head,user)
+            report["preview_id"] = commits.put(owner,source,"revision.batch_drawing",{"strict":plan})["preview_id"]
+        return report
+
+    def drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body):
+        if body.interpret and body.use_model and not (store.root / CHAIN_AI_SETTING).is_file():
+            raise HTTPException(409, "自动建议已关闭，请继续使用本机核对。")
+        began = monotonic()
+        tools = DrawingTools(batch,previous,records,prior,history,decisions,trial,body)
+        state = body.model_dump(exclude={"use_model","instruction","model_mode","include_structures","interpret"})
+        if "excluded_ids" not in body.model_fields_set:
+            state["excluded_ids"] = [k for k in trial["excluded_ids"] if k not in body.undo_ids]
+        key = ("drawing",project,batch,user["id"],source,digest(encode(state).encode()))
+        return compare_tools(tools,body,began,fixed=True,cache=local_trials,snapshot=key)
+
     @api.post("/api/projects/{project}/batches/{batch}/drawing/compare")
     def compare_drawing(project: str, batch: str, body: c.DrawingComparison, user=Depends(current)):
         started = perf_counter()
-        began = monotonic()
         source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
-        tools = DrawingTools(batch,previous,records,prior,history,decisions,trial,body)
-        state = body.model_dump(exclude={"use_model","instruction","model_mode","include_structures"})
-        key = ("drawing",project,batch,user["id"],source,digest(encode(state).encode()))
-        report = compare_tools(tools,body,began,fixed=True,cache=local_trials,snapshot=key)
+        report = drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body)
         if drawing_snapshot(project,batch,body,user)[0] != source:
             raise HTTPException(409, "整批试算依据已更新，请重新比较。")
         for entry in report["trials"]:
@@ -1675,7 +1701,7 @@ def install_routes(api, store, worker, current):
             alignment = edit_alignment(previous, draft, prior)
             outcome = calculate(records, draft, [], lambda _: None, alignment=alignment)
         summary = summarize_change(previous, draft, prior, outcome, len(records), pending=pending,
-                                   migration=migration)
+                                   migration=migration, records=records)
         plan = {"summary": summary, "rules": draft, "outcome": outcome}
         return commits.submit(project, revision, user, source, action, plan, ai_result=ai_result)
 

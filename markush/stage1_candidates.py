@@ -7,11 +7,12 @@ from rdkit import Chem
 
 from .chemistry import (ATOM_VARIABLE, ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count, atom_variable_positions,
                         decompose, draft_attachment_atoms, molecule, rebuild, serialize_draft_mol, set_x1_element)
-from .term_semantics import remove_vacant, vacant_endpoint
-from .stage1_mutations import combo_key, term_key
+from .term_semantics import ChemicalExclusion, ReconstructionUncertain, remove_vacant, vacant_endpoint
+from .stage1_mutations import _remap_ports, combo_key, term_key
 
 MAX_ROW_CHOICES = 64
 MAX_X_COMBINATIONS = 16
+MAX_PLACEMENT_TRIALS = 256
 
 
 def concrete_core(group, values):
@@ -52,14 +53,44 @@ def instantiate_core(group, values, previous_absent):
         concrete = remove_vacant(Chem.Mol(base), key, choices)
         if not Chem.SanitizeMol(concrete, catchErrors=True):
             return serialize_draft_mol(concrete), [f"[*:{i}]" for i in key]
-    raise ValueError("当前 X 取值与母核的连接或芳香性不兼容。")
+    raise ChemicalExclusion("当前 X 取值与母核的连接或芳香性不兼容。")
+
+
+def split_concrete(group, records, concrete, variables, vacancies):
+    """Return concrete cuts in the port namespace of the original drawing.
+
+    Removing an X map or vacant position frees an integer. Canonicalization
+    can also reorder bonds. Only a named R–R edge with the same bond type
+    identifies an internal port across these two representations.
+    """
+    from .linked_r_graph import internal_connections
+
+    mapping = {}
+    if concrete != group["core"]:
+        original = internal_connections(molecule(group["core"]))
+        actual = internal_connections(molecule(concrete))
+        if original.keys() != actual.keys():
+            raise ReconstructionUncertain("具体化后相连 R 位或键型改变，无法对应原通式端口。")
+        mapping = {port: original[edge] for edge, port in actual.items() if port != original[edge]}
+
+    def restore(parts):
+        return [*variables, *vacancies, *_remap_ports(parts, mapping)]
+
+    split = decompose(records, concrete, collect_choices=True)
+    assignments = [(key, restore(parts)) for sub in split["groups"] for key, parts in sub["assignments"].items()]
+    for item in split["pending"]:
+        if item.get("fragments"):
+            item["fragments"] = restore(item["fragments"])
+        if item.get("candidate_groups"):
+            item["candidate_groups"] = [restore(parts) for parts in item["candidate_groups"]]
+    return assignments, split["pending"]
 
 
 def aligned_terms(core, mol, orders, sites):
     """Enumerate cuts at explicit ports, including two labelled branches on the same atom.
 
     Mappings exchanging a fixed group with a variable stay manual even when the
-    resulting term sets coincide. Never use a prefix of an unfinished search.
+    resulting term sets coincide. None indicates an unfinished search.
     """
     ports = [a.GetAtomMapNum() for a in core.GetAtoms() if not a.GetAtomicNum()]
     found = {}
@@ -77,9 +108,11 @@ def aligned_terms(core, mol, orders, sites):
         possibilities = []
         for label, ids in slots.items():
             n = len(edges[label])
-            possibilities.append(list(islice(permutations(ids, n), MAX_ROW_CHOICES+1)))
-        if trials + prod(map(len, possibilities)) > 256 or any(len(p) > MAX_ROW_CHOICES for p in possibilities):
-            return []
+            possibilities.append(list(islice(permutations(ids, n), MAX_PLACEMENT_TRIALS+1)))
+        # Symmetry can generate many placements of a single assignment. Work
+        # and distinct complete choices have separate bounds.
+        if trials + prod(map(len, possibilities)) > MAX_PLACEMENT_TRIALS:
+            return None
         for placement in product(*possibilities):
             trials += 1
             cuts = {bond:p for label, values in zip(slots, placement, strict=True)
@@ -95,19 +128,34 @@ def aligned_terms(core, mol, orders, sites):
                         parts.append(Chem.MolFragmentToSmiles(broken, atomsToUse=list(indices), isomericSmiles=True))
             found[combo_key(parts)] = sorted(parts)
             if len(found) > MAX_ROW_CHOICES:
-                return []
+                return None
     return list(found.values())
 
 
-def linked_terms(row, initial):
+def _linked_assignments(row, initial):
     """Reconstitute each complete proposed assignment, keeping unrelated branches."""
     keep = [part for part in initial if term_key(part) != row["original"]]
     if len(initial) - len(keep) != 1:
-        return []
-    cuts = [cut for key in ("cuts", "optional_bond_cuts", "ring_hydrogen_cuts") for cut in row.get(key, ())]
-    if len(cuts) > MAX_ROW_CHOICES:
-        return []
-    return [[*keep, *(f"{site}={part}" for site,part in zip(row["sites"], cut, strict=True))] for cut in cuts]
+        return
+    for key in ("cuts", "optional_bond_cuts", "ring_hydrogen_cuts"):
+        for cut in row.get(key, ()):
+            yield [*keep, *(f"{site}={part}" for site, part in zip(row["sites"], cut, strict=True))]
+
+
+def linked_terms(row, initial):
+    """The advisor pairs these entries with the original cuts by index."""
+    terms = list(islice(_linked_assignments(row, initial), MAX_ROW_CHOICES + 1))
+    return terms if len(terms) <= MAX_ROW_CHOICES else []
+
+
+def linked_drawing_choices(row, initial):
+    """Two strategies may propose the same allocation. Count it only once."""
+    choices = {}
+    for parts in _linked_assignments(row, initial):
+        choices.setdefault(combo_key(parts), parts)
+        if len(choices) > MAX_ROW_CHOICES:
+            return [], True
+    return list(choices.values()), False
 
 
 def solve_rows(group, records):
@@ -127,6 +175,7 @@ def solve_rows(group, records):
         return {}, {key:dict(reason="X 取值组合超过试算上限，请缩小取值范围。", options=[]) for key in rows}
     found = defaultdict(dict)
     reasons, uncertain, incomplete, alignments = {}, set(), set(), {}
+    exclusions, failed = {}, set()
     sources = defaultdict(list)
 
     def accept(identifier, parts):
@@ -136,36 +185,49 @@ def solve_rows(group, records):
         try:
             if rebuild(group["core"], parts, x_sites=count, atom_choices=choices) != rows[identifier]["key"]:
                 return
+            signature = combo_key(parts)
+        except ChemicalExclusion as error:
+            exclusions.setdefault(identifier, str(error))
+            return
         except (ValueError, RuntimeError):
+            failed.add(identifier)
             return
         values = found[identifier]
+        if signature in values:
+            return
         if len(values) >= MAX_ROW_CHOICES:
             incomplete.add(identifier)
         else:
-            values[combo_key(parts)] = parts
+            values[signature] = parts
 
     for option in product(*domains):
         variables = [f"X{i}={s}" for i,s in enumerate(option,1)]
         try:
             concrete, vacancies = instantiate_core(group, variables, set()) if count else (group["core"], [])
-        except ValueError:
+        except ChemicalExclusion:
             continue
-        split = decompose(list(rows.values()), concrete, collect_choices=True)
-        for result in split["groups"]:
-            for key, terms in result["assignments"].items():
-                sources[key].append(None)
-                accept(key, [*variables, *vacancies, *terms])
-        for item in split["pending"]:
+        except (ValueError, RuntimeError):
+            # This X assignment could have supplied an alternative for any row.
+            failed.update(rows)
+            break
+        try:
+            assignments, pending_rows = split_concrete(group, list(rows.values()), concrete, variables, vacancies)
+        except ReconstructionUncertain:
+            failed.update(rows)
+            break
+        for key, terms in assignments:
+            sources[key].append(None)
+            accept(key, terms)
+        for item in pending_rows:
             key = item["id"]
             reason = item["reason"]
             if item.get("alignments"):
                 alignments[key] = item["alignments"]
             if item.get("candidate_groups") or item.get("atoms"):
                 uncertain.add(key)
-                sources[key].append([*variables, *vacancies, *item["fragments"]]
-                                    if item.get("fragments") else None)
+                sources[key].append(item.get("fragments") or None)
                 for terms in item.get("candidate_groups", ()):
-                    accept(key, [*variables, *vacancies, *terms])
+                    accept(key, terms)
             if item.get("candidates_truncated") or any(s in reason for s in ("上限","过多","未完成","超时")):
                 incomplete.add(key)
             if key not in reasons or key in uncertain or key in incomplete:
@@ -173,14 +235,16 @@ def solve_rows(group, records):
     auto, pending = {}, {}
     for key in rows:
         options = list(found[key].values())
-        if key in incomplete:
+        if key in failed:
+            pending[key] = dict(reason="候选核算发生异常，未能核完全部归属，请重新试算或单独核对。", options=[])
+        elif key in incomplete:
             pending[key] = dict(reason="搜索达到上限，未能核完全部归属，请单独核对。", options=[])
         elif len(options) == 1 and key not in uncertain:
             auto[key] = options[0]
         else:
             reason = ("有多种可回拼的归属，请确认各位置的取值。" if len(options)>1 else
                       "同一取值有多个骨架对齐位置，仍需核对连接位置。" if options else
-                      reasons.get(key, "无法按当前画法完整回拼。"))
+                      exclusions.get(key) or reasons.get(key, "无法按当前画法完整回拼。"))
             pending[key] = dict(reason=reason, options=options, alignments=alignments.get(key, []))
             # A position rule can resolve a cut, never a competing scaffold or X assignment.
             if len(options) > 1 and len(sources[key]) == 1 and sources[key][0]:

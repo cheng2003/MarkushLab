@@ -1,6 +1,8 @@
 """Stage 1 review policy. A finite product-set match alone is not a release decision."""
 from collections import defaultdict
 
+from rdkit import rdBase
+
 from .assignment_trace import input_assignment_trace
 from .chemistry import chain_length_sites, identity, molecule, validate_chain_terms, ChainDomainError
 from .export import stage1_claim_body, stage1_draft
@@ -11,15 +13,16 @@ from .stage1_scope import audit_stage1_scope
 from .stage1_text import rendered_digest
 from .upper_layering import option_values
 
-VERSION = 5  # Per-claim search status and distinct extra products.
-RENDER_VERSION = 4  # Recheck historical child definitions against the emitted wording.
+VERSION = 6  # Require final hydrogen counts and explicit accounting for unknown products.
+RENDER_VERSION = 5  # Reassess ordered ports against visible claim wording.
 CHECKS = {"inputs", "variables", "reconstruction", "assignments", "fragments", "scope"}
 
 
 def current_validation(result):
     report = result.get("validation") or {}
     claims = (result.get("draft_scope") or {}).get("claim_checks") or []
-    return (report.get("version") == VERSION and report.get("render_version") == RENDER_VERSION
+    return (result.get("engine") == f"RDKit {rdBase.rdkitVersion}"
+            and report.get("version") == VERSION and report.get("render_version") == RENDER_VERSION
             and bool(report.get("render_digest")) and bool(claims)
             and [c.get("claim_id") for c in claims] == [r.get("claim_id") for r in result.get("claim_ranges", ())]
             and CHECKS <= (report.get("checks") or {}).keys()
@@ -40,11 +43,12 @@ def clean_stage1(result):
             and ("alignment" not in result or consistent_reference(result["alignment"]))
             and all(report["checks"].values()) and not report["issues"]
             and all(item.get("complete") and not item.get("extra_count") and not item.get("review")
+                    and not item.get("failed_combinations")
                     and item.get("matched_count") == item.get("expected_count") == reference["structure_count"]
                     for item, reference in zip(scope["claim_checks"], result["claim_ranges"], strict=True))
             and scope.get("complete") is True and not scope.get("extra_count")
             and not any(scope.get(key) for key in ("missing_ids", "unverified_ids", "input_issue_count",
-                                                    "extra_examples", "review", "work_limited", "examples_limited")))
+                                                    "extra_examples", "review", "failed_combinations", "work_limited", "examples_limited")))
 
 
 def _equivalent_sites(terms, group):

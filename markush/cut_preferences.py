@@ -4,7 +4,7 @@ import re
 
 from rdkit import Chem
 
-from .chemistry import (ASSIGNMENT_TERM, direct_bond_type, is_atom_variable, molecule,
+from .chemistry import (ASSIGNMENT_TERM, core_site_labels, direct_bond_type, is_atom_variable, molecule,
                         rebuild_molecule, split_linked_r_values)
 from .linked_r_batch import chain_sites, linked_r_chain
 
@@ -15,6 +15,7 @@ _GROUPS = {
     "羰基": ("[CX3](=[OX1])", 2),
     "酯基中的羰基": ("[CX3](=[OX1])(-[OX2]-[#6])-[#6]", 2),
     "酰胺中的羰基": ("[CX3](=[OX1])-[NX3]", 2),
+    "饱和碳": ("[C;X4]", 1),
     "亚甲基": ("[CH2;X4]", 1),
     "亚乙基": ("[CH2;X4]-[CH2;X4]", 2),
     "甲基": ("[CH3;X4]", 1),
@@ -112,6 +113,29 @@ def _row_checks(core, parts, sites, requirements):
             yield any((m == target if exact else m <= target) for m in matches for target in targets)
 
 
+INTERPRETABLE = (*_GROUPS, "单键直连")
+
+
+def verify_interpretation(conditions, core, trials, original):
+    """An interpretation is a hypothesis for a human to confirm, never a saved preference."""
+    if not isinstance(conditions, dict) or not 1 <= len(conditions) <= 12:
+        raise ValueError
+    sites = chain_sites(linked_r_chain(molecule(core)))
+    if (not conditions.keys() <= set(sites)
+            or not set(re.findall(r"R[1-9]\d*", original)) <= conditions.keys()
+            or any(value not in (*INTERPRETABLE, "其余") for value in conditions.values())
+            or list(conditions.values()).count("其余") > 1):
+        raise ValueError
+    clauses = [f"{k}为{conditions[k]}" for k in sites if k in conditions and conditions[k] != "其余"]
+    if not clauses:
+        raise ValueError
+    text = "，".join(clauses)
+    matches = {t["trial"]:check_preference(text,core,t["proposal"])[0] for t in trials if t["passed"]}
+    supported = [n for n,ok in matches.items() if ok]
+    number = supported[0] if len(supported)==1 and None not in matches.values() else None
+    return dict(conditions=conditions, trial=number)
+
+
 def check_preference(instruction, core, proposal):
     """Return (match, reason). An inconclusive check is never positive evidence."""
     text = re.sub(r"\s+", "", instruction).removeprefix("请")
@@ -127,7 +151,15 @@ def check_preference(instruction, core, proposal):
         if not edges:
             return None, ""  # forks, cycles and multiple chains have no single outer end
         sites = chain_sites(edges)
-        requirements = _requirements(text, sites)
+        # Match R numbers exactly as displayed on the drawing. Translate back to
+        # internal atom-map numbers only after resolving all position words.
+        labels = core_site_labels(core)
+        visible = [labels[int(site[1:])] for site in sites]
+        if len(set(labels.values())) != len(labels):
+            return None, ""
+        lookup = dict(zip(visible,sites,strict=True))
+        requirements = [(lookup.get(place), group, exact, clause)
+                        for place,group,exact,clause in _requirements(text, visible)]
         if not requirements:
             return None, ""
         counts = [0] * len(requirements)

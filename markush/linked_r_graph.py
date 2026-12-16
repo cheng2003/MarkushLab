@@ -331,22 +331,23 @@ def decompose_linked_graph(records, core, graph, name, selected_ids, *, collect_
         for identifier in row["ids"]:
             item = {"id": identifier, "reason": row["reason"], "core": canonical, "fragments": initial[identifier]}
             if collect_choices and row["original"] and not row.get("more_segments"):
-                from .stage1_candidates import MAX_ROW_CHOICES, linked_terms
-                item["candidate_groups"] = linked_terms(row, initial[identifier])
-                if sum(len(row.get(k, ())) for k in ("cuts","optional_bond_cuts","ring_hydrogen_cuts")) > MAX_ROW_CHOICES:
+                from .stage1_candidates import linked_drawing_choices
+                item["candidate_groups"], truncated = linked_drawing_choices(row, initial[identifier])
+                if truncated:
                     item["candidates_truncated"] = True
             pending.append(item)
     group["assignments"] = plan["assignments"]
     return {"groups": [group] if plan["assignments"] else [], "pending": pending}
 
 
+def internal_connections(core):
+    """Index internal ports by the two named R sites and the joining bond."""
+    return {(site, port["target"], port["bond_type"]): port["port"]
+            for site, ports in linked_r_layout(core).items() for port in ports if port["atom_index"] is None}
+
+
 def update_linked_graph(group, records, before, graph, claims):
     """Keep established variable connections when the edited graph adds new neighbors."""
-    def internal_connections(core):
-        layout = linked_r_layout(core)
-        return {(site, port["target"], port["bond_type"]): port["port"]
-                for site, ports in layout.items() for port in ports if port["atom_index"] is None}
-
     previous = internal_connections(molecule(before["core"]))
     current = internal_connections(molecule(group["core"]))
     if not previous.keys() <= current.keys():

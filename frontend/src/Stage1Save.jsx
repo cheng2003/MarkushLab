@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { api } from './api'
+import Fragment from './AssignmentFragment'
+import './AnchorReview.css'
 
 export function DecisionDialog({ title, busy, onBack, children, className = '' }) {
   const ref = useRef(null)
@@ -30,6 +32,26 @@ export function migrationNotes(item) {
   return [...history, ...(item?.migrations || [])]
 }
 
+function AnchorExamples({ examples }) {
+  const [open, setOpen] = useState(false)
+  return <details className="anchor-examples" onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>对照不同归属（示例 {examples.length} 条）</summary>
+    {open && <p>两种归属都能回拼。确认后采用“本次拟保存”栏中的取值，组合限定仍需单独核对。</p>}
+    {open && examples.map(row=><div key={row.id}>
+      <strong>{row.group} · {row.id}</strong>
+      <div className="anchor-example-pair">
+        {[['本次拟保存',row.proposed],['另一种可回拼的归属',row.alternative]].map(([title,parts])=>
+          <div key={title}>
+            <span>{title}</span>
+            <div className="drawing-terms">
+              {parts.map((term,i)=><Fragment key={i} term={term} labels={row.labels}/>)}
+            </div>
+          </div>)}
+      </div>
+    </div>)}
+  </details>
+}
+
 export function SaveImpact({ item }) {
   const pending = Object.keys(checks).filter(key=>item.checks?.[key]===false)
   return <>
@@ -41,11 +63,13 @@ export function SaveImpact({ item }) {
     </div>}
     {migrationNotes(item).map((note,index)=><span key={index} className="core-migration">{note}</span>)}
     {item.risks?.map(risk=><strong key={risk} className="core-loss">{risk}</strong>)}
+    {!!item.anchor_examples?.length && <AnchorExamples examples={item.anchor_examples}/>}
     {item.reasons?.map(({reason,count})=><span className="core-loss" key={reason}>{count} 条 · {reason}</span>)}
     {!!item.extras && <span className="core-loss">发现额外结构示例 {item.extras} 个，
       去重后共发现{!item.scope_complete&&'至少'} {item.extra_count ?? item.extras} 个额外结构，请核对组合范围。</span>}
     {!!pending.length && <span className="core-loss">{pending.map(key=>checks[key]).join('、')}需核对</span>}
-    {[[item.lost,'不再回拼一致'],[item.scope_lost,'成文不再确认覆盖'],[item.gained,'新增回拼一致'],[item.changed,'取值变化']]
+    {[[item.lost,'不再回拼一致'],[item.scope_lost,'成文不再确认覆盖'],[item.gained,'新增回拼一致'],[item.changed,'取值变化'],
+      [item.anchor_moved_ids,'位置或切口变化'],[item.ambiguous_ids,'存在多种归属'],[item.anchor_unverified_ids,'位置待核对']]
       .map(([ids,title])=>ids?.length>0 && <details key={title}><summary>{title}（{ids.length}）</summary>{ids.join('、')}</details>)}
   </>
 }

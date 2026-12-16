@@ -6,6 +6,8 @@ from fastapi import HTTPException
 from .chain_tools import CutEvidence, POSITION_LABELS, _description, _signature
 from .chemistry import split_linked_r_values
 from .contracts import DrawingChoice
+from .cut_preferences import check_preference
+from .stage1_candidates import MAX_ROW_CHOICES
 from .stage1_decisions import check_plan_locks
 from .stage1_drawing import _choices, history_protection, make_plan
 from .stage1_names import naming_issues
@@ -38,8 +40,8 @@ class DrawingTools(CutEvidence):
         frozen = set(manual) | held | excluded | undo | set(trial["undoable_ids"])
         frozen.update(trial["excluded_ids"])
         menu = _menu(trial,body.family)
-        if not 2<=len(menu)<=5:
-            raise HTTPException(409, "请选择有 2 至 5 种完整切法的类别，或核对可用的位置规则。")
+        if not 2<=len(menu)<=MAX_ROW_CHOICES:
+            raise HTTPException(409, "请选择至少有两种完整切法且未超过搜索上限的类别，或核对可用的位置规则。")
         rows = set.intersection(*(set(mapping) for _,mapping in menu)) - frozen
         if not rows:
             raise HTTPException(409, "没有可供比较的未选择编号，已选取值及例外保持不变。")
@@ -68,15 +70,34 @@ class DrawingTools(CutEvidence):
             if self.positions:
                 label = POSITION_LABELS[ref]
             else:
-                label, _ = _description(first["sites"],tuple(map(_signature,first["cut"])))
+                labels = trial.get("site_labels", {})
+                label, _ = _description([labels.get(k,k) for k in first["sites"]],tuple(map(_signature,first["cut"])))
             self.labels[code] = dict(label=label, reason=f"适用于 {len(members)} 条未选择的编号")
             picks = [DrawingChoice(family=f,option=o,ids=ids) for (f,o),ids in additions.items()]
             self.variants[code] = (ref, picks)
 
+    def shortlist(self, instruction, limit, expired):
+        # Keep original candidate IDs as cache keys. Screen every row in each option
+        # before allocating the smaller budget of whole-document calculations.
+        codes = list(self.members)
+        if len(codes) <= limit or not instruction:
+            return codes[:limit], set()
+        matches, unknown, conflicts = [], [], []
+        for code in codes:
+            if expired():
+                break
+            _, picks = self.variants[code]
+            assignments = {k:self.target["assignments"][k][1][p.option] for p in picks for k in p.ids}
+            valid, _ = check_preference(instruction, self.drawing["core"],
+                                        dict(assignments=assignments, classes=[self.labels[code]]))
+            (matches if valid else conflicts if valid is False else unknown).append(code)
+        return (matches + unknown + conflicts)[:limit], set(conflicts)
+
     def trial(self, order, source):
         code, = order
         ref, picks = self.variants[code]
-        request = self.body.model_copy(update={"selections":[*self.body.selections,*picks]})
+        # The cache stores only neutral evidence. Apply the current preference after retrieval.
+        request = self.body.model_copy(update={"selections":[*self.body.selections,*picks], "instruction":""})
         plan = make_plan(self.batch,self.previous,self.records,self.prior,self.history,self.drawing,request)
         if self.decisions:
             check_plan_locks(self.previous,plan,self.decisions)

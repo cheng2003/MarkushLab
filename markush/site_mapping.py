@@ -98,6 +98,12 @@ def remap_terms(parts, mapping):
     return result
 
 
+def same_mapped_cut(old, new, mapping):
+    """Compare the complete ordered port assignment under a proved graph map."""
+    expected = remap_terms(old, mapping)
+    return expected is not None and combo_key(expected) == combo_key(new)
+
+
 def _same_products(before, after, mapping):
     """Check each row and each explicit combination without adding any new observations."""
     def product(group, values):
@@ -108,9 +114,7 @@ def _same_products(before, after, mapping):
         return False
     for identifier, old in before["assignments"].items():
         new = after["assignments"][identifier]
-        expected = remap_terms(old, mapping)
-        if (expected is None or combo_key(expected) != combo_key(new)
-                or product(before, old) != product(after, new)):
+        if not same_mapped_cut(old, new, mapping) or product(before, old) != product(after, new):
             return False
     old_limits, new_limits = before.get("combinations"), after.get("combinations")
     if old_limits is None or new_limits is None:
@@ -124,6 +128,19 @@ def _same_products(before, after, mapping):
             return False
         remaining[combo_key(expected)] -= 1
     return not any(remaining.values())
+
+
+def verified_relabeling(before, after):
+    """A proof covers all rows and explicit combinations, not just the port numbers."""
+    if before.get("partial_evidence") or after.get("partial_evidence"):
+        return False
+    mapping = site_map(before, after)
+    if not mapping:
+        return False
+    try:
+        return _same_products(before, after, mapping)
+    except (ValueError, RuntimeError, OverflowError):
+        return False
 
 
 def _moved_options(old, new, original, updated, mapping):

@@ -261,7 +261,9 @@ def test_excluded_unassigned_row_is_not_reintroduced_by_canvas_retry(project_cli
     assert scan["pending"][0]["id"]=="B" and "排除" in scan["pending"][0]["reason"]
     body,t = start(client,root,path,current,group["core"])
     assert t["excluded_ids"]==["B"]
-    new = save(client,path,body)
+    # Only an explicit uncheck can restore the row. An omitted field is a retry.
+    assert good(client.post(path+"/preview", json=body))["strict"]["excluded_ids"] == ["B"]
+    new = save(client,path,dict(body,excluded_ids=[]))
     assert good(client.get(root+"/revisions/"+new))["job"]["result"]["exact"]
     assert not start(client,root,path,new,group["core"])[1]["excluded_ids"]
 

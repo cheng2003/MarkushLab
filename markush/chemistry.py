@@ -9,7 +9,8 @@ from functools import lru_cache
 from itertools import combinations, count, product
 from math import atan2, cos, hypot, pi, prod, sin
 
-from .term_semantics import absent_site, remove_vacant
+from .term_semantics import (CH_SITE, ChemicalExclusion, ReconstructionUncertain, absent_site, remove_vacant,
+                             validate_ch_sites)
 
 from rdkit import Chem, rdBase
 from rdkit.Chem import rdCoordGen, rdDepictor
@@ -687,7 +688,7 @@ def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
     try:
         return identity(result)
     except RuntimeError as exc:
-        raise ValueError("回拼失败，请复核连接原子、键型或化合价。") from exc
+        raise ReconstructionUncertain("回拼后的结构标识未能核算，请复核连接原子、键型或化合价。") from exc
 
 
 ASSIGNMENT_TERM = "_markush_assignment_term"
@@ -758,7 +759,7 @@ def _zip_direct_fragments(combined, direct_links, *, trace):
     return result
 
 
-class ChainDomainError(ValueError):
+class ChainDomainError(ChemicalExclusion):
     """A structurally connectable value violates a declared carbon chain."""
 
 
@@ -799,6 +800,7 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
     values, fragments = split_linked_r_values(fragments)
     layout = linked_r_layout(core) if values else {}
     count = x_sites or int(x1)
+    ch_sites = set()
     if count:
         positions = atom_variable_positions(core, count, atom_choices=atom_choices)
         chosen = {}
@@ -818,6 +820,9 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
                 raise ValueError(f"整组组合缺少 X{number} 的取值。")
             atom.SetAtomMapNum(0)
             set_x1_element(atom, ELEMENT_VALUES[chosen[number]])
+            if chosen[number] == "CH":
+                atom.SetIntProp(CH_SITE, number)
+                ch_sites.add(number)
             if trace:
                 atom.SetProp(ASSIGNMENT_TERM, f"X{number}={chosen[number]}")
         fragments = substituents
@@ -863,7 +868,7 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
             if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() in bond_types:
                 number = atom.GetAtomMapNum()
                 if atom.GetBonds()[0].GetBondType() != bond_types[number]:
-                    raise ValueError(f"R{number} 的连接键型不一致。")
+                    raise ChemicalExclusion(f"R{number} 的连接键型不一致。")
         observed.update(frag_labels)
         if direct == Chem.BondType.SINGLE:
             ports = tuple(a.GetAtomMapNum() for a in mol.GetAtoms())
@@ -889,12 +894,16 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
             else:
                 has_dummies = any(a.GetAtomicNum() == 0 for a in combined.GetAtoms())
                 result = Chem.molzip(combined) if has_dummies else combined
-            Chem.SanitizeMol(result)
+            try:
+                Chem.SanitizeMol(result)
+            except (Chem.AtomValenceException, Chem.KekulizeException, Chem.AtomKekulizeException) as exc:
+                raise ChemicalExclusion("该取值组合的化合价或芳香环键型不成立。") from exc
         if len(Chem.GetMolFrags(result)) != 1 or any(a.GetAtomicNum() == 0 for a in result.GetAtoms()):
             raise ValueError("回拼残留未连接的片段。")
+        validate_ch_sites(result, ch_sites)
         return result
     except RuntimeError as exc:
-        raise ValueError("回拼失败，请复核连接原子、键型或化合价。") from exc
+        raise ReconstructionUncertain("回拼未能核完，请复核连接原子、键型或化合价。") from exc
 
 
 def coverage(records, groups, scope="finite", limit=MAX_COMBINATIONS):
@@ -1226,7 +1235,7 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
                     matches.append(order)
             distinct = {(frozenset(order), tuple(ranks[order[index]] for index, _ in site_indexes))
                         for order in matches}
-            if not matches:
+            if not matches and len(orders) < 128:
                 pending.append({"id": row["id"], "reason": "结构外接键与已定义 R 位不一致。"})
                 continue
             choices = []
@@ -1234,11 +1243,13 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
             if collect_choices and len(orders) < 128 and (len(distinct) > 1 or repeated):
                 from .stage1_candidates import aligned_terms
                 choices = aligned_terms(core, mol, matches, site_indexes)
-            if len(orders) >= 128 or len(distinct) > 1 or (collect_choices and repeated and len(choices) != 1):
-                reason = ("骨架对齐达到搜索上限，尚未完成归属核对。" if len(orders) >= 128 else
+            limited = len(orders) >= 128 or choices is None
+            if limited or len(distinct) > 1 or (collect_choices and repeated and len(choices) != 1):
+                reason = ("骨架对齐达到搜索上限，尚未完成归属核对。" if limited else
                           "同一骨架可产生不同 R 位归属，请手动确认。")
                 examples = list(dict.fromkeys(tuple(sorted(m)) for m in matches))
                 pending.append({"id": row["id"], "reason": reason, "atoms": [list(order) for order in matches[:2]],
+                                **({"candidates_truncated": True} if limited else {}),
                                 **({"alignments":examples[:4]} if collect_choices and len(examples)>1 else {}),
                                 **({"candidate_groups":choices} if choices else {})})
                 continue

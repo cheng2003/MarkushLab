@@ -4,7 +4,7 @@ from copy import deepcopy
 from itertools import product
 
 from .chemistry import (LINKED_R_VALUE, atom_variable_count,
-                        chain_length_sites, decompose, draft_attachment_atoms, is_atom_variable,
+                        chain_length_sites, draft_attachment_atoms, is_atom_variable,
                         linked_r_layout, molecule, rebuild, serialize_draft_mol,
                         validate_draft_structure)
 from .core_diff import bridge_move
@@ -18,7 +18,7 @@ from .stage1_changes import edit_alignment, normalize_evidence, summarize_change
 from .stage1_lineage import Lineage, remember_cut, source_for
 from .stage1_migration import Migration
 from .stage1_mutations import combo_key, inherited_limit_owners, migrate_limits
-from .stage1_candidates import concrete_core, instantiate_core, possible_absences, solve_rows
+from .stage1_candidates import concrete_core, instantiate_core, possible_absences, solve_rows, split_concrete
 from .term_semantics import absent_site
 
 
@@ -66,22 +66,20 @@ def _extend(group, parts, added, key):
 def _split_bucket(group, subset, values, absent, solved, errors):
     try:
         concrete, vacancies = instantiate_core(group, values, absent)
-        split = decompose(subset, concrete, collect_choices=True)
+        assignments, pending = split_concrete(group, subset, concrete, values, vacancies)
     except (ValueError, RuntimeError, KeyError) as exc:
         for row in subset:
             errors[row["id"]] = {"reason": str(exc) or "当前母核无法完成分解。"}
         return
     keys = {row["id"]: row["key"] for row in subset}
-    for item in split["pending"]:
+    for item in pending:
         if item.get("id") in keys:
             errors[item["id"]] = item
-    for part_group in split["groups"]:
-        for identifier, parts in part_group["assignments"].items():
-            candidate = [*values, *vacancies, *parts]
-            if identifier in keys and _valid(group, candidate, keys[identifier]):
-                solved[identifier] = candidate
-            else:
-                errors[identifier] = {"reason": "拆分后不能按当前通式回拼到原分子。"}
+    for identifier, candidate in assignments:
+        if identifier in keys and _valid(group, candidate, keys[identifier]):
+            solved[identifier] = candidate
+        else:
+            errors[identifier] = {"reason": "拆分后不能按当前通式回拼到原分子。"}
 
 
 def _retry_x_choices(group, records, source, solved, errors):
@@ -261,7 +259,7 @@ def _compute(rules, records, group_index, core, prior, move=None, origin=None, d
     normalize_evidence(draft)
     outcome = calculate(records, draft, [], lambda _: None, alignment=edit_alignment(rules, draft, prior))
     summary = summarize_change(rules, draft, prior, outcome, len(records), pending=pending, force=bool(move),
-                               migration=migration)
+                               migration=migration, records=records)
     summary.update(group=group["name"], core=core, x_sites=atom_variable_count(group))
     if positions:
         summary.update(position_choices=positions, selected_position=strategy, requires_confirmation=True)
@@ -426,7 +424,7 @@ def _offer_unassigned(plans, previous, records, index, prior, history):
         return
     scan["eligible_ids"] = list(found)
     summary["requires_confirmation"] = True
-    checks = summarize_change(previous, draft, prior, outcome, len(records), force=True)
+    checks = summarize_change(previous, draft, prior, outcome, len(records), force=True, records=records)
     for field in ("group","core","x_sites","retry","history","history_distance","migrations","blocked_reasons"):
         if field in summary:
             checks[field] = deepcopy(summary[field])

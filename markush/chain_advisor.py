@@ -7,8 +7,9 @@ from time import monotonic
 
 from . import workbuddy_sdk
 from .chain_session import comparison_channel
+from .chemistry import core_site_labels
 from .chain_tools import CutTools
-from .cut_preferences import check_preference
+from .cut_preferences import INTERPRETABLE, check_preference, verify_interpretation
 from .stage1_mutations import combo_key
 
 MAX_ROUNDS = 3
@@ -102,6 +103,16 @@ def _model_action(payload, deadline, timing, channel):
     else:
         prompt += '本轮只能 finish 或 abstain。'
     prompt += '找不到符合要求的切分时必须 abstain，不选近似项。'
+    if payload.get("interpret"):
+        prompt = (
+            '把相连变量归属偏好翻译成待人工确认的中文条件。只返回 JSON，禁止选择方案或返回 finish。'
+            '以明确提到的 R 编号为键，值是对应位置独占的基团名称，来自 allowed_values。'
+            '只起连接作用且不占原子的是单键直连。可将一个接收剩余片段的位点写为其余。'
+            '完整表达原始要求，不能凭候选补造未指定的条件。有否定、冲突、指代不清或无法表达时弃权。'
+            '输出格式 {"tool":"interpret","conditions":{"R编号":"名称"}} 或 {"tool":"abstain"}。'
+            '剩余轮数大于 1 时可先调用 {"tool":"inspect","codes":["P1"]} 或 '
+            '{"tool":"compare","trials":[1,2]} 获取本机核验结果。'
+        )
     if channel and payload["results"]:
         # This private conversation already received the structures. Send only the
         # tool feedback and any new allocations, never upload the examples again.
@@ -161,6 +172,8 @@ class _Search:
     def __init__(self, tools, deadline, cache=None, snapshot=None, instruction=""):
         self.tools, self.deadline = tools, deadline
         self.instruction = instruction.strip()
+        self.incomplete = False
+        self.interpretation = None
         self.cache, self.snapshot, self.cache_hits = cache, snapshot, 0
         self.trials, self.observations, self.history = [], [], []
         self.timings, self.prechecked = [], []
@@ -223,9 +236,18 @@ class _Search:
     def local(self):
         baseline = list(self.tools.members)
         if self.tools.positions or getattr(self.tools,"fixed_menu",False):
+            conflicts = set()
+            if hasattr(self.tools, "shortlist"):
+                baseline, conflicts = self.tools.shortlist(
+                    self.instruction, MAX_TRIALS, lambda: monotonic() >= self.deadline)
             for code in baseline:
-                if monotonic() < self.deadline:
-                    self.evaluate([code], "local")
+                if monotonic() >= self.deadline or len(self.attempted) >= MAX_TRIALS:
+                    break
+                self.evaluate([code], "local")
+            if hasattr(self.tools, "shortlist"):
+                skipped = self.tools.members.keys() - {code for code, in self.attempted}
+                self.tools.skipped = len(skipped)
+                self.incomplete = bool(skipped - conflicts)
             return
         # Always finish the same local search first, including when the model is unavailable.
         # Keep one slot for a unique explicit preference or a model-requested order.
@@ -271,7 +293,11 @@ class _Search:
         if not isinstance(action,dict):
             raise ValueError
         tool = action.get("tool")
-        if tool == "finish" and set(action)=={"tool","trial"} and self.valid(action["trial"]):
+        if payload.get("interpret") and tool == "interpret" and set(action)=={"tool","conditions"}:
+            self.interpretation = verify_interpretation(
+                action["conditions"], self.tools.drawing["core"], self.trials, self.instruction)
+            return "interpret", self.interpretation
+        if tool == "finish" and not payload.get("interpret") and set(action)=={"tool","trial"} and self.valid(action["trial"]):
             return "finish", dict(trial=action["trial"])
         if action == {"tool":"abstain"}:
             return "abstain", {}
@@ -314,6 +340,8 @@ class _Search:
             can_expand = not fixed and i+1 < limit and not self.tools.positions and len(self.attempted)<MAX_TRIALS
             payload = dict(preferences=request.instruction, observations=self.observations, results=self.history,
                            remaining_rounds=limit-i, allow_trial=can_expand)
+            if getattr(request,"interpret",False) and self.instruction:
+                payload.update(interpret=True, allowed_values=[*INTERPRETABLE,"其余"])
             if self.prechecked and (i==0 or not channel):
                 payload["measured"] = self.prechecked
             if can_expand:
@@ -341,6 +369,10 @@ class _Search:
                 if "elapsed_ms" in timing:
                     self.timings.append(timing)
             self.history.append(dict(round=i+1, tool=tool, status="ok", **result))
+            if tool == "interpret":
+                if result["trial"]:
+                    return "interpreted", None, "本机找到一项符合译出条件的切法。请先确认条件是否准确。"
+                return "needs_input", None, "根据译出的条件仍无法确定唯一切法，请核对。"
             if tool == "finish":
                 return "recommended", result["trial"], ""
             if tool == "abstain":
@@ -358,7 +390,10 @@ def compare_chain_plans(rules, records, previous, request, *, protected_ids=(), 
 def compare_tools(tools, request, began, *, fixed, cache, snapshot):
     deadline = began + BUDGET_SECONDS
     search = _Search(tools, deadline, cache, snapshot, request.instruction)
-    with comparison_channel(request.use_model and bool(tools.members),deadline) as channel:
+    group = getattr(tools, "group", None) or getattr(tools, "drawing", {})
+    labels = {f"R{i}":name for i,name in core_site_labels(group["core"]).items()} if group.get("core") else {}
+    renamed = any(k!=v for k,v in labels.items())
+    with comparison_channel(request.use_model and not renamed and bool(tools.members),deadline) as channel:
         if tools.members:
             search.local()
             if not fixed:
@@ -367,13 +402,17 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot):
         # Retain the neutral baseline for comparisons even when no preview is safe.
         ranked = max((t for t in trials if t["passed"]), key=_rank, default=None)
         local, local_note = search.local_choice(ranked)
+        if search.incomplete:
+            local, local_note = None, "有候选尚未试完，不能确定唯一归属。请缩小范围或明确切口。"
         local_ms = round(1000*(monotonic()-began))
         status, suggested, note = "local", None, local_note
         if not tools.members:
             note = "没有可比较的常规切法或完整备选。请核对保留的编号或未完成的连接段。"
         elif not trials:
             note = "本次计算达到时间上限，请缩小范围后重试。"
-        elif request.use_model:
+        elif request.use_model and renamed:
+            status, note = "needs_input", "图上使用了自定义位点名，仅按图中标注在本机比较。"
+        elif request.use_model and not search.incomplete:
             if workbuddy_sdk.available():
                 status, suggested, note = search.advise(request, fixed, channel)
             else:
@@ -382,7 +421,9 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot):
     close_ms = round(1000*(monotonic()-cleanup))
     passed = [t for t in trials if t["passed"]]
     selected = local
-    if status == "abstained":
+    if getattr(request, "interpret", False) and request.instruction.strip():
+        selected = None
+    elif status == "abstained":
         selected = None
     elif request.use_model and not suggested and len(passed)>1:
         # Keep the full local list, but never pass off its ordering as a model decision.
@@ -400,6 +441,9 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot):
     if not passed and not note:
         note = "整批复核未通过，保留当前草稿。"
     differences = [tools.compare(passed[0], t) for t in passed[1:]]
+    if renamed:
+        for item in differences:
+            item["by_site"] = {labels.get(k,k):n for k,n in item["by_site"].items()}
     if suggested and _conflicting_destinations(request.instruction):
         selected, status = None, "needs_input"
         note = "同一段取值出现两个互斥的归属要求，请先明确保留在哪个位置。"
@@ -418,10 +462,12 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot):
                 note = f"{reason}。本机核对方案 {candidate['trial']}，{conflict}。已取消预选，请核对切口。"
                 selected, status = None, "needs_input"
                 break
+    if getattr(tools, "fixed_menu", False) and tools.skipped:
+        note += f"共 {len(tools.members)} 个候选，{tools.skipped} 个未做整批试算。"
     return dict(trials=trials, selected=selected["trial"] if selected else None,
                 local_selected=ranked["trial"] if ranked else None,
                 local_preview=local["trial"] if local else None, model_selected=suggested,
-                model_status=status, history=search.history, rounds=len(search.history), prechecked=len(search.prechecked),
+                model_status=status, interpretation=search.interpretation, history=search.history, rounds=len(search.history), prechecked=len(search.prechecked),
                 requires_review=not selected or len(passed)!=1 or tools.skipped>0 or any(t["remaining"] for t in passed),
                 differences=differences, excluded=len(set(request.excluded_ids)), note=note,
                 timing=dict(local_ms=local_ms, close_ms=close_ms, cache_hits=search.cache_hits,

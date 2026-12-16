@@ -93,7 +93,7 @@ test('首绘排除与逐条选择均使旧比较失效', async ({page})=>{
   expect(await head()).toBeNull()
 })
 
-async function batch(page,title,rows) {
+async function batch(page,title,rows,auto=false) {
   if (test.info().repeatEachIndex) title += ' · 复验 '+test.info().repeatEachIndex
   await page.goto('/')
   await page.getByLabel('账号',{exact:true}).fill('browser-test')
@@ -105,7 +105,7 @@ async function batch(page,title,rows) {
   await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible()
   const project = await page.getByRole('option',{name:title,exact:true}).getAttribute('data-project')
   const root = '/api/projects/'+project
-  const uploaded = await page.request.post(root+'/imports?auto_draft=false',{headers,multipart:{file:{
+  const uploaded = await page.request.post(root+'/imports?auto_draft='+auto,{headers,multipart:{file:{
     name:'batch-drawing.csv',mimeType:'text/csv',buffer:Buffer.from(['id,SMILES',...rows].join('\n')),
   }}})
   expect(uploaded.ok()).toBeTruthy()
@@ -169,9 +169,14 @@ test('未建稿可从画布试算整批，取消预检后能修改例外并重�
   const editor = page.getByRole('dialog',{name:'绘制整批通式'})
   const use = button(editor,'使用此通式')
   await expect(use).toBeEnabled({timeout:30000})
+  const started = page.waitForResponse(r=>r.url().endsWith('/drawing')&&r.request().method()==='POST')
   await use.click()
   await expect(editor).toHaveCount(0)
-  const {request,result} = await run()
+  const response = await started
+  const request = response.request().postDataJSON()
+  const {job_id} = await response.json()
+  await expect(results).toBeVisible()
+  const {result} = await (await page.request.get(response.url().split('/batches/')[0]+'/jobs/'+job_id)).json()
   expect(request.expected_head).toBeNull()
   expect(result.auto_ids.slice().sort()).toEqual(['A','B','C'])
   expect(result.pending.map(row=>row.id)).toEqual(['D'])
@@ -359,4 +364,103 @@ test('双相连首绘可统一选择位置，跨类切换保留逐类决定、�
   const second = await preview()
   expect(second.request.selections).toEqual(plan.request.selections)
   expect(second.request.excluded_ids).toEqual(['C'])
+})
+
+test('默认导入分开报告手绘和沿用原组，重开后仍能定位去向',async ({page})=>{
+  const base = t=>'FC(F)(F)c1nc('+t+')ccc1Br'
+  const rows = ['CO','CCCO','CCNCCO','C1CCC2(CC1)CCOCC2'].map((s,i)=>'ABCD'[i]+','+base(s))
+  const {open,run,results,preview,apply,confirm} = await batch(page,'手绘与全稿的分母',rows,true)
+  await open(base('[*:7][*:9]'))
+  await run()
+  const stats = '本图拟采用 1 / 4 · 沿用原组 3 条 · 整稿回拼 4 / 4'
+  await expect(results.getByText(stats)).toBeVisible()
+  const plan = await preview()
+  await expect(confirm.getByText(stats)).toBeVisible()
+  await apply(plan)
+  await page.reload()
+  const saved = page.getByText('保存时本图采用 1 / 4 · 沿用原组 3 条 · 整稿回拼 4 / 4')
+  await saved.click()
+  await expect(page.locator('.drawing-summary')).toContainText('D · 暂未匹配 · 沿用')
+})
+
+test('手绘整批先核对偏好，无争议只需确认保存一次',async ({page})=>{
+  const {open,run,results,modal,head} = await batch(page,'手绘自动核对',chainRows)
+  await open(chain)
+  await modal.getByLabel('本次整批拆分偏好').fill('R17为亚甲基，R26为单键直连')
+  await run()
+  await expect(results).toContainText('本图拟采用 2 / 2')
+  await expect(results).toContainText('当前没有待选切法')
+  expect(await head()).toBeNull()
+  await button(modal,'确认保存整批').click()
+  await expect(modal).toHaveCount(0)
+  await expect.poll(head).not.toBeNull()
+})
+
+test('手绘识别常规回拼后的范围争议，展示直连和氢对照',async ({page})=>{
+  const {open,run,results,modal,head} = await batch(page,'成文范围争议',['A,CCc1ccccc1','B,NNc1ccccc1'])
+  await open('c1ccc([*:1][*:2])cc1')
+  await run()
+  await expect(results).toContainText('相同输入的其他写法')
+  await expect(results.getByText(/额外结构 0 个/)).toHaveCount(2)
+  await expect(button(modal,'确认保存整批')).toHaveCount(0)
+  expect(await head()).toBeNull()
+})
+
+test('后台只按需请求一次翻译，例外调整后迟到结果不填入，恢复不重发',async ({page})=>{
+  const {open,run,results,modal,head} = await batch(page,'按需解释切法',chainRows)
+  await page.route('**/api/projects/*',async route=>{
+    const response=await route.fetch()
+    const body=await response.json()
+    await route.fulfill({response,json:{...body,chain_ai_auto:true}})
+  })
+  await page.route('**/drawing',async route=>{
+    const response=await route.fetch()
+    const body=await response.json()
+    await route.fulfill({response,json:{...body,ai_available:true}})
+  })
+  let reply, calls=0
+  const waiting = new Promise(resolve=>{reply=resolve})
+  await page.route('**/drawing/compare',async route=>{
+    calls++
+    expect(route.request().postDataJSON()).toMatchObject({interpret:true,include_structures:false,model_mode:'multi'})
+    await waiting
+    await route.fulfill({json:{note:'迟到的模型返回',trials:[],rounds:1}})
+  })
+  await open(chain)
+  await modal.getByLabel('本次整批拆分偏好').fill('靠近母核只留一小段，第二段不占原子')
+  await run()
+  await expect(results).toContainText('正在后台核对')
+  await expect.poll(()=>calls).toBe(1)
+  await results.getByText(/^逐行排除例外/).click()
+  await results.getByRole('checkbox',{name:'排除 B'}).check()
+  const done = page.waitForResponse(r=>r.url().endsWith('/drawing/compare'))
+  reply()
+  await done
+  await expect(results).not.toContainText('迟到的模型返回')
+  await results.getByRole('checkbox',{name:'排除 B'}).uncheck()
+  await expect(results).not.toContainText('迟到的模型返回')
+  await expect(button(modal,'预检整批改动')).toBeDisabled()
+  await page.reload()
+  await button(page,'画通式拆整批').click()
+  await button(modal,'恢复上次手绘试算').click()
+  await expect(results).toBeVisible()
+  await expect(modal.getByLabel('本次整批拆分偏好')).toHaveValue('')
+  expect(calls).toBe(1)
+  expect(await head()).toBeNull()
+})
+
+test('图中位点显示名互换后按可见名称比较和展示取值',async ({page})=>{
+  const {open,run,results,modal,head} = await batch(page,'通式显示名重排',['A,COCc1ccccc1'])
+  await open('c1ccc([*:1][*:2])cc1 |$;;;;R2;R1;;$|')
+  const preference = modal.getByLabel('本次整批拆分偏好')
+  await preference.fill('R1为亚甲基')
+  await run()
+  await expect(button(modal,'确认保存整批')).toHaveCount(0)
+  await preference.fill('R2为亚甲基，R1为甲氧基')
+  await run()
+  await expect(button(modal,'确认保存整批')).toBeVisible()
+  const terms=results.locator('.drawing-option.selected .drawing-term strong')
+  await expect(terms).toHaveCount(2)
+  expect(await terms.allTextContents()).toEqual(['R2','R1'])
+  expect(await head()).toBeNull()
 })

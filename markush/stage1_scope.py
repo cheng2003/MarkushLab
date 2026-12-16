@@ -9,6 +9,7 @@ from .stage1_clause import has_all_slots, scope_slots
 from .chemistry import molecule, rebuild
 from .export import stage1_claim_body, stage1_draft
 from .fragment_split import rejoin_template
+from .term_semantics import ChemicalExclusion
 from .upper_layering import canonical, option_values
 
 MAX_SCOPE_COMBINATIONS = 2400
@@ -84,7 +85,7 @@ class _Audit:
         self.extras = defaultdict(set)
         self.examples = {}
         self.matrix = [] if matrix else None
-        self.checked = self.child_attempts = 0
+        self.attempted = self.child_attempts = 0
         self.deadline = time.monotonic()+SCOPE_SECONDS
 
     def expired(self):
@@ -93,7 +94,7 @@ class _Audit:
     def unavailable(self, domain):
         # Check only when a *new* tuple needs work. Finishing exactly at the
         # budget must not invalidate a completed claim.
-        if self.checked+self.child_attempts>=self.limit:
+        if self.attempted+self.child_attempts>=self.limit:
             domain.mark("budget")
         elif self.expired():
             domain.mark("timeout")
@@ -109,17 +110,30 @@ class _Audit:
         domain.seen.add(parts)
         d, info = domain.definition,domain.info
         claim = d["claim_id"]
-        self.checked += 1
-        info["checked_combinations"] += 1
+        self.attempted += 1
+        info["attempted_combinations"] += 1
         excluded = domain.excluded(parts)
         if excluded and witness:
             info["review"].append("正文的适用条件排除了该条款中已列的组合。")
         try:
             key = rebuild(d["core"],parts,x_sites=d["x_sites"],atom_choices=d["atom_choices"])
-        except (ValueError,RuntimeError):
+        except ChemicalExclusion as error:
+            # An impossible cross-product is a checked tuple. An explicitly
+            # listed tuple must still reconstruct, even if it is impossible.
+            info["checked_combinations"] += 1
+            info["excluded_combinations"] += 1
             if witness:
-                info["review"].append("正文列出一组无法按通式回拼的取值。")
+                info["review"].append(f"正文列出一组无法按通式回拼的取值。{error}")
             return True
+        except (ValueError, RuntimeError) as error:
+            # Do not count an interrupted calculation as a chemical result.
+            # Bound examples, keep all counts and do not expose raw diagnostics.
+            info["failed_combinations"] += 1
+            if len(info["failed_examples"]) < MAX_SCOPE_EXAMPLES:
+                info["failed_examples"].append(dict(group=d["name"], fragments=parts, witness=witness,
+                                                     error_type=type(error).__name__))
+            return True
+        info["checked_combinations"] += 1
         if excluded:
             info["review"].append("正文的缺省条件排除了可以回拼的取值，请核对限制。")
             return True
@@ -225,6 +239,7 @@ def audit_stage1_scope(records, rules, listed_structures, *, limit=MAX_SCOPE_COM
     for number,claim in enumerate(rules["claims"],1):
         key = claim["id"]
         checks[key] = dict(claim_id=key,number=number,parent=claim.get("parent"),checked_combinations=0,
+                           attempted_combinations=0,excluded_combinations=0,failed_combinations=0,failed_examples=[],
                            candidate_combinations=0,stop_reasons=[],limited_groups=[],conditional_groups=[],review=[])
         if key not in targets or (ranges and ranges[key].get("listing_truncated")):
             checks[key]["review"].append("条款的结构清单尚未核全。")
@@ -278,7 +293,9 @@ def audit_stage1_scope(records, rules, listed_structures, *, limit=MAX_SCOPE_COM
     extra_keys = set()
     for key,info in checks.items():
         actual, target = audit.products[key],targets.get(key,set())
-        if not info["checked_combinations"]:
+        if failures := info["failed_combinations"]:
+            info["review"].insert(0, f"有 {failures} 组取值因回拼异常尚未核完，不能据此排除。")
+        elif not info["checked_combinations"]:
             info["review"].append("没有可核对的正文组合。")
         finished = globally_valid and not info["stop_reasons"]
         if finished and not info["review"] and target-actual:
@@ -303,7 +320,10 @@ def audit_stage1_scope(records, rules, listed_structures, *, limit=MAX_SCOPE_COM
         "extra_examples":list(audit.examples.values()), "extra_count":len(extra_keys),
         "matrix_examples":audit.matrix,
         "limited_groups":list(dict.fromkeys(name for key in independent for name in checks[key]["limited_groups"])),
-        "checked_combinations":audit.checked, "child_combinations":audit.child_attempts,
+        "attempted_combinations":audit.attempted, "child_combinations":audit.child_attempts,
+        "checked_combinations":sum(c["checked_combinations"] for c in checks.values()),
+        "excluded_combinations":sum(c["excluded_combinations"] for c in checks.values()),
+        "failed_combinations":sum(c["failed_combinations"] for c in checks.values()),
         "work_limited":bool(reasons), "stop_reasons":reasons,
         "examples_limited":len(extra_keys)>len(audit.examples), "review":list(dict.fromkeys(review)),
     }

@@ -52,3 +52,17 @@
   .drawing-sample { grid-template-columns: minmax(0,1fr); gap: 0; }
   .drawing-footer .button { width: 100%; }
 }
+
+.drawing-review, .drawing-summary {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f4f9f8;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.drawing-review p, .drawing-summary p { margin: 6px 0 0; line-height: 1.6; }
+.drawing-summary summary { cursor: pointer; color: var(--brand-dark); font-weight: 650; }
+.drawing-review .drawing-summary { padding: 0; margin-top: 8px; border: 0; }
+.drawing-review details { margin-top: 8px; }
+.drawing-summary > div, .drawing-review details[open] { max-height: 270px; overflow: auto; }

@@ -1,7 +1,44 @@
-"""Shared meaning of an absent R position versus hydrogen and an unresolved slot."""
+"""Constraints checked on a concrete assignment, before and after the final join."""
 import re
 
 from rdkit import Chem
+
+
+class ChemicalExclusion(ValueError):
+    """The tested tuple contradicts a specific element, valence or attachment rule."""
+
+
+class ReconstructionUncertain(ValueError):
+    """The computation failed without proving that the tuple is impossible."""
+
+
+# Atom indices can change while cutting linked placeholders or removing absent
+# positions. The property belongs to the atom and is removed after validation.
+CH_SITE = "_markush_ch_site"
+
+
+def validate_ch_sites(product, expected):
+    """CH requires exactly one ordinary H on the final carbon. C is element-only."""
+    if not expected:
+        return
+    remaining = set(expected)
+    for atom in product.GetAtoms():
+        if not atom.HasProp(CH_SITE):
+            continue
+        site = atom.GetIntProp(CH_SITE)
+        atom.ClearProp(CH_SITE)
+        if site not in remaining or atom.GetAtomicNum() != 6:
+            raise ReconstructionUncertain("回拼后无法唯一定位 CH 对应的原子，请核对 X 位。")
+        remaining.remove(site)
+        # Include an explicit terminal H supplied by an R group. D/T have to
+        # remain explicit isotope terms, and must not be represented as CH.
+        if any(a.GetAtomicNum() == 1 and a.GetIsotope() for a in atom.GetNeighbors()):
+            raise ChemicalExclusion(f"X{site} 为 CH，但该碳连接了同位素标记的氢，请核对取值。")
+        hydrogens = atom.GetTotalNumHs(includeNeighbors=True)
+        if hydrogens != 1:
+            raise ChemicalExclusion(f"X{site} 为 CH 时该碳须带 1 个氢，回拼后实际为 {hydrogens} 个。")
+    if remaining:
+        raise ReconstructionUncertain("回拼后未能定位全部 CH 对应的原子，请核对 X 位。")
 
 
 def absent_site(term):
@@ -26,7 +63,7 @@ def vacant_endpoint(core, number, atom_choices):
     if (not nitrogen or not neighbor.GetIsAromatic() or neighbor.GetDegree() != 3
             or neighbor.GetFormalCharge() or neighbor.GetNumExplicitHs()
             or ends[0].GetBonds()[0].GetBondType() != Chem.BondType.SINGLE):
-        raise ValueError(f"R{number} 仅可在已定义的芳香氮位置不存在。")
+        raise ChemicalExclusion(f"R{number} 仅可在已定义的芳香氮位置不存在。")
     return ends[0]
 
 

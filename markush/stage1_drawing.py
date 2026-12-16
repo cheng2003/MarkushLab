@@ -5,7 +5,7 @@ import json
 
 from fastapi import HTTPException
 
-from .chemistry import atom_variable_count, is_atom_variable, molecule, rebuild
+from .chemistry import atom_variable_count, core_site_labels, is_atom_variable, molecule, rebuild
 from .contracts import AssignmentDecision, Group, Revision
 from .linked_r_batch import _chain_pattern, chain_sites, linked_r_chain
 from .stage1_candidates import drawing_positions, grouped_choices, solve_rows
@@ -13,7 +13,7 @@ from .stage1_changes import edit_alignment, normalize_evidence, summarize_change
 from .stage1_mutations import combo_key
 from .storage import decode, digest, encode
 
-DRAW_VERSION = 4
+DRAW_VERSION = 6
 
 
 def _hash(value):
@@ -93,17 +93,32 @@ def history_protection(group, history):
 
 
 def inherit_teaching(db, revision, rules, updates):
-    """Inherit only while the same batch, claims, owner and cut remain continuously valid."""
+    """An exclusion belongs to a drawing and row. A positive lesson also needs an unchanged owner."""
     previous = history_for(db, rules["parent_id"])
     if not previous and not updates:
         return
-    context = _hash([rules["batch_id"],rules["scope"],rules["claims"],rules.get("write_combination_limits")])
+    def context_of(data):
+        return _hash([data["batch_id"], data["scope"], data["claims"]])
+
+    context = context_of(rules)
     owners = _owners(rules["groups"])
     decisions = {}
-    for key, item in previous.items():
-        if (item["context"] == context and item["state"] == _owner(owners[key], key)
-                and all(_eligible(g) for g in owners[key])):
-            decisions[key] = item
+    if previous:
+        parent = db.execute("SELECT data FROM revisions WHERE id=? AND stage=1 AND batch_id=?",
+                            (rules["parent_id"], rules["batch_id"])).fetchone()
+        if parent:
+            data = decode(parent["data"])
+            # Accept legacy digests only against the actual parent that created them.
+            legacy = _hash([data["batch_id"],data["scope"],data["claims"],data.get("write_combination_limits")])
+            same_scope = context == context_of(data)
+            for key, item in previous.items():
+                state = _owner(owners[key], key)
+                if (same_scope and item["context"] in (context, legacy) and item["state"] == state
+                        and all(_eligible(g) for g in owners[key])):
+                    decisions[key] = dict(item, context=context)
+                elif excluded := excluded_drawings(item):
+                    decisions[key] = dict(excluded_drawings=sorted(excluded), source=item["source"],
+                                          state=state, context=context)
     for key, item in (updates or {}).items():
         if item is None:
             decisions.pop(key, None)
@@ -189,7 +204,8 @@ def catalog(payload):
                     undoable.append(key)
     available = set(auto) | {k for family in families for k in family["ids"]}
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
-    return {**group, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
+    labels = {f"R{i}":name for i,name in core_site_labels(group["core"]).items()}
+    return {**group, "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
             "position_choices":positions,
             "protected_ids":[r["id"] for r in rows if r["id"] in protected and not r["problems"]],
             "undoable_ids":undoable, "pending":[dict(id=k, reason=v["reason"]) for k,v in undecided.items()
@@ -200,8 +216,11 @@ def catalog(payload):
 def _choices(trial, body, *, allow_empty=False):
     options = {(f["key"],o["key"]):o["assignments"] for f in trial["families"] for o in f["options"]}
     available = set(trial["auto"]) | {k for f in trial["families"] for k in f["ids"]}
-    excluded, undo = set(body.excluded_ids), set(body.undo_ids)
-    if (len(excluded | undo) != len(body.excluded_ids)+len(body.undo_ids)
+    undo = set(body.undo_ids)
+    requested = (body.excluded_ids if "excluded_ids" in body.model_fields_set
+                 else [k for k in trial["excluded_ids"] if k not in undo])
+    excluded = set(requested)
+    if (len(excluded | undo) != len(requested)+len(body.undo_ids)
             or not excluded <= available or not undo <= set(trial["undoable_ids"])):
         raise HTTPException(409, "排除或撤回的编号不在当前试算中，或重复选择。")
     manual = {}
@@ -257,6 +276,27 @@ def _merge(previous, formula, applied, undo, history):
     return groups
 
 
+def drawing_summary(records, trial, groups, applied, manual, excluded, undo, outcome):
+    """Keep one row per imported line. Its disposition and where it ended up are independent."""
+    owners = _owners(groups)
+    blocked = set(trial["protected_ids"])
+    pending = {p["id"]:p["reason"] for p in trial["pending"]}
+    concerns = {i.get("id") for i in outcome["validation"]["issues"]}
+    rows = []
+    for r in records:
+        key = r["id"]
+        status = ("invalid" if r["problems"] else "protected" if key in blocked else
+                  "excluded" if key in excluded else "undo" if key in undo else
+                  "selected" if key in manual else "automatic" if key in applied else
+                  "unmatched" if key in pending else "undecided")
+        retained = ([g["name"] for g in owners[key]]
+                    if not r["problems"] and key not in applied and key not in undo else [])
+        rows.append(dict(line=r["line"], id=key, status=status, retained=retained,
+                         review=key in concerns, reason="、".join(r["problems"]) or pending.get(key, "")))
+    return dict(total=len(rows), applied=len(applied), verified=len(outcome["verified_ids"]),
+                retained=sum(bool(r["retained"]) for r in rows), rows=rows)
+
+
 def make_plan(batch, previous, records, prior, history, trial, body):
     from .work import calculate
 
@@ -285,7 +325,16 @@ def make_plan(batch, previous, records, prior, history, trial, body):
         prior = dict(verified_ids=[], generated_smiles=[], validation={"checks":{}}, claim_ranges=[],
                      draft_scope=dict(complete=False, covered_ids=[], extra_examples=[]))
     summary = summarize_change(previous,draft,prior,outcome,len(records),force=True)
+    summary["drawing_summary"] = outcome["drawing_summary"] = drawing_summary(
+        records, trial, groups, applied, manual, excluded, undo, outcome)
     summary.update(applied_ids=list(applied), manual_ids=list(manual), excluded_ids=sorted(excluded), undo_ids=sorted(undo))
+    if applied and body.instruction.strip():
+        from .cut_preferences import check_preference
+        match, conflict = check_preference(body.instruction, formula["core"],
+                                            dict(assignments=applied, classes=[formula]))
+        if match is not True:
+            summary["preference_review"] = conflict or "无法完整验证所填偏好，请人工核对实际取值。"
+            summary["risks"].append("本次采用的归属需确认。" + summary["preference_review"])
     if summary["lost"]:
         summary["risks"].append("撤回后部分编号需要重新核对，请检查减少的回拼结果。")
     owners = _owners(previous["groups"])

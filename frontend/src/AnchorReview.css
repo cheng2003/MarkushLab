@@ -1,0 +1,20 @@
+.core-options details.anchor-examples {
+  max-height: min(420px, 45vh);
+  color: inherit;
+}
+
+.anchor-examples > div {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.anchor-example-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.core-options .anchor-example-pair .drawing-term .mol.compact {
+  height: 74px;
+}

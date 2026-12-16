@@ -42,15 +42,19 @@ class Drawing(Strict):
     atom_choices: dict[str, list[Literal["CH", "C", "N", "O", "S"]]] | None = Field(None, max_length=12)
 
 
+class DrawingAssist(Strict):
+    expected_head: str | None
+    job_id: str = Field(min_length=1, max_length=80)
+    instruction: str = Field("", max_length=300)
+
+
 class DrawingChoice(Strict):
     family: str = Field(min_length=1, max_length=80)
     option: str = Field(min_length=1, max_length=80)
     ids: list[str] = Field(min_length=1, max_length=1000)
 
 
-class DrawingPreview(Strict):
-    expected_head: str | None
-    job_id: str = Field(min_length=1, max_length=80)
+class DrawingPreview(DrawingAssist):
     selections: list[DrawingChoice] = Field(default_factory=list, max_length=1000)
     excluded_ids: list[str] = Field(default_factory=list, max_length=1000)
     undo_ids: list[str] = Field(default_factory=list, max_length=1000)
@@ -234,6 +238,7 @@ class ComparisonSettings(Strict):
 
 
 class DrawingComparison(ComparisonSettings, DrawingPreview):
+    interpret: bool = Field(False, strict=True)
     family: str | None = Field(None, min_length=1, max_length=80)
     held_ids: list[str] = Field(default_factory=list, max_length=1000)
 

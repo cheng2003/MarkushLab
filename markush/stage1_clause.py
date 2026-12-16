@@ -7,7 +7,7 @@ from rdkit import Chem
 
 from .chemistry import (ATOM_VARIABLE, LINKED_R_VALUE, atom_variable_count, labels, linked_r_layout,
                         linked_r_outer_bonds, molecule, rebuild)
-from .term_semantics import absent_site, vacant_endpoint
+from .term_semantics import ChemicalExclusion, absent_site, vacant_endpoint
 
 
 def scope_slots(definition, additional=()):
@@ -140,8 +140,12 @@ def _local_conditions(group, rows, options):
         try:
             rebuild(group["core"], (*anchors, *values), x_sites=atom_variable_count(group),
                     atom_choices=group.get("atom_choices"))
-        except ValueError:
+        except ChemicalExclusion:
             continue
+        except (ValueError, RuntimeError) as error:
+            # A failed trial cannot justify dropping a combination from the
+            # text. Emit only the necessary conditions and keep review open.
+            raise ApplicabilityLimit("核算缺省条件时发生回拼异常，尚未核完全部适用条件。") from error
         valid.add(frozenset(values))
     if not valid or any(frozenset(t for t in row if options[t] in columns) not in valid for row in rows):
         raise ValueError(unsupported)

@@ -5,6 +5,7 @@ import { Badge, Busy, Empty, Field, Modal, Mol } from './common'
 import FormulaSubstituents from './FormulaSubstituents'
 import ScopedDecomposition from './ScopedDecomposition'
 import BatchDrawing from './BatchDrawing'
+import { DrawingSummary } from './DrawingReview'
 import GenerationProgress from './GenerationProgress'
 import InputAssignmentTrace from './InputAssignmentTrace'
 import { AssignmentDecisions } from './AssignmentDecisions'
@@ -1003,6 +1004,8 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
         <div className="stat"><div><span>额外覆盖</span><FlaskConical size={18}/></div><strong>{outcome?.extras.length??'—'}</strong><small>{outcome?.exact?'精确覆盖':'相对于导入分子'}</small></div>
       </>}
     </div>
+    {stage1Structure&&!previewingTotal&&!viewingGroupedReference&&outcome?.drawing_summary&&
+      <DrawingSummary summary={outcome.drawing_summary} saved/>}
     {stage1Structure&&version&&outcome&&<TotalFormulaComparison key={batch?.id||project}
       {...{root,version,refresh,viewingUnique,outcome,alreadyUnique,groupedReference,schemes}}
       switchingScheme={switchingScheme||versionSwitching}
@@ -1046,7 +1049,7 @@ export default function StructureWorkspace({ project,data,version,versionSwitchi
         <div className="toolbar">
           {!stage1Structure&&version?.job.status==='done'&&<a className="button secondary small" href={'/api'+root+'/revisions/'+version.revision.id+'/word'}><Download size={16}/>导出 Word</a>}
           {stage1Structure&&!old&&!previewingTotal&&!viewingGroupedReference&&!waitingForVersion&&
-            !version?.revision.reviewed_at&&batch&&<BatchDrawing root={root} batchId={batch.id}
+            !version?.revision.reviewed_at&&batch&&<BatchDrawing autoAdvice={data.chain_ai_auto} root={root} batchId={batch.id}
               records={batch.records} formulas={version?.revision.data.groups} revisionId={revisionId} {...{openEditor,onSaved}}
               disabled={Boolean(batchAction||stage1CoverageBusy||switchingScheme||versionSwitching||(!version&&buildingCandidates))}/>}
           {stage1Structure&&editVisibleFigures&&group&&<button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy||switchingScheme}
