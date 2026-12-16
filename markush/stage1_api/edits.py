@@ -4,6 +4,7 @@ from copy import deepcopy
 from fastapi import APIRouter, Depends, HTTPException
 
 from .. import contracts as c
+from .. import ai_preview
 from ..core_edit import plan_edit, prepare_form_changes
 from .. import scope_progress
 from ..chemistry import draft_attachment_atoms, molecule, validate_draft_structure
@@ -11,15 +12,17 @@ from ..export import stage1_claim_body, stage1_draft
 from ..fragment_split import (
     preview_fragment_split, prune_group_sub_definitions, replace_sub_definition_structure,
 )
+from ..fragment_tree import propose_tree
 from ..stage1_changes import edit_alignment, normalize_evidence, summarize_change
 from ..stage1_commit import Source, completed_coverage, fingerprint
 from ..stage1_lineage import trace_sources
 from ..storage import audit, decode, encode
 from ..upper_layering import option_values
-from ..stage1_validation import stage1_preview, limit_paragraphs
+from ..stage1_validation import clean_stage1, stage1_preview, limit_paragraphs
 from ..work import calculate
 from ..routes import update_group_fragment_references, access, scoped, revision_scheme, evidence_rows
 from .formulas import editable_figure_rules
+from .previews import preview_user
 
 
 class Stage1Edits:
@@ -211,6 +214,43 @@ def edit_router(edits, current):
             raise HTTPException(404, "当前编辑位置未引用该片段。")
         rules.update(parent_id=revision, reason="修改总通式备选的片段结构" if total_job else "修改基础稿片段结构")
         return edits.submit(project, revision, user, source, "revision.fragment_edit", previous, rules, records, prior)
+
+    @api.post("/api/projects/{project}/revisions/{revision}/fragment-split/tree")
+    def preview_tree(project: str, revision: str, body: c.FragmentTreePreview, total_job: str | None = None,
+                     assisted: bool = False, user=Depends(preview_user(current))):
+        source, previous, records, prior, _ = edits.snapshot(project, revision, user, total_job, assisted)
+        rules, report = propose_tree(previous, body.original, body.group, body.parent_id)
+        rules.update(parent_id=revision, reason="按实际配对分层拆分取代基，保留未归纳的具体取值。")
+        # A locally unique branch may project to different places on the
+        # original molecule. Keep only a fully revalidated prefix of the tree.
+        normalize_evidence(rules)
+        group = next(g for g in rules["groups"] if g["name"] == report["group"])
+        ai_preview.set_stage("verifying")
+        rejected = 0
+        while report["layers"]:
+            ai_preview.checkpoint()
+            alignment = edit_alignment(previous, rules, prior)
+            outcome = calculate(records, rules, [], lambda *_: None, alignment=alignment)
+            clean = clean_stage1(outcome) and stage1_preview(rules)["text_audit"]["ok"]
+            if clean:
+                break
+            issues = outcome["validation"]["issues"]
+            if not any(i["code"].startswith("mapping_sub") for i in issues):
+                break
+            rejected += 1
+            report["layers"].pop()
+            group["sub_definitions"].pop()
+        if not report["layers"]:
+            raise HTTPException(400, "子变量在原分子上的位置不唯一，已保留原稿。请手动指定切口。")
+        report["rejected"] = rejected
+        summary = summarize_change(previous, rules, prior, outcome, len(records), records=records)
+        if not clean:
+            return {**report, "strict":summary, "blocked":"整稿位置、取值或成文范围仍需核对，未开放自动保存。"}
+        owner = commits.owner(project, revision, user, "changes")
+        ai_preview.checkpoint()
+        plan = {"summary": summary, "rules": rules, "outcome": outcome}
+        ticket = commits.put(owner, source, "revision.fragment_tree", {"strict":plan})
+        return {**report, **ticket}
 
     @api.post("/api/projects/{project}/revisions/{revision}/fragment-split/preview")
     def preview_split_fragment(project: str, revision: str, body: c.FragmentSplitEdit, total_job: str | None = None,
