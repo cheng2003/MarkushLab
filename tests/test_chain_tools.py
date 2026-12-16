@@ -261,3 +261,32 @@ def test_busy_prewarm_still_gets_one_isolated_channel(monkeypatch):
             assert client.complete("test",deadline=deadline,timeout=1)[1]["turn"]==i
         assert len(roots)==1 and sdk.GATE.status()["active"]==1
     assert not roots[0].exists() and sdk.GATE.status()["active"]==0
+
+def test_trial_reuses_only_identical_successful_cuts_within_one_comparison(monkeypatch):
+    from markush import chain_tools, linked_r_batch
+    _, rows, edit, _ = sample("ether")
+    request = ChainComparison(group="G")
+    checks, drafts = [], []
+    verify = linked_r_batch.chain_split_plan
+    preview = chain_tools.preview_repair
+
+    def count_cuts(*args, **kw):
+        checks.append(kw["review_cut"])
+        return verify(*args, **kw)
+
+    def count_drafts(*args):
+        drafts.append(1)
+        return preview(*args)
+
+    monkeypatch.setattr(linked_r_batch, "chain_split_plan", count_cuts)
+    monkeypatch.setattr(chain_tools, "preview_repair", count_drafts)
+    for index in (1, 2):
+        tools = CutTools(edit["rules"], rows, edit["outcome"], request, (), ())
+        first = tools.trial(["P1"], "local")
+        assert first["repair_preview"]["can_apply"]
+        first["assignments"]["private-row"].clear()
+        again = tools.trial(["P1"], "agent")
+        assert rebuild(tools.group["core"], again["assignments"]["private-row"]) == rows[0]["key"]
+        assert len(checks) == 2*index-1
+        tools.trial(["P2"], "local")
+        assert len(checks) == 2*index and len(drafts) == 3*index

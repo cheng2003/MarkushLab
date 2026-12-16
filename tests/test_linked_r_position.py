@@ -1176,8 +1176,16 @@ def test_hzx_146_position_split_covers_all_146_in_one_click_and_rewrites_draft(t
         def choose_ring_candidates(prompt, **kwargs):
             options = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"group"')]
             assert len(options) == len(strict["pending_groups"])
+            distances, = [json.loads(line)["anchor_bonds"] for line in prompt.splitlines()
+                          if line.startswith('{"anchor_bonds"')]
             for row in options:
                 assert set(row["candidate_kinds"]) == {"ring_hydrogen"}
+                expected = []
+                for near, _ in row["candidates"]:
+                    mol = molecule(near)
+                    a, b = [atom.GetNeighbors()[0].GetIdx() for atom in mol.GetAtoms() if not atom.GetAtomicNum()]
+                    expected.append(len(Chem.GetShortestPath(mol,a,b))-1 if a != b else 0)
+                assert distances[row["group"]] == expected
                 assert "ids" not in row
             return json.dumps({"choices": {row["group"]: 1 for row in options}}), {}
 

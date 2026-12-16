@@ -262,6 +262,7 @@ class CutTools(CutEvidence):
         self.group = {**original, "assignments":working}
         remaining = {k:v for k,v in working.items() if k not in self.protected}
         self.target = {**self.group, "assignments":remaining}
+        self._verified_cuts = {}  # bound to this one immutable comparison snapshot
         core = molecule(original["core"])
         self.graph = linked_r_graph(core, strict=True)
         self.edges = self.graph.edges if self.graph else linked_r_chain(core)
@@ -347,7 +348,7 @@ class CutTools(CutEvidence):
     def trial(self, order, source):
         proposal = verify_chain_families(self.target, self.records, self.edges, self.pending, self.members,
                                          [self.labels[c] for c in order], source=source, skipped=self.skipped,
-                                         graph=self.graph)
+                                         graph=self.graph, verified_cuts=self._verified_cuts)
         if self.protected.intersection(proposal["assignments"]):
             raise ValueError("该方案触及受保护的编号，已停止试算。")
         return preview_repair(self.rules, self.records, self.previous, self.group, proposal)

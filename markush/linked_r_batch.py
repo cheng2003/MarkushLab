@@ -1626,7 +1626,7 @@ def classify_chain_cuts(group, records, edges, instruction="", *, progress=None,
 
 
 def verify_chain_families(group, records, edges, pending, submitted, proposals, *, source, skipped=0, progress=None,
-                          graph=None):
+                          graph=None, verified_cuts=None):
     """Resolve only engine-enumerated families and verify every assignment on the original data."""
     selected = []
     for proposal in proposals[:len(submitted)]:
@@ -1658,7 +1658,14 @@ def verify_chain_families(group, records, edges, pending, submitted, proposals, 
                     continue
                 subset = {identifier: group["assignments"][identifier] for identifier in member["ids"]}
                 trial_group = {**group, "assignments": subset}
-                if graph is None:
+                # Only CutTools supplies this request-local memo. Reordering families
+                # often repeats exactly the same subset and cut. Never cache a
+                # rejection or use this in place of the complete draft review.
+                key = (tuple(subset), tuple(member["cut"]))
+                prior = verified_cuts.get(key) if verified_cuts is not None else None
+                if prior is not None:
+                    verified = {k:list(parts) for k, parts in prior.items()}
+                elif graph is None:
                     verified = chain_split_plan(trial_group, records, edges, review_cut=member["cut"])["assignments"]
                 else:
                     from .linked_r_graph import graph_split_plan
@@ -1670,6 +1677,8 @@ def verify_chain_families(group, records, edges, pending, submitted, proposals, 
                     progress(stage, completed=last_reported, total=total)
                 if verified.keys() != subset.keys():
                     continue
+                if verified_cuts is not None and prior is None:
+                    verified_cuts[key] = {k:tuple(parts) for k, parts in verified.items()}
                 assignments.update(verified)
                 identifiers.extend(verified)
                 recommendations.append(member)
@@ -1750,6 +1759,22 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
         payload_lines[code] = line
         characters += len(line) + 1
 
+    # Expose the same local path lengths already used for cut environments.
+    # Only enrich groups that fit *after* all original candidates are admitted:
+    # optional hints must never reduce coverage or imply an approved position.
+    path_hints = {}
+    for code, entry in submitted.items():
+        if "ring_hydrogen" not in entry.get("kinds", ()):
+            continue
+        checkpoint()
+        bonds = []
+        for kind, cut in zip(entry["kinds"], entry["cuts"], strict=True):
+            end = (chain_cut_end(cut[0], edges[-1].join, edges[-1].anchor)
+                   if kind == "ring_hydrogen" and len(cut) == 2 else None)
+            bonds.append(end[3]-1 if end else None)
+        if any(distance is not None for distance in bonds):
+            path_hints[code] = bonds
+
     def build_prompt(target_codes, retry_errors=None, accepted_notes=None):
         allow_new_rules = any(submitted[code].get("terminal_paths") for code in target_codes)
         problem = ("有些候选表示在候选环上位点取 H，或把中间连接段设为单键。"
@@ -1773,6 +1798,14 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
                         "如有 verified_examples，请保持已验证的变量含义，结合 affected_examples 的原分子与现有取值判断。"
                         "回拼成功不能单独证明位置正确，多个位置同样合理时省略。")
         extra_lines = list(header_lines)
+        if path_hints:
+            distances = {code:path_hints[code] for code in target_codes if code in path_hints}
+            facts = json.dumps({"anchor_bonds": distances}, separators=(",", ":"))
+            if distances and characters + len(facts) + 1 <= MAX_AI_CHARACTERS:
+                extra_lines.append(facts)
+                problem += ("anchor_bonds 已按每组 candidates 顺序列出本机实测值，直接按编号查表，无需重算。"
+                            "它是当前片段内入口原子到取氢原子的最短键数（不计端口和氢，null 表示无此量测）。"
+                            "距离相同不代表位置等价，仍需符合原要求。")
         if accepted_notes:
             extra_lines.append(json.dumps({"verified_previous_round": accepted_notes}, ensure_ascii=False, separators=(",", ":")))
         if retry_errors:
