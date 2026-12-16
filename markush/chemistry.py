@@ -573,7 +573,7 @@ def validate_linked_r_values(layout, values, outer_bonds):
     return fragments
 
 
-def cut_linked_r_sites(core, layout):
+def cut_linked_r_sites(core, layout, *, vacant=(), atom_choices=None):
     cuts = {entry["bond_index"]: entry["port"] for ports in layout.values() for entry in ports}
     # Cutting the existing bonds preserves stereochemistry around the scaffold atoms.
     scaffold = Chem.RWMol(Chem.FragmentOnBonds(core, list(cuts), dummyLabels=[(port, port) for port in cuts.values()]))
@@ -590,7 +590,10 @@ def cut_linked_r_sites(core, layout):
             atom.SetIsotope(0)
     for index in sorted(remove, reverse=True):
         scaffold.RemoveAtom(index)
-    result = scaffold.GetMol()
+    # Use the original bond indices for the cuts. Then remove only explicitly
+    # absent, validated aromatic-N positions before testing the intermediate
+    # scaffold: neutral aromatic N cannot retain a temporary third bond.
+    result = remove_vacant(scaffold.GetMol(), vacant, atom_choices)
     with rdBase.BlockLogs():
         if Chem.SanitizeMol(result, catchErrors=True):
             raise ValueError("相连 R 位切分后无法保留有效的骨架连接。")
@@ -848,19 +851,23 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
         fragments = substituents
     elif atom_choices:
         raise ValueError("原子选项缺少对应的 X 位。")
-    linked_fragments = {}
-    internal_ports = Counter()
-    if values:
-        linked_fragments = validate_linked_r_values(layout, values, linked_r_outer_bonds(core, layout))
-        internal_ports.update(entry["port"] for ports in layout.values() for entry in ports if entry["atom_index"] is None)
-        core = cut_linked_r_sites(core, layout)
     vacant, connected = [], []
     for text in fragments:
         if number := absent_site(text):
             vacant.append(number)
         else:
             connected.append(text)
-    core = remove_vacant(core, vacant, atom_choices)
+    linked_fragments = {}
+    internal_ports = Counter()
+    if values:
+        outer = linked_r_outer_bonds(core, layout)
+        linked_fragments = validate_linked_r_values(layout, values, outer)
+        if set(vacant) - outer.keys():
+            raise ValueError("缺省连接只能指定原通式中的普通末端 R 位。")
+        internal_ports.update(entry["port"] for ports in layout.values() for entry in ports if entry["atom_index"] is None)
+        core = cut_linked_r_sites(core, layout, vacant=vacant, atom_choices=atom_choices)
+    else:
+        core = remove_vacant(core, vacant, atom_choices)
     fragments = connected
     required = labels(core, core=True)
     if any(count != 1 for count in required.values()):

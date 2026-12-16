@@ -5,7 +5,7 @@ from markush.chemistry import normalize_markush_smiles, rebuild
 from markush.stage1_candidates import concrete_variants, solve_rows, split_concrete
 from markush.stage1_drawing import catalog_version
 from markush.stage1_mutations import remap_ports
-from markush.term_semantics import ReconstructionUncertain
+from markush.term_semantics import ChemicalExclusion, ReconstructionUncertain
 
 
 def formula(smiles):
@@ -74,3 +74,28 @@ def test_x_and_chain_length_retain_limited_domain_and_new_catalog_only_when_need
     assert catalog_version(group) != catalog_version({})
     assert catalog_version(formula("NC[O:1]C[*:9]")) == catalog_version({})
     assert catalog_version({"core": "NCOC[*:4]O[*:9]"}) == catalog_version({})
+
+
+AROMATIC = {"core": normalize_markush_smiles("C[*:4]Cc1[c:1]([*:8])cccc1"), "x_sites": 1,
+            "atom_choices": {"X1": ["N", "C"]}}
+
+
+def test_linked_cut_uses_only_a_declared_n_vacancy_and_keeps_real_hydrogen():
+    inputs = rows("CCCc1ncccc1", "CCCCc1ncccc1", "CCCc1ccccc1", "CCCc1c(F)cccc1")
+    auto, pending = solve_rows(AROMATIC, inputs)
+    assert not pending
+    for row, expected in zip(inputs, ("[*:8]", "[*:8]", "[H][*:8]", "F[*:8]"), strict=True):
+        parts = auto[row["id"]]
+        assert expected in parts and build(AROMATIC, parts) == row["key"]
+    with pytest.raises(ChemicalExclusion, match="芳香氮"):
+        build(AROMATIC, ["X1=C", "[*:8]", "R4=C([*:2])[*:3]"])
+
+
+@pytest.mark.parametrize("parts,error", [
+    (["X1=C"], "缺少 R8"), (["X1=N"], "骨架连接"), (["X1=N", "[H][*:8]"], "骨架连接"),
+    (["X1=N", "[*:8]", "[*:8]"], "重复声明"), (["X1=N", "[*:8]", "[H][*:8]"], "片段包含 R8"),
+    (["X1=N", "[*:8]", "[*:2]"], "普通末端"), (["X1=N", "[*:8]", "[*:4]"], "普通末端"),
+])
+def test_linked_cut_does_not_infer_missing_terms_or_drop_a_generated_port(parts, error):
+    with pytest.raises(ValueError, match=error):
+        build(AROMATIC, [*parts, "R4=C([*:2])[*:3]"])
