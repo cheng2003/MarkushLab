@@ -9,7 +9,7 @@ from rdkit.Chem import rdFMCS, rdFingerprintGenerator
 
 from .term_semantics import vacant_target
 from .chemistry import (
-    ATOM_VALUES, ELEMENT_VALUES, atom_variable_count, coverage, draft_attachment_atoms,
+    ATOM_VALUES, ELEMENT_VALUES, LINKED_R_VALUE, atom_variable_count, chain_length_sites, coverage, draft_attachment_atoms,
     fold_constant_substituents, is_atom_variable, labels, linked_r_layout, molecule, rebuild,
     ring_atom_systems, scaffold,
 )
@@ -18,7 +18,7 @@ from .chemistry import (
 MAX_SITES = 12
 MAX_MATCHES = 256
 MAX_TEMPLATES = 32
-ALIGNMENT_VERSION = 7
+ALIGNMENT_VERSION = 8
 SINGLE = Chem.BondType.SINGLE
 BOND_TYPES = {str(kind): kind for kind in (SINGLE, Chem.BondType.DOUBLE, Chem.BondType.TRIPLE)}
 
@@ -51,19 +51,29 @@ class CorrespondingAtoms(rdFMCS.MCSAtomCompare):
                 and a.GetDegree() == b.GetDegree() == 2)
 
 
-def reference_alignment(rows, mols, deadline):
+def reference_alignment(rows, mols, deadline, *, deep=False, previous=None):
     """Use the whole molecular environment to distinguish repeated small anchors."""
     generator = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     fingerprints = [generator.GetFingerprint(mol) for mol in mols]
     scores = [sum(DataStructs.BulkTanimotoSimilarity(fp, fingerprints)) for fp in fingerprints]
     reference_index = max(range(len(mols)), key=lambda index: (scores[index], -index))
     reference = mols[reference_index]
-    atom_maps = []
+    atom_maps, states, reused = [], [], 0
+    cache = previous if previous and previous.get("reference_id") == rows[reference_index]["id"] else {}
+    limit = 48 if deep else 16
     for index, mol in enumerate(mols):
         if index == reference_index:
+            states.append("reference")
             atom_maps.append([{i: i for i in range(mol.GetNumAtoms())}])
             continue
+        cached = cache.get("rows", {}).get(rows[index]["id"])
+        if cached:
+            atom_maps.append([dict(pairs) for pairs in cached])
+            reused += 1
+            states.append("matched")
+            continue
         if time.monotonic() >= deadline:
+            states.append("not_started")
             atom_maps.append([])
             continue
         params = rdFMCS.MCSParameters()
@@ -72,21 +82,27 @@ def reference_alignment(rows, mols, deadline):
         params.BondTyper = rdFMCS.BondCompare.CompareOrderExact
         params.AtomCompareParameters.RingMatchesRingOnly = True
         params.BondCompareParameters.RingMatchesRingOnly = True
-        params.ProgressCallback = AlignmentBudget(min(deadline, time.monotonic() + 0.12))
+        params.ProgressCallback = AlignmentBudget(min(deadline, time.monotonic() + (0.6 if deep else 0.12)))
         common = rdFMCS.FindMCS([reference, mol], params)
         query = Chem.MolFromSmarts(common.smartsString) if common.smartsString else None
         if query is None:
+            states.append("timeout" if common.canceled else "no_match")
             atom_maps.append([])
             continue
         matches = []
-        for ref_order in reference.GetSubstructMatches(query, uniquify=False, maxMatches=16):
-            for order in mol.GetSubstructMatches(query, uniquify=False, maxMatches=16):
+        references = reference.GetSubstructMatches(query, uniquify=False, maxMatches=limit+1)
+        orders = mol.GetSubstructMatches(query, uniquify=False, maxMatches=limit+1)
+        states.append("timeout" if common.canceled else "match_limit" if max(len(references), len(orders)) > limit
+                      else "matched" if references and orders else "no_match")
+        for ref_order in references[:limit]:
+            for order in orders[:limit]:
                 exact = sum(reference.GetAtomWithIdx(a).GetAtomicNum() == mol.GetAtomWithIdx(b).GetAtomicNum()
                             for a, b in zip(ref_order, order, strict=True))
                 matches.append((exact, tuple(zip(ref_order, order, strict=True))))
         best = max((score for score, _ in matches), default=0)
         atom_maps.append([dict(pairs) for pairs in sorted({pairs for score, pairs in matches if score == best})])
-    return {"reference_index": reference_index, "reference_id": rows[reference_index]["id"], "maps": atom_maps}
+    return {"reference_index": reference_index, "reference_id": rows[reference_index]["id"], "maps": atom_maps,
+            "states": states, "reused": reused}
 
 
 def aligned_placements(options, alignment, deadline):
@@ -114,7 +130,9 @@ def aligned_placements(options, alignment, deadline):
 
 def alignment_summary(rows, selected, alignment, size):
     review = [row["id"] for row, (matched, compared) in zip(rows, selected, strict=True) if matched < compared]
-    unassessed = [row["id"] for row, (_, compared) in zip(rows, selected, strict=True) if compared < size]
+    states = alignment.get("states", ["matched"] * len(rows))
+    unassessed = [row["id"] for row, (_, compared), state in zip(rows, selected, states, strict=True)
+                  if compared < size or state not in {"reference", "matched"}]
     if review:
         message = f"参考位置对齐待复核：{len(review)} 个分子的固定部分与共同参考的位置对应不一致。"
     elif unassessed:
@@ -282,16 +300,28 @@ def grown_reference_templates(mols, alignment, deadline, min_atoms=8, *, exclude
     return sorted(templates, key=lambda core: -core.GetNumHeavyAtoms())
 
 
-def find_placements(target, kekule, template, deadline, max_matches=MAX_MATCHES, allow_empty=False):
+def find_placements(target, kekule, template, deadline, max_matches=MAX_MATCHES, allow_empty=False, *,
+                    diagnostics=None):
+    def finish(reason, result=None):
+        if diagnostics is not None:
+            diagnostics["reason"] = reason
+        return result or {}
+
+    if time.monotonic() >= deadline:
+        return finish("timeout")
     core_atoms = [(a.GetFormalCharge(), a.GetIsotope()) for a in template.GetAtoms()]
     matches = target.GetSubstructMatches(template, uniquify=False, useChirality=True, maxMatches=max_matches)
+    if time.monotonic() >= deadline:
+        return finish("timeout")
     if len(matches) >= max_matches:
-        return {}
+        return finish("match_limit")
+    if not matches:
+        return finish("no_match")
     ranks = Chem.CanonicalRankAtoms(target)
     options = defaultdict(list)
     for order in matches:
         if time.monotonic() >= deadline:
-            return {}
+            return finish("timeout")
         selected = {index: pos for pos, index in enumerate(order)}
         cuts = {}
         for i, index in enumerate(order):
@@ -323,7 +353,7 @@ def find_placements(target, kekule, template, deadline, max_matches=MAX_MATCHES,
         else:
             if len(cuts) <= MAX_SITES and (cuts or allow_empty):
                 options[frozenset(cuts)].append((order, cuts))
-    return options
+    return finish("matched" if options else "invalid_boundary", options)
 
 
 def choose_site_layouts(all_options, deadline):
@@ -415,16 +445,20 @@ def common_bridge_options(options, mols, template, deadline):
     return [found[key] for found in selected]
 
 
-def fit_explicit_layout(rows, mols, template, deadline, alignment, atom_variants=False, keep_bridge=False):
+def fit_explicit_layout(rows, mols, template, deadline, alignment, atom_variants=False, keep_bridge=False, *,
+                        diagnostics=None, deep=False):
     options = []
     kekules = []
     query = variable_template(template) if atom_variants else template
-    for mol in mols:
+    for row, mol in zip(rows, mols, strict=True):
         kekule = Chem.Mol(mol)
         Chem.Kekulize(kekule, clearAromaticFlags=True)
-        placements = find_placements(mol, kekule, query, deadline, MAX_MATCHES * (4 if atom_variants else 1),
-                                     allow_empty=atom_variants)
+        bound = MAX_MATCHES * (4 if atom_variants else 1) * (2 if deep else 1)
+        placements = find_placements(mol, kekule, query, deadline, bound,
+                                     allow_empty=atom_variants, diagnostics=diagnostics)
         if not placements:
+            if diagnostics is not None:
+                diagnostics["id"] = row["id"]
             return None
         options.append(placements)
         kekules.append(kekule)
@@ -567,7 +601,7 @@ def same_formula(first, second):
     a, b = cores
     if a.GetNumAtoms() != b.GetNumAtoms() or a.GetNumBonds() != b.GetNumBonds():
         return False
-    if linked_r_layout(a) or linked_r_layout(b):
+    if linked_r_layout(a) or linked_r_layout(b) or chain_length_sites(a) or chain_length_sites(b):
         if (first["core"] != second["core"] or atom_variable_count(first) != atom_variable_count(second)
                 or first.get("atom_choices") != second.get("atom_choices")):
             return False
@@ -630,7 +664,8 @@ def same_formula(first, second):
 
 
 def checked_total_candidate(records, group, alignment):
-    compact = fold_constant_substituents(group)
+    labelled = any(LINKED_R_VALUE.fullmatch(part) for parts in group["assignments"].values() for part in parts)
+    compact = group if labelled else fold_constant_substituents(group)
     result = coverage(records, [compact])
     if not result["exact"] and compact is not group:
         result = coverage(records, [group])
@@ -641,8 +676,9 @@ def checked_total_candidate(records, group, alignment):
     metrics = formula_metrics([group])
     metrics["fixed_parts"] = len(Chem.GetMolFrags(molecule(group["core"])))
     metrics["x_sites"] = group.get("x_sites", 0)
-    metrics["max_fragment_atoms"] = max((molecule(part).GetNumHeavyAtoms()
-        for combo in group["assignments"].values() for part in combo if not is_atom_variable(part)), default=0)
+    fragments = {part for combo in group["assignments"].values() for part in combo if not is_atom_variable(part)}
+    metrics["max_fragment_atoms"] = max((molecule(m[2] if (m := LINKED_R_VALUE.fullmatch(part)) else part)
+                                          .GetNumHeavyAtoms() for part in fragments), default=0)
     return {"status": "verified", "group": group, "metrics": metrics,
             "algorithm_version": ALIGNMENT_VERSION, "alignment": alignment,
             "check": {"verified": len(result["verified_ids"]), "missing": len(result["missing_ids"]),
