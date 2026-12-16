@@ -468,7 +468,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const [dialog,setDialog]=useState(null)
   const [batchAction,setBatchAction]=useState(false)
   const [switchingScheme,setSwitchingScheme]=useState(false)
-  const [expandedSchemes,setExpandedSchemes]=useState(false)
+  const [expandedSchemes,setExpandedSchemes]=useState(true)
   const [schemePreview,setSchemePreview]=useState(null)
   const [schemeOriginal,setSchemeOriginal]=useState(null)
   const [historicalBatch,setHistoricalBatch]=useState(null)
@@ -1168,7 +1168,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
           </div></div>
           <Mol smiles={moleculeSmiles} atoms={activeHighlight?.atoms} monochrome={stage1Structure} alt={'分子 '+(row?.id||'')}/>
           {candidateAlignment&&<button type="button" className="text-button" onClick={()=>setHighlight(null)}>清除对齐高亮</button>}
-          {stage1Structure ? row?.raw&&<details className="structure-smiles">
+          {stage1Structure ? row?.raw&&<details className="structure-smiles" open>
             <summary>原始 SMILES</summary><code className="smiles">{row.raw}</code>
           </details> : <code className="smiles">{row?.raw||'—'}</code>}
           {row?.problems.map(p=><Badge key={p} tone="warn">{issueName[p]||p}</Badge>)}
@@ -1194,7 +1194,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
             onEdit={editVisibleFigures ? ()=>openGroupFigure(group,groupRef?.label||group.name,previewingTotal) : undefined}
             editLabel="编辑当前通式或固定结构"/>
             {stage1Structure ? <>
-              <details className="structure-smiles">
+              <details className="structure-smiles" open>
                 <summary>{fixedStructure?'结构 SMILES':'骨架 SMILES'}</summary><code className="smiles">{group.core}</code>
               </details>
               {groupCombos&&<FormulaSubstituents key={JSON.stringify([group.name,row?.id])} combinations={groupCombos}

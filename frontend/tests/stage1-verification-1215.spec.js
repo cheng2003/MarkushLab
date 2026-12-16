@@ -154,7 +154,7 @@ test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷�
 
   await page.reload()
   const beforeState = await (await page.request.get(root)).json()
-  await page.getByRole('button',{name:'比较方案',exact:true}).click()
+  await expect(page.getByRole('button',{name:'收起方案',exact:true})).toHaveAttribute('aria-expanded','true')
   const uniqueCard = page.getByRole('article', { name: '唯一通式' })
   await expect(uniqueCard.getByRole('button', { name: '查看唯一通式草稿', exact: true })).toBeVisible()
 
@@ -171,7 +171,7 @@ test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷�
   expect(afterClose.versions.length).toBe(beforeState.versions.length)
 
   // Now explicitly adopt unique scheme
-  await page.getByRole('button',{name:'比较方案',exact:true}).click()
+  await expect(page.getByRole('button',{name:'收起方案',exact:true})).toHaveAttribute('aria-expanded','true')
   await uniqueCard.getByRole('button', { name: '查看唯一通式草稿', exact: true }).click()
   await expect(modal).toBeVisible()
   await modal.getByRole('button', { name: '采用此方案', exact: true }).click()

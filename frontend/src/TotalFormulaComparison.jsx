@@ -45,7 +45,7 @@ function FormulaThumbnail({ group, label, onView }) {
     <button className="scheme-formula-preview" type="button" aria-label={'查看结构原图 '+(label||group.name)}
       aria-haspopup="dialog" onClick={onView}>
       <img src={structureUrl(group.core, null, true, group.x_sites ?? (group.x1 ? 1 : 0))} alt="" loading="lazy"/>
-      <span>{label||group.name} · 原图</span>
+      <span>{label||group.name}</span>
     </button>
   </li>
 }
@@ -140,7 +140,7 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
       <p className="alert warn" role="status">{result.alignment.message||'通式连接位置待核对。'}</p>}
   </>
   const heading=<h2 id="total-comparison-title" aria-label="基础通式方案">
-    {compact ? alreadyUnique?'唯一通式':'基础方案' : viewingUnique?'唯一通式':'分组通式'}
+    {compact ? alreadyUnique?'唯一通式':'基础方案' : expanded?'通式方案':viewingUnique?'唯一通式':'分组通式'}
   </h2>
   if (compact) {
     return <section className="total-comparison scheme-toolbar" aria-labelledby="total-comparison-title">
@@ -166,29 +166,29 @@ export default function TotalFormulaComparison({ root, version, job, result, loa
     const title = isUnique?'唯一通式':'分组通式'
     const Icon = isUnique?FlaskConical:Layers
     return <article className={'total-option scheme-option'+(selected&&ready?' selected':'')} aria-label={title}>
-      <div className="total-option-heading">
+      <div className="scheme-info">
         <span className="scheme-title"><Icon size={17}/>{title}</span>
-        <span className="scheme-badges">
-          {ready&&<Badge tone={status.tone}>{status.label}</Badge>}
-          {selected&&ready&&<Badge tone="good">{current?'当前编辑':'正在查看'}</Badge>}
-        </span>
+        {ready&&<span className="scheme-badges">
+          {selected&&<Badge tone="good">{current?'当前编辑':'正在查看'}</Badge>}
+          <Badge tone={status.tone}>{status.label}</Badge>
+        </span>}
+        {ready&&<div className="scheme-metrics">
+          <span><strong>{formulas.length}</strong> 套带变量通式</span>
+          {fixed>0&&<span><strong>{fixed}</strong> 个固定结构</span>}
+          {track?.verified!=null&&<span>回拼一致 {track.verified}{inputCount!=null?' / '+inputCount:''}</span>}
+        </div>}
+        {!selected&&ready&&<div className="total-option-actions">
+          <button className="button secondary small" type="button" disabled={switchingScheme}
+            onClick={()=>switchTo(mode)}>查看{title}草稿</button>
+        </div>}
+        {isUnique&&!ready&&!canTryTotal&&<p className="muted">当前草稿需先核对，再试算唯一通式。</p>}
+        {isUnique&&!uniqueTrack&&!groupedReference&&!job&&canTryTotal&&<div className="total-option-actions">
+          <button className="button primary small" type="button" disabled={working||!current} onClick={()=>post(path)}>
+            <FlaskConical size={15}/>{working?'正在提交…':'试算唯一通式'}
+          </button>
+        </div>}
       </div>
-      {ready&&<div className="scheme-metrics">
-        <span><strong>{formulas.length}</strong> 套带变量通式</span>
-        {fixed>0&&<span><strong>{fixed}</strong> 个固定结构</span>}
-        {track?.verified!=null&&<span>回拼一致 {track.verified}{inputCount!=null?' / '+inputCount:''}</span>}
-      </div>}
       {ready&&thumbnails(mode,formulas)}
-      {!selected&&ready&&<div className="total-option-actions">
-        <button className="button secondary small" type="button" disabled={switchingScheme}
-          onClick={()=>switchTo(mode)}>查看{title}草稿</button>
-      </div>}
-      {isUnique&&!ready&&!canTryTotal&&<p className="muted">当前草稿需先核对，再试算唯一通式。</p>}
-      {isUnique&&!uniqueTrack&&!groupedReference&&!job&&canTryTotal&&<div className="total-option-actions">
-        <button className="button primary small" type="button" disabled={working||!current} onClick={()=>post(path)}>
-          <FlaskConical size={15}/>{working?'正在提交…':'试算唯一通式'}
-        </button>
-      </div>}
       {isUnique&&expanded&&notices}
     </article>
   }

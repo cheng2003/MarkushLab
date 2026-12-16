@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { ZoomIn } from 'lucide-react'
+import { ChevronDown, ZoomIn } from 'lucide-react'
 import { Field, Modal, Mol } from './common'
 import { linkedRValue } from './LinkedRChoices'
 
@@ -58,14 +58,14 @@ export default function FormulaSubstituents({ combinations, assignment, molecule
   const endOrders = new Map(draftFragments.map(fragment=>[fragment.smiles,fragment.end_order]))
 
   return <section className="formula-substituents" aria-label={hasAtoms?'通式变量':'通式取代基'}>
-    {listed.length>0&&<div className="listed-values" aria-label="已列组合中的变量取值">
-      <small>已列取值</small>
-      {listed.map(({key,label,text})=><span key={key}><b>{label}</b>{text}</span>)}
-    </div>}
     <details className="formula-substituent-details">
-      <summary>{hasAtoms?'变量组合':'整组取代基组合'} · {combinations.length} 组</summary>
+      <summary className="listed-values" title="查看取值组合与片段">
+        <small>{listed.length?'已列取值':'查看取值'}</small>
+        {listed.map(({key,label,text})=><span key={key}><b>{label}</b>{text}</span>)}
+        <ChevronDown size={15} aria-hidden="true"/>
+      </summary>
       <div className="formula-substituent-body">
-        {(assignment||combinations.length>0)&&<Field label="查看取代基组合"><select aria-label="查看取代基组合" value={choice}
+        {(assignment||combinations.length>0)&&<Field label={`取值组合（${combinations.length} 组）`}><select aria-label="查看取代基组合" value={choice}
           onChange={event=>setChoice(event.target.value)}>
           {assignment&&<option value="assigned">分子 {moleculeId} 的取代基</option>}
           {combinations.map((_,index)=><option key={index} value={String(index)}>第 {index+1} 组允许组合</option>)}

@@ -62,6 +62,7 @@
 }
 .structure-zoom:hover { background: #e2f2eb; }
 .stage1-main .structure-card > .structure-smiles { margin: 6px 0; }
+.stage1-main .structure-card > .structure-smiles > code { display: block; margin-top: 2px; user-select: all; }
 .stage1-main .molecule-picker {
   display: inline-flex; align-items: center; min-width: 0; max-width: 100%;
   border: 1px solid #d6e1de; border-radius: 7px; overflow: hidden; background: #fff;
@@ -81,8 +82,12 @@
 }
 .stage1-main .toolbar > [aria-label="整批手绘"] > .button:enabled:hover { background: var(--brand-dark); }
 .stage1-main .structure-card .listed-values {
-  display: flex; flex-wrap: wrap; gap: 7px 18px; color: #304746; margin: 1px 0 10px; font-size: 13px;
+  display: flex; flex-wrap: wrap; gap: 6px 15px; align-items: center; color: #304746;
+  padding-block: 3px; font-size: 13px; font-weight: 400;
 }
+.listed-values > svg { margin-left: auto; color: var(--brand); }
+.listed-values:hover, .listed-values:hover small { color: var(--brand); }
+.formula-substituent-details[open] .listed-values > svg { transform: rotate(180deg); }
 .listed-values b { color: var(--brand-dark); margin-right: 7px; }
 .formula-substituent-body .substituent-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,155px),1fr)); }
 .fragment-zoom {
@@ -107,6 +112,18 @@
   .stage1-main .topbar { padding-inline: 12px; }
   .stage1-overview .stats-grid.stage1-stats, .scheme-bar { gap: 6px 12px; padding-inline: 12px; }
   .stage1-main .with-draft-document > .structure-card { padding: 9px 11px; }
+}
+@media (min-width: 801px) and (max-height: 690px) {
+  .stage1-main .topbar { min-height: 38px; padding-block: 3px; }
+  .stage1-main .content { padding-top: 6px; gap: 6px; }
+  .stage1-overview .stats-grid.stage1-stats, .stage1-overview .stage1-attention,
+  .scheme-bar { padding-block: 4px; }
+  .stage1-main .total-comparison-grid { padding-block: 6px 3px; }
+  .stage1-main .scheme-option { padding: 5px 8px; gap: 5px; }
+  .stage1-main .scheme-info { gap: 3px; }
+  .stage1-main .scheme-bar .button.small, .scheme-info .button.small { min-height: 30px; padding-block: 4px; }
+  .stage1-main .with-draft-document > .structure-card { padding-top: 5px; }
+  .stage1-main .structure-card > .mol { height: 198px; }
 }
 @media (max-width: 800px) {
   .stage1-main .with-draft-document > .structure-card + .structure-card { border: 0; border-top: 1px solid var(--line); }

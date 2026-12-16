@@ -65,7 +65,7 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   await expect(impact).toContainText('请确认归组')
   await impact.getByRole('button',{name:'确认并保存待核对稿'}).click()
   await expect(base).toBeHidden()
-  await page.getByText('骨架 SMILES',{exact:true}).click()
+  await expect(page.getByText('骨架 SMILES',{exact:true})).toBeVisible()
   await expect(page.getByText('c1cc([*:2])cc([*:1])n1',{exact:true}).first()).toBeVisible()
   await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeEnabled({timeout:15000})
   await page.getByRole('button',{name:'确认本版本',exact:true}).click()

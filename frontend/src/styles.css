@@ -290,30 +290,35 @@ input::placeholder,textarea::placeholder { color: #829092; }
 .draft-figure-grid figure { min-width: 0; margin: 0; padding: 5px 8px 9px; border: 1px solid var(--line); border-radius: 6px; }
 .draft-figure-grid .mol { min-height: 0; height: 116px; }
 .draft-fixed-select { margin-top: 8px; max-width: 100%; }
-.total-comparison-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; gap: 12px; padding: 12px 14px; }
-.total-option { border: 1px solid var(--line); border-radius: 9px; padding: 14px; min-width: 0; }
+.total-comparison-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; padding: 10px 14px 6px; }
+.total-option {
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: center; gap: 6px 10px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; min-width: 0;
+}
+.total-option > :not(.scheme-info,.scheme-formulas), .total-option:not(:has(.scheme-formulas)) .scheme-info { grid-column: 1 / -1; }
+.scheme-info { display: grid; justify-items: start; gap: 5px; overflow-wrap: anywhere; }
 .scheme-option.selected { background: #f0f8f4; border-color: #85b6a5; }
 .scheme-selector { display: grid; width: 100%; padding: 0; border: 0; background: transparent; color: var(--ink); text-align: left; }
 .scheme-selector:disabled { opacity: 1; cursor: default; }
-.total-option-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; }
 .scheme-title { display: flex; align-items: center; gap: 7px; color: var(--brand-dark); font-size: 16px; font-weight: 700; }
-.scheme-badges { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.scheme-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .total-option p { margin-top: 5px; font-size: 12px; }
 .total-option .total-option-description { display: block; margin: 7px 0 10px; color: #435d61; font-size: 12px; line-height: 1.6; }
-.scheme-metrics { display: grid; gap: 4px; color: #435d61; font-size: 12px; }
-.scheme-metrics strong { color: var(--ink); font-size: 16px; }
+.scheme-metrics { display: flex; flex-wrap: wrap; gap: 2px 10px; color: #435d61; font-size: 12px; }
+.scheme-metrics strong { color: var(--ink); }
 .scheme-coverage { color: var(--brand-dark); font-weight: 650; }
-.scheme-formulas { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,118px),1fr)); gap: 8px; list-style: none; padding: 0; margin: 12px 0 0; }
-.total-comparison > .scheme-formulas { max-width: 290px; margin: 12px 14px; }
-.scheme-formulas > li { min-width: 0; }
-.scheme-formula-preview { display: grid; grid-template-rows: 96px auto; gap: 3px; justify-items: center; width: 100%; padding: 4px 6px 6px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--brand-dark); font-size: 12px; }
+.scheme-formulas { display: flex; overflow-x: auto; gap: 6px; list-style: none; padding: 2px; margin: 0; }
+.scheme-formulas > li { flex: 1 0 min(108px, 46%); min-width: 0; }
+.scheme-formula-preview { display: grid; grid-template-rows: clamp(74px,10vh,106px) auto; gap: 2px; justify-items: center; width: 100%; padding: 3px 4px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--brand-dark); font-size: 12px; cursor: zoom-in; }
 .scheme-formula-preview img { display: block; width: 100%; height: 100%; min-width: 0; object-fit: contain; }
 .scheme-formula-preview:hover { border-color: var(--brand); }
 .scheme-formula-preview[aria-pressed="true"] { border-color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand); background: #e9f4ef; font-weight: 700; }
 .scheme-original { padding: 14px; }
 .scheme-original .mol { width: 100%; height: min(64vh, 530px); margin: 0; }
-.total-option > .generation-progress,.total-option > .alert,.total-option > [role="status"] { margin-top: 10px; }
-.total-option-actions { margin-top: 12px; }
+.total-option > .alert { margin: 0; }
+@media (max-width: 470px) {
+  .total-option { grid-template-columns: minmax(0,1fr); }
+}
 .model-formula { padding: 12px 14px; }
 .model-formula-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .scheme-preview-bottom { justify-content: space-between; flex-wrap: wrap; }
