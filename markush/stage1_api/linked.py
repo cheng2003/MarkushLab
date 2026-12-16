@@ -23,6 +23,7 @@ from ..chain_advisor import compare_chain_plans
 from ..stage1_repair import RepairFeedback, evaluate_repair, preview_repair, repair_group, selected_classes
 from ..work import coverage_snapshot
 from ..routes import scoped
+from .previews import preview_user
 from .formulas import editable_stage1_rules
 
 
@@ -73,7 +74,7 @@ def linked_router(edits, current, local_trials):
         return {"original": retained, "extended": extended}
 
     @api.post("/api/projects/{project}/revisions/{revision}/linked-r-splits")
-    def preview_linked_r_splits(project: str, revision: str, body: c.LinkedRSplit, user=Depends(current)):
+    def preview_linked_r_splits(project: str, revision: str, body: c.LinkedRSplit, user=Depends(preview_user(current))):
         with store.connection() as db:
             rules, records = editable_stage1_rules(db, project, revision, user)
             group = next((item for item in rules["groups"] if item["name"] == body.group), None)
@@ -160,7 +161,7 @@ def linked_router(edits, current, local_trials):
         return {**result, **({"merged_assignments": merged} if merged is not None else {})}
 
     @api.post("/api/projects/{project}/revisions/{revision}/linked-r-splits/compare")
-    def compare_chain(project: str, revision: str, body: c.ChainComparison, user=Depends(current)):
+    def compare_chain(project: str, revision: str, body: c.ChainComparison, user=Depends(preview_user(current))):
         began = perf_counter()
         def snapshot():
             with store.connection() as db:

@@ -19,6 +19,7 @@ from .chemistry import (core_site_labels, draft_figure_molfile_with_labels, draf
 from .fragment_split import molfile_to_mapped_smiles
 from .formula_image import IMAGE_LIMIT, recognize_formula_image
 from .routes import install_routes
+from .stage1_api.previews import install_previews, preview_user
 from .stage1_changes import Stage1Conflict
 from .spreadsheet import molecule_template_xlsx
 from .storage import LOCAL_PREVIEW_USER, Store, audit, digest, instance_lock, make_secret, now, uid, verify_password
@@ -61,6 +62,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
                 yield
             finally:
                 worker.shutdown()
+                workbuddy_sdk.close_idle()
 
     api = FastAPI(title="MarkushLab", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     api.state.store = store
@@ -277,8 +279,10 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         convert = draft_formula_molfile_to_smiles if body.formula else molfile_to_mapped_smiles
         return {"smiles": convert(body.molfile)}
 
+    install_previews(api, current)
+
     @api.post("/api/structure/image-to-formula")
-    def structure_image(file: UploadFile = File(...), x_sites: int = Query(0, ge=0, le=12), user=Depends(current)):
+    def structure_image(file: UploadFile = File(...), x_sites: int = Query(0, ge=0, le=12), user=Depends(preview_user(current))):
         return recognize_formula_image(file.file.read(IMAGE_LIMIT + 1), x_sites)
 
     install_routes(api, store, worker, current)

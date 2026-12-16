@@ -1,12 +1,11 @@
 """Drawing jobs, private selections, comparisons and verified previews."""
 from dataclasses import replace
 from time import monotonic, perf_counter
-from anyio import from_thread
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 
 from .. import contracts as c
-from .. import stage1_drawing
+from .. import ai_preview, stage1_drawing
 from .. import workbuddy_sdk
 from ..chemistry import atom_variable_positions, molecule, normalize_markush_smiles
 from ..linked_r_batch import CHAIN_AI_SETTING
@@ -17,6 +16,7 @@ from ..chain_advisor import compare_tools
 from ..drawing_advisor import DrawingTools
 from ..drawing_scratch import job_key, job_payload
 from ..routes import access, scoped
+from .previews import preview_user
 
 
 def drawing_router(edits, worker, current, local_trials):
@@ -117,7 +117,7 @@ def drawing_router(edits, worker, current, local_trials):
             report["preview_id"] = commits.put(owner,source,"revision.batch_drawing",{"strict":plan})["preview_id"]
         return report
 
-    def drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body,request=None):
+    def drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body):
         if body.scope_option:
             raise HTTPException(409, "范围备选请单独预检，不能与切法比较混用。")
         if body.interpret and body.use_model and not (store.root / CHAIN_AI_SETTING).is_file():
@@ -132,8 +132,7 @@ def drawing_router(edits, worker, current, local_trials):
         if "excluded_ids" not in body.model_fields_set:
             state["excluded_ids"] = [k for k in trial["excluded_ids"] if k not in body.undo_ids]
         key = ("drawing",project,batch,user["id"],source,digest(encode(state).encode()))
-        if request is not None and body.use_model:
-            tools.cancelled = lambda: from_thread.run(request.is_disconnected)
+        tools.cancelled = ai_preview.cancelled
         report = compare_tools(tools,body,began,fixed=True,cache=local_trials,snapshot=key)
         if (body.interpret and report["model_status"] == "interpreted"
                 and not report.get("combined") and not tools.cancelled()):
@@ -142,10 +141,10 @@ def drawing_router(edits, worker, current, local_trials):
         return report
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/compare")
-    def compare_drawing(project: str, batch: str, body: c.DrawingComparison, request: Request, user=Depends(current)):
+    def compare_drawing(project: str, batch: str, body: c.DrawingComparison, user=Depends(preview_user(current))):
         started = perf_counter()
         source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
-        report = drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body,request)
+        report = drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body)
         if drawing_snapshot(project,batch,body,user)[0] != source:
             raise HTTPException(409, "整批试算依据已更新，请重新比较。")
         for entry in report["trials"]:
