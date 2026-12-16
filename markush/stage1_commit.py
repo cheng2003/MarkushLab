@@ -140,6 +140,13 @@ class Stage1Commits:
             preview = self.previews.get(token)
             return preview if preview and preview.owner == owner else None
 
+    def discard(self, project, actor, token):
+        """Forget only the caller's abandoned in-memory ticket, never its receipt."""
+        with self.lock:
+            preview = self.previews.get(token)
+            if preview and preview.owner[0] == project and preview.owner[2] == actor:
+                del self.previews[token]
+
     def put(self, owner, source, action, plans, *, ai_result=None):
         project, revision = owner[:2]
         with self.store.connection() as db:

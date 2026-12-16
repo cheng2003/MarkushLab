@@ -75,8 +75,16 @@ test('合成吡啶 2x2 组合矩阵、只读关联限定预览、写入、取消
   const limModal = page.getByRole('dialog', { name: '关联限定预览' })
   await expect(limModal).toBeVisible()
   await expect(limModal).toContainText('成文覆盖 3 → 3 / 3')
+  const release = page.waitForResponse(r=>r.url().endsWith(root+'/previews/discard'))
   await page.keyboard.press('Escape')
   await expect(limModal).toHaveCount(0)
+  const discarded = await release
+  expect(discarded.ok()).toBe(true)
+  const ticket = discarded.request().postDataJSON()
+  const rejected = await page.request.post(root+'/revisions/'+rev1+'/changes/apply', {
+    headers: HEADERS, data: {...ticket, choice:'strict', confirmed:true},
+  })
+  expect(rejected.status()).toBe(409)
   const afterCloseProj = await (await page.request.get(root)).json()
   expect(afterCloseProj.project.head_id).toBe(beforeProj.project.head_id)
   expect(afterCloseProj.versions.length).toBe(beforeProj.versions.length)

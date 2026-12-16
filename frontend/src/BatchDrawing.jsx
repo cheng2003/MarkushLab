@@ -3,7 +3,7 @@ import { Pencil, ZoomIn, ZoomOut } from 'lucide-react'
 import { api } from './api'
 import { prepareAI, previewRequest } from './aiPreview'
 import { Badge, Field, Modal, Mol } from './common'
-import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
+import { DecisionDialog, planBlocked, SaveImpact, usePreviewTicket } from './Stage1Save'
 import Fragment from './AssignmentFragment'
 import DrawingReview, { ComparedFragments, DrawingSummary, PositionChoices, SharedDecisions, TeachingAdvice, suggestedCut, useTeaching } from './DrawingReview'
 import ComparisonControls, {useCutComparison} from './CutComparison'
@@ -298,6 +298,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
   const [undo,setUndo] = useState(()=>new Set(resume?.undo_ids))
   const [lock,setLock] = useState(false)
   const [preview,setPreview] = useState(null)
+  usePreviewTicket(preview?.preview_id)
   const [useLimited,setUseLimited] = useState(false)
   const chosenPlan = useLimited&&preview?.limited ? preview.limited : preview?.strict
   const [saveError,setSaveError] = useState('')
@@ -658,6 +659,8 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
   const [available,setAvailable] = useState(false)
   const [trial,setTrial] = useState(null)
   const [original,setOriginal] = useState(null)
+  usePreviewTicket(trial?.report?.preview_id)
+  usePreviewTicket(original?.trial?.report?.preview_id)
   const [busy,setBusy] = useState('')
   const [error,setError] = useState('')
   const path = root+'/batches/'+batchId+'/drawing'

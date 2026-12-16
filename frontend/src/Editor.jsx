@@ -7,7 +7,7 @@ import 'ketcher-react/dist/index.css'
 import { Field, Modal, Mol } from './common'
 import { api } from './api'
 import { prepareAI, usePreviewRequest } from './aiPreview'
-import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
+import { DecisionDialog, planBlocked, SaveImpact, usePreviewTicket } from './Stage1Save'
 import { AtomChoices, SelectionTools, selectedSites, selectionKey } from './CanvasSelection'
 import { CHEMDRAW_CANVAS_SETTINGS, installKetcherLocalization, KETCHER_SIMPLIFIED_BUTTONS } from './ketcherConfig'
 
@@ -342,6 +342,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const [ready, setReady] = useState(false)
   const [saving, setSaving] = useState(false)
   const [corePlan, setCorePlan] = useState(null)
+  usePreviewTicket(corePlan?.preview_id)
   const [error, setError] = useState('')
   const [smilesInput, setSmilesInput] = useState(value || '')
   const [mode, setMode] = useState(initialMode === 'split' && splitConfig ? 'split' : 'replace')

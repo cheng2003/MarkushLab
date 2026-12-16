@@ -1,8 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { ActionStatus } from './common'
-import { api } from './api'
+import { api, discardTicket } from './api'
 import Fragment from './AssignmentFragment'
 import './AnchorReview.css'
+
+// Allow a trial to move between the current view and "return to original"
+// in one render, including React's immediate effect replay in development.
+const views = new Map()
+export function usePreviewTicket(id) {
+  useEffect(()=>{
+    if (!id) return
+    views.set(id,(views.get(id)||0)+1)
+    return ()=>{
+      views.set(id,views.get(id)-1)
+      queueMicrotask(()=>{
+        if (views.get(id)!==0) return
+        views.delete(id)
+        discardTicket(id)
+      })
+    }
+  },[id])
+}
 
 export function DecisionDialog({ title, busy, pending = '正在保存新版本…', onBack, children, className = '' }) {
   const ref = useRef(null)
@@ -104,6 +122,7 @@ export function useStage1Save(root) {
     } catch (error) {
       const detail = error.detail
       if (error.status!==409 || detail?.code!=='stage1_confirmation_required') throw error
+      current.ticket = detail.preview_id
       if (!baseId || detail.apply_path!==applyPath(root,baseId) || !detail.preview_id || !detail.strict) {
         throw new Error('无法核对本次保存对应的版本，请重新预检。')
       }
@@ -122,6 +141,7 @@ export function useStage1Save(root) {
       checkCanvas?.()
       return await applyConfirmedChange(root,baseId,detail.preview_id)
     } finally {
+      discardTicket(current.ticket)
       if (request.current===current) {
         request.current = null
         setPending(null)

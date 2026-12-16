@@ -86,6 +86,13 @@ def edit_router(edits, current):
     api = APIRouter()
     store, assessments, commits = edits.store, edits.assessments, edits.commits
 
+    @api.post("/api/projects/{project}/previews/discard")
+    def discard_preview(project: str, body: c.PreviewTicket, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user)
+        commits.discard(project, user["id"], body.preview_id)
+        return {"ok": True}
+
     @api.post("/api/projects/{project}/revisions/{revision}/scope/continue")
     def continue_scope(project: str, revision: str, body: c.ScopeContinuation, user=Depends(current)):
         def snapshot(db):
