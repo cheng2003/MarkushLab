@@ -92,6 +92,28 @@ class Stage1Commits:
                 del self.previews[key]
         return instant
 
+    def _purge_obsolete(self, db):
+        """A different batch or head invalidates all plans built on that source."""
+        with self.lock:
+            if len(self.previews) < PREVIEWS_PER_MEMBER:
+                return
+            pending = dict(self.previews)
+        # Read at most 32 project heads outside the mutex. Never evict a ticket
+        # created after this snapshot, even if its project has just changed.
+        projects = tuple({entry.owner[0] for entry in pending.values()})
+        keys = ",".join("?" for _ in projects)
+        heads = {row["id"]: row for row in db.execute(
+            f"SELECT id,head_id,batch_id,deleted_at FROM projects WHERE id IN ({keys})", projects)}
+        with self.lock:
+            for token, entry in pending.items():
+                project, revision = entry.owner[:2]
+                row = heads.get(project)
+                if row is None or self.previews.get(token) is not entry:
+                    continue
+                batch = next(iter(entry.plans.values()))["rules"].get("batch_id")
+                if row["deleted_at"] is not None or row["head_id"] != revision or row["batch_id"] != batch:
+                    del self.previews[token]
+
     def _remember(self, owner, source, action, plans, ai_result):
         project, actor = owner[0], owner[2]
         with self.lock:
@@ -125,6 +147,7 @@ class Stage1Commits:
     def put(self, owner, source, action, plans, *, ai_result=None):
         project, revision = owner[:2]
         with self.store.connection() as db:
+            self._purge_obsolete(db)
             decisions = decisions_for(db, revision)
             if decisions:
                 previous = decode(self.scoped(db, "revisions", project, revision)["data"])

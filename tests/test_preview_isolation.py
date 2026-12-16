@@ -127,3 +127,26 @@ def test_two_editors_cannot_take_over_or_expire_each_others_confirmation(base):
     assert good(client.post(apply, json=action)) == saved
     login(client, "editor")
     assert client.post(apply, json=action).status_code == 409
+
+
+@pytest.mark.parametrize("change", ["head_id", "batch_id", "deleted_at"])
+def test_only_obsolete_previews_release_space_when_one_user_switches_projects(service, change):
+    with service.store.connection(write=True) as db:
+        db.executemany("INSERT INTO projects(id,name,description,created,head_id,batch_id) VALUES(?,?,?,0,'r','b')",
+                       [(f"P{i}","demo","") for i in range(17)])
+
+    def preview(i):
+        plan = {"rules":{"stage":1, "groups":[], "batch_id":"b"}, "outcome":{},
+                "summary":{"requires_confirmation":True}}
+        return service.put(identity(f"P{i}"), Source("p", None, "r", "c"), "edit", {"strict":plan})["preview_id"]
+
+    tokens = [preview(i) for i in range(16)]
+    with pytest.raises(Stage1Conflict):
+        preview(16)
+    with service.store.connection(write=True) as db:
+        db.execute(f"UPDATE projects SET {change}=? WHERE id='P7'", (1 if change=="deleted_at" else "new",))
+    latest = preview(16)
+    invalid = refused(service, identity("P7"), "unknown")
+    assert refused(service, identity("P16"), latest) != invalid
+    for i, token in enumerate(tokens):
+        assert (refused(service, identity(f"P{i}"), token) == invalid) == (i==7)
