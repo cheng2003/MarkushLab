@@ -175,10 +175,10 @@ INTERPRETABLE = (*_GROUPS, *cut_rules.SPECIAL, "单键直连")
 # Reject qualifications it cannot encode, even if a simplified rule happens
 # to fit one available cut exactly. Keep local trial inspection available.
 _QUALIFIED = re.compile(
-    r"待定|没想好|没决定|没确定|无偏好|人工(?:决定|选择|确认)|暂缓|"
+    r"待定|没想好|(?:未|没)(?:确|决|敲)?定|无偏好|人工(?:决定|选择|确认)|暂缓|"
     r"如果|假如|假设|若|只有|除非|否则|要是|只要|就|才|(?<!规)则|(?<!同)时|例外|除外|"
     r"除[^，。；,;]{0,40}(?:以外|之外|外)|不同情况|分情况|部分编号|个别|仅限|例如|比如|"
-    r"不|并非|未确定|未决定|别把|禁止|无需|或是|或者"
+    r"不|并非|别把|禁止|无需|或是|或者"
 )
 _ENGLISH_QUALIFIER = re.compile(
     r"\b(?:if|unless|otherwise|when|whenever|except|only when|instead|not|never|either|depending on)\b", re.I
@@ -198,7 +198,8 @@ _LITERAL = re.compile(r"(?:(?:Cl|Br|[BCNOFPSI])(?:H[0-9₀-₉]?)?[=()#–—-]*
 
 def needs_separate_choices(instruction):
     text = _ZERO_ATOMS.sub("", re.sub(r"\s+", "", instruction))
-    return bool(_QUALIFIED.search(text) or _ENGLISH_QUALIFIER.search(instruction) or _LITERAL.search(text))
+    shared_atom = len(set(_PORT.findall(text)))>1 and re.search(r"同一(?:颗|个)?(?:原子|氮|碳|氧|硫)", text)
+    return bool(shared_atom or _QUALIFIED.search(text) or _ENGLISH_QUALIFIER.search(instruction) or _LITERAL.search(text))
 
 
 def fact_grounded(value, text):
@@ -210,9 +211,66 @@ def fact_grounded(value, text):
     if value == "仅碳":
         # A reference to a carbon chain is not a one-carbon constraint.
         return bool(re.search(r"(?:单|一(?:个|颗)?|1个|仅|只留|只取)碳(?!链|基)", text))
-    if name in text:
+    if name != "NH" and name in text:
         return True
+    if name in ("NH","亚甲基","甲基"):
+        token = {"NH":"NH", "亚甲基":"CH[2₂]", "甲基":"CH[3₃]"}[name]
+        return bool(re.search(r"(?<![A-Za-z0-9])" + token + r"(?![A-Za-z0-9₂₃])",text))
+    if name == "碳碳三键":
+        return "乙炔撑" in text or "三键的两个碳" in text
+    if name == "氮及所连甲基":
+        return "氮" in text and "甲基" in text.replace("亚甲基","")
+    if name == "羰基碳":
+        return "羰基" in text
+    if name == "环碳":
+        return "苯环" in text
+    if value == "饱和碳链":
+        return "烷基" in text or "烷链" in text
+    if value == "环及全部外侧取代基":
+        return "环" in text or "芳基" in text
     return value == "单键直连" and bool(re.search("单键|直连|零个原子|不占", text))
+
+
+def available_conditions(vocabulary, text):
+    """Do not offer incidental elements and fixed lengths just because they fit."""
+    named = set(_PORT.findall(text))
+    remainder = any(w in text for w in ("其余", "剩", "余下", "后边", "后面", "整支", "其后", "其他"))
+
+    def supported(word):
+        if fact_grounded(word, text):
+            return True
+        if word.startswith("仅") or word.endswith("直连") or word in ("氢","氘","氚"):
+            return False
+        # Containment is weaker than an exact fragment. The rebuilt graph can
+        # still refine a requested group, e.g. an amide N.
+        if word == "含碳" and any(w in text for w in ("烷", "亚甲基", "亚乙基")):
+            return True
+        return (word.startswith(("含","从","到")) and
+                any(w in word and w in text for w in ("环","羰基","碳","氮","氧","硫")))
+
+    result = {}
+    for site, words in vocabulary.items():
+        if named and site not in named:
+            continue
+        result[site] = [word for word in words if supported(word)]
+        if remainder:
+            result[site].append("其余")
+    return result
+
+
+def correction_terms(alternatives, vocabulary, instruction):
+    """A changed site must have its own unambiguous supporting clause."""
+    result = {}
+    for clause in re.split("[，,。；;]", instruction):
+        sites = set(_PORT.findall(clause))
+        if len(sites) != 1:
+            continue
+        site, = sites
+        words = alternatives.get(site, set()).intersection(vocabulary.get(site, ()))
+        grounded = [word for word in sorted(words) if fact_grounded(word, clause)]
+        if grounded:
+            result[site] = grounded
+    return result
 
 
 def fact_conditions(raw, vocabulary, resolved, core):
@@ -225,8 +283,15 @@ def fact_conditions(raw, vocabulary, resolved, core):
     conditions = {}
     for key, values in raw.items():
         if (not isinstance(values, list) or not 1 <= len(values) <= 6
-                or any(not isinstance(v, str) or v not in vocabulary[key] for v in values)
+                or any(not isinstance(v, str) for v in values)
                 or len(set(values)) != len(values)):
+            raise ValueError
+        invalid = set(values) - set(vocabulary[key])
+        if invalid:
+            if invalid <= {"仅","含","从","到"} and vocabulary[key]:
+                # A bare operator has no meaning. Request another complete
+                # expression without applying or echoing any model text.
+                return None
             raise ValueError
         if "其余" in values:
             if len(values)!=1 or any(not words for words in conditions.values()):

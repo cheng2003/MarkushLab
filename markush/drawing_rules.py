@@ -221,6 +221,28 @@ def match_options(rows, conditions):
     return picks, feedback
 
 
+def repairable_conditions(rows, conditions):
+    """Terms common to every row after changing exactly one impossible site."""
+    alternatives = None
+    for _, options in rows.values():
+        valid = defaultdict(set)
+        for facts in options.values():
+            missing = [s for s, required in conditions.items() if not required <= facts.get(s, set())]
+            if not missing:
+                return {}  # even one conforming row rules out relaxing the original terms
+            if len(missing) == 1:
+                site, = missing
+                valid[site].update(facts.get(site, ()))
+        if alternatives is None:
+            alternatives = valid
+        else:
+            for site in alternatives:
+                alternatives[site].intersection_update(valid.get(site, ()))
+        if not any(alternatives.values()):
+            return {}
+    return {site:words for site, words in (alternatives or {}).items() if words}
+
+
 def teaching_conditions(rows, examples):
     """A transferable boundary must distinguish every example independently, with no majority vote."""
     if not examples or not examples.keys() <= rows.keys():

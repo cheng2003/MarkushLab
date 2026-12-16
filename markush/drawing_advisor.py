@@ -8,7 +8,7 @@ from .chain_tools import CutEvidence, POSITION_LABELS, describe_cut, cut_signatu
 from .chemistry import split_linked_r_values
 from .contracts import DrawingChoice
 from .cut_preferences import check_preference, preference_veto
-from .drawing_rules import fact_vocabulary, match_options, measure_options, teaching_conditions
+from .drawing_rules import fact_vocabulary, match_options, measure_options, repairable_conditions, teaching_conditions
 from .stage1_candidates import MAX_ROW_CHOICES
 from .stage1_drawing import resolve_choices, history_protection, trial_plan
 from .stage1_validation import trial_summary, verified_cut_plan
@@ -41,6 +41,10 @@ class DrawingTools(CutEvidence):
         frozen = set(manual) | held | excluded | undo | set(trial["undoable_ids"])
         frozen.update(trial["excluded_ids"])
         self.eligible = set(trial.get("cut_ids", ())) - frozen
+        if body.interpret and body.instruction.strip():
+            # A reviewed conventional cut may supply alternatives (direct or
+            # terminal H). Never promote lone fallback cuts after search failure.
+            self.eligible.update(set(trial.get("reviewed_cut_ids", ())) - frozen)
         menu = _menu(trial,body.family)
         if not 2<=len(menu)<=MAX_ROW_CHOICES:
             raise Stage1Conflict("请选择至少有两种完整切法且未超过搜索上限的类别，或核对可用的位置规则。")
@@ -145,6 +149,10 @@ class DrawingTools(CutEvidence):
             return {}
         self.rows = measure_options(self.drawing, self.eligible, min(deadline, monotonic()+4))
         return fact_vocabulary(self.rows)
+
+    def repairs(self, conditions, vocabulary, resolved):
+        from .cut_preferences import correction_terms
+        return correction_terms(repairable_conditions(self.rows, conditions), vocabulary, resolved)
 
     def test_rule(self, conditions, deadline):
         picks, feedback = match_options(self.rows, conditions)

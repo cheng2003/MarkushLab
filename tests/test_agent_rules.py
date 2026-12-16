@@ -173,3 +173,56 @@ def test_whole_rule_incompatible_with_one_row_cannot_promote_survivors(project_c
     report = ask(data,"R7 仅亚乙基，R4 从氧起")
     assert report["history"][0]["unmatched"] == 2
     assert not report.get("combined") and report["model_status"] == "needs_input"
+
+
+@pytest.mark.parametrize("preference", ["R7 与 R4 分界还没定", "R7 包含氧，R4 也算同一颗氧"])
+def test_undecided_and_shared_atoms_require_separate_choices(project_client, model, preference):
+    report = ask(drawing(project_client), preference)
+    assert not model[1] and report["model_status"]=="needs_input"
+
+
+def test_repair_one_impossible_site_must_retain_the_other_two(project_client, model):
+    data = drawing(project_client,("N(CC)C(=O)C","N(C)C(=O)CC","N(CCC)C(=O)C"),
+                   "[*:7]([*:4])[*:9]")
+    text = "R7 是酰胺氮，两个分支中烷基归 R4，R9 从羰基碳起"
+    model[0].extend([match(R7=["仅酰胺氮"],R4=["从羰基碳起"],R9=["从羰基碳起"]),
+                     match(R7=["仅酰胺氮"],R4=["饱和碳链"],R9=["从羰基碳起"])])
+    report = ask(data,text)
+    failed, repaired = report["history"]
+    assert failed["unmatched"]==3 and "饱和碳链" in failed["repairs"]["R4"]
+    assert repaired["unique"]==3 and report["combined"]["ids"]==list("ABC")
+    assert report["preselected"] is None
+    assert "repairs" in model[1][1]["results"][-1]
+
+
+@pytest.mark.parametrize("replacement", [
+    dict(R7=["含氮"],R4=["饱和碳链"],R9=["从羰基碳起"]),
+    dict(R7=["仅酰胺氮"],R4=["从氮起"],R9=["从羰基碳起"]),
+])
+def test_repair_cannot_rewrite_two_sites_or_invent_terms(project_client, model, replacement):
+    data = drawing(project_client,("N(CC)C(=O)C","N(C)C(=O)CC","N(CCC)C(=O)C"),
+                   "[*:7]([*:4])[*:9]")
+    model[0].extend([match(R7=["仅酰胺氮"],R4=["从羰基碳起"],R9=["从羰基碳起"]),match(**replacement)])
+    report = ask(data,"R7 是酰胺氮，两个分支中烷基归 R4，R9 从羰基碳起")
+    assert not report.get("combined") and report["model_status"]=="invalid"
+
+
+def test_prompt_recovery_does_not_execute_bare_operator(project_client, model):
+    model[0].extend([match(R7=["仅"]),match(R7=["仅亚甲基"])])
+    report = ask(drawing(project_client),"R7 只许放一个亚甲基")
+    assert report["history"][0]["tool"]=="clarify"
+    assert report["combined"]["ids"]==list("ABC") and len(model[1])==2
+
+
+def test_conventional_choices_also_need_verified_cuts_when_applying_across_groups(project_client, model):
+    from test_workflow import wait_job
+    data = drawing(project_client,("c2ccc(F)cc2","c2ccc(C#N)cc2","c2ccc(OC)cc2"))
+    client,root,path,_,_ = data
+    core = BASE.format("[*:7][*:4]")
+    job = good(client.post(path,json=dict(core=core,expected_head=None,check_cut_preference=True)))["job_id"]
+    trial = wait_job(client,root,job)
+    assert trial["reviewed_cut_ids"] == ["A","B"]
+    model[0].append(match(R7=["仅对亚苯基"],R4=["其余"]))
+    body = dict(job_id=job,expected_head=None)
+    report = ask((client,root,path,body,trial),"R7 只取对亚苯基，R4 收其余部分")
+    assert report["combined"]["ids"]==list("ABC")
