@@ -256,8 +256,53 @@ def observed_alternative(records, winner):
     return limited
 
 
+def _unique_bridge_ends(group, members):
+    """Re-cut a single, uniquely projected linker from each input and compare both ends.
+
+    Two identical ends cannot establish orientation. The empty-assignment
+    refit must already have proved a unique ordered value for the bridge.
+    """
+    from .assignment_trace import input_assignment_trace
+
+    def signature(fragment):
+        ports = [a for a in fragment.GetAtoms() if not a.GetAtomicNum()]
+        if len(ports) != 1 or ports[0].GetDegree() != 1:
+            return None
+        ports[0].SetAtomMapNum(0)
+        return Chem.MolToSmiles(fragment, isomericSmiles=True)
+
+    core = molecule(group["core"])
+    if atom_variable_count(group) or chain_length_sites(core):
+        return False
+    ends = Chem.GetMolFrags(core, asMols=True)
+    expected = {signature(mol) for mol in ends}
+    if len(ends) != 2 or None in expected or len(expected) != 2:
+        return False
+    for row in members:
+        trace = input_assignment_trace(row, {"groups": [group]})
+        entries = trace["assignments"]
+        if trace["status"] != "rebuilt" or len(entries) != 1 or len(entries[0]["terms"]) != 1:
+            return False
+        term = entries[0]["terms"][0]
+        if term["alignment"] != "unique" or len(term["sites"]) != 2:
+            return False
+        raw = molecule(row.get("raw") or row["key"])
+        inner = set(term["atom_indices"])
+        cuts = [b.GetIdx() for b in raw.GetBonds()
+                if (b.GetBeginAtomIdx() in inner) != (b.GetEndAtomIdx() in inner)]
+        if len(cuts) != 2:
+            return False
+        split = Chem.FragmentOnBonds(raw, cuts, dummyLabels=[(0, 0)]*2)
+        pieces = Chem.GetMolFrags(split, asMols=True)
+        if len(pieces) != 3 or {signature(m) for m in pieces} != expected | {None}:
+            return False
+    return True
+
+
 def verified_grouped_limits(records, groups):
     """Offer a safer partition when the single formula has uncertain locations."""
+    from .formula_hierarchy import _same_drawing, _same_terms
+
     if (len(groups) < 2 or not any(any(g["assignments"].values()) for g in groups)
             or any(g.get("combinations") is not None or g.get("partial_evidence") or g.get("sub_definitions")
                    for g in groups)):
@@ -267,12 +312,20 @@ def verified_grouped_limits(records, groups):
         return None
     proof = dict(status="consistent", review_ids=[], unassessed_ids=[],
                  message="分组逐条独立重拆，核对了原始编号、变量归属和已列组合。")
+    deadline = monotonic() + _merge_budget(groups) + len(records)/8
     for group in groups:
         members = [by_id[key] for key in group["assignments"]]
         if len(members) == 1 and not any(group["assignments"].values()):
             continue
-        if (not members or len(Chem.GetMolFrags(molecule(group["core"]))) != 1
-                or not consistent_reference(check_ownership(members, group, proof))):
+        if not members:
+            return None
+        try:
+            refitted = _same_drawing(group, members, deadline, {})
+        except TimeoutError:
+            return None
+        if not refitted or not _same_terms(group, refitted[0]):
+            return None
+        if len(Chem.GetMolFrags(molecule(group["core"]))) > 1 and not _unique_bridge_ends(group, members):
             return None
     result = assess(records, groups, proof, "merged", True)
     if not result or not result["summary"]["clean"]:

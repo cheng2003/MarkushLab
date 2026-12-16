@@ -6,7 +6,7 @@ from time import monotonic
 import pytest
 
 from markush.chemistry import import_csv, molecule
-from markush.design_variables import observed_patterns
+from markush.design_variables import observed_patterns, pendant_rings
 from markush.formula_design import public_result
 from markush.total_formula import propose_total_formula, reference_alignment
 from test_stage_01 import good, project_client, save_rules, wait_job
@@ -85,6 +85,25 @@ def test_variable_ring_label_preserves_amide_and_all_attachments():
     assert "NC(=O)" in chosen["group"]["core"]
     assert chosen["summary"]["verified"] == 4
     assert chosen["kind"] == "ring_choice"
+
+
+def test_ring_with_side_chain_keeps_its_r_number_for_future_splits():
+    assert pendant_rings({"core":"N#Cc1ccc([*:1])cc1","assignments":{
+        "A":["C1CCCCC1[*:1]"], "B":["CC1CCCC1[*:1]"]}}) is None
+
+
+def test_grouped_scope_requires_both_independent_bridged_ends():
+    from markush.formula_design import _unique_bridge_ends, verified_grouped_limits
+
+    rows = import_csv(csv(["Fc1ccc(Cc2ccccn2)cc1","Fc1ccc(CCc2ccccn2)cc1","CCO"]))
+    group = {"name":"A","core":"Fc1ccc([*:1])cc1.[*:2]c1ccccn1",
+             "assignments":{"S0":["C([*:1])[*:2]"],"S1":["C(C[*:1])[*:2]"]}}
+    extra = {"name":"B","core":"CCO","assignments":{"S2":[]}}
+    result = verified_grouped_limits(rows,[group,extra])
+    assert result and result["summary"]["verified"] == 3 and result["summary"]["observed_only"]
+    assert not _unique_bridge_ends({**group,"core":"[*:1]c1ccccn1.[*:2]c1ccccn1"},rows[:2])
+    assert not verified_grouped_limits(rows,[{**group,"assignments":{"S0":["C([*:1])[*:2]"],
+                                                                      "S1":["C([*:1])[*:2]"]}},extra])
 
 
 def prepare(client, project, raw):

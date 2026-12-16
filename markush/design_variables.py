@@ -28,7 +28,10 @@ def _values(group):
                 return None
             return index, None, False
         port.SetAtomMapNum(0)
-        return index, Chem.MolToSmiles(mol, isomericSmiles=True), neighbour.IsInRing()
+        # A fragment attached through a ring may include extra side chains.
+        # Preserve its R label and existing split references in that case.
+        whole_ring = neighbour.IsInRing() and all(a.IsInRing() for a in mol.GetAtoms() if a.GetAtomicNum())
+        return index, Chem.MolToSmiles(mol, isomericSmiles=True), whole_ring
 
     columns = defaultdict(dict)
     for key, parts in group["assignments"].items():
@@ -41,7 +44,7 @@ def _values(group):
 
 
 def pendant_rings(group):
-    """Name only single-bonded positions where every observed value starts in a ring."""
+    """Name only single-bonded positions consisting exclusively of ring atoms."""
     if group.get("sub_definitions") or group.get("partial_evidence"):
         return None
     graph = molecule(group["core"])
