@@ -470,6 +470,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const batchAction=Boolean(batchTask)
   const [schemeMessage,setSchemeMessage]=useState('')
   const switchingScheme=Boolean(schemeMessage)
+  const drawingRef=useRef(null)
   const [expandedSchemes,setExpandedSchemes]=useState(true)
   const [schemePreview,setSchemePreview]=useState(null)
   const [schemeOriginal,setSchemeOriginal]=useState(null)
@@ -591,7 +592,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     (programTotalJob?.status==='done'&&Boolean(programTotal?.model_reason))
   const canRequestModel=Boolean(data.stage1_model_available&&!old&&version?.revision.stage===1&&
     !hasUniqueTrack&&outcome?.exact&&outcome.generated_count>1&&needsModelFormula)
-  const showAssistedPanel=!hasUniqueTrack&&!groupedReference&&(canRequestModel||Boolean(assistedJob))
+  const showAssistedPanel=!groupedReference&&(canRequestModel||Boolean(assistedJob&&(!hasUniqueTrack||!old)))
   const compareFormulas=Boolean((hasUniqueTrack&&hasGroupedTrack)||groupedReference||savedDraft&&
     (savedGroups.length>1||(alreadyUnique&&total?.draft&&!total.equivalent)))
   const previewingTotal=Boolean(old&&!groupedReference&&compareFormulas&&outcome?.exact&&total?.draft&&
@@ -784,6 +785,23 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       })
     } finally { setSchemeMessage('') }
   }
+  async function previewDesign(identifier) {
+    if (old||!programResponse?.id||switchingScheme||versionSwitching) return
+    const job=programResponse.id
+    const path=totalFormulaPath+'/designs/'+encodeURIComponent(identifier)
+    setSchemeMessage('正在复核候选的变量与成文范围…')
+    try {
+      await run(async()=>{
+        const candidate=await api(path+'?job_id='+encodeURIComponent(job))
+        setSchemePreview({candidate,draft:candidate.draft,title:candidate.title,reason:candidate.blocked,groupName:null,
+          body:{expected_head:revisionId},design:{path,body:{job_id:job,preview:candidate.preview}}})
+      })
+    } finally { setSchemeMessage('') }
+  }
+  function editDesign(stats) {
+    drawingRef.current?.openFormula({name:stats.title,core:stats.cores[0],
+      x_sites:stats.x_sites?.[0],atom_choices:stats.atom_choices?.[0]})
+  }
   async function adoptScheme() {
     if (!schemePreview || schemePreview.reason || switchingScheme || versionSwitching ||
         old || schemePreview.body.expected_head!==revisionId) return
@@ -791,7 +809,8 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     setSchemeMessage('正在采用该方案…')
     try {
       await run(async()=>{
-        await api(root+'/stage1-scheme/switch',{method:'POST',body})
+        const design=schemePreview.design
+        await api(design?.path||root+'/stage1-scheme/switch',{method:'POST',body:design?.body||body})
         setSchemePreview(null)
         pendingDraftGroupRef.current=groupName
         setSchemeChoice(null)
@@ -1048,7 +1067,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
             </button>
           )}
           {canDraw&&<section aria-label="整批手绘" id={drawingEntryId} tabIndex={-1}>
-            <BatchDrawing autoAdvice={data.chain_ai_auto} root={root} batchId={batch.id} initialFormula={followUp?.formula}
+            <BatchDrawing drawingRef={drawingRef} autoAdvice={data.chain_ai_auto} root={root} batchId={batch.id} initialFormula={followUp?.formula}
               records={batch.records} formulas={version?.revision.data.groups} revisionId={revisionId} {...{openEditor,onSaved}}
               disabled={Boolean(batchAction||stage1CoverageBusy||switchingScheme||versionSwitching||(!version&&buildingCandidates))}/>
           </section>}
@@ -1119,7 +1138,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       <Stage1ClaimPreview draft={schemePreview.draft} source={source} version={schemePreview.saved||version}
         totalCheck={schemePreview.candidate?.check} outcome={schemePreview.saved?.job.result}
         alignment={schemePreview.candidate?.alignment||schemePreview.saved?.job.result?.alignment}
-        wordPath={schemePreview.saved ? root+'/revisions/'+schemePreview.saved.revision.id+'/word'
+        wordPath={schemePreview.design ? null : schemePreview.saved ? root+'/revisions/'+schemePreview.saved.revision.id+'/word'
           : totalFormulaPath+'/word'+(schemePreview.body.assisted?'?assisted=true':'')}/>
     </Modal>}
     {schemeOriginal&&<Modal title={schemeOriginal.title+'原图'} wide onClose={()=>setSchemeOriginal(null)}>
@@ -1142,7 +1161,9 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       switchingScheme={switchingScheme||versionSwitching}
       result={total} loadError={response?.error} inputCount={source?.records.length}
       job={totalFormulaJob} current={!old} compact={!compareFormulas}
-      onSwitchScheme={previewStage1Scheme}
+      onSwitchScheme={previewStage1Scheme} onDesignPreview={previewDesign}
+      onDesignEdit={canDraw&&!batchAction&&!stage1CoverageBusy?editDesign:null}
+      model={data.stage1_model_available&&!old} modelBusy={['running','queued'].includes(assistedJob?.status)}
       onViewOriginal={setSchemeOriginal}
       onPreview={(mode,groupName)=>choosePreview(mode==='total'&&showingAssisted?'assisted':mode,groupName)}/>
       : <div className="panel-head"><div><h2>{stage1Structure?'通式与分子':'结构与权利要求'}</h2>

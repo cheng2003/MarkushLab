@@ -36,13 +36,16 @@ export function selectedSites(editor, molfile, cutBond) {
   return {molfile,atom_count:coords.length,...(edge ? {bond:chosen} : {atoms:chosen})}
 }
 
-export function SelectionTools({representativeId, onPreview, preview, onApply, onCancel, onRestore, count}) {
+export function SelectionTools({representativeId, onPreview, preview, onApply, onCancel, onRestore, count, canMerge}) {
   if (preview) return <div className="canvas-selection-preview" role="group" aria-label="选区预览">
     <strong>选择要载入画布的结构</strong>
     {preview.options.map(option=><div key={option.core}>
+      {option.merged&&<span>将 {option.merged.join('、')} 和选区内的骨架合并为 {option.labels[0]}。
+        原位取值将不再单列，整批重新试算并预检后才能另存。</span>}
       <Mol smiles={option.core} xSites={count} compact monochrome alt={'选区预览 '+option.labels.join('、')}/>
       <button type="button" className="button secondary small" onClick={()=>onApply(option)}>
         {preview.options.length>1 ? '保留此侧（'+option.atoms+' 个原子）'
+          : option.merged ? '确认合并为 '+option.labels[0]
           : preview.label ? '设为 '+preview.label : '使用此母核'}
       </button>
     </div>)}
@@ -54,6 +57,8 @@ export function SelectionTools({representativeId, onPreview, preview, onApply, o
     <div className="chips">
       <button type="button" className="chip" onClick={()=>onPreview()}>保留选区为母核</button>
       <button type="button" className="chip" onClick={()=>onPreview({cutBond:true})}>按选中键切分</button>
+      {canMerge&&<button type="button" className="chip" title="一起框选至少两个编号 R 位及其相连骨架"
+        onClick={()=>onPreview({merge:true})}>合并选中 R 位</button>}
     </div>
     {onRestore&&<button type="button" className="text-button" onClick={onRestore}>还原上次选区操作</button>}
   </div>

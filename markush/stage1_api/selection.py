@@ -22,6 +22,7 @@ class CanvasSelection(Strict):
     atoms: list[Index] | None = Field(None, min_length=1, max_length=1000)
     bond: tuple[Index, Index] | None = None
     label: str | None = Field(None, min_length=1, max_length=12)
+    merge: bool = Field(False, strict=True)
     reference: str | None = Field(None, min_length=1, max_length=4000)
 
 
@@ -70,10 +71,7 @@ def _split(mol, keep, edges, ports):
     return sides
 
 
-def _contract(mol, selected, fixed, other, ports, label):
-    # One or two bonds to the rest of the structure can become one named site.
-    if len(Chem.GetMolFrags(other)) != 1 or len(ports) > 2:
-        raise ValueError("请框选一个连续片段，选区与母核之间应有一或两条连接键。")
+def _check_label(mol, selected, label):
     if (not CUSTOM_VAR_LABEL.fullmatch(label) or re.fullmatch(r"[RX]\d+", label)
             or any(site_display_name(a) == label for a in draft_attachment_atoms(mol).values())):
         raise ValueError("请选择未使用的片段名称，例如 L、L1 或环A。")
@@ -90,6 +88,29 @@ def _contract(mol, selected, fixed, other, ports, label):
     if label.startswith("环") and not any(set(ring) <= selected for ring in mol.GetRingInfo().AtomRings()):
         raise ValueError("请框选完整的环系后再设置环变量。")
 
+
+def _merge_sites(mol, selected, sites, edges):
+    # Only an explicit merge can consume a site. Never expand a user's selection.
+    names = {site: site_display_name(a) for site, a in sorted(sites.items()) if a.GetIdx() in selected}
+    if len(names) < 2 or not any(mol.GetAtomWithIdx(i).GetAtomicNum() > 1 for i in selected):
+        raise ValueError("请一起框选至少两个编号 R 位和它们相连的骨架原子。")
+    if any(not re.fullmatch(r"R[1-9]\d*", name) for name in names.values()):
+        raise ValueError("只能合并编号 R 位，请保留已命名的链长、环或其他片段变量。")
+    if any(not b.GetBeginAtom().GetAtomicNum() or not b.GetEndAtom().GetAtomicNum() for b in edges):
+        raise ValueError("切口不能经过变量。请选全 R 位和它们相连的骨架，并保留其他变量的连接。")
+    for idx in selected:
+        atom = mol.GetAtomWithIdx(idx)
+        if atom.GetAtomicNum() and atom.GetAtomMapNum():
+            raise ValueError("选区含骨架 X 位，请保留该位置并调整合并范围。")
+        if atom.GetChiralTag() or any(b.GetStereo() for b in atom.GetBonds()):
+            raise ValueError("选区含立体标记，请保留立体中心和有构型的双键后再合并。")
+    return names
+
+
+def _contract(fixed, other, ports, label):
+    # One or two bonds to the rest of the structure can become one named site.
+    if len(Chem.GetMolFrags(other)) != 1 or len(ports) > 2:
+        raise ValueError("请框选一个连续片段，选区与母核之间应有一或两条连接键。")
     # Record which new port touches each retained atom. Re-open the contracted
     # drawing below with that same orientation and demand exact reconstruction.
     connections = {}
@@ -111,30 +132,33 @@ def _contract(mol, selected, fixed, other, ports, label):
     result = _zip(fixed, piece.GetMol(), ports)
     new_site, = [a for a in result.GetAtoms() if not a.GetAtomicNum() and not a.GetAtomMapNum()]
     new_site.SetAtomMapNum(site)
-    new_site.SetProp("atomLabel", label)
+    if label:
+        new_site.SetProp("atomLabel", label)
     edges = list(new_site.GetBonds())
     orientation = [b.GetOtherAtom(new_site).GetIntProp("_connection") for b in edges]
     reopened, _ = _split(result, set(range(result.GetNumAtoms())) - {new_site.GetIdx()}, edges, orientation)
     return result, reopened
 
 
-def _candidate(mol, keep, label):
+def _candidate(mol, keep, label, *, merge=False):
     all_atoms = set(range(mol.GetNumAtoms()))
     selected = all_atoms - keep
     if not selected or not keep:
         raise ValueError("请保留部分骨架，并在选区外留出要替换的片段。")
     if not any(mol.GetAtomWithIdx(i).GetAtomicNum() > 1 for i in keep):
         raise ValueError("保留部分至少需要一个真实的骨架原子。")
-    if any(not mol.GetAtomWithIdx(i).GetAtomicNum() or mol.GetAtomWithIdx(i).GetAtomMapNum() for i in selected):
-        raise ValueError("该切法会移除现有变量。请把已有变量和相连原子一起保留。")
     edges = [b for b in mol.GetBonds() if (b.GetBeginAtomIdx() in keep) != (b.GetEndAtomIdx() in keep)]
+    sites = draft_attachment_atoms(mol)
+    merged = _merge_sites(mol, selected, sites, edges) if merge else {}
+    if not merge and any(not mol.GetAtomWithIdx(i).GetAtomicNum() or mol.GetAtomWithIdx(i).GetAtomMapNum()
+                         for i in selected):
+        raise ValueError("该切法会移除现有变量。请把已有变量和相连原子一起保留。")
     if (not edges or len(edges) > 32
             or any(b.GetBondType() != Chem.BondType.SINGLE or
                    not b.GetBeginAtom().GetAtomicNum() or not b.GetEndAtom().GetAtomicNum() for b in edges)):
         raise ValueError("请在真实原子之间的单键处分界，单次最多设置 32 个切口。")
     if not label and any(b.IsInRing() for b in edges):
         raise ValueError("选区切断了环，请保留完整环系。环内碳链长度可在变量设置中调整。")
-    sites = draft_attachment_atoms(mol)
     reserved = {a.GetAtomMapNum() for a in mol.GetAtoms()}
     names = {site_display_name(a) for a in sites.values()}
     available = (p for p in count(1) if p not in reserved and f"R{p}" not in names)
@@ -143,7 +167,9 @@ def _candidate(mol, keep, label):
         raise ValueError("本次可使用的连接位编号不足。")
     fixed, other = _split(mol, keep, edges, ports)
     if label:
-        candidate, fixed = _contract(mol, selected, fixed, other, ports, label)
+        _check_label(mol, selected, label)
+    if label or merge:
+        candidate, fixed = _contract(fixed, other, ports, label)
     else:
         if len(Chem.GetMolFrags(fixed)) != 1:
             raise ValueError("请保留一段连续的母核。若要替换中间片段，可框选片段后设置 L。")
@@ -153,11 +179,22 @@ def _candidate(mol, keep, label):
     if (roundtrip is None or serialize_draft_mol(roundtrip) != smiles
             or serialize_draft_mol(_zip(fixed, other, ports)) != serialize_draft_mol(mol)):
         raise ValueError("所选切口未能完整保留原结构或立体信息，请调整选区。")
-    return {"core": smiles, "atoms": sum(mol.GetAtomWithIdx(i).GetAtomicNum() > 1 for i in keep),
-            "labels": [label] if label else [f"R{port}" for port in ports]}
+    option = {"core": smiles, "atoms": sum(mol.GetAtomWithIdx(i).GetAtomicNum() > 1 for i in keep),
+              "labels": [label] if label else [f"R{port}" for port in ports]}
+    if merge:
+        new_name = f"R{ports[0]}"
+        expected = {n: site_display_name(a) for n, a in sites.items() if n not in merged}
+        expected[ports[0]] = new_name
+        actual = {n: site_display_name(a) for n, a in draft_attachment_atoms(roundtrip).items()}
+        if actual != expected:
+            raise ValueError("合并会改变其他变量，请调整选区。")
+        option.update(labels=[new_name], merged=list(merged.values()))
+    return option
 
 
 def preview_selection(body):
+    if body.merge and (not body.atoms or body.label or body.bond):
+        raise ValueError("请单独框选要合并的 R 位和它们相连的骨架。")
     if (body.atoms is None) == (body.bond is None) or (body.bond and body.label):
         raise ValueError("请只选择要保留的原子、待替换的片段或一条切分键。")
     if not re.search(r"V3000\s*$", body.molfile, re.MULTILINE):
@@ -185,9 +222,9 @@ def preview_selection(body):
         raise ValueError("选择的原子不存在或重复，请重新框选。")
     if body.atoms:
         keep = set(body.atoms)
-        if body.label:
+        if body.label or body.merge:
             keep = set(range(body.atom_count)) - keep
-        return {"original": original, "options": [_candidate(mol, keep, body.label)]}
+        return {"original": original, "options": [_candidate(mol, keep, body.label, merge=body.merge)]}
 
     edge = mol.GetBondBetweenAtoms(*body.bond)
     if not edge or edge.IsInRing() or edge.GetBondType() != Chem.BondType.SINGLE:
