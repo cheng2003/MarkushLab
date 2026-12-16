@@ -122,3 +122,50 @@ def test_optional_direct_link_survives_reopen_without_text_and_can_be_withdrawn(
     assert trial["undoable_ids"] == ["M1"]
     again = good(client.post(path+"/assist",json=body))
     assert {key for pick in again["selections"] for key in pick["ids"]} == {"M1"}
+
+
+@pytest.mark.parametrize("tail", ["Oc2ccccc2F", "CC2CCN(C)CC2", "Sc2ncc3cc(Cl)ccc3c2"])
+def test_required_middle_ring_can_be_a_substituted_end_after_a_direct_link(tail):
+    from markush.chemistry import direct_bond_type, molecule, split_linked_r_values
+    from markush.stage1_drawing import catalog_version
+
+    core = normalize_markush_smiles(BASE.format(TRIPLE))
+    rows = import_csv(data([tail,"OCC"]), retain_unspecified=True)
+    trial = catalog(dict(formula=dict(core=core),records=rows,protected=[],history={}))
+    assert set(trial["auto"])=={"M0","M1"}
+    trial = catalog(dict(formula=dict(core=core),records=rows[:1],protected=[],history={},check_cut_preference=True))
+    assert catalog_version(dict(core=core)) != catalog_version(dict(core=BASE.format(PAIR)))
+    assert not trial["auto"]
+    family, = trial["families"]
+    placements = set()
+    for option in family["options"]:
+        parts = option["assignments"]["M0"]
+        assert rebuild(core,parts)==rows[0]["key"]
+        values, _ = split_linked_r_values(parts)
+        head, middle, end = [molecule(values[k]) for k in ("R17","R6","R9")]
+        assert head.GetNumHeavyAtoms() and end.GetNumHeavyAtoms()
+        if middle.GetRingInfo().NumRings():
+            placements.add("middle")
+        if direct_bond_type(middle) and end.GetRingInfo().NumRings():
+            placements.add("end")
+    assert placements=={"middle","end"}
+
+
+@pytest.mark.parametrize("longer,shorter", [("OCF","OC"), ("Oc2ccc(OC)cc2","Oc2cccnc2"), ("NC2CCC(Cl)CC2","NC2CCCCC2")])
+def test_shorter_peer_exposes_direct_link_but_cannot_decide_it(longer,shorter):
+    from markush.chemistry import direct_bond_type, molecule, split_linked_r_values
+
+    core = normalize_markush_smiles(BASE.format(TRIPLE))
+    rows = import_csv(data([longer,shorter]),retain_unspecified=True)
+    request = dict(formula=dict(core=core),records=rows,protected=[],history={})
+    trial = catalog(request)
+    options = next(f["options"] for f in trial["families"] if "M0" in f["ids"])
+    assert "M0" not in trial["auto"] and "M0" in trial["cut_ids"]
+    found = set()
+    for option in options:
+        parts = option["assignments"]["M0"]
+        assert rebuild(core,parts)==rows[0]["key"]
+        links,_ = split_linked_r_values(parts)
+        found.add(bool(direct_bond_type(molecule(links["R6"]))))
+        assert not option["suggested_ids"]
+    assert found=={False,True}

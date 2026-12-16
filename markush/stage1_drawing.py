@@ -308,11 +308,12 @@ def _reference_hints(group, auto, families, history):
 
 
 def catalog_version(formula):
-    """Invalidate only old trials that stopped at the pre-pruning X budget."""
+    """Keep previous jobs outside the changed candidate domains usable."""
     choices = formula.get("atom_choices") or {}
-    if prod(map(len, choices.values())) > MAX_X_COMBINATIONS:
-        return f"{DRAW_VERSION}.x1"
-    return DRAW_VERSION
+    version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
+    if formula.get("core") and len(linked_r_chain(molecule(formula["core"]))) > 1:
+        return f"{version}.inner1"
+    return version
 
 
 def catalog(payload):
@@ -336,10 +337,11 @@ def catalog(payload):
     # Keep the preference itself out of the reusable job. An explicit preference
     # must be checked before classifying any linked cut as an automatic result.
     review = payload.get("check_cut_preference")
+    from .stage1_candidates import supplement_cuts, supplement_inner_links
+    inputs = {r["id"]:r["key"] for r in active}
+    supplement_inner_links(group,auto,undecided,inputs,history,review=review)
     if review or history:
         from .drawing_alternatives import reviewed_cuts
-        from .stage1_candidates import supplement_cuts
-        inputs = {r["id"]:r["key"] for r in active}
         supplement_cuts(group, undecided, inputs, history, review=review)
         for key, parts in list(auto.items()):
             lesson = history.get(key,{}).get("chosen")
@@ -371,7 +373,7 @@ def catalog(payload):
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
     labels = site_names(group["core"])
     return {**group, "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
-            "position_choices":positions, "cut_ids":[k for k,item in undecided.items() if item.get("unsplit")],
+            "position_choices":positions, "cut_ids":[k for k,item in undecided.items() if item.get("unsplit") or item.get("inner_link")],
             "reviewed_cut_ids":[k for k,item in undecided.items() if item.get("reviewed_cut")],
             "protected_ids":[r["id"] for r in rows if r["id"] in protected and not r["problems"]],
             "undoable_ids":undoable, "pending":[dict(id=k, reason=v["reason"],
