@@ -40,13 +40,17 @@ function RichText({block,desk}){
 }
 
 function ChangeText({desk,block,initial,onClose}){
-  const [text,setText]=useState(initial??block.text)
+  const temporary=JSON.stringify(['paragraph',desk.workspace.actor,desk.path,block.key,block.basis,desk.view.serial])
+  const [draft]=useState(()=>stored(temporary,null))
+  const [text,setText]=useState(initial??draft??block.text)
+  useEffect(()=>{remember(temporary,text)},[temporary,text])
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   async function save(action) {
     setBusy(true);setError('')
     try {
       await desk.save('/edit',{key:block.key,action,...(action==='write'?{text}:{})})
+      try{sessionStorage.removeItem(temporary)}catch{}
       onClose()
     } catch(e){setError(e.message)}
     finally{setBusy(false)}
@@ -56,6 +60,7 @@ function ChangeText({desk,block,initial,onClose}){
       <b>当前系统原文</b><p>{block.system}</p>
       {block.conflict&&<><b>旧版人工文字</b><p className="wd-alert">{block.conflict.text}</p>
         <button className="text-button" onClick={()=>setText(block.conflict.text)}>复制旧文到编辑区</button></>}
+      {draft!=null&&draft!==block.text&&initial==null&&<p>已恢复本标签页未提交的文字，仅保存段落后才用于导出。</p>}
       <label>人工正文<textarea aria-label="人工正文" value={text} rows="5" maxLength={20000}
         onChange={e=>setText(e.target.value)} disabled={busy}/></label>
       <small>请保留变量名、实际取值和片段标记。文字编辑不改变结构，语义需人工核对。</small>
@@ -82,7 +87,7 @@ function Nested({entry}){
 
 function Paragraph({desk,block}){
   const column=desk.view.variables.find(c=>c.key===block.columns[0])
-  return <div className={'wd-paragraph'+(block.conflict?' conflict':'')} data-block={block.key}>
+  return <div className={'wd-paragraph'+(block.conflict?' conflict':'')+(desk.anchor===block.key?' wd-anchor':'')} data-block={block.key}>
     <div className="wd-para-tools">
       {(block.manual||block.conflict)&&<small>{block.conflict?'结构已变 · 需选择':'人工修改'}</small>}
       <button className="wd-edit" disabled={desk.view.reviewed}
@@ -96,9 +101,12 @@ function Paragraph({desk,block}){
 
 function Values({desk,column}){
   const {workspace,view}=desk
+  const definitions=view.blocks.filter(b=>b.section==='definition'&&b.columns.includes(column.key))
   return <>
     <div className="v2-row"><h3>{column.label} · {column.values.length} 种完整取值</h3>
       {column.slot.startsWith('R')&&!view.reviewed&&<button className="text-button" onClick={()=>desk.rename(column)}>修改名称</button>}</div>
+    {!view.reviewed&&definitions.map((b,i)=><button key={b.key} className="button secondary small"
+      onClick={()=>desk.edit(b)}>修改 {column.label} 定义{definitions.length>1?' · '+(i+1):''}</button>)}
     <div className="wd-values">
       {column.values.map((item,i)=><div key={item.id}>
         <button className="wd-value" onClick={()=>desk.trace(column,item.lines[0])} title="返回取代基核对并调整结构">
@@ -135,10 +143,21 @@ function Navigator({desk}){
       <span>正文覆盖 {view.check.covered} / {view.rows.length}</span>
       <span>输入待核对 {view.check.pending} 条</span>
       {!view.check.complete&&<strong className="v2-warn">组合范围尚未核完</strong>}
-      {!!(view.check.extra||view.check.examples)&&<strong className="v2-warn">
+      {!!(view.check.extra||view.check.examples)&&<strong className="ws-scope-note">
         清单外结构 {(!view.check.complete||view.check.extra==null)?'至少 ':''}{view.check.extra??view.check.examples} 个
       </strong>}
-      <small>不含人工改写和建议扩展。两者均需复核。</small>
+      <b>整稿正文复核</b>
+      <span>与核验依据一致 {view.check.final.confirmed} / {view.rows.length}</span>
+      {view.check.final.pending>0&&<details>
+        <summary>待复核 {view.check.final.pending} 条</summary>
+        {view.rows.filter(r=>r.wording!=='定义与核验依据一致').map(r=>
+          <p key={r.line}>{r.id||'行 '+r.line} · {r.wording}</p>)}
+      </details>}
+      {view.check.final.changes.map(c=><button key={c.key} className="text-button" onClick={()=>{
+        const b=view.blocks.find(b=>b.key===c.key)
+        if(b)desk.edit(b)
+      }} disabled={view.reviewed}>{labels[c.section]} · 影响 {c.lines.length} 条</button>)}
+      <small>基础稿逐行核对。改过的上位、优选及分层文字需人工复核，单选导出不代表整稿覆盖。</small>
     </div>
   </aside>
 }
@@ -182,7 +201,12 @@ function ScopeDesk({desk}){
         <p>先核对右侧实际取值，再选择上位定义和优选范围。下一级取代基不会改变原通式的连接位置。</p>
         <div className="wd-tags">{active.categories.map((c,i)=><span key={i}>{c.name} · {c.count}</span>)}</div>
         {active.uncovered>0&&<p className="wd-alert">尚有 {active.uncovered} 种取值未归入规则类别，请核对具体结构。</p>}
-        {blocks.map(b=><section key={b.key} className="wd-level"><h3>{labels[b.section]}</h3><Paragraph desk={desk} block={b}/></section>)}
+        {blocks.map(b=><section key={b.key} className="wd-level"><h3>{labels[b.section]}</h3><Paragraph desk={desk} block={b}/>
+          {b.joint&&<details><summary>共同成环的原始编号 · {b.joint.length} 条</summary>
+            <p>同时选中对应变量可导出联合定义。原编号 {view.rows.filter(r=>b.joint.includes(r.line)).map(r=>r.id).join('、')}</p></details>}
+          {b.multiplicity&&<details><summary>查看各编号的取代数与适用位置</summary><p>仅在共同选择这些位点时导出。m 只记录实际取代数，仍需核对位置组合。</p>
+            {view.rows.filter(r=>b.multiplicity[r.line]!=null).map(r=><span key={r.line}>{r.id} · m = {b.multiplicity[r.line]}　</span>)}</details>}
+        </section>)}
         {!blocks.length&&<p>未找到安全的自动概括方式，请先保留实际取值。</p>}
         {!!active.additions.length&&<Assist desk={desk} key={active.key} column={active}/>}
       </>:<p>固定结构没有需要分层的变量。可直接进入正文。</p>}
@@ -208,7 +232,7 @@ function Paper({desk}){
   const has=key=>sections.includes(key)
   const cap=column=>engine.structures[column.group].label+' · '+column.label
   const drawn=new Set()
-  const paragraphs=view.blocks.filter(b=>scoped.has(b.section)&&has(b.section)&&selected.some(c=>b.columns.includes(c.key)))
+  const paragraphs=view.blocks.filter(b=>scoped.has(b.section)&&has(b.section)&&b.columns.every(key=>selected.some(c=>c.key===key)))
   return <div className="wd-sheet" ref={desk.paper}>
     <article className="wd-paper">
       <div className="wd-running">待核对稿</div>
@@ -236,9 +260,9 @@ function Paper({desk}){
         <h4>{cap(selected.find(c=>b.columns.includes(c.key)))}</h4><Paragraph block={b} desk={desk}/></React.Fragment>)}
       {(has('preferred')||has('layers')||has('actual'))&&<h2>{has('preferred')||has('layers')?'优选实施方案':'具体取代基'}</h2>}
       {selected.map(c=>{
-        const items=paragraphs.filter(b=>b.columns.includes(c.key)&&b.section!=='maximum')
+        const items=paragraphs.filter(b=>b.columns[0]===c.key&&b.section!=='maximum')
         if(!items.length&&!has('actual'))return null
-        return <React.Fragment key={c.key}><h4>{cap(c)}</h4>
+        return <React.Fragment key={c.key}><h4 data-block={'actual:'+c.key}>{cap(c)}</h4>
           {items.map(b=><Paragraph key={b.key} block={b} desk={desk}/>)}
           {has('actual')&&<ActualParagraph column={c}/>}</React.Fragment>
       })}
@@ -250,8 +274,8 @@ function Paper({desk}){
           <ActualParagraph column={c} index/></div>)}
         <table><thead><tr><th>行号</th><th>编号</th><th>基础稿</th><th>实际取值序号</th></tr></thead>
           <tbody>{view.rows.map(row=><tr key={row.line}><td>{row.line}</td><td>{row.id}</td>
-            <td>{[{verified:'还原一致',unassigned:'未匹配',unverified:'还原待核对',invalid:'输入异常'}[row.status]||'待核对',
-              ...row.reasons.filter(Boolean)].join('，')}</td>
+            <td>{[{verified:'还原一致',ambiguous:'多种归属待确认',unconfirmed:'切口待确认',excluded:'已排除或撤回',incomplete:'未核完',unassigned:'未匹配',unverified:'还原待核对',invalid:'输入异常'}[row.status]||'待核对',
+              row.wording,...row.reasons.filter(Boolean)].join('，')}</td>
             <td>{selected.flatMap(c=>c.values.map((v,i)=>v.lines.includes(row.line)?cap(c)+'（'+(i+1)+'）':null)).filter(Boolean).join('、')||'—'}</td>
           </tr>)}</tbody></table>
       </div>}
@@ -279,7 +303,8 @@ function ExportSettings({desk}){
           {selected.length===view.variables.length?'清空选择':'选择全部变量'}</button></div>
       <div className="wd-options wd-picks">{view.variables.map(c=><label key={c.key}>
         <input type="checkbox" checked={variables.includes(c.key)} onChange={()=>selectVariables(toggle(variables,c.key))}/>
-        {view.engine.structures[c.group].label} · {c.label} · {c.values.length} 种</label>)}</div>
+        {view.engine.structures[c.group].label} · {c.label} · {c.values.length} 种
+        {c.values.some(v=>v.pending.length>0)&&<small className="v2-warn">待核对</small>}</label>)}</div>
       {sections.includes('definition')&&<small>完整通式定义始终包含全部位点。若只需要单个变量，请使用“仅导出”。</small>}
     </>}
     <label className="wd-format">结构格式
@@ -288,8 +313,25 @@ function ExportSettings({desk}){
         <option value="chemdraw" disabled={!view.word_available}>ChemDraw 对象{!view.word_available?'（本机不可用）':''}</option>
       </select>
     </label>
-    <p>整批 {view.check.pending} 条待核对。人工文字、优选和上位范围需另行审核。</p>
-    <small>核对附表单独分页。导出前将检查所选段落、结构图及排列。</small>
+    <div className="wd-proof">
+      <b>导出前核对</b>
+      <small>结构版 {view.revision.slice(0,8)} · 文字版 {view.serial}</small>
+      {view.check.final.changes.filter(c=>sections.includes(c.section)&&(c.section==='definition'||
+        c.columns.every(k=>variables.includes(k)))).map(c=><small className="v2-warn" key={c.key}>
+        本次所选{labels[c.section]}有人工改动，涉及 {c.lines.length} 条输入
+      </small>)}
+      {hasVariables&&<span>{selected.length} 个变量 · {selected.reduce((n,c)=>n+c.values.length,0)} 种取值（各变量分别计数）</span>}
+      {hasVariables&&selected.map(c=><small key={c.key}>
+        {view.engine.structures[c.group].label} · {c.label} · {c.values.length} 种
+        {c.values.length===0?' · 缺少实际值':c.values.some(v=>v.pending.length)?
+          ' · 待复核 '+[...new Set(c.values.flatMap(v=>v.pending))].join('、'):''}
+      </small>)}
+      <span>整稿正文待复核 {view.check.final.pending} 条</span>
+      <small>核对附表另起一页，也可以独立下载。</small>
+      <button className="text-button" disabled={desk.busy||!!view.variables.length&&!variables.length} onClick={e=>desk.download(e,['audit'])}>单独导出核对表</button>
+      {sections.includes('audit')&&sections.length>1&&<button className="text-button" disabled={desk.busy}
+        onClick={e=>desk.download(e,sections.filter(k=>k!=='audit'))}>只导出正文，不含核对表</button>}
+    </div>
   </>
 }
 
@@ -316,9 +358,11 @@ function WorkspaceContent({workspace,path,view,setView,scopeView,inspect}){
   const key=JSON.stringify(['writing',actor,root,batch.id])
   const refKey=key+'.cursor'
   const [target,setTarget]=useState(()=>stored(refKey,{}))
-  const active=view.variables.find(c=>c.key===target.column)||view.variables[0]
+  const active=view.variables.find(c=>c.group===target.group&&c.slot===target.slot)||
+    view.variables.find(c=>c.key===target.column)||view.variables[0]
   const [dialog,setDialog]=useState(null)
-  const [settings,setSettings]=useState(true)
+  const [settings,setSettings]=useState(()=>!target.returning)
+  useEffect(()=>{if(target.returning)remember(refKey,{...target,returning:false})},[refKey])
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const [notice,setNotice]=useState('')
@@ -334,7 +378,7 @@ function WorkspaceContent({workspace,path,view,setView,scopeView,inspect}){
   const paper=useRef()
   const conflicts=view.blocks.filter(b=>b.conflict)
   function changeTarget(column,anchor){
-    const next={column:column.key,anchor}
+    const next={column:column.key,group:column.group,slot:column.slot,anchor}
     setTarget(next);remember(refKey,next)
   }
   function locate(c,anchor=null){
@@ -344,10 +388,14 @@ function WorkspaceContent({workspace,path,view,setView,scopeView,inspect}){
   useEffect(()=>{
     if(!target.anchor||scopeView||!paper.current)return
     const node=Array.from(paper.current.querySelectorAll('[data-block]')).find(n=>n.dataset.block===target.anchor)
-    if(node)paper.current.scrollTop+=node.getBoundingClientRect().top-paper.current.getBoundingClientRect().top-65
+    const dest=node||Array.from(paper.current.querySelectorAll('[data-block]')).find(n=>
+      view.blocks.some(b=>b.key===n.dataset.block&&b.columns.includes(active?.key)))
+    if(dest)paper.current.scrollTop+=dest.getBoundingClientRect().top-paper.current.getBoundingClientRect().top-65
   },[target.anchor,scopeView])
   function trace(c,line){
-    remember(key+'.trace',{key:c.key,line})
+    const block=view.blocks.find(b=>b.columns.includes(c.key)&&sections.includes(b.section))
+    remember(refKey,{column:c.key,group:c.group,slot:c.slot,anchor:target.anchor||block?.key||'actual:'+c.key,returning:true})
+    remember(key+'.trace',{key:c.key,line,from:view.revision,step:scopeView?'scope':'document'})
     navigate({step:'check',line:line||null})
   }
   function selectSections(next){
@@ -369,12 +417,13 @@ function WorkspaceContent({workspace,path,view,setView,scopeView,inspect}){
     setError('');setNotice('');setBusy(true)
     try{await task()}catch(e){setError(e.message)}finally{setBusy(false)}
   }
-  function download(e){
+  function download(e,requested=sections){
     e.preventDefault()
     execute(async()=>{
-      if(!sections.length)throw new Error('请先选择导出内容。')
+      if(!requested.length)throw new Error('请先选择导出内容。')
+      if(view.variables.length&&!variables.length&&requested.some(s=>scoped.has(s)||s==='audit'))throw new Error('请至少选择一个变量以生成取值索引。')
       const response=await fetch('/api'+path+'/word',{method:'POST',headers:{'Content-Type':'application/json','X-Markush-Request':'1'},
-        body:JSON.stringify({digest:view.digest,sections,variables,editable:format==='chemdraw'})})
+        body:JSON.stringify({digest:view.digest,sections:requested,variables,editable:format==='chemdraw'})})
       if(!response.ok){
         const reason=(await response.json().catch(()=>({}))).detail
         throw new Error(typeof reason==='string'?reason:'未能生成文件，请重新核对选项。')
@@ -383,12 +432,13 @@ function WorkspaceContent({workspace,path,view,setView,scopeView,inspect}){
       if(!['images','chemdraw'].includes(mode))throw new Error('无法确认 Word 结构格式。')
       const link=document.createElement('a')
       const url=URL.createObjectURL(await response.blob())
-      link.href=url;link.download='通式及实施方案-待核对稿-'+view.revision.slice(0,8)+'.docx'
+      const auditOnly=requested.length===1&&requested[0]==='audit'
+      link.href=url;link.download=(auditOnly?'核对表-':'通式及实施方案-待核对稿-')+view.revision.slice(0,8)+'.docx'
       link.click();setTimeout(()=>URL.revokeObjectURL(url),30000)
       setNotice(mode==='chemdraw'?'已生成 ChemDraw 对象版，请在桌面端验证编辑保存。':'已生成 Word，结构图为图片。')
     })
   }
-  const desk={workspace,view,path,active,locate,trace,settings,setSettings,paper,format,setFormat,
+  const desk={workspace,view,path,active,busy,download,anchor:target.anchor,locate,trace,settings,setSettings,paper,format,setFormat,
     variables,selected,sections,selectSections,selectVariables:setPicks,save,
     edit:(block,initial)=>setDialog({block,initial}),rename:column=>setDialog({column})}
   return <>

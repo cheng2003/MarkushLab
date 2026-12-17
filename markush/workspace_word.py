@@ -12,6 +12,8 @@ from .chemdraw import EditableFigures
 from .export import (add_claim_definition, add_structure_image, add_word_text,
                      claim_display_parts, configure_draft_styles, draft_word_variables)
 from .upper_layering import option_values
+from .workspace_word_audit import save_checked
+from .workspace_proof import verify_columns
 
 
 def verify_package(data, expected, paragraphs):
@@ -34,6 +36,7 @@ def verify_package(data, expected, paragraphs):
 def render(view, sections, columns, blocks, *, editable=False):
     if editable and not view["word_available"]:
         raise HTTPException(409, "未检测到本机的 ChemDraw 对象导出组件，请选择图片版 Word。")
+    verify_columns(view["variables"] if "definition" in sections else columns)
     engine = view["engine"]
     figures = {f["label"]: f for f in engine["fragments"]}
     pattern = draft_word_variables(engine, figures.values(), engine["body"])
@@ -42,7 +45,8 @@ def render(view, sections, columns, blocks, *, editable=False):
     doc = Document()
     doc.core_properties.title = "化合物通式及实施方案（待核对稿）"
     configure_draft_styles(doc)
-    doc.sections[0].header.paragraphs[0].add_run("待核对稿")
+    doc.sections[0].header.paragraphs[0].add_run(
+        f"待核对稿　结构版 {view['revision'][:8]}　文字版 {view['serial']}")
     objects = EditableFigures() if editable else None
     draw = objects.draw if objects else add_structure_image
     expected, paragraphs = [], []
@@ -164,7 +168,7 @@ def render(view, sections, columns, blocks, *, editable=False):
     if sections & {"preferred", "layers", "actual"}:
         doc.add_heading("优选实施方案" if sections & {"preferred", "layers"} else "具体取代基", level=1)
         for column in columns:
-            subset = [b for b in blocks if b["section"] in {"preferred", "layers"} and column["key"] in b["columns"]]
+            subset = [b for b in blocks if b["section"] in {"preferred", "layers"} and column["key"] == b["columns"][0]]
             if not subset and "actual" not in sections:
                 continue
             variable_heading(column)
@@ -190,6 +194,14 @@ def render(view, sections, columns, blocks, *, editable=False):
         doc.add_paragraph(f"共 {len(view['rows'])} 条输入，基础稿还原 {check['restored']} 条，"
                           f"基础稿正文覆盖 {check['covered']} 条，输入待核对 {check['pending']} 条。"
                           + note + "取值核验不包含人工文字和拟议扩展的语义审查。")
+        final = check["final"]
+        chosen = {block["key"] for block in blocks}
+        modified = [change for change in final["changes"] if change["key"] in chosen]
+        if modified:
+            lines = {line for change in modified for line in change["lines"]}
+            doc.add_paragraph(f"本次选中 {len(modified)} 处实质改动，涉及 {len(lines)} 条输入，需复核文字和实际取值。")
+        doc.add_paragraph(f"整稿正文与基础核验依据一致 {final['confirmed']} 条，仍待复核 {final['pending']} 条。"
+                          "该计数针对整稿。上位、分层和优选段落的实质修改需另行复核，单选内容不代表整稿覆盖。")
         # References use review order, which can differ from claim order. Make
         # this appendix self-contained even when no claim sections are selected.
         if any(c["values"] for c in columns):
@@ -199,7 +211,8 @@ def render(view, sections, columns, blocks, *, editable=False):
                     variable_heading(column)
                     actual(column, index=True)
         audit_labels = {"verified": "还原一致", "review": "待核对", "invalid": "输入异常",
-                        "unassigned": "未匹配", "unverified": "还原待核对"}
+                        "ambiguous": "多种归属待确认", "unconfirmed": "切口待确认",
+                        "excluded": "已排除或撤回", "incomplete": "未核完", "unassigned": "未匹配", "unverified": "还原待核对"}
         table = doc.add_table(rows=1, cols=4)
         table.style = "Table Grid"
         for cell, title in zip(table.rows[0].cells, ["原始行", "编号", "核对结果", "变量与实际取值序号"]):
@@ -208,12 +221,10 @@ def render(view, sections, columns, blocks, *, editable=False):
             refs = [engine["structures"][c["group"]]["label"]+" "+c["label"]+f"（{n+1}）"
                     for c in columns for n, value in enumerate(c["values"]) if row["line"] in value["lines"]]
             status = audit_labels.get(row["status"], "待核对")
-            note = "，".join([status, *filter(None, row["reasons"])])
+            note = "，".join([status, row["wording"], *filter(None, row["reasons"])])
             for cell, value in zip(table.add_row().cells, [str(row["line"]), row["id"], note, "、".join(refs)]):
                 cell.text = value or "—"
-    buffer = BytesIO()
-    doc.save(buffer)
-    data = buffer.getvalue()
+    data = save_checked(doc)
     if objects and expected:
         data = objects.embed(data)
         verify_package(data, expected, paragraphs)

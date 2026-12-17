@@ -13,7 +13,7 @@ def confirm_change(client, response):
     })
 
 
-def core_edit(client, path, *, json):
+def core_edit(client, path, *, json, allow_external=False):
     url = urlsplit(path)
     query = parse_qsl(url.query)
     def endpoint(action):
@@ -22,7 +22,7 @@ def core_edit(client, path, *, json):
     if preview.status_code != 200:
         return preview
     return client.post(endpoint("apply"), json={
-        "preview_id": preview.json()["preview_id"], "choice": "strict", "confirmed": True,
+        "allow_external": allow_external, "preview_id": preview.json()["preview_id"], "choice": "strict", "confirmed": True,
     })
 
 

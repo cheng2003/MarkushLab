@@ -4,6 +4,9 @@ __pycache__/
 node_modules/
 frontend/dist/
 frontend/dist-integration/
+frontend/dist-chemistry/
+frontend/dist-writing/
+frontend/dist-delivery/
 frontend/test-results/
 frontend/playwright-report/
 frontend/public/ketcher/

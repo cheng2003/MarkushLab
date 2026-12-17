@@ -302,7 +302,7 @@ def edit_router(edits, current):
     @api.post("/api/projects/{project}/revisions/{revision}/changes/apply", status_code=202)
     def apply_changes(project: str, revision: str, body: c.CoreApply, user=Depends(current)):
         owner = commits.owner(project, revision, user, "changes")
-        return commits.commit(owner, user, body.preview_id, body.choice, body.confirmed)
+        return commits.commit(owner, user, body.preview_id, body.choice, body.confirmed, allow_external=body.allow_external)
 
     @api.post("/api/projects/{project}/revisions/{revision}/assignment-decisions", status_code=202)
     def save_decisions(project: str, revision: str, body: c.AssignmentDecision, user=Depends(current)):
@@ -346,7 +346,7 @@ def edit_router(edits, current):
     def apply_core(project: str, revision: str, body: c.CoreApply, total_job: str | None = None,
                    assisted: bool = False, user=Depends(current)):
         owner = commits.owner(project, revision, user, "core", total_job, assisted)
-        return commits.commit(owner, user, body.preview_id, body.choice, body.confirmed)
+        return commits.commit(owner, user, body.preview_id, body.choice, body.confirmed, allow_external=body.allow_external)
 
     @api.post("/api/projects/{project}/revisions/{revision}/core", status_code=202)
     def replace_core(project: str, revision: str, body: c.CoreEdit, total_job: str | None = None,

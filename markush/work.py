@@ -541,6 +541,8 @@ class Worker:
             seen = wake.wait_next(seen, 0.7)
 
     def prepare_chain_proposal(self, task, payload, progress):
+        if payload.get("allow_external") is not True:
+            raise ValueError("未授权本次外部模型归属。")
         if not (self.store.root / CHAIN_AI_SETTING).is_file():
             raise ValueError("自动归属已关闭。")
         with self.store.connection() as db:
@@ -696,7 +698,8 @@ class Worker:
                 all_ocr_pages = set()
                 all_vision_pages = set()
                 all_failed = set()
-                vision_budget = pdf_vision.auto_page_limit() if pdf_vision.enabled() else 0
+                vision_budget = (pdf_vision.auto_page_limit() if payload.get("allow_external") is True
+                                 and pdf_vision.enabled() else 0)
                 ocr_languages = dict(scan.get("ocr_languages") or {})
                 streamed = len(waves) > 1
                 for wave_index, wave in enumerate(waves):
@@ -776,6 +779,8 @@ class Worker:
                           "llm_ocr_pages": sorted(all_vision_pages),
                           "failed_pages": sorted(all_failed - all_ocr_pages - all_vision_pages)}
             elif row["kind"] == "pdf_ai_ocr":
+                if payload.get("allow_external") is not True:
+                    raise ValueError("原页外发未获授权，请明确同意后重新发起。")
                 with self.store.connection() as db:
                     source = db.execute(
                         "SELECT id,result FROM jobs WHERE project_id=? AND request_key=? AND status='done'",
@@ -887,12 +892,14 @@ class Worker:
                     if ocr:
                         db.execute("UPDATE jobs SET result=? WHERE id=?", (encode(scan), source["id"]))
                     elif parsed["pages_without_text"] or parsed["embedded_ocr_pages"]:
-                        job = enqueue(db, row["project_id"], "pdf_ocr", row["target"], {}, "pdf-ocr:" + row["target"])
-                        db.execute("UPDATE jobs SET status='queued',result=NULL,error=NULL,progress='排队中' WHERE id=?",
-                                   (job,))
-                    elif parsed.get("inline_figure_pages") and pdf_vision.enabled():
-                        ai_pages = parsed["inline_figure_pages"][:8]
-                        ai_payload = {"pages": ai_pages}
+                        ocr_payload = {"allow_external": payload.get("allow_external") is True}
+                        job = enqueue(db, row["project_id"], "pdf_ocr", row["target"], ocr_payload, "pdf-ocr:" + row["target"])
+                        db.execute("UPDATE jobs SET status='queued',payload=?,result=NULL,error=NULL,progress='排队中' WHERE id=?",
+                                   (encode(ocr_payload), job))
+                    elif (parsed.get("inline_figure_pages") and payload.get("allow_external") is True
+                          and pdf_vision.enabled() and pdf_vision.auto_page_limit() > 0):
+                        ai_pages = parsed["inline_figure_pages"][:min(8, pdf_vision.auto_page_limit())]
+                        ai_payload = {"pages": ai_pages, "allow_external": True}
                         job = enqueue(db, row["project_id"], "pdf_ai_ocr", row["target"], ai_payload,
                                       "pdf-ai-ocr:" + row["target"])
                         db.execute("UPDATE jobs SET status='queued',payload=?,result=NULL,error=NULL,progress='AI 精读排队中' WHERE id=?",
@@ -902,7 +909,7 @@ class Worker:
                            (encode(result), encode(timing) if timing else None, job_id))
             if row["kind"] == "pdf" and (
                 result["pages_without_text"] or result["embedded_ocr_pages"]
-                or (result.get("inline_figure_pages") and pdf_vision.enabled())
+                or (result.get("inline_figure_pages") and payload.get("allow_external") is True and pdf_vision.enabled())
             ):
                 self.ocr_wake.set()
         except Exception as exc:

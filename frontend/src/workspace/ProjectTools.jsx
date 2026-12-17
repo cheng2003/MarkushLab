@@ -135,9 +135,10 @@ export default function ProjectTools({tool,selected,workspace,tools,manager,clos
     setSaving(true)
     try{
       const {target,expected}=restore
-      await api(root+'/revisions/'+target.id+'/restore?expected_head='+encodeURIComponent(expected),{method:'POST'})
-      setRestore(null)
+      await api(root+'/revisions/'+target.id+'/restore?expected_head='+encodeURIComponent(expected)+(restore.keep?'&keep_text=true':''),{method:'POST'})
+      // Keep the dialog pending until navigation targets the restored head.
       await sync(target.stage===1?'check':'scope')
+      if(live.current)setRestore(null)
     }catch(e){setRestore(prev=>({...prev,error:e.message}))}
     finally{setSaving(false)}
   }
@@ -170,7 +171,9 @@ export default function ProjectTools({tool,selected,workspace,tools,manager,clos
       initialLine={old?null:workspace.cursor?.line} onSaved={saved}/></div>}
     {restore&&<Modal title="恢复历史版本" pending={saving} onClose={()=>{if(!saving)setRestore(null)}}>
       <div className="dialog-form"><p>将 {shortId(restore.target.id)} 的结构和规则恢复为新版本，重新核算。现有版本 {shortId(restore.expected)} 会保留。</p>
-        {restore.error&&<div role="alert" className="alert error">{restore.error}</div>}
+        {restore.target.stage===1&&<><p>默认一并恢复该版本的人工正文，保留当前锁定。与新核算结果冲突的文字会单列待核对。</p>
+        <label><input type="checkbox" checked={!!restore.keep} onChange={e=>setRestore({...restore,keep:e.target.checked})}/> 改为沿用当前版本的人工正文</label></>}
+      {restore.error&&<div role="alert" className="alert error">{restore.error}</div>}
         <div className="modal-footer"><button className="button secondary" disabled={saving} onClick={()=>setRestore(null)}>取消</button>
           <button className="button primary" disabled={saving} onClick={confirmRestore}>确认恢复</button></div>
       </div></Modal>}

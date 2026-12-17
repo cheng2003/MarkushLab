@@ -2,7 +2,7 @@ import json
 
 from rdkit import Chem
 
-from .term_semantics import absent_site
+from .term_semantics import absent_site, vacant_endpoint
 from .chemistry import (
     ASSIGNMENT_TERM,
     ATOM_VARIABLE,
@@ -217,6 +217,13 @@ def _term_details(group, parts):
                 kind = "repeat_zero"
         entries.append({"term": term, "slots": slots, "sites": [required.get(slot, slot) for slot in slots],
                         "value": value, "kind": kind})
+        if kind == "absent":
+            try:
+                end = vacant_endpoint(core, numbers[0], group.get("atom_choices"))
+                position = end.GetNeighbors()[0].GetAtomMapNum()
+                entries[-1]["condition"] = f"X{position} 为芳香氮" if position else "连接位为芳香氮"
+            except ValueError:
+                entries[-1]["condition"] = "上级条件待核对"
     missing = [name for slot, name in required.items() if slot not in defined]
     return entries, missing, bool(chain_sites)
 

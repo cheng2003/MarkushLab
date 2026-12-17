@@ -142,7 +142,7 @@ CHAIN_LENGTH_LABEL = re.compile(r"^C(0|[1-9]\d?)-C([1-9]\d?)$")
 CUSTOM_SITE_AAM_OFFSET = 1000
 ELEMENT_SYMBOLS = frozenset(Chem.GetPeriodicTable().GetElementSymbol(z) for z in range(1, 119))
 CUSTOM_BRACKET_VAR = re.compile(
-    r"\[(" + RING_LABEL + r"|R[1-9]\d*[a-zA-Z][A-Za-z0-9']*|R(?!(?:e|h|u|n|f|g)\])[a-z][a-z0-9']*|[XYZLQ]\d*|[AB][1-9]\d*|Ar\d*|Het\d*|Cy\d*|C(?:0|[1-9]\d?)-C[1-9]\d?)\]"
+    r"\[(" + RING_LABEL + r"|R[1-9]\d*[a-zA-Z][A-Za-z0-9']*|R(?!(?:e|h|u|n|f|g)\])[a-z][a-z0-9']*|[XYZLQ]\d*|[nmp][1-9]\d{0,7}|m|[AB][1-9]\d*|Ar\d*|Het\d*|Cy\d*|C(?:0|[1-9]\d?)-C[1-9]\d?)\]"
 )
 CUSTOM_CX_LABEL = re.compile(r"_?(" + CUSTOM_VAR_LABEL.pattern + ")")
 

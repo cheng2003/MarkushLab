@@ -36,7 +36,7 @@ export function useRepresentatives(workspace) {
       setError('请先返回对齐图解除本次锁定，再更换基准分子。')
       return
     }
-    update({lines:next,alternatives:{},open:false,...(keep?{}:{selected:[],lock:[],flexible:[]}),...extra})
+    update({lines:next,alternatives:{},open:false,...(keep?{}:{selected:[],lock:[],flexible:[],bridge:[]}),...extra})
   }
   useEffect(()=>{
     try {sessionStorage.setItem(storage,JSON.stringify(prefs))} catch { /* memory only */ }
@@ -70,7 +70,7 @@ export function useRepresentatives(workspace) {
     setError('')
     try {
       const data=await api(base+'/try',{method:'POST',signal:ctl.signal,body:{
-        ...payload,basis:view.basis,selected,lock,flexible,operation,use_model:useModel,...values,
+        ...payload,basis:view.basis,selected,lock,flexible,bridge:prefs.bridge||[],operation,use_model:useModel,...values,
       }})
       if(!ctl.signal.aborted)setResult({...data,sign})
     } catch(e) {if(!ctl.signal.aborted)setError(e.message)}
@@ -158,6 +158,13 @@ function Proposals({result,drawing,locked,total,comparison}) {
     <div className="v2-row"><h3>整批试算 · {total} 条输入</h3>
       <button className="text-button" onClick={()=>comparison.update({})}>取消试算</button></div>
     {agent&&<p className="rv-ai">{agent.warning||<>AI 建议先核对带星标的方案。{agent.reason}</>}</p>}
+    {agent?.previous&&<p>已验证后续动作 {agent.next}，保留上一步还原的分子，新增 {asList(agent.gained)}。
+      <button className="text-button" onClick={()=>{setDismissed([]);setPicked(agent.previous)}}>对照前一步</button></p>}
+    {agent?.followup_warning&&<p className="v2-warn">{agent.followup_warning}</p>}
+    {agent?.trace?.length>1&&<details open><summary>逐轮核对</summary>{agent.trace.map(t=>
+      <p key={t.turn}>第 {t.turn} 轮 · {t.move} · 新增 {asList(t.gained)} · 待处理 {t.remaining} 条
+        <button className="text-button" onClick={()=>{setDismissed([]);setPicked(t.action)}}>查看此轮</button></p>)}</details>}
+    {agent?.stopped&&<p className="v2-warn">后续动作 {agent.next} 未采用。{agent.stopped}</p>}
     {!!result.invalid.length&&<p className="v2-warn">输入异常行 {asList(result.invalid)}，未计入匹配。</p>}
     {result.limited&&<p className="v2-warn">候选搜索已达上限，仅展示已算完的方案。</p>}
     {!!result.rejected.length&&<details open={!options.length}>
@@ -180,6 +187,9 @@ function Proposals({result,drawing,locked,total,comparison}) {
         <div><small>{current.labels.join(' · ')}</small><Mol smiles={current.group.core} xSites={current.group.x_sites} alt="试算后通式"/></div>
       </div>
       <p>{current.reason}。保留 {current.fixed} 个重原子。</p>
+      {!!current.boundary?.length&&<p>基准图切口 {current.boundary.map(pair=>pair.join('—')).join('、')}</p>}
+      {!!current.x_atoms?.length&&<p>基准图可变原子 {asList(current.x_atoms)}</p>}
+      {!!current.lost_baseline?.length&&<p className="v2-warn">基准图原有编号未能唯一还原 {asList(current.lost_baseline)}</p>}
       {current.group.atom_choices&&<p>{Object.entries(current.group.atom_choices).map(([k,v])=>k+' 选自 '+v.join(' 或 ')).join('，')}</p>}
       <div className="rv-stats"><span>唯一还原 <b>{current.matched.length}</b></span><span>待确认 <b>{current.ambiguous.length}</b></span>
         <span>未解决 <b>{current.unresolved.length}</b></span></div>
@@ -200,6 +210,7 @@ function Proposals({result,drawing,locked,total,comparison}) {
 
 export function Comparison({comparison,batch,drawing,locked}) {
   const {rec,lines,view,waiting,selected,lock,flexible,prefs,select,update,error,run,result}=comparison
+  const [rounds,setRounds]=useState(1)
   const reference=view?.views[0]
   const active=selected.at(-1)
   const right=useRef()
@@ -210,6 +221,11 @@ export function Comparison({comparison,batch,drawing,locked}) {
         <button className="v2-plain" onClick={()=>update({open:false})}><ArrowLeft size={15}/> 调整代表分子</button>
         <div className="rv-legend">{Object.entries(kinds).map(([k,v])=><span key={k} className={k}>{v}</span>)}</div>
       </div>
+      {!!prefs.transferLines?.length&&<details><summary>自动方案待处理 {prefs.transferLines.length} 条 · 当前对齐 {lines.length} 条，整批都会核验</summary>
+        {prefs.transferLines.map(line=><button className="rv-pill" key={line} aria-pressed={lines.includes(line)}
+          disabled={!!waiting||lines.includes(line)} onClick={()=>select([lines[0],line,...lines.slice(1)].slice(0,10),{open:true})}>
+          {batch.records.find(r=>r.line===line)?.id}</button>)}
+      </details>}
       {view?.message&&<p className="v2-warn">{view.message}</p>}
       <div className="rv-tiles">
         {view?.views.map((item,i)=><article key={item.line}>
@@ -241,12 +257,15 @@ export function Comparison({comparison,batch,drawing,locked}) {
         </div>
         <small>已选 {selected.length} 个原子 · {asList(selected.map(i=>i+1))}</small>
         {lock.length?<div className="rv-pinned">
-          <b><LockKeyhole size={14}/> {flexible.length?'保留拓扑':'完全锁定'} · {lock.length} 个原子</b>
+          <b><LockKeyhole size={14}/> {flexible.length||prefs.bridge?.length?'保留拓扑':'完全锁定'} · {lock.length} 个原子</b>
           <p>允许 X 变化的原子 · {asList(flexible.map(i=>i+1))}</p>
-          <button className="text-button" disabled={!selected.length||selected.some(i=>!lock.includes(i))}
+          <button className="text-button" disabled={!selected.length||selected.some(i=>!lock.includes(i)||prefs.bridge?.includes(i))}
             onClick={()=>update({flexible:[...new Set([...flexible,...selected])]})}>允许选中位置设 X</button>
-          {flexible.length>0&&<button className="text-button" onClick={()=>update({flexible:[]})}>恢复完全锁定</button>}
-          <button className="text-button" onClick={()=>update({lock:[],flexible:[]})}>解除本次锁定</button>
+          <button className="text-button" disabled={!selected.length||selected.some(i=>!lock.includes(i)||flexible.includes(i))}
+            onClick={()=>update({bridge:selected})}>允许选中环内链设 L 或可变链长</button>
+          {!!prefs.bridge?.length&&<p>保留两端的环内链 · {asList(prefs.bridge.map(i=>i+1))}</p>}
+          {(flexible.length>0||!!prefs.bridge?.length)&&<button className="text-button" onClick={()=>update({flexible:[],bridge:[]})}>恢复完全锁定</button>}
+          <button className="text-button" onClick={()=>update({lock:[],flexible:[],bridge:[]})}>解除本次锁定</button>
         </div>:<button className="button secondary" disabled={!selected.length}
           onClick={()=>update({lock:selected,selected:[],flexible:[]})}><LockKeyhole size={15}/>完全锁定选区</button>}
         <div className="rv-actions">
@@ -254,10 +273,12 @@ export function Comparison({comparison,batch,drawing,locked}) {
             <button className="rv-pill" key={op} disabled={!selected.length||(op==='cut'&&selected.length!==2)} onClick={()=>run(op)}>{label}</button>)}
         </div>
         <div className="rv-next">
-          {rec?.agent&&<button className="button primary" onClick={()=>run('suggest',true)}>
+          {rec?.agent&&<label>外部评议上限 <select value={rounds} onChange={e=>setRounds(Number(e.target.value))}>
+            {[1,2,3].map(n=><option key={n} value={n}>{n} 轮</option>)}</select> 每轮最多重试一次，未增加覆盖即停止</label>}
+          {rec?.agent&&<button className="button primary" onClick={()=>run('suggest',true,{rounds})}>
             <Sparkles size={16}/>请 AI 比较候选</button>}
           <button className={'button '+(rec?.agent?'secondary':'primary')} onClick={()=>run('suggest')}><Check size={16}/>试算整批变量建议</button>
-          {rec?.agent&&<small>AI 评议会将候选动作、原子序号与汇总数量发送给 WorkBuddy，不发送结构或原编号。</small>}
+          {rec?.agent&&<small>AI 评议会将候选动作、原子和键的序号与汇总数量发送给 WorkBuddy，不发送结构或原编号。</small>}
         </div>
       </fieldset>}
     </aside>

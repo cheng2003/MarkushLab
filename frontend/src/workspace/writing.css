@@ -72,3 +72,8 @@ button.wd-inline:hover{border-color:#81b49e}
 .wd-appendix td,.wd-appendix th{border:1px solid var(--rim);padding:6px;text-align:left}
 @media(max-width:1030px){.wd-layout{grid-template-columns:142px minmax(0,1fr) 250px;gap:8px}.wd-side,.wd-navigation,.wd-sheet{padding:11px}.wd-paper{padding:16px}}
 @media(max-width:870px){.wd-layout{display:flex;flex-direction:column;height:auto}.wd-navigation{max-height:210px}.wd-sheet{max-height:70vh}.wd-middle,.wd-side{max-height:68vh}.wd-side .wd-tabs{position:sticky;top:0;z-index:1}}
+.wd-proof {display:grid;gap:6px;background:#f1f7f5;border-radius:8px;padding:12px;font-size:13px}
+.wd-proof small,.wd-notes details p {overflow-wrap:anywhere;line-height:1.55}
+.wd-proof button {justify-self:start}
+.wd-notes details summary {cursor:pointer;color:#905320}
+.wd-anchor {box-shadow:inset 3px 0 #268571;background:#f5faf8}

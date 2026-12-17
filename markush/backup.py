@@ -76,6 +76,10 @@ def restore(target, archive_path):
                           error='恢复备份后请重新确认模型请求。'
                           WHERE status IN ('running','queued') AND kind IN
                           ('total_formula_assisted','linked_chain_ai','upper_layering','pdf_ai_ocr')""")
+            # An upload consent is valid only for the original run, never a backup replay.
+            db.execute("""UPDATE jobs SET payload=json_remove(payload,'$.allow_external')
+                          WHERE kind IN ('pdf','pdf_ocr','pdf_ai_ocr','linked_chain_ai')
+                          AND status IN ('running','queued','failed') AND json_valid(payload)""")
             db.execute("UPDATE jobs SET status='queued',progress='备份恢复后重新排队' WHERE status='running'")
         temp.rename(target)
     return target

@@ -102,7 +102,13 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
             coverage = db.execute("""SELECT * FROM jobs WHERE project_id=? AND target=?
                                      AND kind='coverage'""", (project, state["head_id"])).fetchone()
             valid = [row for row in records if _valid(row)]
-            return {**result, "batch": dict(id=batch, records=records, filename=source["filename"],
+            ancestry = db.execute("""WITH RECURSIVE trail(id,parent_id,n) AS (
+                SELECT id,parent_id,0 FROM revisions WHERE project_id=? AND batch_id=? AND id=? AND stage=1
+                UNION ALL SELECT r.id,r.parent_id,n+1 FROM revisions r JOIN trail ON r.id=trail.parent_id
+                WHERE r.project_id=? AND r.batch_id=? AND r.stage=1 AND n<50
+            ) SELECT id FROM trail WHERE n>0 ORDER BY n""", (project,batch,state["head_id"],project,batch))
+            return {**result, "previous": [a["id"] for a in ancestry],
+                    "batch": dict(id=batch, records=records, filename=source["filename"],
                                             valid=len(valid), unique=len({r["key"] for r in valid})),
                     "cursor": _cursor(db, project, batch, user["id"]),
                     "design": job_view(job) if job else None,

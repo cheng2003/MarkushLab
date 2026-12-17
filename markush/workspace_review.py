@@ -27,6 +27,11 @@ from .work import calculate
 from .stage1_mutations import term_key
 from .storage import audit, decode, encode
 from .workspace_formula import inspect_formula
+from .workspace_sites import resolve_sites, ResolveFormula
+from .workspace_word_audit import save_checked
+from .workspace_proof import bind_sources, verify_columns
+from .workspace_evidence import checked_with_evidence, _pending
+from .stage1_drawing import drawing_key
 
 
 class Rename(Strict):
@@ -44,6 +49,14 @@ class Selection(Strict):
 SPECIAL = {"absent": "条件性不存在", "hydrogen": "氢", "single_bond": "单键直连",
            "double_bond": "双键直连", "triple_bond": "三键直连", "repeat_zero": "重复次数为 0",
            "unresolved": "未识别"}
+
+
+def value_text(term):
+    if term["kind"] == "atom":
+        return term["value"]
+    if term["kind"] == "absent":
+        return "条件性不存在（" + term.get("condition", "上级条件待核对") + "）"
+    return SPECIAL.get(term["kind"])
 
 
 def _directions(term, labels, layout):
@@ -66,7 +79,8 @@ def _directions(term, labels, layout):
 def review_data(records, rules, result, decisions):
     report = result["validation"]
     traces = {row["line"]: row for row in report["rows"]}
-    if len(records) != len(traces):
+    if (len(records) != len(traces) or len(records) != len(report["rows"]) or
+            len({r["line"] for r in records}) != len(records)):
         raise HTTPException(409, "核验明细不完整，请重新核算。")
     reasons = defaultdict(list)
     for issue in report["issues"]:
@@ -74,16 +88,19 @@ def review_data(records, rules, result, decisions):
     for item in result.get("drawing_summary", {}).get("rows", []):
         if item.get("review") or item["status"] == "unmatched":
             reasons[item["line"]].append(item.get("reason") or "存在多个切分选择，请确认。")
+    deferred = result.get("deferred", _pending(result.get("drawing_summary")))
     locked = {d["line"] for d in decisions if d["kind"] == "lock"}
     verified = set(result["verified_ids"])
     groups, columns, values, rows = {}, {}, {}, []
-    directions = {}
+    directions, signatures, required = {}, {}, {}
     for i, group in enumerate(rules["groups"]):
         groups[group["name"]] = i
         core = molecule(group["core"])
         directions[i] = core_site_labels(core), linked_r_layout(core)
         labels = {f"R{n}": label for n, label in directions[i][0].items()}
         labels.update({f"X{n+1}": f"X{n+1}" for n in range(atom_variable_count(group))})
+        signatures[group["name"]] = drawing_key(group)
+        required[i] = set(labels)
         for slot, label in labels.items():
             key = f"{i}/{slot}"
             columns[key] = dict(key=key, group=group["name"], slot=slot, label=label, values=[])
@@ -96,10 +113,28 @@ def review_data(records, rules, result, decisions):
         for assignment in trace["assignments"]:
             if assignment.get("reason"):
                 errors.append(assignment["reason"])
+        info = deferred.get(identifier, {}) if not trace["assignments"] and not record["problems"] else {}
+        if info and info["line"] != line:
+            raise HTTPException(409, "待确认记录与原始行不一致，请重新核算。")
+        disposition, code = info.get("disposition"), info.get("code")
+        if info.get("reason"):
+            errors.append(info["reason"])
         if record["problems"]:
             status = "invalid"
+        elif disposition == "undecided":
+            status = "ambiguous" if info.get("choices", 0) > 1 else "unconfirmed"
+            if not info.get("reason"):
+                errors.append("有多种可还原的变量归属，请比较切口后确认。" if status == "ambiguous" else "仍需确认切分位置。")
+        elif disposition in ("excluded", "undo"):
+            status = "excluded"
+            errors.append("已手动排除或撤回，重新匹配前保留原操作。")
+        elif code in ("search_limited", "calculation_failed", "prior_unresolved", "mapping_limit", "timeout",
+                      "ambiguous_assignment", "stereo_missing", "ambiguous_chain_length"):
+            status = "incomplete"
         elif not trace["assignments"]:
-            status = "unassigned"
+            status = "unassigned" if disposition == "unmatched" else "incomplete"
+            if not errors:
+                errors.append("尚无匹配结论，请重新试算。" if status == "incomplete" else "当前通式无法匹配。")
         elif trace["status"] != "rebuilt" or identifier not in verified:
             status = "unverified"
         elif errors or record.get("warnings"):
@@ -107,12 +142,20 @@ def review_data(records, rules, result, decisions):
         else:
             status = "verified"
         row = dict(line=line, id=identifier, status=status, reasons=list(dict.fromkeys(errors)),
-                   locked=line in locked, cells={})
+                   locked=line in locked, cells={}, missing=[], unplaced=[], rebuilt=identifier in verified and not record["problems"],
+                   candidates=info.get("choices", 0), code=code, groups=[a["group"] for a in trace["assignments"]],
+                   candidate_groups=[name for name, key in signatures.items()
+                                     if info and (not info.get("formula") or info["formula"] == key)])
         rows.append(row)
         for assignment in trace["assignments"]:
             number = groups[assignment["group"]]
+            seen = set()
             for term in assignment["terms"]:
+                if not term["slots"] or set(term["slots"])-required[number] or term["kind"] == "unresolved":
+                    row["unplaced"].append(dict(group=assignment["group"], term=term["term"]))
+                    continue
                 for slot in dict.fromkeys(term["slots"]):
+                    seen.add(slot)
                     key = f"{number}/{slot}"
                     if key not in columns:
                         continue
@@ -121,7 +164,7 @@ def review_data(records, rules, result, decisions):
                         order, note = _directions(term, *directions[number])
                         entry = dict(id=len(values), kind=term["kind"], term=term["term"], value=term["value"],
                                      order=order, direction=note,
-                                     text=term["value"] if term["kind"] == "atom" else SPECIAL.get(term["kind"]),
+                                     text=value_text(term),
                                      sites=term["sites"], lines=[], pending=[], ids=[])
                         values[value_key] = entry
                         columns[key]["values"].append(entry)
@@ -133,19 +176,32 @@ def review_data(records, rules, result, decisions):
                             row["reasons"].append(value["direction"])
                     value["lines"].append(line)
                     value["ids"].append(identifier)
-                    if row["status"] != "verified":
-                        value["pending"].append(identifier)
                     unique = term.get("alignment") == "unique"
                     row["cells"].setdefault(key, []).append(dict(
                         id=value["id"], atoms=term.get("atom_indices", []) if unique else [],
                         attachments=term.get("attachment_atoms", []) if unique else [],
                         alignment=term.get("alignment")))
-    snapshot = dict(rows=rows, variables=list(columns.values()))
+            row["missing"].extend(f"{number}/{slot}" for slot in sorted(required[number]-seen))
+        if row["unplaced"] or row["missing"]:
+            if row["status"] == "verified":
+                row["status"] = "review"
+            row["reasons"].append("存在未定位的片段或缺失的变量取值，已保留可识别部分。")
+    # Mark pending occurrences only after all terms of the row have been checked.
+    by_line = {r["line"]: r for r in rows}
+    for v in values.values():
+        v["pending"] = [by_line[n]["id"] for n in v["lines"] if by_line[n]["status"] != "verified"]
+    counts = {status: sum(r["status"] == status for r in rows) for status in
+              ("verified", "ambiguous", "unconfirmed", "review", "unverified", "invalid", "unassigned", "incomplete", "excluded")}
+    diagrams = [dict(name=name, assigned=sum(name in r["groups"] for r in rows),
+                     confirmed=sum(name in r["groups"] and r["status"] == "verified" for r in rows),
+                     fixed=not required[n]) for name, n in groups.items()]
+    snapshot = dict(rows=rows, variables=list(columns.values()), counts=counts, diagrams=diagrams)
     return {**snapshot, "digest": fingerprint(encode(snapshot))}
 
 
 def _document(selected, pending, draw):
     doc = Document()
+    doc.sections[0].header.paragraphs[0].add_run("待核对稿 · 变量取值")
     doc.add_heading("取代基核对表", 0)
     doc.add_paragraph(f"共选 {len(selected)} 个变量。整批待核对 {pending} 条。仅列当前稿已分配的实际取值。")
     pattern = word_variable_pattern({column["label"] for column in selected})
@@ -182,12 +238,11 @@ def _document(selected, pending, draw):
             cells[2].text = "、".join(item["ids"])
             if item["pending"]:
                 cells[2].add_paragraph("待核对 " + "、".join(item["pending"]))
-    data = BytesIO()
-    doc.save(data)
-    return data.getvalue(), expected, count
+    return save_checked(doc), expected, count
 
 
 def variable_word(snapshot, body):
+    verify_columns(snapshot["variables"])
     if body.digest != snapshot["digest"]:
         raise HTTPException(409, "取代基清单已更新，请重新预览。")
     selected = [c for c in snapshot["variables"] if c["key"] in body.variables]
@@ -215,6 +270,10 @@ def variable_word(snapshot, body):
 def install_review(api, edits, current, access, scoped, word_attachment):
     store = edits.store
 
+    @api.post("/api/workspace/formula/resolve")
+    def resolve(body: ResolveFormula, user=Depends(current)):
+        return resolve_sites(body)
+
     @api.post("/api/workspace/formula")
     def read_formula(file: UploadFile = File(...), user=Depends(current)):
         return inspect_formula(file.filename or "", file.file.read(1024 * 1024 + 1))
@@ -231,7 +290,11 @@ def install_review(api, edits, current, access, scoped, word_attachment):
             job = completed_coverage(db, project, revision)
             checked = edits.assessments.read(db, row, job, records).result
             decisions = decisions_for(db, revision)
-        return review_data(decode(records), decode(row["data"]), checked, decisions)
+            rules = decode(row["data"])
+            checked = checked_with_evidence(db, project, revision, rules, checked)
+        data = review_data(decode(records), rules, checked, decisions)
+        bind_sources(data["variables"], checked, rules["groups"])
+        return data
 
     path = "/api/projects/{project}/revisions/{revision}/workspace/variables"
 

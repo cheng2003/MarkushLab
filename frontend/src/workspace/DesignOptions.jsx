@@ -98,12 +98,14 @@ export function AutoTools({workspace,groups,index,setIndex,drawing,locked,choice
   const facts=choice||shelf?.baseline[index]
   const members=choice?.matched||Object.keys(view?.assignments||{})
   function transfer(){
-    const exceptions=choice?.unresolved.map(item=>item.id)||missing.map(r=>r.id)
+    const exceptions=choice?[...choice.ambiguous,...choice.unresolved.map(item=>item.id)]:missing.map(r=>r.id)
     const locate=key=>batch.records.find(r=>r.id===key&&!r.problems.length)?.line
-    const lines=[...new Set([members[0],...exceptions.slice(0,3),...members].map(locate).filter(Boolean))].slice(0,6)
-    if(!comparison.lock.length&&lines.length)comparison.select(lines,{open:true})
-    else if(comparison.lock.length)comparison.update({open:true})
-    navigate({mode:'representative',line:lines[0]||workspace.cursor.line})
+    const ordered=[...new Set([members[0],choice?.ambiguous[0],choice?.unresolved[0]?.id,...exceptions,...members].map(locate).filter(Boolean))]
+    const lines=ordered.slice(0,Math.min(10,Math.max(3,comparison.count)))
+    const transferLines=exceptions.map(locate).filter(Boolean)
+    if(!comparison.lock.length&&lines.length)comparison.select(lines,{open:true,transferLines})
+    else if(comparison.lock.length)comparison.update({open:true,transferLines})
+    navigate({mode:'representative',line:(comparison.lock.length?comparison.lines[0]:lines[0])||workspace.cursor.line})
   }
   return <>
     <h2>{choice?.name||'全自动生成'}</h2>
@@ -114,6 +116,7 @@ export function AutoTools({workspace,groups,index,setIndex,drawing,locked,choice
       <button className="button secondary" disabled={busy} onClick={compute}>重新计算</button></>}
     {design?.status==='done'&&<>
       {choice?<><p>{choice.origin}。{choice.reason}</p>
+        {choice.matched.length>0&&choice.outside_max!=null&&<small>唯一还原的分子中，母核外平均 {choice.outside_mean} 个重原子，最多 {choice.outside_max} 个。</small>}
         <div className="ds-counts">
           <span>唯一还原 <b>{choice.matched.length}</b></span><span>待确认 <b>{choice.ambiguous.length}</b></span>
           <span>未解决 <b>{choice.unresolved.length}</b></span>

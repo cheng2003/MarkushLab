@@ -288,6 +288,7 @@ function CutPositions({options, selected, busy, onChoose}) {
 
 function CoreDecision({ plan, busy, error, onBack, onApply, onPosition }) {
   const [includePreview, setIncludePreview] = useState(null)
+  const [authorized,setAuthorized]=useState(null)
   const include = includePreview===plan.preview_id
   const inclusion = plan.include_unassigned
   const current = inclusion && (include || plan.strict.unchanged) ? 'include_unassigned' : 'strict'
@@ -313,7 +314,9 @@ function CoreDecision({ plan, busy, error, onBack, onApply, onPosition }) {
             onInclude={checked=>setIncludePreview(checked?plan.preview_id:null)}/>}
           <SaveImpact item={item}/>
           {alt && <span>将原来连接 {item.removed.map(n=>'R'+n).join('、')} 的部分移入取代基。请确认新增位置。</span>}
-          {!item.unchanged&&<button type="button" className="button secondary" disabled={busy || planBlocked(item)} onClick={()=>onApply(choice)}>
+          {item.can_request_chain&&<label><input type="checkbox" checked={authorized===plan.preview_id+choice}
+            onChange={e=>setAuthorized(e.target.checked?plan.preview_id+choice:null)}/> 我已获授权，同意本次保存后将原分子和切分示例发给外部 WorkBuddy 辅助归属。</label>}
+          {!item.unchanged&&<button type="button" className="button secondary" disabled={busy || planBlocked(item)} onClick={()=>onApply(choice,item.can_request_chain&&authorized===plan.preview_id+choice)}>
             {action}</button>}
         </section>
       })}
@@ -890,12 +893,12 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     } finally { setSaving(false) }
   }
 
-  async function approveCore(choice) {
+  async function approveCore(choice,allowExternal) {
     if (saving || !corePlan?.[choice] || corePlan[choice].unchanged || planBlocked(corePlan[choice])) return
     setSaving(true); setError('')
     try {
       checkCanvas(corePlan.canvasVersion)
-      await onSave({ preview_id:corePlan.preview_id, choice, confirmed:true })
+      await onSave({ preview_id:corePlan.preview_id, choice, confirmed:true, ...(allowExternal?{allow_external:true}:{}) })
     } catch (error) {
       if (error.status===409 || corePlan.canvasVersion!==canvasVersion.current) setCorePlan(null)
       setError(error.message || '未能保存，请返回画布重新核对。')
@@ -923,7 +926,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       } else if (previewCore) {
         const plan = await previewCore(structure)
         checkCanvas(version)
-        if (plan.strict.requires_confirmation || planBlocked(plan.strict) || plan.alternative ||
+        if (plan.strict.can_request_chain || plan.strict.requires_confirmation || planBlocked(plan.strict) || plan.alternative ||
             plan.include_unassigned || plan.strict.position_choices?.length) {
           setCorePlan({...plan,replacement:structure,canvasVersion:version})
         }

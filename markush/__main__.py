@@ -69,7 +69,7 @@ def main():
     serve = commands.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
-    serve.add_argument("--frontend-build", choices=("dist", "dist-integration"), default="dist",
+    serve.add_argument("--frontend-build", choices=("dist", "dist-integration", "dist-chemistry", "dist-writing", "dist-delivery"), default="dist",
                        help="选择本工作树内已构建的前端目录")
     serve.add_argument("--tls-cert", type=Path)
     serve.add_argument("--tls-key", type=Path)
@@ -117,7 +117,10 @@ def main():
                       f"管理员 {', '.join(sorted(mailbox['admins']))}", file=sys.stderr)
             os.environ.setdefault("MARKUSH_ENABLE_LAYERING", "admin")
             # Browser cookies share a hostname even when the TCP ports differ.
-            cookie = "markush_integration_session" if args.frontend_build == "dist-integration" else COOKIE
+            cookie = {"dist-integration": "markush_integration_session",
+                      "dist-chemistry": "markush_chemistry_session",
+                      "dist-delivery": "markush_delivery_session",
+                      "dist-writing": "markush_writing_session"}.get(args.frontend_build, COOKIE)
             api = create_app(args.data, static_dir=static, secure_cookie=protected, require_wal=protected,
                              local_preview=args.local_preview, mailbox=mailbox, session_cookie=cookie)
             uvicorn.run(api, host=args.host, port=args.port, workers=1, access_log=False,

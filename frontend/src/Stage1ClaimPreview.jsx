@@ -562,10 +562,11 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   const wordUrl = new URL('/api'+wordPath, window.location.origin)
   // Only the saved revision itself can use its review. Derived previews have separate URLs.
   const reviewedDigest = version.stage1_assessment?.reviewed?.result_digest
-  const confirmedWord = !totalCheck && !version.automatic_grouping &&
+  const confirmedWord = !version.manuscript?.edits && !totalCheck && !version.automatic_grouping &&
     wordPath?.endsWith('/revisions/'+version.revision.id+'/word') && version.revision.reviewed_at &&
     reviewedDigest && reviewedDigest===version.stage1_assessment?.current?.result_digest &&
     allClean && scope?.complete && draft.text_audit?.ok
+  if(wordPath?.endsWith('/revisions/'+version.revision.id+'/word'))wordUrl.searchParams.set('system_only','true')
   wordUrl.searchParams.set('chemdraw', 'true')
   wordUrl.searchParams.set('image_fallback', 'true')
 
@@ -710,7 +711,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       </div>
       {wordReady&&<div className="title-actions"><a className="button secondary small" href={wordUrl.pathname+wordUrl.search}
         aria-disabled={exporting||undefined} onClick={exportSchemeWord}>
-        <Download size={16}/>{exporting?'正在导出…':confirmedWord?'导出已确认稿 Word':'导出待核对稿 Word'}
+        <Download size={16}/>{exporting?'正在导出…':version.manuscript?.edits?'仅导出系统稿（不含人工文字）':confirmedWord?'导出已确认稿 Word':'导出待核对稿 Word'}
       </a></div>}
     </div>
     {exporting&&<ActionStatus floating>正在生成 Word 文档…</ActionStatus>}

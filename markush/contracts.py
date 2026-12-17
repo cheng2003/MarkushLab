@@ -233,6 +233,7 @@ class PreviewTicket(Strict):
 
 
 class CoreApply(PreviewTicket):
+    allow_external: bool = Field(False, strict=True)
     choice: Literal["strict", "alternative", "include_unassigned"]
     confirmed: bool = Field(False, strict=True)
 
@@ -358,6 +359,7 @@ class Revision(Strict):
 
 
 class AiReadIn(Strict):
+    allow_external: bool = Field(False, strict=True)
     pages: list[Annotated[int, Field(ge=1, le=1200)]] | None = Field(None, max_length=20)
 
 
@@ -496,6 +498,7 @@ class PublishGuidance(Strict):
 
 
 class Review(Strict):
+    manuscript_serial: int | None = Field(None, ge=0, strict=True)
     expected_result_digest: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
     note: str = Field("", max_length=1800)
     acknowledge_differences: bool = False

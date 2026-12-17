@@ -153,13 +153,26 @@ class Stage1Commits:
             self._purge_obsolete(db)
             decisions = decisions_for(db, revision)
             locks = structure_locks.for_revision(db, revision)
+            from .workspace_manuscript import _saved, preview_edits
+            batch = next(iter(plans.values()))["rules"]["batch_id"]
+            serial, manual = _saved(db, project, batch, revision) if revision else (0, {})
+            if manual:
+                records = decode(self.scoped(db, "batches", project, batch)["records"])
             if decisions:
                 previous = decode(self.scoped(db, "revisions", project, revision)["data"])
         for plan in plans.values():
             check_plan_constraints(previous if decisions else None, plan, decisions)
+            plan["manuscript_serial"] = serial
+            if manual:
+                impact = preview_edits(plan, records, decisions, manual, self.store.root)
+                plan["summary"]["manuscript"] = impact
+                if impact["affected"]:
+                    plan["summary"]["requires_confirmation"] = True
             if reason := structure_locks.conflict([*locks, *plan.get("structure_add", [])], plan["rules"]["groups"]):
                 plan["summary"].setdefault("blocked_reasons", []).append(reason)
                 plan["summary"]["requires_confirmation"] = True
+            if plan.get("auto_chain") and (self.store.root / CHAIN_AI_SETTING).is_file() and workbuddy_sdk.available():
+                plan["summary"]["can_request_chain"] = True
             blocked = plan["summary"].get("blocked_reasons")
             if blocked and owner[3] == "changes":
                 raise Stage1Conflict(" ".join(blocked))
@@ -213,7 +226,7 @@ class Stage1Commits:
                 raise Stage1Conflict("归类建议已更新，请重新核对。")
         return records
 
-    def commit(self, owner, user, token, choice, confirmed):
+    def commit(self, owner, user, token, choice, confirmed, *, allow_external=False):
         project, revision, actor, endpoint, source_key = owner
         if actor != user["id"]:
             raise Stage1Conflict(EXPIRED)
@@ -222,7 +235,7 @@ class Stage1Commits:
         if plan:
             rule_hash = fingerprint(encode(plan["rules"]))
             outcome_hash = fingerprint(encode(plan["outcome"]))
-            start_chain = (plan.get("auto_chain") and (self.store.root / CHAIN_AI_SETTING).is_file()
+            start_chain = (allow_external is True and plan.get("auto_chain") and (self.store.root / CHAIN_AI_SETTING).is_file()
                            and workbuddy_sdk.available())
         with self.store.connection(write=True) as db:
             self.access(db, project, user)
@@ -245,6 +258,10 @@ class Stage1Commits:
                 raise Stage1Conflict("请先查看变化并明确选择要保存的方案。")
             rules = plan["rules"]
             records = self._verify(db, project, revision, user, entry.source, rules)
+            if revision:
+                from .workspace_manuscript import _saved
+                if _saved(db, project, rules["batch_id"], revision)[0] != plan["manuscript_serial"]:
+                    raise Stage1Conflict("预览后人工正文已有更新，请重新预览受影响的段落。")
             result = save_revision(db, project, actor, rules, records, [], entry.action, outcome=plan["outcome"],
                                    decision_change=plan.get("decision_change"), lock_proof=plan.get("lock_proof"),
                                    teaching=plan.get("teaching"), structure_add=plan.get("structure_add"),
@@ -259,7 +276,7 @@ class Stage1Commits:
                 inherit_decision_progress(db, project, revision, target, entry.source.scope_generation)
             if start_chain:
                 result["chain_ai_job_id"] = enqueue(db, project, CHAIN_AI_JOB, target,
-                                                     {"group": plan["summary"]["group"]}, CHAIN_AI_JOB + ":" + target)
+                                                     {"group": plan["summary"]["group"], "allow_external": True}, CHAIN_AI_JOB + ":" + target)
             if entry.ai_result is not None:
                 applied = {**entry.ai_result, "revision_id": target}
                 db.execute("UPDATE jobs SET result=? WHERE id=?", (encode(applied), entry.source.ai_job))

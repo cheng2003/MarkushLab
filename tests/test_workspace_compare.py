@@ -132,3 +132,29 @@ def test_internal_linker(op, lab):
     idx, = [a["i"] for a in scene["views"][0]["atoms"] if a["symbol"] == "C" and a["h"] == 2]
     result = post(client, url+"/try", json={**body, "operation": op, "selected": [idx]})
     assert result["proposals"][0]["matched"] == ["A", "B"]
+
+
+def test_agent_can_select_a_bound_second_move_never_a_raw_graph(lab, monkeypatch):
+    import json
+    client, root, url, body, scene = comparison(lab)
+    monkeypatch.setattr(tools, "can_advise", lambda: True)
+    sent = []
+    def answer(prompt, **kwargs):
+        assert kwargs["before_send"]()
+        assert "COc1" not in prompt and "bad_smiles" not in prompt
+        facts, _ = json.JSONDecoder().raw_decode(prompt.split("候选数据 ")[1])
+        assert all(o["lost"] == 0 for o in facts)
+        sent.append(facts)
+        item = next(o for o in facts if o["operation"] == "R" and o["unique"] == 3
+                    and any(n["operation"] == "X" for n in o["next"]))
+        move = next(n["id"] for n in item["next"] if n["operation"] == "X")
+        return json.dumps(dict(action=item["action"], reason="保留切口再核对环内位置",
+                               next="unknown" if len(sent)==1 else move)), {}
+    monkeypatch.setattr(tools.workbuddy_sdk, "complete", answer)
+    result = post(client, url+"/try", json={**body, "use_model": True})
+    assert len(sent) == 2
+    agent = result["agent"]
+    assert agent["next"].startswith("X") and set(agent["gained"]) == {"11", "20"}
+    proposal = next(o for o in result["proposals"] if o["id"] == agent["action"])
+    assert proposal["boundary"] and proposal["x_atoms"] and not proposal["lost_baseline"]
+    assert not client.get(root+"/workspace").json()["project"]["head_id"]

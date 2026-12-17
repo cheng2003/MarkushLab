@@ -81,15 +81,20 @@ export function SaveImpact({ item }) {
   return <>
     <b className={item.lost.length || !item.after ? 'core-loss' : ''}>还原一致 {item.before} → {item.after} / {item.total}</b>
     <span>草稿已覆盖 {item.scope_covered} / {item.total}{!item.scope_complete && ' · 范围尚未核完'}</span>
+    {item.manuscript&&<details open={!!item.manuscript.affected.length}>
+      <summary>保留人工文字 {item.manuscript.preserved} 段 · 需核对 {item.manuscript.affected.length} 段</summary>
+      {item.manuscript.affected.map(p=><div key={p.key}><p>原人工段落　{p.previous}</p>
+        <p>{p.system?'新结构对应文字　'+p.system:'新结构中未找到对应段落，保留旧文供核对。'}</p></div>)}
+    </details>}
     {planBlocked(item) && <div role="alert" className="core-blocked">
       <strong>此方案暂时无法保存</strong>
       {item.blocked_reasons.map((reason,index)=><div key={index}>{reason}</div>)}
     </div>}
     {migrationNotes(item).map((note,index)=><span key={index} className="core-migration">{note}</span>)}
-    {item.risks?.map(risk=><strong key={risk} className="core-loss">{risk}</strong>)}
+    {item.risks?.map(risk=><strong key={risk} className={risk.includes('额外结构')?'ws-scope-note':'core-loss'}>{risk}</strong>)}
     {!!item.anchor_examples?.length && <AnchorExamples examples={item.anchor_examples}/>}
     {item.reasons?.map(({reason,count})=><span className="core-loss" key={reason}>{count} 条 · {reason}</span>)}
-    {!!extras && <span className="core-loss">权利要求覆盖范围需核对 · 发现{(!item.scope_complete||item.extra_count==null)&&'至少'} {extras} 个额外结构</span>}
+    {!!extras && <span className="ws-scope-note">范围提示 · 发现{(!item.scope_complete||item.extra_count==null)&&'至少'} {extras} 个额外结构</span>}
     {!!pending.length && <span className="core-loss">{pending.map(key=>checks[key]).join('、')}需核对</span>}
     {[[item.lost,'不再还原一致'],[item.scope_lost,'成文不再确认覆盖'],[item.gained,'新增还原一致'],[item.changed,'取值变化'],
       [item.anchor_moved_ids,'位置或切口变化'],[item.ambiguous_ids,'存在多种分配结果'],[item.anchor_unverified_ids,'位置待核对']]

@@ -1,4 +1,5 @@
 """Read a single supplied formula, without starting a drawing or a scaffold job."""
+from base64 import b64encode
 from collections import Counter
 from pathlib import Path
 import re
@@ -7,8 +8,10 @@ from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 from fastapi import HTTPException
 from rdkit import Chem, rdBase
+from rdkit.Chem.Draw import rdMolDraw2D
 
-from .chemistry import (core_site_labels, custom_variable_label, draft_smiles_molecule,
+from .workspace_sites import site_type
+from .chemistry import (_svg_ring_labels, ring_labels, draw_variable_labels, core_site_labels, custom_variable_label, draft_smiles_molecule,
                         linked_r_layout, molecule, read_molfile_with_custom_labels,
                         validated_formula_smiles)
 
@@ -87,6 +90,9 @@ def inspect_formula(filename, data):
     if len(Chem.GetMolFrags(mol)) != 1 or any(b.HasQuery() for b in mol.GetBonds()):
         raise ValueError("暂不支持分离的母核或查询键，请在画布中明确连接关系。")
     used = {a.GetAtomMapNum() for a in mol.GetAtoms() if not a.GetAtomicNum() and a.GetAtomMapNum()}
+    # Reserve displayed R numbers before assigning unnamed ports, even when Ra precedes R1.
+    used.update(int(m[1]) for a in mol.GetAtoms() if not a.GetAtomicNum() and a.HasProp("atomLabel")
+                and (m := re.fullmatch(r"R([1-9]\d{0,8})", a.GetProp("atomLabel").translate(SUPERSCRIPTS))))
     free = (i for i in range(1, 1000) if i not in used)
     mapped = 0
     for atom in mol.GetAtoms():
@@ -125,18 +131,31 @@ def inspect_formula(filename, data):
         raise ValueError("未识别出取代位。请检查原图中的标签，或在画布上添加 R 位。")
     if names != core_site_labels(mol) or (labels and Counter(labels) != Counter(names.values())):
         raise ValueError("转换前后变量标签不一致，请核对原图后重试。")
+    if Chem.MolToSmiles(mol, isomericSmiles=True) != Chem.MolToSmiles(parsed, isomericSmiles=True):
+        raise ValueError("通式在转换后发生连接或立体信息变化。请重新检查原图。")
     linked = linked_r_layout(parsed)
+    drawer = rdMolDraw2D.MolDraw2DSVG(680, 350)
+    drawer.drawOptions().padding = .14
+    draw_variable_labels(parsed, drawer.drawOptions())
+    drawer.DrawMolecule(parsed)
+    drawer.FinishDrawing()
+    svg = _svg_ring_labels(drawer.GetDrawingText(), ring_labels(parsed))
     sites = []
     for atom in parsed.GetAtoms():
         if atom.GetAtomicNum():
             continue
         port = atom.GetAtomMapNum()
-        sites.append(dict(label=names[port], port=port, index=atom.GetIdx(), bonds=atom.GetDegree(),
-                          linked=f"R{port}" in linked))
+        pos = drawer.GetDrawCoords(atom.GetIdx())
+        neighbors = [names[a.GetAtomMapNum()] for a in atom.GetNeighbors() if not a.GetAtomicNum()]
+        sites.append(dict(x=round(pos.x/6.8,2), y=round(pos.y/3.5,2), neighbors=neighbors, label=names[port], port=port, index=atom.GetIdx(), bonds=atom.GetDegree(),
+                          linked=f"R{port}" in linked, kind=site_type(names[port],atom),
+                          ring=atom.IsInRing(), configurable=atom.GetDegree()==2 and
+                          all(a.GetAtomicNum() for a in atom.GetNeighbors())))
     if any(not re.fullmatch(r"R\d+", site["label"]) for site in sites):
-        notes.append("自定义标签按取代位处理。标签名称本身不定义可变原子、环或重复次数。")
+        notes.append("未指定含义的自定义标签保留为片段。请核对原子类型、环系和重复次数。")
     stereo = Chem.FindPotentialStereo(parsed)
     unspecified = sum(item.specified == Chem.StereoSpecified.Unspecified for item in stereo)
     if unspecified:
         notes.append(f"有 {unspecified} 处立体信息未指定，请对照原图。")
-    return dict(core=core, sites=sites, warnings=notes, stereo=len(stereo), unspecified=unspecified)
+    return dict(core=core, sites=sites, warnings=notes, stereo=len(stereo), unspecified=unspecified,
+                diagram=b64encode(svg.encode()).decode("ascii"))

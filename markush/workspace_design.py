@@ -48,6 +48,7 @@ def compare_designs(rows, candidates, progress):
         output["notes"].append("本批有效输入只有一种结构，无需人为增加通式。")
         return output
     seen, pool = set(), []
+    heavy = {r["id"]: molecule(r["key"]).GetNumHeavyAtoms() for r in valid}
     if len(groups) == 1:
         seen.add(signature(groups[0]))
 
@@ -64,7 +65,13 @@ def compare_designs(rows, candidates, progress):
             return
         identifier = fingerprint(encode(formula))[:16]
         option = {k: summary[k] for k in ("matched", "ambiguous", "unresolved")}
-        pool.append(dict(option, id=identifier, group=formula, origin=origin, **geometry(formula)))
+        sizes = [heavy[key] for key in ids if key in heavy]
+        backbone = molecule(formula["core"]).GetNumHeavyAtoms()
+        # Compare the size of the portion outside the core, not the SMILES string length.
+        tail = [max(0, size-backbone) for size in sizes]
+        pool.append(dict(option, id=identifier, group=formula, origin=origin,
+                         outside_max=max(tail,default=0), outside_mean=round(sum(tail)/max(1,len(tail)),1),
+                         **geometry(formula)))
 
     progress("比较不同骨架保留程度和整批归属")
     if len(groups) > 1:
@@ -99,7 +106,7 @@ def compare_designs(rows, candidates, progress):
 
     def quality(item):
         return (len(item["matched"]), -len(item["ambiguous"]), item["rings"],
-                item["fixed"], -item["variables"])
+                -item["outside_max"], -item["outside_mean"], item["fixed"], -item["variables"])
 
     pool.sort(key=quality, reverse=True)
     if not pool:

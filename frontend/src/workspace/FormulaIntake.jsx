@@ -3,16 +3,49 @@ import {Download, FileInput, History} from 'lucide-react'
 import {api} from '../api'
 import {Busy, Modal, Mol} from '../common'
 
+const kinds={atom:'原子标签',length:'数量标签',ring:'环系标签',link:'连接基',multiple:'多端片段',substituent:'取代位'}
+
 function Clipboard({onRead,onChange,busy}) {
   const [text,setText]=useState('')
+  const [notice,setNotice]=useState('')
+  async function pasteObject(){
+    setNotice('')
+    try{
+      const items=await navigator.clipboard.read()
+      for(const item of items){
+        const type=item.types.find(t=>/(?:x-cdx(?:ml)?|chemdraw(?:\+xml)?|x-mdl-molfile)$/i.test(t))
+        if(!type)continue
+        const blob=await item.getType(type)
+        const ext=type.includes('molfile')?'mol':type.includes('xml')?'cdxml':'cdx'
+        setText('');onRead(new File([blob],'structure.'+ext));return
+      }
+      setNotice('浏览器没有提供结构对象。可直接粘贴结构文本或拖入 CDX 文件。')
+    }catch{setNotice('未能读取剪贴板。可粘贴文本或选择结构文件。')}
+  }
   function read() {
     const ext=/^\s*<(?:\?xml|CDXML)/i.test(text)?'cdxml':/M  END/.test(text)?'mol':'smi'
     onRead(new File([text],'clipboard.'+ext))
   }
+  function paste(e) {
+    if(busy||!e.clipboardData)return
+    const clip=e.clipboardData
+    const file=Array.from(clip.files).find(f=>/\.(cdx|cdxml|mol|smi|smiles)$/i.test(f.name))
+    if(file){e.preventDefault();setText('');onRead(file);return}
+    for(const type of ['chemical/x-cdxml','application/vnd.chemdraw+xml','chemical/x-mdl-molfile']){
+      const raw=clip.getData(type)
+      if(!raw)continue
+      e.preventDefault()
+      setText(raw)
+      onRead(new File([raw],type.includes('molfile')?'paste.mol':'paste.cdxml'))
+      return
+    }
+  }
   return <div className="ws-clipboard">
-    <textarea value={text} onChange={e=>{setText(e.target.value);onChange()}} disabled={busy}
+    <textarea onPaste={paste} value={text} onChange={e=>{setText(e.target.value);onChange()}} disabled={busy}
       aria-label="粘贴通式文本" placeholder="粘贴 ChemDraw SMILES、MOL 或 CDXML 文本" rows={4}/>
-    <small>如果剪贴板里只有图片或 ChemDraw 对象，请另存为 CDX、CDXML 或 MOL 文件后打开。</small>
+    {navigator.clipboard?.read&&<button type="button" className="text-button" disabled={busy} onClick={pasteObject}>从剪贴板读取结构对象</button>}
+    {notice&&<small role="status">{notice}</small>}
+    <small>可以粘贴浏览器提供的结构文本或文件。如果只收到图片或原生对象，请用 CDX、CDXML 或 MOL 文件。</small>
     <button className="button secondary" disabled={busy||!text.trim()} onClick={read}>识别并预览</button>
   </div>
 }
@@ -23,8 +56,24 @@ export function FormulaIntake({drawing,locked}) {
   const [error,setError]=useState('')
   const [preview,setPreview]=useState(null)
   const [focus,setFocus]=useState(null)
+  const [siteModes,setSiteModes]=useState({})
+  const [resolved,setResolved]=useState(null)
+  const [problem,setProblem]=useState('')
   const input=useRef()
-  function reset() {setPreview(null);setError('');setFocus(null)}
+  const chosen=Object.values(siteModes).filter(s=>s.mode)
+  const active=preview?.sites.find(s=>s.index===focus)
+  const settings=siteModes[active?.port]||{mode:'',low:0,high:3}
+  function changeSite(patch){
+    setResolved(null);setProblem('')
+    setSiteModes({...siteModes,[active.port]:{...settings,port:active.port,...patch}})
+  }
+  async function resolve(){
+    setBusy(true);setProblem('')
+    try{setResolved(await api('/workspace/formula/resolve',{method:'POST',body:{core:preview.core,sites:chosen}}))}
+    catch(e){setProblem(e.message)}
+    finally{setBusy(false)}
+  }
+  function reset() {setSiteModes({});setResolved(null);setProblem('');setPreview(null);setError('');setFocus(null)}
   async function read(file) {
     if(!file||busy) return
     reset()
@@ -33,13 +82,16 @@ export function FormulaIntake({drawing,locked}) {
       if(file.size>1024*1024) throw new Error('结构文件不能超过 1 MB。')
       const body=new FormData()
       body.append('file',file)
-      setPreview(await api('/workspace/formula',{method:'POST',body}))
+      const data=await api('/workspace/formula',{method:'POST',body})
+      setPreview(data)
+      setFocus(data.sites.find(s=>s.configurable&&['atom','length'].includes(s.kind))?.index??null)
     } catch(e) {setError(e.message)}
     finally {setBusy(false)}
   }
   function accept(match) {
-    if(match)drawing.current.openFormula({core:preview.core},true)
-    else drawing.current.openCanvas(null,{core:preview.core})
+    const formula=resolved||{core:preview.core}
+    if(match)drawing.current.openFormula(formula,true)
+    else drawing.current.openCanvas(null,formula)
     setOpen(false)
     reset()
   }
@@ -64,15 +116,44 @@ export function FormulaIntake({drawing,locked}) {
         <section className="ws-proof">
           <h3>核对结构和连接端</h3>
           {busy?<Busy>正在解析结构…</Busy>:error?<p className="field-error" role="alert">{error}</p>:preview?
-            <><Mol smiles={preview.core} atoms={focus!==null?[focus]:null} alt="导入的通式预览"/>
+            <><div className="ws-site-map"><img src={'data:image/svg+xml;base64,'+preview.diagram} alt="导入的通式预览"/>
+                {preview.sites.map(site=><button key={site.port} type="button" aria-label={'定位变量 '+site.label}
+                  aria-pressed={focus===site.index} onClick={()=>setFocus(site.index)} style={{left:site.x+'%',top:site.y+'%'}}/>)}</div>
               <div className="ws-buttons">{preview.sites.map(site=><button key={site.port} className="ws-pill"
                 aria-pressed={focus===site.index} onClick={()=>setFocus(focus===site.index?null:site.index)}>
-                {site.label} · {site.bonds} 个连接端{site.linked?' · 相连':''}</button>)}</div>
-              <small>共 {preview.sites.length} 个取代位 · {preview.stereo} 处潜在立体信息 · {preview.unspecified} 处未指定</small>
+                {site.label} · {kinds[site.kind]} · {site.bonds} 个连接端{site.linked&&!site.configurable?' · 变量相连':''}</button>)}</div>
+              {active&&<div className="ws-config">
+                {!!active.neighbors.length&&<small>直接相连的变量 · {active.neighbors.join('、')}</small>}
+                <label>{active.label} 的含义
+                  <select aria-label="变量含义" value={settings.mode} onChange={e=>changeSite({mode:e.target.value})}>
+                    <option value="">保留原片段标签</option>
+                    <option value="rename">修改图中标签</option>
+                    {active.configurable&&(active.ring?<option value="aromatic">芳香环内 CH / N</option>:<>
+                      <option value="hetero">两个单键之间的 O / S</option>
+                      <option value="length">亚甲基重复次数</option>
+                    </>)}
+                  </select>
+                </label>
+                {settings.mode==='rename'&&<label>新变量名<input value={settings.label||''} maxLength={12}
+                  onChange={e=>changeSite({label:e.target.value})}/></label>}
+                {settings.mode==='length'&&<div className="ws-buttons">
+                  <label>最少<input type="number" value={settings.low} min="0" max="20" onChange={e=>changeSite({low:Number(e.target.value)})}/></label>
+                  <label>最多<input type="number" value={settings.high} min="1" max="20" onChange={e=>changeSite({high:Number(e.target.value)})}/></label>
+                  <small>0 表示两端直接相连。</small>
+                </div>}
+              </div>}
+              {chosen.length>0&&<button className="button secondary small" onClick={resolve}>核验 {chosen.length} 处变量设置</button>}
+              {problem&&<p className="field-error" role="alert">{problem}</p>}
+              {resolved&&<div className="ws-config">
+                <b>匹配时采用下图</b>
+                <p>{resolved.mapped.map(m=>m.original+' → '+m.label+(m.mode==='aromatic'?'（CH / N）':m.mode==='hetero'?'（O / S）':'')).join('，')}</p>
+                <Mol compact smiles={resolved.core} xSites={resolved.x_sites} alt="变量定义后的通式"/>
+              </div>}
+              <small>原图共 {preview.sites.length} 个变量标签 · {preview.stereo} 处潜在立体信息 · {preview.unspecified} 处未指定</small>
               {preview.warnings.map(t=><p key={t} className="v2-warn">{t}</p>)}
               <div className="ws-buttons">
-                <button className="button secondary" disabled={locked} onClick={()=>accept(false)}>先修改通式</button>
-                <button className="button primary" disabled={locked} onClick={()=>accept(true)}>确认通式并匹配整批</button>
+                <button className="button secondary" disabled={locked||!!chosen.length&&!resolved} onClick={()=>accept(false)}>先修改通式</button>
+                <button className="button primary" disabled={locked||!!chosen.length&&!resolved} onClick={()=>accept(true)}>确认通式并匹配整批</button>
               </div>
             </>:<p>选择文件或粘贴结构表达式后，在这里检查变量与立体信息。确认前不会启动匹配。</p>}
         </section>

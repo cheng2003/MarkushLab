@@ -28,10 +28,12 @@ class Selection(Strict):
 class Experiment(Selection):
     basis: str = Field(min_length=64, max_length=64)
     lock: list[Atom] = Field(default_factory=list, max_length=1000)
+    bridge: list[Atom] = Field(default_factory=list, max_length=20)
     flexible: list[Atom] = Field(default_factory=list, max_length=12)
     selected: list[Atom] = Field(default_factory=list, max_length=1000)
     operation: Literal["suggest", "keep", "link", "length", "ring", "atom", "cut"] = "suggest"
     use_model: bool = Field(False, strict=True)
+    rounds: int = Field(1, ge=1, le=3, strict=True)
 
 
 def valid_rows(rows):

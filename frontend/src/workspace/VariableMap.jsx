@@ -44,7 +44,7 @@ export function useSavedVariables(workspace,group){
   const current=columns.find(c=>c.key===choice)
   function visit(line){
     try {sessionStorage.setItem(JSON.stringify(['writing',actor,root,batch.id])+'.trace',
-      JSON.stringify({line,key:current.key}))} catch {/* fall back to the row */}
+      JSON.stringify({line,key:current.key,from:version.revision.id,step:"design"}))} catch {/* fall back to the row */}
     workspace.navigate({step:'check',line})
   }
   return {columns,current,setChoice,visit}

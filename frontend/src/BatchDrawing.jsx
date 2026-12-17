@@ -493,6 +493,13 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
         onPick={applyCompared} onScope={check}/>}
       <SharedDecisions items={trial.report?.shared} {...{untouched,choices,available,unchanged,transfer}} onPick={applyCompared}/>
       <TeachingAdvice context={context} plan={transfer} onPick={applyCompared} anchor={teachingAnchor}/>
+      {!expectedHead&&unchanged&&trial.report?.refinements?.map(item=><section className="drawing-review" key={item.turn}>
+        <strong>第 {item.turn} 轮 · {item.label} · 唯一还原 {item.after} / {records.length}</strong>
+        <Mol smiles={item.core} xSites={item.x_sites} monochrome alt={'局部调整 '+item.turn}/>
+        <p>{item.reason}</p>
+        <p>本轮新增 {item.recovered_ids.join('、')}。其余待处理 {item.remaining.join('、')||'无'}。</p>
+        <button className="button secondary small" type="button" onClick={()=>retryCore(item.core,true,item.atom_choices)}>用第 {item.turn} 轮方案重新预览整批</button>
+      </section>)}
       {missing&&<section className="drawing-review" aria-label="补位预览建议">
         <div className="drawing-sample">
           <Mol smiles={missing.core} xSites={missing.x_sites} monochrome alt={'补入 '+missing.label+' 的建议通式'}/>
@@ -502,7 +509,10 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
             {missing.recovered_ids.length<=6
               ? <p>新增还原编号：{missing.recovered_ids.join('、')}</p>
               : <details><summary>新增还原编号（{missing.recovered_ids.length}）</summary>{missing.recovered_ids.join('、')}</details>}
-            <p>{missing.kind==='atom' ? missing.label+' 可取 '+missing.atom_choices[missing.label].join(' 或 ')+'。'
+            {missing.kind==='length'&&<details><summary>查看逐条链长</summary>
+              {Object.entries(missing.lengths).map(([id,n])=><p key={id}>{id} · n = {n}{n===0?'（两端直接连接）':''}</p>)}
+            </details>}
+            <p>{missing.kind==='length'?'原有变量取值保持不变。':missing.kind==='atom' ? missing.label+' 可取 '+missing.atom_choices[missing.label].join(' 或 ')+'。'
               :auto.length>0&&<>原已还原的 {auto.length} 条在 {missing.label} 填氢（H）。</>}
               新增位点可能扩大权利要求覆盖范围，请复核组合限制。</p>
             <button className="button secondary small" type="button" onClick={()=>retryCore(missing.core,true,missing.atom_choices)}>补入 {missing.label} 重新预览</button>

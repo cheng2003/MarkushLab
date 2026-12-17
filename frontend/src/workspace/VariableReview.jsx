@@ -5,11 +5,14 @@ import {Busy,Mol} from '../common'
 import InputAssignmentTrace from '../InputAssignmentTrace'
 import {applyConfirmedChange,useStage1Save} from '../Stage1Save'
 import {simpleFragmentName} from '../FormulaSubstituents'
+import MergeDialog from './MergeDialog'
+import AssignmentDialog from './AssignmentDialog'
 import CutDialog from './CutDialog'
 import VariableExport from './VariableExport'
 import RenameVariable from './RenameVariable'
 
-const statuses={verified:'还原一致',review:'待确认',unassigned:'未分配',unverified:'还原待核',invalid:'输入异常'}
+const statuses={verified:'还原一致',ambiguous:'多种归属待确认',unconfirmed:'切口待确认',review:'还原后待核对',
+  unassigned:'未匹配',unverified:'还原异常',incomplete:'未核完',excluded:'已排除或撤回',invalid:'输入异常'}
 const modes=[['matrix','按化合物'],['gallery','按变量'],['issues','只看异常']]
 const valueName=item=>item.text||simpleFragmentName(item.value)
 const ports=item=>[...item.value.matchAll(/\[\*:(\d+)\]/g)].map(m=>Number(m[1]))
@@ -80,7 +83,8 @@ function Matrix({columns,rows,byLine,byId,current,active,choose,scale,issues}) {
           {columns.map(c=><td key={c.key}>{row.cells[c.key]?.map((cell,i)=>
             <button key={i} aria-label={'核对 '+row.id+' '+c.label+' '+c.group} aria-pressed={current===row&&active===c.key}
               onClick={()=>choose(row,c.key,cell)}><Value item={byId.get(cell.id)}/></button>)||
-              <small>{row.status==='invalid'?'输入异常':row.status==='unassigned'?'未分配':
+              <small>{row.missing.includes(c.key)?'未识别 · 待核对':row.status==='invalid'?'输入异常':
+                row.candidate_groups.includes(c.group)?statuses[row.status]:
                 Object.keys(row.cells).some(k=>k.split('/')[0]===c.key.split('/')[0])?'未识别':'—'}</small>}</td>)}
         </tr>
       })}</tbody>
@@ -108,7 +112,7 @@ function Gallery({column,active,choose,rows,byLine}) {
   </div>
 }
 
-function Inspector({workspace,current,row,column,cell,item,onCut,onRename,edit,highlight,setHighlight,choose,columns,nextIssue}) {
+function Inspector({workspace,current,row,column,cell,item,onCut,onAssign,onRename,edit,highlight,setHighlight,choose,columns,nextIssue}) {
   const {root,state:{version},navigate,refresh}=workspace
   const revision=version.revision.id
   const path=root+'/revisions/'+revision
@@ -160,6 +164,10 @@ function Inspector({workspace,current,row,column,cell,item,onCut,onRename,edit,h
     {item?.direction&&<small>{item.direction}</small>}
     {current.reasons.map(t=><p className="v2-warn" key={t}>{t}</p>)}
     {[...row.problems,...(row.warnings||[])].map(t=><p className="v2-warn" key={t}>{issueName[t]||t}</p>)}
+    {current.unplaced.map((t,i)=><p className="v2-warn" key={i}>{t.group} · 未定位片段 {t.term}</p>)}
+    {!readOnly&&!current.locked&&['ambiguous','unconfirmed'].includes(current.status)&&current.candidate_groups.map(group=>
+      <button className="button primary" key={group} onClick={()=>onAssign(group)}>比较取代基归属
+        {current.candidates?' · '+current.candidates+' 种':''}{current.candidate_groups.length>1?' · '+group:''}</button>)}
     {current.locked&&<strong>当前分子的切口与取值已锁定</strong>}
     {canCut&&<button className="button primary" onClick={onCut}><Scissors size={15}/>
       {isLinked(item)?'重新调整切口':'点键拆分为相连变量'}</button>}
@@ -192,35 +200,59 @@ function ReviewBody({workspace,data,path,openEditor}) {
   const {root,state:{batch,version},cursor,navigate,refresh}=workspace
   const {rows,variables}=data
   const {confirmation,saveChange}=useStage1Save(root)
-  const [mode,setMode]=useState('matrix')
-  const [keyword,setKeyword]=useState('')
-  const [filter,setFilter]=useState('')
-  const [valueFilter,setValueFilter]=useState('')
+  const prefs=JSON.stringify(['review',workspace.actor,root,batch.id])
+  const [prior]=useState(()=>{
+    try{return JSON.parse(sessionStorage.getItem(prefs))||{}}catch{return {}}
+  })
+  const same=prior.digest===data.digest
+  const [mode,setMode]=useState(prior.mode||'matrix')
+  const [keyword,setKeyword]=useState(prior.keyword||'')
+  const [filter,setFilter]=useState(data.counts[prior.filter]?prior.filter:'')
+  const [valueFilter,setValueFilter]=useState(same?prior.valueFilter||'':'')
   const [choice,setChoice]=useState(()=>{
     try {
       const target=JSON.parse(sessionStorage.getItem(JSON.stringify(['writing',workspace.actor,root,batch.id])+'.trace'))
-      return target?.line===cursor.line?target:null
+      if(target&&target.line===cursor.line&&target.from===version.revision.id)return target
+      const row=rows.find(r=>r.line===cursor.line)
+      const match=variables.find(c=>c.group===prior.group&&c.slot===prior.slot&&
+        (same||row?.cells[c.key]||row?.candidate_groups.includes(c.group)))
+      return match&&prior.line===cursor.line?{key:match.key,id:same?prior.value:null}:null
     } catch {return null}
   })
   const [highlight,setHighlight]=useState()
-  const [scale,setScale]=useState('normal')
+  const [scale,setScale]=useState(prior.scale||'normal')
+  const [assignmentGroup,setAssignmentGroup]=useState('')
   const [dialog,setDialog]=useState('')
   const byLine=useMemo(()=>new Map(batch.records.map(r=>[r.line,r])),[batch])
   const byId=useMemo(()=>new Map(variables.flatMap(c=>c.values.map(v=>[v.id,v]))),[variables])
+  const origin=choice?.from===version.revision.id&&choice?.line===cursor.line&&
+    ['document','scope'].includes(choice.step)?choice.step:null
+  const editing=origin?{...workspace,refresh:step=>refresh(step==='check'?origin:step)}:workspace
   const issues=rows.filter(r=>r.status!=='verified')
   const current=rows.find(r=>r.line===cursor.line)||rows.find(r=>Object.keys(r.cells).length)||rows[0]
-  const column=variables.find(c=>c.key===choice?.key)||variables.find(c=>current.cells[c.key])||variables[0]
+  const column=variables.find(c=>c.key===choice?.key)||variables.find(c=>current.cells[c.key])||
+    variables.find(c=>current.candidate_groups.includes(c.group))||variables[0]
   const cells=current.cells[column?.key]||[]
   const cell=cells.find(c=>c.id===choice?.id)||cells[0]
   const item=byId.get(cell?.id)
+  useEffect(()=>{
+    try{sessionStorage.setItem(prefs,JSON.stringify({digest:data.digest,mode,keyword,filter,valueFilter,scale,
+      line:current.line,group:column?.group,slot:column?.slot,value:cell?.id}))}catch{}
+  },[prefs,data.digest,mode,keyword,filter,valueFilter,scale,current.line,column,cell])
+  useEffect(()=>{
+    if(origin||choice?.step==='design'){
+      setMode('matrix');setFilter('');setKeyword('');setValueFilter('')
+      try{sessionStorage.removeItem(JSON.stringify(['writing',workspace.actor,root,batch.id])+'.trace')}catch{}
+    }
+  },[origin,choice?.step])
   const visible=useMemo(()=>rows.filter(r=>(
     (mode!=='issues'||r.status!=='verified')&&(!filter||r.status===filter)&&
     (!keyword.trim()||r.id===keyword.trim())&&(!valueFilter||r.cells[column?.key]?.some(c=>String(c.id)===valueFilter))
   )),[rows,mode,keyword,filter,column,valueFilter])
   function choose(row,key,selected) {
-    const next=key||(row.cells[column?.key]?column.key:Object.keys(row.cells)[0])
+    const next=key||(row.cells[column?.key]?column.key:Object.keys(row.cells)[0])||variables.find(c=>row.candidate_groups.includes(c.group))?.key
     if(next!==column?.key)setValueFilter('')
-    setChoice({key:next||column?.key,id:selected?.id})
+    setChoice({...(origin&&row.line===choice.line?choice:{}),key:next||column?.key,id:selected?.id})
     setHighlight(undefined)
     if(cursor.line!==row.line)navigate({line:row.line})
   }
@@ -232,18 +264,44 @@ function ReviewBody({workspace,data,path,openEditor}) {
     const row=current.cells[key]?current:rows.find(r=>r.cells[key])||current
     choose(row,key)
   }
-  const edit=nested=>editFragment({item,column,root,revision:version.revision.id,openEditor,saveChange,refresh,nested})
+  const edit=nested=>editFragment({item,column,root,revision:version.revision.id,openEditor,saveChange,refresh:editing.refresh,nested})
   const active=mode==='gallery'?column?.key:null
   const pending=visible.filter(r=>r.status!=='verified')
   const nextIssue=pending.length>1?pending[(pending.indexOf(current)+1)%pending.length]:null
+  useEffect(()=>{
+    if((mode==='issues'||filter&&filter!=='verified')&&!origin&&current.status==='verified'&&pending.length){
+      choose(pending.find(row=>row.line>current.line)||pending[0])
+    }
+  },[mode,current.line,current.status,origin,visible])
   return <>
     <div className="ws-checkbar">
+      {origin&&<button className="button secondary small" onClick={()=>navigate({step:origin})}>
+        {origin==='scope'?'返回分层原位置':'返回正文原位置'}</button>}
       <div className="v2-modebar">{modes.map(([key,label])=><button key={key} aria-pressed={mode===key}
         onClick={()=>switchMode(key)}>{label}{key==='issues'?' '+issues.length:''}</button>)}</div>
       <div className="v2-stats">整稿还原 <b>{version.job.result.verified_ids.length} / {rows.length}</b></div>
+      {data.diagrams.length>1&&!version.revision.reviewed_at&&<button className="button secondary small"
+        onClick={()=>setDialog('merge')}>比较相似骨架</button>}
       <button className="button secondary small" disabled={!variables.length} onClick={()=>setDialog('word')}>
         <Download size={15}/>导出取代基</button>
       <button className="button primary small" onClick={()=>navigate({step:'document'})}>正文与导出<ArrowRight size={14}/></button>
+    </div>
+    <div className="ws-counts">
+      <div className="ws-buttons">
+        {['',...Object.keys(statuses)].filter(k=>!k||data.counts[k]).map(k=>
+          <button key={k} className="ws-pill" data-state={k} aria-pressed={filter===k&&!keyword&&!valueFilter}
+            onClick={()=>{
+              setKeyword('');setValueFilter('');setMode('matrix');setFilter(k)
+              choose(k?rows.find(r=>r.status===k):rows[0])
+            }}>{k?statuses[k]:'全部输入'} <b>{k?data.counts[k]:rows.length}</b></button>)}
+        <details><summary>查看各图统计</summary>
+          <div><p>共 {data.diagrams.filter(d=>!d.fixed).length} 张通式、{data.diagrams.filter(d=>d.fixed).length} 个固定结构，
+            有效去重结构 {new Set(batch.records.filter(r=>r.key&&!r.problems.length).map(r=>r.key)).size} 个。</p>
+            {data.diagrams.map(d=><p key={d.name}>{d.name} · 已分配 {d.assigned} · 还原且无待核事项 {d.confirmed}</p>)}
+          </div>
+        </details>
+      </div>
+      <small>各状态互不重复。整稿还原含还原后待核对的编号，尚未选择的归属单独统计。</small>
     </div>
     <div className="ws-layout">
       <section className="v2-panel ws-main">
@@ -276,7 +334,7 @@ function ReviewBody({workspace,data,path,openEditor}) {
           <span>{mode==='gallery'?'按当前稿完整取值统计，点击编号反查原图':'横线表示不属于该通式，点击片段查看原图位置'}</span></div>
       </section>
       {visible.includes(current)?<Inspector key={current.line} {...{workspace,current,column,cell,item,edit,highlight,setHighlight,choose}}
-        columns={variables} row={byLine.get(current.line)} onCut={()=>setDialog('cut')}
+        columns={variables} row={byLine.get(current.line)} onAssign={setAssignmentGroup} onCut={()=>setDialog('cut')}
         nextIssue={nextIssue} onRename={()=>setDialog('rename')}/>:
         <aside className="ws-inspector v2-panel">
           <h2>取代基与来源</h2>
@@ -285,9 +343,11 @@ function ReviewBody({workspace,data,path,openEditor}) {
             <p>当前筛选没有输入需要核对。</p>}
         </aside>}
     </div>
-    {dialog==='cut'&&<CutDialog workspace={workspace} row={current} column={column} onClose={()=>setDialog('')}/>}
+    {assignmentGroup&&<AssignmentDialog workspace={editing} row={current} group={assignmentGroup} onClose={()=>setAssignmentGroup('')}/>}
+    {dialog==='merge'&&<MergeDialog workspace={workspace} onClose={()=>setDialog('')}/>}
+    {dialog==='cut'&&<CutDialog workspace={editing} row={current} column={column} onClose={()=>setDialog('')}/>}
     {dialog==='word'&&<VariableExport {...{data,path}} initial={active} onClose={()=>setDialog('')}/>}
-    {dialog==='rename'&&<RenameVariable {...{workspace,column,path}} onClose={()=>setDialog('')}/>}
+    {dialog==='rename'&&<RenameVariable workspace={editing} {...{column,path}} onClose={()=>setDialog('')}/>}
     {confirmation}
   </>
 }

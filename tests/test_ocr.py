@@ -196,7 +196,7 @@ def test_hybrid_vision_polishes_ocr_and_supports_on_demand_ai_read(tmp_path, mon
     app = create_app(tmp_path, run_worker=False, local_preview=True)
     with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000), headers=HEADERS) as client:
         project = "/api/projects/" + good(client.post("/api/projects", json={"name": "混合精读验收"}))["id"]
-        upload = good(client.post(project + "/documents", data={"kind": "case", "title": "扫描案例"},
+        upload = good(client.post(project + "/documents", data={"allow_external": True, "kind": "case", "title": "扫描案例"},
                                   files={"file": ("scan.pdf", raw, "application/pdf")}))
         document = project + "/documents/" + upload["document_id"]
         worker = app.state.worker
@@ -211,7 +211,7 @@ def test_hybrid_vision_polishes_ocr_and_supports_on_demand_ai_read(tmp_path, mon
         p2 = next(r for r in rows if r["page"] == 2)
         assert p2["text_source"] == "llm_ocr" and "权利要求1-10" in p2["excerpt"]
 
-        good(client.post(document + "/ai-read", json={"pages": [1]}))
+        good(client.post(document + "/ai-read", json={"pages": [1], "allow_external": True}))
         assert worker.once(ocr=True)
         assert vision_calls == [[2], [1]]
         rows_after = good(client.get(document + "/evidence"))
@@ -219,7 +219,7 @@ def test_hybrid_vision_polishes_ocr_and_supports_on_demand_ai_read(tmp_path, mon
         assert p1["text_source"] == "llm_ocr" and "第1页精读" in p1["excerpt"]
 
         monkeypatch.setattr(pdf_vision, "transcribe_pages", lambda *_args, **_kwargs: ({2: "12. A compound."}, []))
-        good(client.post(document + "/ai-read", json={"pages": [2]}))
+        good(client.post(document + "/ai-read", json={"pages": [2], "allow_external": True}))
         assert worker.once(ocr=True)
         material = good(client.get(project))["documents"][0]
         assert material["ai_ocr_status"] == "failed" and "保留原摘录" in material["ai_ocr_error"]

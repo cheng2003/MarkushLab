@@ -702,7 +702,7 @@ export default function StructureTools({ project,mode,data,initialLine,version,v
     ...findings.filter(item=>!item.id&&item.line==null).map(item=>item.reason),...unlocatedReasons,
   ].filter(Boolean))]:[]
   const issueCount=displayedFindings.length+missing.length
-  const stage1ReviewBlock=version?.revision.stage===1 && (report?.status!=='verified' ||
+  const stage1ReviewBlock=version?.revision.stage===1 && (!!version.manuscript?.edits || report?.status!=='verified' ||
     (outcome?.alignment && (outcome.alignment.status!=='consistent' ||
       Boolean(outcome.alignment.review_ids?.length || outcome.alignment.unassessed_ids?.length))))
   const canRecheckListed=stage1ReviewBlock&&partialScope&&version.job.status==='done'
@@ -1421,7 +1421,7 @@ export default function StructureTools({ project,mode,data,initialLine,version,v
       run(async()=>{
         try {
           await api(root+'/revisions/'+dialog.baseId+'/review',{method:'POST',
-            body:{note,acknowledge_differences,expected_result_digest:dialog.resultDigest}})
+            body:{note,acknowledge_differences,expected_result_digest:dialog.resultDigest,manuscript_serial:version.manuscript?.serial}})
         } catch (error) {
           setDialog({...dialog,error:error.message})
           throw error
@@ -1439,6 +1439,7 @@ export default function StructureTools({ project,mode,data,initialLine,version,v
         {outcome?.alignment&&(outcome.alignment.status!=='consistent'||!!outcome.alignment.review_ids?.length||
           !!outcome.alignment.unassessed_ids?.length)&&<span>取代基连接位置待确认</span>}
         {savedDraft?.text_audit?.ok===false&&<span>正文表述待核对</span>}
+        {!!version.manuscript?.edits&&<strong>另有 {version.manuscript.edits} 段人工文字。本次只确认系统基础稿，人工文字仍需复核。</strong>}
         <span>权利要求覆盖范围 · {scopeWarnings(outcome?.draft_scope)||(outcome?.draft_scope?'已核完':'未核验')}</span>
         <p>确认后本版不能直接续算或修改组合限定，差异仍保留。也可取消确认，直接导出待核对稿。</p>
       </div>}

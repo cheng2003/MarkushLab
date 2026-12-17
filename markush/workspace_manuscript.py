@@ -1,5 +1,6 @@
 """Revision-bound writing projections. Text edits never mutate chemical rules or assignments."""
 import re
+import unicodedata
 from collections import Counter
 from copy import deepcopy
 from typing import Literal
@@ -11,7 +12,7 @@ from . import workbuddy_sdk
 from .chemistry import chain_length_sites, molecule
 from .chemdraw import word_available
 from .contracts import Strict
-from .export import (short_substituent_name, stage1_claim_body, stage1_draft,
+from .export import (stage1_claim_body, stage1_draft,
                      _preferred_l3_sentence)
 from .generalization import generalize_rules, load_rule_config
 from .stage1_commit import completed_coverage
@@ -20,6 +21,8 @@ from .storage import audit, decode, encode, fingerprint, now
 from .upper_layering import complete_definitions, upper_candidates
 from .workspace_proposals import can_advise
 from .workspace_review import review_data
+from .workspace_proof import bind_sources, assess_final, display_value
+from .workspace_evidence import checked_with_evidence
 
 SECTIONS = ("figures", "definition", "actual", "layers", "maximum", "preferred", "audit")
 FRAGMENT = re.compile(r"片段 A[1-9]\d*")
@@ -90,6 +93,7 @@ def projection(data, rules, checked, config):
     figures = {f["label"]: f for f in claims["fragments"]}
     groups = rules["groups"]
     columns = data["variables"]
+    bind_sources(columns, checked, groups)
     notes = []
     try:
         # Give the generalizer the exact nested figures shown on the page.
@@ -143,11 +147,7 @@ def projection(data, rules, checked, config):
         nested = [d for d in definitions if d["group"] == group and slot == f"R{d['site']}"]
         observed = set()
         for value in column["values"]:
-            short = None
-            if (value["kind"] == "fragment" and not value["direction"]
-                    and len(value["sites"]) == 1 and molecule(value["value"])):
-                short = short_substituent_name(value["value"])
-            value["display"] = value["text"] or short
+            value["display"] = display_value(value)
             if value["display"]:
                 observed.add(value["display"])
         additions = list(dict.fromkeys(name for cat in categories for name in cat.get("suggest", [])
@@ -179,7 +179,7 @@ def projection(data, rules, checked, config):
                        [key], context=[context, candidate["scaffold"], names], guarded=[label, *names])
                 blocks[-1]["nested"] = i
         # An observed category is never replaced by an unsupported suggestion.
-        ordered = sorted(categories, key=lambda c: -c["matched_count"])
+        ordered = sorted(categories, key=lambda c: (-c["matched_count"], c["name"]))
         if len(ordered) > 1:
             text = _preferred_l3_sentence(report, [ordered[0]["name"]])
         else:
@@ -188,11 +188,20 @@ def projection(data, rules, checked, config):
             words = [v["display"] for v in column["values"] if v["display"] and
                      v["kind"] not in {"absent", "unresolved", "single_bond", "double_bond", "repeat_zero"}]
             if words:
-                text = f"在一些实施方案中，{label}优选为"+"或".join(dict.fromkeys(words[:3]))+"。"
+                text = f"在一些实施方案中，{label}优选为"+"或".join(sorted(set(words), key=lambda w: (-sum(len(v["lines"]) for v in column["values"] if v["display"] == w), w))[:3])+"。"
         if not text and report.get("l3_sentence"):
             text = report["l3_sentence"]
         if text:
             append("preferred", "preferred:"+key, text, [key], context=context, guarded=[label])
+
+    from .workspace_relations import observed_relations
+    for relation in observed_relations(groups, columns, data["rows"]):
+        keys = relation["keys"]
+        kind, mapping = (("joint", relation["joint"]) if "joint" in relation else ("multiplicity", relation["counts"]))
+        append("preferred", kind+":"+fingerprint(encode(keys))[:16], relation["text"], keys,
+               context=[mapping, [c["source_digest"] for c in columns if c["key"] in keys]],
+               guarded=relation["labels"])
+        blocks[-1][kind] = mapping
 
     scope = checked.get("draft_scope") or {}
     check = dict(status=checked["validation"]["status"], restored=len(checked["verified_ids"]),
@@ -221,6 +230,20 @@ def _saved(db, project, batch, revision):
     return (saved["serial"], decode(saved["edits"])) if saved else (0, {})
 
 
+def preview_edits(plan, records, decisions, manual, root):
+    """Run the same paragraph identity checks as the eventual working draft."""
+    rules, checked = plan["rules"], plan["outcome"]
+    data = review_data(records, rules, checked, decisions)
+    predicted = projection(data, rules, checked, load_rule_config(root))
+    blocks = {b["key"]: b for b in predicted["blocks"]}
+    affected = []
+    for key, previous in manual.items():
+        block = blocks.get(key)
+        if not block or block["basis"] != previous["basis"]:
+            affected.append(dict(key=key, previous=previous["text"][:180], system=block["system"][:180] if block else ""))
+    return dict(preserved=len(manual)-len(affected), affected=affected)
+
+
 def compose(view, revision, serial, saved):
     by_key = {block["key"]: block for block in view["blocks"]}
     view.update(serial=serial, revision=revision, orphans=[])
@@ -241,6 +264,15 @@ def check_text(block, text):
     value = (text or "").strip()
     if not value or any(ord(c) < 32 or 0xd800 <= ord(c) <= 0xdfff or ord(c) in (65534, 65535) for c in value):
         raise ValueError("请输入单段文字，不可包含控制字符或换行。")
+    if block["section"] == "definition" and value != block["system"]:
+        def anchors(raw):
+            normal = unicodedata.normalize("NFKC", raw)
+            positions = re.findall(r"(?<![A-Za-z0-9])(?:R|X|L|Y|Z)\s*\d+[A-Za-z]*", normal)
+            negatives = re.findall(r"不(?:得|能|可|应)?(?:为|含|包括|包含|选自|具有|是|属于|等于)|"
+                                   r"排除|除外|以外|除去|不含有|非选自|不得选|≠", re.sub(r"\s+", "", normal))
+            return positions, negatives
+        if anchors(block["system"]) != anchors(value):
+            raise ValueError("变量引用或排除条件发生变化，请先在通式和变量定义中核对。")
     if FRAGMENT.findall(block["system"]) != FRAGMENT.findall(value):
         raise ValueError("结构图引用的名称、数量或顺序有变化。请保留片段标记，或返回取代基核对修改。")
     guarded = sorted(set(filter(None, block["guarded"])), key=lambda name: (-len(name), name))
@@ -282,15 +314,19 @@ def selected_content(view, request):
     if (len(sections) != len(request.sections) or not sections <= set(SECTIONS)
             or len(keys) != len(request.variables) or len(keys) != len(columns)):
         raise ValueError("导出范围包含重复或失效的选项。")
-    if sections & {"layers", "actual", "preferred", "maximum"} and not columns:
+    if not columns and (sections & {"layers", "actual", "preferred", "maximum"} or
+                        ("audit" in sections and view["variables"])):
         raise ValueError("请勾选要导出的变量。")
     blocks = [b for b in view["blocks"] if b["section"] in sections and
-              (b["section"] == "definition" or keys.intersection(b["columns"]))]
+              (b["section"] == "definition" or set(b["columns"]) <= keys)]
     if any("conflict" in b for b in blocks) or (blocks and view["orphans"]):
         raise HTTPException(409, "有尚未处理的人工段落，请先比较并选择保留方式。")
     for section in sections & {"layers", "preferred", "maximum", "definition"}:
         if not any(b["section"] == section for b in blocks):
             raise ValueError("所选范围没有对应的正文内容，请调整选项。")
+    for block in blocks:
+        if block.get("manual"):
+            check_text(block, block["text"])
     return sections, columns, blocks
 
 
@@ -344,6 +380,7 @@ def install_manuscript(api, edits, current, access, scoped, word_attachment):
             job = completed_coverage(db, project, revision)
             checked = edits.assessments.read(db, row, job, raw).result
             rules = decode(row["data"])
+            checked = checked_with_evidence(db, project, revision, rules, checked)
             data = review_data(decode(raw), rules, checked, decisions_for(db, revision))
             serial, saved = _saved(db, project, batch, revision)
             history = db.execute("""SELECT serial,created FROM workspace_manuscripts
@@ -352,6 +389,7 @@ def install_manuscript(api, edits, current, access, scoped, word_attachment):
         view = projection(data, rules, checked, load_rule_config(store.root))
         view.update(history=[dict(item) for item in history], batch=batch, reviewed=bool(row["reviewed_at"]))
         compose(view, revision, serial, saved)
+        assess_final(view, set(checked.get("draft_scope", {}).get("covered_ids", [])))
         if body is not None and body.digest != view["digest"]:
             raise HTTPException(409, "结构、核验或文字内容已有更新，请重新载入后再操作。")
         return view, saved
@@ -418,3 +456,16 @@ def install_manuscript(api, edits, current, access, scoped, word_attachment):
             verify(db, project, revision, user, view)
             audit(db, project, user["id"], "workspace.manuscript.export", revision+" "+",".join(body.sections))
         return word_attachment(data, f"working-draft-{revision[:12]}", mode)
+
+    def working_copy(project, revision, user, chemdraw, fallback, expected_serial):
+        view, _ = read(project, revision, user)
+        if view["serial"] != expected_serial:
+            raise HTTPException(409, "人工文字已变化，请重新读取。")
+        sections = list(dict.fromkeys(["figures", "definition", *(b["section"] for b in view["blocks"]
+                                                                 if b["manual"] or b.get("conflict"))]))
+        selection = AuthorSelection(digest=view["digest"], sections=sections,
+                                    variables=[c["key"] for c in view["variables"]],
+                                    editable=chemdraw and (view["word_available"] or not fallback))
+        return export(project, revision, selection, user)
+
+    return working_copy

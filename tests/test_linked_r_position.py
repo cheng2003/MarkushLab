@@ -746,7 +746,7 @@ def test_save_automatically_resolves_chain_without_overwriting_newer_draft(tmp_p
         assert _wait_job_long(client, project, first["job_id"])["exact"]
         base = f"{project}/revisions/{first['revision_id']}"
         try:
-            saved = good(core_edit(client, base + "/core", json={"group": "式 I", "replacement": "Oc1ccc([*:3][*:8][*:9])cc1"}))
+            saved = good(core_edit(client, base + "/core", allow_external=True, json={"group": "式 I", "replacement": "Oc1ccc([*:3][*:8][*:9])cc1"}))
             assert started.wait(5)
             model_job = good(client.get(f"{project}/jobs/{saved['chain_ai_job_id']}"))
             assert model_job["progress"] == "正在等待 WorkBuddy 返回归类建议"

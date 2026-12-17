@@ -458,7 +458,8 @@ def drawing_summary(records, trial, groups, applied, manual, excluded, undo, out
     """Keep one row per imported line. Its disposition and where it ended up are independent."""
     owners = _owners(groups)
     blocked = set(trial["protected_ids"])
-    pending = {p["id"]:p["reason"] for p in trial["pending"]}
+    pending = {p["id"]:p for p in trial["pending"]}
+    unresolved = {key: family for family in trial["families"] for key in family["ids"]}
     concerns = {i.get("id") for i in outcome["validation"]["issues"]}
     rows = []
     for r in records:
@@ -469,9 +470,17 @@ def drawing_summary(records, trial, groups, applied, manual, excluded, undo, out
                   "unmatched" if key in pending else "undecided")
         retained = ([g["name"] for g in owners[key]]
                     if not r["problems"] and key not in applied and key not in undo else [])
+        detail = pending.get(key, {}) if status == "unmatched" else {}
+        if status == "undecided" and key in unresolved:
+            family = unresolved[key]
+            count = len(family["options"])
+            detail = dict(code="ambiguous" if count > 1 else "unconfirmed",
+                          reason=family["reason"], options=count)
         rows.append(dict(line=r["line"], id=key, status=status, retained=retained,
-                         review=key in concerns, reason="、".join(r["problems"]) or pending.get(key, "")))
+                         review=key in concerns, reason="、".join(r["problems"]) or detail.get("reason", ""),
+                         code=detail.get("code"), choices=detail.get("options", 0)))
     return dict(total=len(rows), applied=len(applied), verified=len(outcome["verified_ids"]),
+                formula=drawing_key(trial),
                 retained=sum(bool(r["retained"]) for r in rows), rows=rows)
 
 

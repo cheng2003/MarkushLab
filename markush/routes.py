@@ -616,6 +616,10 @@ def install_routes(api, store, worker, current):
             row = scoped(db, "jobs", project, job)
             if row["status"] != "failed":
                 raise HTTPException(409, "仅失败任务可重新排队。")
+            if row["kind"] in ("pdf_ai_ocr", CHAIN_AI_JOB):
+                raise HTTPException(409, "上次授权仅限当次操作。请从原页精读或切分归属重新确认。")
+            if row["kind"] in ("pdf", "pdf_ocr"):
+                db.execute("UPDATE jobs SET payload=json_remove(payload,'$.allow_external') WHERE id=?", (job,))
             if row["kind"] == stage1_assist.JOB_KIND:
                 if decode(row["payload"]).get("refine"):
                     raise HTTPException(409, "请从当前通式重新确认发送调整要求。")
@@ -760,7 +764,8 @@ def install_routes(api, store, worker, current):
             if (assessment and not row["reviewed_at"] and proj["head_id"] == revision
                     and proj["batch_id"] == row["batch_id"]):
                 options = decision_options(decode(raw_records), rules, result, decisions)
-            payload = {"revision": version_view(row), "job": {**job_view(job, False), "result": display_result}, "delta": delta,
+            serial, manual = saved_manuscript(db, project, row["batch_id"], revision) if row["stage"] == 1 else (0, {})
+            payload = {"manuscript": {"serial": serial, "edits": len(manual)}, "revision": version_view(row), "job": {**job_view(job, False), "result": display_result}, "delta": delta,
                        "layering_comparison": comparison if row["stage"] == 2 else None,
                        "prior_comparison": comparison if row["stage"] == 3 else None,
                        "review_note": review_note(db, project, row),
@@ -869,23 +874,29 @@ def install_routes(api, store, worker, current):
     from .workspace_review import install_review
     install_cuts(api, edits, current)
     install_review(api, edits, current, access, scoped, word_attachment)
+    from .workspace_assignments import install_assignments
+    install_assignments(api, edits, current)
+    from .workspace_merge import install_merge
+    install_merge(api, edits, current)
     from .workspace_manuscript import install_manuscript
-    install_manuscript(api, edits, current, access, scoped, word_attachment)
+    from .workspace_manuscript import _saved as saved_manuscript
+    working_copy = install_manuscript(api, edits, current, access, scoped, word_attachment)
     api.include_router(formula_router(store, worker, current, assessments))
     api.include_router(edit_router(edits, current))
     api.include_router(linked_router(edits, current, local_trials))
     api.include_router(drawing_router(edits, worker, current, local_trials))
 
     @api.post("/api/projects/{project}/revisions/{revision}/restore", status_code=202)
-    def restore_revision(project: str, revision: str, expected_head: str | None = None, user=Depends(current)):
-        return copy_revision(project, revision, expected_head, user, editable=False)
+    def restore_revision(project: str, revision: str, expected_head: str | None = None,
+                         keep_text: bool = False, user=Depends(current)):
+        return copy_revision(project, revision, expected_head, user, editable=False, keep_text=keep_text)
 
     @api.post("/api/projects/{project}/revisions/{revision}/editable-copy", status_code=202)
     def editable_copy(project: str, revision: str, user=Depends(current)):
         # The URL identifies the exact reviewed head shown at confirmation time.
         return copy_revision(project, revision, revision, user, editable=True)
 
-    def copy_revision(project, revision, expected_head, user, *, editable):
+    def copy_revision(project, revision, expected_head, user, *, editable, keep_text=False):
         with store.connection(write=True) as db:
             row = access(db, project, user)
             if not expected_head or row["head_id"] != expected_head:
@@ -915,7 +926,16 @@ def install_routes(api, store, worker, current):
                     alignment = (decode(original["result"] or original["payload"]) or {}).get("alignment")
             prior = prior_documents(db, project, rules.get("prior_document_ids") or []) if rules.get("prior_document_ids") else []
             action = "revision.editable_copy" if editable else "revision.restore"
-            result = save_revision(db, project, user["id"], rules, records, prior, action, alignment=alignment)
+            result = save_revision(db, project, user["id"], rules, records, prior, action, alignment=alignment, disposition_source=revision)
+            if not editable and target["stage"] == 1:
+                # Parent stays the current head for history and lock checks. Even an empty
+                # snapshot must stop text inheritance at the chosen historical version.
+                text_version = expected_head if keep_text else revision
+                _, snapshot = saved_manuscript(db, project, row["batch_id"], text_version)
+                db.execute("""INSERT INTO workspace_manuscripts(project_id,batch_id,revision_id,actor,created,edits)
+                              VALUES(?,?,?,?,?,?)""", (project, row["batch_id"], result["revision_id"],
+                                                       user["id"], now(), encode(snapshot)))
+                result["text_source"] = text_version
         worker.wake.set()
         return result
 
@@ -960,6 +980,13 @@ def install_routes(api, store, worker, current):
             if assessment:
                 if assessment.summary["reassessed"] and not body.expected_result_digest:
                     raise HTTPException(409, "旧版核验已重新计算，请先查看当前复评结果再确认。")
+                serial, manual = saved_manuscript(db, project, version["batch_id"], revision)
+                if body.manuscript_serial is not None and serial != body.manuscript_serial:
+                    raise HTTPException(409, "正文已在另一窗口更新，请重新核对。")
+                if manual:
+                    if not body.acknowledge_differences or body.manuscript_serial != serial:
+                        raise HTTPException(409, "当前版本另有人工正文。请核对后明确仅确认系统基础稿。")
+                    acknowledged = True
                 assessment.bind(db, version, task, acknowledged)
             if version["stage"] > 1 and scope_blocked(result):
                 raise HTTPException(409, "请处理回拼、输入和有限条款范围问题后再确认。")
@@ -982,6 +1009,8 @@ def install_routes(api, store, worker, current):
                 raise HTTPException(400, "请记录该阶段的人工复核依据。")
             db.execute("UPDATE revisions SET reviewed_by=?,reviewed_at=? WHERE id=?", (user["id"], now(), revision))
             audit_note = body.note.strip()
+            if assessment and manual:
+                audit_note += f" [仅系统基础稿，未确认人工稿 {serial}]"
             if acknowledged:
                 audit_note = (audit_note + " [已知悉差异并确认]").strip()
             audit(db, project, user["id"], "revision.review", revision + (" " + audit_note if audit_note else ""))
@@ -989,7 +1018,7 @@ def install_routes(api, store, worker, current):
 
     @api.get("/api/projects/{project}/revisions/{revision}/word")
     def word(project: str, revision: str, chemdraw: bool = False, image_fallback: bool = False,
-             grouped_preview: bool = False, user=Depends(current)):
+             grouped_preview: bool = False, system_only: bool = False, user=Depends(current)):
         with store.connection() as db:
             p = dict(access(db, project, user))
             row = dict(scoped(db, "revisions", project, revision))
@@ -997,6 +1026,11 @@ def install_routes(api, store, worker, current):
             result = db.execute("SELECT id,status,result FROM jobs WHERE kind='coverage' AND target=? AND project_id=?",
                                 (revision, project)).fetchone()
             refs = evidence_rows(db, project, rules["case_evidence_ids"] + rules["support_evidence_ids"], allow_withdrawn=True)
+            serial, manual = saved_manuscript(db, project, row["batch_id"], revision) if row["stage"] == 1 else (0, {})
+            if manual and not grouped_preview and not system_only:
+                if p["head_id"] != revision:
+                    raise HTTPException(409, "历史版含人工正文，请先恢复为新版本，或明确选择系统基础稿。")
+                return working_copy(project, revision, user, chemdraw, image_fallback, serial)
             if (row["stage"] >= 2 or chemdraw) and (not result or result["status"] != "done"):
                 raise HTTPException(409, "请等待草稿完成核算后再导出。")
             outcome = (decode(result["result"]) or {}) if result else {}
@@ -1005,7 +1039,7 @@ def install_routes(api, store, worker, current):
                 assessment = assessments.read(db, row, result, raw_records)
                 outcome = assessment.result
                 reviewed = assessment.summary["reviewed"]
-                row["review_matches"] = bool(reviewed and reviewed["result_digest"] ==
+                row["review_matches"] = bool(not manual and reviewed and reviewed["result_digest"] ==
                                              assessment.summary["current"]["result_digest"])
             if grouped_preview:
                 if row["stage"] != 1 or not outcome.get("exact"):
@@ -1023,4 +1057,4 @@ def install_routes(api, store, worker, current):
         with store.connection(write=True) as db:
             audit(db, project, user["id"], "revision.export", revision)
         suffix = ("-grouped" if grouped_preview else "") + ("-chemdraw" if chemdraw and not image_fallback else "")
-        return word_attachment(data, f"markush-{revision[:12]}{suffix}", word_format)
+        return word_attachment(data, f"markush-{revision[:12]}{suffix}"+("-system" if manual else ""), word_format)

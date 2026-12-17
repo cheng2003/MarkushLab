@@ -26,7 +26,8 @@ def read_document(db, project, identifier):
 def install_materials(api, store, worker, current):
     @api.post("/api/projects/{project}/documents", status_code=202)
     def upload_document(project: str, file: UploadFile = File(...), kind: str = Form(...), title: str = Form(...),
-                        publication: str = Form(""), published: str = Form(""), tags: str = Form(""), user=Depends(current)):
+                        publication: str = Form(""), published: str = Form(""), tags: str = Form(""),
+                        allow_external: bool = Form(False), user=Depends(current)):
         with store.connection() as db:
             access(db, project, user)
         if kind not in {"case", "support", "prior"} or not title.strip() or len(title) > 160 or any(
@@ -97,8 +98,10 @@ def install_materials(api, store, worker, current):
                               VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'queued')""",
                            (identifier, project, kind, (file.filename or "source.pdf")[:160], title.strip(),
                             publication, published, tags, checksum.hexdigest(), now()))
-                job = enqueue(db, project, "pdf", identifier, {}, "pdf:" + identifier)
+                job = enqueue(db, project, "pdf", identifier, {"allow_external": allow_external}, "pdf:" + identifier)
                 audit(db, project, user["id"], "document.import", identifier)
+                if allow_external:
+                    audit(db, project, user["id"], "document.authorize_vision", identifier)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -118,7 +121,7 @@ def install_materials(api, store, worker, current):
             if material["status"] != "ready" or not (pages.get("pages_without_text") or pages.get("embedded_ocr_pages")):
                 raise HTTPException(409, "该材料没有待识别的页面。")
             job = enqueue(db, project, "pdf_ocr", document, {}, "pdf-ocr:" + document)
-            db.execute("""UPDATE jobs SET status='queued',error=NULL,progress='排队中'
+            db.execute("""UPDATE jobs SET status='queued',payload='{}',error=NULL,progress='排队中'
                           WHERE id=? AND status IN ('done','failed')""", (job,))
             audit(db, project, user["id"], "document.ocr", document)
         worker.ocr_wake.set()
@@ -126,6 +129,8 @@ def install_materials(api, store, worker, current):
 
     @api.post("/api/projects/{project}/documents/{document}/ai-read", status_code=202)
     def queue_ai_read(project: str, document: str, body: c.AiReadIn | None = None, user=Depends(current)):
+        if not body or not body.allow_external:
+            raise HTTPException(403, "原页图像将发送给外部模型，请先明确授权本次精读。")
         if not pdf_vision.enabled():
             raise HTTPException(409, "WorkBuddy 视觉模型尚未配置，无法执行 AI 原页精读。")
         with store.connection(write=True) as db:
@@ -137,7 +142,7 @@ def install_materials(api, store, worker, current):
             ).fetchone()
             if material["status"] != "ready" or not parsed:
                 raise HTTPException(409, "请先等待 PDF 解析完成。")
-            payload = {"pages": body.pages} if body and body.pages else {}
+            payload = {"pages": body.pages, "allow_external": True}
             job = enqueue(db, project, "pdf_ai_ocr", document, payload, "pdf-ai-ocr:" + document)
             db.execute("""UPDATE jobs SET status='queued',payload=?,error=NULL,progress='AI 精读排队中'
                           WHERE id=? AND status IN ('done','failed')""", (encode(payload), job))

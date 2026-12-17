@@ -270,7 +270,7 @@ def enqueue(db, project, kind, target, payload, key):
 
 def save_revision(db, project, actor, rules, records, prior, action="revision.save", outcome=None, *,
                   auto_total=False, alignment=None, decision_change=None, lock_proof=None, teaching=None,
-                  structure_add=None, structure_release=None):
+                  structure_add=None, structure_release=None, disposition_source=None):
     if rules["stage"] == 1:
         from .stage1_names import naming_issues
         if conflicts := naming_issues(rules):
@@ -288,11 +288,24 @@ def save_revision(db, project, actor, rules, records, prior, action="revision.sa
         from . import structure_locks
         parent = inherit_decisions(db, project, identifier, rules, records, outcome, decision_change, lock_proof,
                                    restoring=action == "revision.restore")
-        inherit_teaching(db, identifier, rules, teaching, parent=parent)
+        lesson_source = parent
+        if action == "revision.restore" and disposition_source:
+            lesson_source = db.execute("""SELECT id,data FROM revisions
+                WHERE id=? AND project_id=? AND batch_id=? AND stage=1""",
+                                       (disposition_source, project, rules["batch_id"])).fetchone()
+            if lesson_source is None:
+                raise ValueError("无法核对历史稿的示教来源。")
+        inherit_teaching(db, identifier, rules, teaching, parent=lesson_source)
         structure_locks.inherit(db, identifier, parent["id"] if parent else None, rules["groups"],
                                 add=structure_add, release=structure_release)
     db.execute("UPDATE projects SET head_id=? WHERE id=?", (identifier, project))
     payload = {"records": records, "rules": rules, "prior": prior, "auto_total": auto_total}
+    if rules["stage"] == 1:
+        # Keep the reason a row was deferred separate from the chemistry verdict.
+        # A later calculation must never silently promote a candidate to an assignment.
+        from .workspace_evidence import carry_deferred
+        if deferred := carry_deferred(db, project, rules, records, outcome, disposition_source):
+            payload["deferred"] = deferred
     if alignment is not None:
         payload["alignment"] = alignment
     job = enqueue(db, project, "coverage", identifier, payload, "coverage:" + identifier)

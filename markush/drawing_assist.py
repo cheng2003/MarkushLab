@@ -158,11 +158,17 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     ready = (plan and not questions and not shared and not summary.get("blocked_reasons") and not summary["risks"]
              and len(records) == summary["drawing_summary"]["applied"]
              and clean_stage1(plan["outcome"]))
-    missing_site = None
+    missing_site, refinements = None, []
     if previous is None and body.expected_head is None and trial.get("pending"):
         from .stage1_candidates import suggest_missing_site
         missing_site = suggest_missing_site(trial, records)
-    return dict(ready_plan=plan if ready else None, missing_site=missing_site,
+        if not missing_site:
+            from .workspace_length import suggest_length
+            missing_site = suggest_length(trial, records)
+        if not missing_site and not getattr(body, "pins", None):
+            from .workspace_refine import refinements as refine
+            refinements = refine(trial, records)
+    return dict(ready_plan=plan if ready else None, missing_site=missing_site, refinements=refinements,
                 selections=selections, questions=questions, shared=shared, question_count=len(questions)+len(shared),
                 attempts=attempts, comparisons=comparisons, follow_up=follow_up,
                 drawing_summary=summary.get("drawing_summary"), alternatives=alternatives,

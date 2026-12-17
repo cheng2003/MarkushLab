@@ -71,9 +71,9 @@ export function MaterialUpload({project,categories,onUploaded,label='上传 PDF'
 
   async function upload(event) {
     event.preventDefault()
-    const {file,kind,publication,published}=event.currentTarget.elements
+    const {file,kind,publication,published,allow_external}=event.currentTarget.elements
     const files=[...file.files]
-    const metadata={kind:kind.value,publication:publication?.value,published:published?.value}
+    const metadata={kind:kind.value,allow_external:allow_external.checked,publication:publication?.value,published:published?.value}
     setError('');setSaving(true);setSkipped(0)
     let first=null
     let duplicates=0
@@ -113,7 +113,8 @@ export function MaterialUpload({project,categories,onUploaded,label='上传 PDF'
         {priorOnly&&<div className="two-col"><Field label="公开号"><input name="publication"/></Field>
           <Field label="公开日"><input type="date" name="published"/></Field></div>}
         <Field label="PDF 文件"><input type="file" name="file" accept=".pdf,application/pdf" multiple required autoFocus={singleCategory}/></Field>
-        <p className="muted">可一次选择一份或多份专利 PDF，系统将按列表顺序依次解析并识别扫描页。</p>
+        <p className="muted">支持多份 PDF。默认仅在本机解析文字和扫描页。</p>
+        <label><input name="allow_external" type="checkbox" disabled={saving}/> 我已获授权，同意将本次所选文件的部分原页图像（含文字、结构与编号）发送至外部 WorkBuddy 视觉模型精读。</label>
         {progress&&<div className="alert warn" role="status">{progress}</div>}
         {error&&<div className="alert error" role="alert">{error}</div>}
         <button className="button primary" disabled={saving}><Upload size={17}/>{saving?'上传中…':'上传并解析'}</button>
@@ -254,6 +255,23 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
             <Busy>{currentStatus.detail}</Busy>
             <span className="muted">下方已可先查看已提取的正文。</span>
           </div>}
+          {data.pdf_vision_available&&!isDocProcessing&&current.status==='ready'&&current.project_id===project&&
+            <details key={current.id}><summary>授权外部模型精读指定原页</summary>
+              <form className="dialog-form" onSubmit={e=>{
+                e.preventDefault()
+                const form=e.currentTarget
+                const page=Number(form.elements.page.value)
+                const id=current.id
+                form.reset()
+                run(async()=>{
+                  await api(root+'/documents/'+id+'/ai-read',{method:'POST',body:{pages:[page],allow_external:true}})
+                  await refresh()
+                })
+              }}>
+                <label>原件页码<input type="number" name="page" min="1" max={current.pages} required/></label>
+                <label><input type="checkbox" required/>我已获授权，同意将本页完整图像发送至外部 WorkBuddy 视觉模型。</label>
+                <button type="submit" className="button secondary small">发送所选页</button>
+              </form></details>}
           {!aiOcrPending&&aiOcrError&&<div className="alert warn" role="status">{aiOcrError}</div>}
           {!isDocProcessing&&unparsedPages.length>0&&unparsedPages.length<=3&&
             <div className="alert warn scan-notice">

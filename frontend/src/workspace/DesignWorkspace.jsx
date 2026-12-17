@@ -3,6 +3,7 @@ import {ArrowRight, Check, CirclePlus, Download, FileSpreadsheet, FlaskConical,
   Hexagon, LogOut, MessageSquare, RotateCw, ShieldCheck, UploadCloud} from 'lucide-react'
 import {api, issueName} from '../api'
 import {Busy, Modal, Mol} from '../common'
+import RevisionActions from './RevisionActions'
 import {useWorkspace} from './useWorkspace'
 import {Bench, Review} from './Workbench'
 import {ProjectMenu,ProjectPicker} from './ProjectMenu'
@@ -29,6 +30,10 @@ const examples=[
     'CCOc1ccc(NC)cc1','COc1ccc(NCc2ccccc2)cc1','CCOc1ccc(NC2CC2)cc1','CCCOc1ccc(NCCO)cc1'],
     core:'[*:1]Oc1ccc(N[*:2])cc1',art:5,title:'比较取代基组合',
     detail:'只查看或导出 R²，预览限制组合前后的正文和范围。取消后原稿保持不变。'},
+  {name:'混合异常',rows:[...['C','CC','CCC','CCCC','CCCCC','CCCCCC'].map(side=>side+'Oc1cc(F)ccc1'),
+    'Fc1cccc(OCCC(C)(C)COc2cccc(F)c2)c1','COc1nc(F)ccc1'],
+    core:'[*:1]Oc1cc(F)ccc1',art:6,title:'先补原子变量，再核对两种切法',
+    detail:'载入示例通式并预览。先处理环上差异，再回矩阵比较剩余编号的两种归属。'},
   {name:'变长链',rows:Array.from({length:146},(_,i)=>'C'.repeat(1+Math.floor(i/13))+'C(=O)N'+'C'.repeat(1+i%13)+'Oc1ccc(F)cc1'),
     core:single,art:42,title:'试算 146 条不同结构',
     detail:'从代表分子开始，请 AI 比较不同连接段和侧链切法，再将建议带入整批核对。'},
@@ -44,9 +49,13 @@ const steps = [['import','导入化合物'],['design','通式设计'],['check','
 function StepNav({step,batch,navigate,version}) {
   const validation=version?.job.result?.validation
   const reviewed=!!version?.revision.reviewed_at
-  const passed=validation?.status==='verified'&&!batch?.records.some(r=>r.warnings?.length||r.problems.length)
+  const result=version?.job.result
+  const passed=validation?.status==='verified'&&result?.verified_ids?.length===batch?.records.length&&
+    !validation.issues?.length&&!result.alignment?.review_ids?.length&&!result.alignment?.unassessed_ids?.length&&
+    !result.drawing_summary?.rows?.some(r=>r.review||r.status==='unmatched')&&
+    !batch?.records.some(r=>r.warnings?.length||r.problems.length)
   const done={import:!!batch,design:!!version,check:passed||version?.revision.stage>1,
-    scope:version?.revision.stage===3||version?.revision.stage===2&&reviewed}
+    scope:!!reviewed&&version?.revision.stage>=2&&!!result?.exact}
   return <nav className="v2-steps" aria-label="工作步骤">
     {steps.map(([id,title],i)=><button key={id} disabled={!batch&&i>0} onClick={()=>navigate({step:id})}
       aria-current={step===id?'step':undefined} className={step===id?'here':done[id]?'done':''}>
@@ -170,7 +179,7 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,feedback}){
     }catch(e){e.status===401?onLogout():setCopyError(e.message)}
     finally{setCopying(false)}
   }
-  const projectWorkspace={...workspace,actor:user.id,onLogout,open,navigate:changeStep}
+  const projectWorkspace={...workspace,actor:user.id,modelEnabled:!user.local_only,onLogout,open,navigate:changeStep}
   if(!state&&!problem)return <Busy>正在读取项目…</Busy>
   const prohibited=(later&&tool!=='history'&&tool!=='materials'&&step!=='import'||['layers','prior','opinions'].includes(tool))&&!layering
   return <>
@@ -183,7 +192,8 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,feedback}){
           {batch?.valid<batch?.records.length&&<button className="text-button v2-warn" onClick={()=>changeStep({step:'import'})}>{batch.records.length-batch.valid} 条输入异常</button>}</div>
         <div className="pj-actions">
           {batch&&<span className="v2-meta">{revision?(revision.reviewed_at?'已审核 ':'当前稿 ')+revision.id.slice(0,8):'尚未采用方案'}</span>}
-          {!selected&&stage===1&&revision.reviewed_at&&<button className="button secondary small" onClick={askCopy}>建立修订稿</button>}
+          {!selected&&stage===1&&!revision.reviewed_at&&<RevisionActions workspace={projectWorkspace} close={()=>open()}/>}
+        {!selected&&stage===1&&revision.reviewed_at&&<button className="button secondary small" onClick={askCopy}>建立修订稿</button>}
           {!tool&&step==='design'&&batch&&<button className="button secondary small" title="比较通式方案、逐层合并、调整组合规则或使用 AI 深化" onClick={()=>open('rules')}>高级通式设置</button>}
           {!tool&&step==='check'&&revision&&<button className="button secondary small" onClick={()=>open('assignments')}>切分与归属</button>}
           {!tool&&['check','scope','document'].includes(step)&&revision&&<button className="button secondary small" onClick={()=>open('approval')}>核对与审核</button>}
