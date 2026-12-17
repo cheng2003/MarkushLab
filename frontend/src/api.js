@@ -48,6 +48,8 @@ export const structureUrl = (smiles, atoms, monochrome, xSites, substituent) => 
   + (xSites === 1 ? '&x1=true' : xSites ? '&x_sites=' + xSites : '')
   + (substituent ? '&substituent=true' : '')
   + (atoms?.length ? '&highlight=' + atoms.join(',') : '')
+export const revisionWordUrl = (root, id) =>
+  '/api' + root + '/revisions/' + id + '/word?chemdraw=true&image_fallback=true'
 export const fileUrl = (project, id, page) => '/api/projects/' + project + '/documents/' + id + '/original'
   + (page ? '#page=' + page : '')
 export const shortId = id => id ? id.slice(0, 8) : '—'

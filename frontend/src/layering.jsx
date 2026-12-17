@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Download, ExternalLink } from 'lucide-react'
-import { api, fileUrl, kindName, shortId, structureUrl } from './api'
+import { api, revisionWordUrl, fileUrl, kindName, structureUrl } from './api'
 import { Badge, Busy, Field, Modal, Mol, formatPatentText } from './common'
 import GenerationProgress from './GenerationProgress'
 import Materials, { MaterialUpload, documentStatus } from './materials'
@@ -87,7 +87,7 @@ export function DraftPaper({draft}) {
   </div>
 }
 
-function DraftDetails({draft,upper=false}) {
+export function DraftDetails({draft,upper=false}) {
   if (!draft?.body?.length) return null
   return <details className="layer-draft-details" open>
     <summary>{upper?'实施方案正文与结构图':'权利要求正文与结构图'}</summary>
@@ -416,7 +416,7 @@ export function Comparison({comparison,result,draft,project,layerNotes=[],refs=[
   </div>
 }
 
-export default function Layering({project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLatest,onStructure,onHistory,onPrior,onRestore}) {
+export default function Layering({project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onStructure}) {
   const root='/projects/'+project
   const [preview,setPreview]=useState(null)
   const [previewError,setPreviewError]=useState('')
@@ -438,7 +438,6 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const selected=(opinionTab==='upper_layering'&&latestUpper)||(opinionTab==='layering'&&latestCombo)||openOpinions[0]
   const isUpper=selected?.task==='upper_layering'
   const historyUpper=Boolean(!current&&revision?.stage===1&&selected)
-  const canRestore=Boolean(!current&&revision&&revision.batch_id===data.batch?.id&&onRestore)
   const application=revision?.data.layering_application
   const selectedCase=selectedRefs.filter(ref=>ref.kind==='case')
   const selectedSupport=selectedRefs.filter(ref=>ref.kind==='support')
@@ -495,14 +494,7 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
     setDialog({rules})
   }
 
-  const historyBanner = !current && revision && <div className="alert warn">
-    <span>正在查看历史版本 {shortId(revision.id)}。</span>
-    {canRestore && <button type="button" className="button secondary small" onClick={()=>onRestore(revision)}>恢复为此版本</button>}
-    <button type="button" className="text-button" onClick={onLatest}>返回当前版本</button>
-  </div>
-
   if (!active && !historyUpper && revision?.stage!==2) return <div className="layer-workspace">
-    {historyBanner}
     <section className="panel"><div className="panel-head">
       <div><h2>分层撰写</h2><p>{!current&&revision
         ? '该历史基础稿尚未生成分层稿。'
@@ -518,17 +510,14 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const reviewBlocked=!result||result.issues.length||result.pending.length||result.unassigned_ids.length||result.missing_ids.length||
     result.claim_blockers?.length||result.scope==='finite'&&(!result.complete||result.claim_issues.length)
   return <div className="layer-workspace">
-    {historyBanner}
     <section className="panel">
       <div className="panel-head"><div><h2>分层撰写</h2></div>
         <div className="toolbar">
           {isLayered&&current&&<button type="button" className="button secondary small" disabled={busy}
             onClick={editRules}>编辑分层稿</button>}
-          {isLayered&&result&&<a className="button secondary small" href={'/api'+root+'/revisions/'+revision.id+'/word'}><Download size={16}/>导出 Word</a>}
+          {isLayered&&result&&<a className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出 Word</a>}
           {confirmed&&<Badge tone="good">{revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge>}
           {isLayered&&!confirmed&&<Badge tone="warn">待 IP 确认</Badge>}
-          {confirmed&&current&&onPrior&&!isLayered&&<button type="button" className="button secondary small" onClick={onPrior}>
-            进入现有技术对照 <ArrowRight size={15}/></button>}
         </div>
       </div>
       <div className="panel-padding stack">
@@ -548,9 +537,6 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
             {item.claim_id||item.id||item.group} {item.reason}</li>)}</ul>}
           {current&&reviewable&&!confirmed&&<div className="toolbar">
             <button className="button primary small" disabled={Boolean(reviewBlocked)} onClick={()=>openDialog('review')}>确认本版本</button>
-          </div>}
-          {confirmed&&current&&onPrior&&<div className="toolbar">
-            <button className="button primary small" onClick={onPrior}>进入现有技术对照 <ArrowRight size={15}/></button>
           </div>}
         </>}
         {((active&&(!isLayered||selected))||historyUpper)&&<section className="layer-advice">
@@ -632,11 +618,6 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
         <Materials {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}
           layering automaticCase showUpload={isLayered} focusedDoc={focusDoc}/>
       </details>}
-    {isLayered&&!current&&<div className="toolbar">
-      {revision&&revision.batch_id===data.batch?.id&&onRestore&&<button type="button" className="button secondary small" onClick={()=>onRestore(revision)}>恢复为此版本</button>}
-      <button type="button" className="button secondary small" onClick={onLatest}>返回当前版本</button>
-    </div>}
-    {isLayered&&<button className="text-button layer-history" onClick={onHistory}>查看版本记录</button>}
     {dialog?.rules&&<RuleEditor initial={dialog.rules} stage={2} firstDraft={false} batchId={revision.batch_id}
       records={data.batch.records} existingRefs={version.references} candidates={[]} {...{data,root,selectedRefs,openEditor,refresh}}
       onClose={()=>setDialog(null)} onSubmit={async rules=>{

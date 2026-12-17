@@ -32,16 +32,13 @@ COOKIE = "markush_session"
 
 
 def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=False, require_wal=False, local_preview=False,
-               mailbox=None):
+               mailbox=None, session_cookie=COOKIE):
     if local_preview and secure_cookie:
         raise ValueError("本机预览与 TLS 发布需分别启动。")
     if local_preview and mailbox:
         raise ValueError("本机预览与邮箱登录需分别启动。")
     store = Store(data_dir or os.environ.get("MARKUSH_DATA", BASE / "instance"))
     worker = Worker(store)
-    # An online development preview requires a separate, explicit process opt-in.
-    agent_preview = local_preview and os.environ.get("MARKUSH_WORKSPACE_AGENT") == "1"
-    workspace_v2 = (local_only() or agent_preview) and os.environ.get("MARKUSH_WORKSPACE_V2") == "1"
     static = Path(static_dir or BASE / "frontend" / "dist")
     attempts = {}
     auth_lock = Lock()
@@ -53,9 +50,8 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     async def lifespan(_):
         with instance_lock(store.root):
             store.initialize()
-            if workspace_v2:
-                from .workspace import initialize
-                initialize(store)
+            from .workspace import initialize
+            initialize(store)
             if local_preview:
                 with store.connection(write=True) as db:
                     if not db.execute("SELECT 1 FROM users WHERE id=?", (LOCAL_PREVIEW_USER,)).fetchone():
@@ -75,7 +71,6 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     api = FastAPI(title="MarkushLab", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     api.state.store = store
     api.state.worker = worker
-    api.state.workspace_v2 = workspace_v2
     if local_preview:
         api.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
@@ -102,7 +97,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     def current(request: Request):
         if local_preview:
             return {"id": LOCAL_PREVIEW_USER, "username": "本机预览", "admin": 1, "local_preview": True}
-        token = request.cookies.get(COOKIE)
+        token = request.cookies.get(session_cookie)
         if not token:
             raise HTTPException(401, "请登录。")
         token_hash = digest(token.encode())
@@ -143,15 +138,13 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         return {"mailbox": bool(mailbox), "domains": list(mailbox["domains"]) if mailbox else []}
 
     def client_user(user):
-        if workspace_v2:
-            return {**user, "local_only": local_only(), "workspace_v2": True}
-        return {**user, "local_only": True} if local_only() else user
+        return {**user, "local_only": local_only(), "workspace_v2": True}
 
     def start_session(db, user_id, response):
         token = secrets.token_urlsafe(32)
         db.execute("DELETE FROM sessions WHERE expires <= ?", (now(),))
         db.execute("INSERT INTO sessions VALUES(?,?,?)", (digest(token.encode()), user_id, now() + 43_200))
-        response.set_cookie(COOKIE, token, httponly=True, secure=secure_cookie, samesite="strict", max_age=43_200)
+        response.set_cookie(session_cookie, token, httponly=True, secure=secure_cookie, samesite="strict", max_age=43_200)
 
     @api.post("/api/mailbox-login")
     def mailbox_login(body: c.MailboxLogin, response: Response):
@@ -231,13 +224,13 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
 
     @api.post("/api/logout")
     def logout(request: Request, response: Response, user=Depends(current)):
-        if token := request.cookies.get(COOKIE):
+        if token := request.cookies.get(session_cookie):
             token_hash = digest(token.encode())
             with session_lock:
                 session_cache.pop(token_hash, None)
             with store.connection(write=True) as db:
                 db.execute("DELETE FROM sessions WHERE token=?", (token_hash,))
-        response.delete_cookie(COOKIE)
+        response.delete_cookie(session_cookie)
         return {"ok": True}
 
     @api.get("/api/templates/molecules.xlsx")

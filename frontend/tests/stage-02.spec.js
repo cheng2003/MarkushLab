@@ -4,6 +4,12 @@ import { pdf } from './fixtures/pdf.js'
 
 test.use({ actionTimeout: 12000 })
 
+const action=(page,name)=>page.getByRole('button',{name,exact:true})
+const step=(page,name)=>page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:new RegExp(name)})
+async function menu(page,name){
+  await action(page,'项目管理').click()
+  await action(page,name).click()
+}
 const ORIGINAL = ['Cc1ccnc(F)c1', 'CCc1ccnc(F)c1', 'Cc1ccnc(Cl)c1']
 const ADDITION = 'CCc1ccnc(Cl)c1'
 const PROPOSAL = '独立项新增 R1 为氯、R2 为乙基的一组，从属项保留三组基础组合。'
@@ -11,8 +17,7 @@ const PROPOSAL = '独立项新增 R1 为氯、R2 为乙基的一组，从属项�
 async function upload(page, {title,kind,buffer,excerpt,wrongFile=false}) {
   const reference=kind==='case'
   if (!reference) {
-    await page.getByRole('button',{name:'版本记录',exact:true}).click()
-    await page.getByRole('button',{name:'审核意见',exact:true}).click()
+    await menu(page,'审核意见')
     await page.getByLabel('审核任务').selectOption('layering')
     await page.getByRole('button',{name:'前往选证据',exact:true}).click()
   }
@@ -48,10 +53,16 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   await page.getByRole('button',{name:'新建项目',exact:true}).last().click()
   await page.getByLabel('项目名称',{exact:true}).fill('合成吡啶分层验收')
   await page.getByRole('button',{name:'创建项目',exact:true}).click()
-  const picker=page.waitForEvent('filechooser')
-  await page.getByRole('button',{name:'导入分子',exact:true}).click()
-  await (await picker).setFiles({name:'synthetic-pyridines.csv',mimeType:'text/csv',
+  await expect(page.getByText('导入后保存在当前项目。',{exact:false})).toBeVisible()
+  await page.getByLabel('导入清单').setInputFiles({name:'synthetic-pyridines.csv',mimeType:'text/csv',
     buffer:Buffer.from('no.,SMILES\n1,Fc1nccc(C)c1\n2,Fc1nccc(CC)c1\n3,Clc1nccc(C)c1\n')})
+  await action(page,'全自动生成').click()
+  await action(page,'计算候选通式').click()
+  await action(page,'采用整套分组').click()
+  await action(page,'创建首稿并核算').click()
+  await expect(page.getByRole('table',{name:'取代基结构矩阵'})).toBeVisible()
+  await step(page,'通式设计').click()
+  await action(page,'高级通式设置').click()
   await expect(page.locator('.stat').filter({hasText:'可还原原分子'}).locator('strong')).toHaveText('3 / 3',{timeout:18000})
   const editFullRules=page.getByRole('button',{name:'编辑通式与组合规则',exact:true})
   if (!await editFullRules.isVisible()) await page.getByText('更多操作',{exact:true}).click()
@@ -65,6 +76,8 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   await expect(impact).toContainText('请确认归组')
   await impact.getByRole('button',{name:'确认并保存待核对稿'}).click()
   await expect(base).toBeHidden()
+  await step(page,'取代基核对').click()
+  await action(page,'核对与审核').click()
   const core=page.locator('.structure-smiles').filter({hasText:'骨架 SMILES'})
   await core.getByText('骨架 SMILES',{exact:true}).click()
   await expect(core.getByText('c1cc([*:2])cc([*:1])n1',{exact:true})).toBeVisible()
@@ -72,7 +85,8 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   await page.getByRole('button',{name:'确认本版本',exact:true}).click()
   await page.getByRole('dialog').getByRole('button',{name:'确认并进入分层撰写',exact:true}).click()
   await expect(page.getByText('分层模型当前不可用。',{exact:false})).toBeVisible()
-  await page.getByRole('navigation',{name:'项目工作台'}).getByRole('button',{name:'基础通式',exact:true}).click()
+  await step(page,'取代基核对').click()
+  await action(page,'核对与审核').click()
   await expect(page.getByText('IP 已确认',{exact:true})).toBeVisible()
   const [baseWord]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:/^导出.*Word$/}).click()])
   await baseWord.saveAs(testInfo.outputPath('基础稿回读.docx'))
@@ -103,13 +117,15 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
 
   const prompt=page.getByLabel('WorkBuddy 提示词')
   const openAudit=async()=>{
-    await page.getByRole('button',{name:'版本记录',exact:true}).click()
-    await page.getByRole('button',{name:'审核意见',exact:true}).click()
+    await menu(page,'审核意见')
     await page.getByLabel('审核任务').selectOption('layering')
     await page.getByRole('button',{name:'生成证据包',exact:true}).click()
     await expect(prompt).toBeVisible()
   }
-  const openLayering=()=>page.getByRole('button',{name:'分层撰写',exact:true}).click()
+  const openLayering=async()=>{
+    await step(page,'分层与范围').click()
+    await action(page,'案例与分层撰写').click()
+  }
   await openAudit()
   const payload=JSON.parse((await prompt.inputValue()).split('\n').slice(1).join('\n'))
   const caseRef=payload.evidence.find(item=>item.kind==='case'&&item.page===1)
@@ -232,20 +248,29 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   await page.getByRole('button',{name:'确认版本',exact:true}).click()
   await expect(page.getByText('IP 已确认',{exact:true})).toBeVisible()
   await expect(page.getByRole('button',{name:'导入新批次',exact:true})).toHaveCount(0)
-  await expect(page.getByRole('button',{name:'进入现有技术对照',exact:true})).toBeVisible()
+  await expect(action(page,'进入现有技术对照')).toHaveCount(0)
+  const wordPath=await page.getByRole('link',{name:'导出 Word'}).getAttribute('href')
+  expect(wordPath).toMatch(/\/word\?chemdraw=true&image_fallback=true$/)
+  await step(page,'正文与导出').click()
+  await expect(page.getByRole('heading',{name:'权利要求正文与导出'})).toBeVisible()
+  await expect(page.locator('.layer-draft-paper')).toBeVisible()
+  await expect(page.getByRole('link',{name:'导出 Word'})).toHaveAttribute('href',wordPath)
+  await page.screenshot({path:testInfo.outputPath('layer-export.png')})
   const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:'导出 Word'}).click()])
   expect(download.suggestedFilename()).toMatch(/\.docx$/)
   await download.saveAs(testInfo.outputPath('合成吡啶分层权利要求草稿.docx'))
   if (process.env.MARKUSH_STAGE2_OUTPUT) {
     await download.saveAs(join(process.env.MARKUSH_STAGE2_OUTPUT,'合成吡啶分层权利要求草稿.docx'))
   }
-  await page.screenshot({path:testInfo.outputPath('stage-02.png'),fullPage:true})
-  const nav=page.getByRole('navigation',{name:'项目工作台'})
-  await nav.getByRole('button',{name:'基础通式',exact:true}).click()
-  await expect(page.getByRole('heading',{name:'基础马库什权利要求草稿',exact:true})).toBeVisible()
-  await page.getByRole('button',{name:'返回当前版本',exact:true}).click()
+  await step(page,'分层与范围').click()
   await expect(resultSummary).toBeVisible()
-  await nav.getByRole('button',{name:'版本记录',exact:true}).click()
+  await page.screenshot({path:testInfo.outputPath('stage-02.png'),fullPage:true})
+  await menu(page,'全部版本记录')
+  await page.locator('.pj-tool .list-link').filter({hasText:'基础 Markush'}).first().click()
+  await expect(page.getByRole('heading',{name:'基础马库什权利要求草稿',exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'返回当前稿',exact:true}).click()
+  await expect(resultSummary).toBeVisible()
+  await menu(page,'全部版本记录')
   await page.getByRole('button',{name:/分层权利要求草稿/}).click()
   await expect(resultSummary).toBeVisible()
   await expect(page.locator('.layer-claim')).toHaveCount(3)

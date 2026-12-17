@@ -1,4 +1,4 @@
-"""Opt-in workspace navigation and explicit, non-adopting scaffold calculations."""
+"""Workspace navigation and explicit, non-adopting scaffold calculations."""
 from typing import Literal
 
 from fastapi import Depends, HTTPException
@@ -77,7 +77,7 @@ def _key(batch):
     return "workspace:scaffolds:" + batch
 
 
-def install_workspace(api, store, worker, current, access, scoped, job_view):
+def install_workspace(api, store, worker, current, access, scoped, job_view, layering_enabled_for):
     def active(db, project, batch, user):
         state = access(db, project, user)
         if state["batch_id"] != batch:
@@ -91,7 +91,8 @@ def install_workspace(api, store, worker, current, access, scoped, job_view):
             db.execute("BEGIN")
             state = access(db, project, user)
             batch = state["batch_id"]
-            result = {"project": dict(state), "batch": None, "design": None, "cursor": None}
+            result = {"project": dict(state), "batch": None, "design": None, "cursor": None,
+                      "layering_enabled": layering_enabled_for(user)}
             if not batch:
                 return result
             source = scoped(db, "batches", project, batch)

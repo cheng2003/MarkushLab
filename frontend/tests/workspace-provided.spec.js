@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test'
 import {readFile} from 'node:fs/promises'
 
-test.skip(process.env.MARKUSH_WORKSPACE_V2!=='1'||process.env.MARKUSH_LOCAL_ONLY!=='1','Isolated workspace only')
+test.skip(process.env.MARKUSH_LOCAL_ONLY!=='1','Isolated workspace only')
 test.use({viewport:{width:1440,height:900}})
 const button=(page,name)=>page.getByRole('button',{name,exact:true})
 const input=(page,name)=>page.getByLabel(name,{exact:true})
@@ -173,11 +173,14 @@ test('已有通式 · 点键示教、锁定、撤销预览和恢复旧稿',async
   const updated=await head()
   expect(updated).not.toBe(locked)
   await expect(page.locator('.v2-stats')).toContainText('8 / 8')
-  await button(page,'历史版本').click()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await button(page,'复用历史通式').click()
   await input(page,'选择历史版本').selectOption(locked)
-  await expect(button(page,'恢复此版本')).toBeVisible()
-  await button(page,'恢复此版本').click()
-  await button(page,'确认恢复并重新核算').click()
+  await expect(button(page,'仅载入此图').first()).toBeVisible()
+  await button(page,'查看整稿').click()
+  await expect(page.getByText('查看历史稿 '+locked.slice(0,8))).toBeVisible()
+  await button(page,'恢复为此版本').click()
+  await button(page,'确认恢复').click()
   await expect(matrix(page)).toBeVisible()
   await expect(button(page,'核对 003 R1 手绘通式 1')).toBeVisible()
   const restored=await head()

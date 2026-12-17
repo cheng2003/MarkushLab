@@ -59,9 +59,11 @@ async function layeredProject(page) {
   await waitJob(page,root,layered.job_id)
   await post(page,root+'/revisions/'+layered.revision_id+'/review',{note:'合成案例试验。'})
   await page.reload()
-  await page.getByRole('option',{name:'合成吡啶现有技术验收'}).click()
+  await page.getByRole('button',{name:'切换项目',exact:true}).click()
+  await page.getByRole('dialog',{name:'切换项目'}).getByRole('button',{name:/合成吡啶现有技术验收/}).click()
   await expect(page.getByRole('heading',{name:'合成吡啶现有技术验收'})).toBeVisible()
-  await page.getByRole('button',{name:'进入现有技术对照',exact:true}).click()
+  await page.getByRole('button',{name:'项目管理',exact:true}).click()
+  await page.getByRole('button',{name:'现有技术对照',exact:true}).click()
 }
 
 test('Stage 3 · 指定原件、命中回查、试算修订和导出',async({page},testInfo)=>{
@@ -148,7 +150,13 @@ test('Stage 3 · 指定原件、命中回查、试算修订和导出',async({pag
   await download.saveAs(testInfo.outputPath(filename))
   if (process.env.MARKUSH_STAGE3_OUTPUT) await download.saveAs(join(process.env.MARKUSH_STAGE3_OUTPUT,filename))
   await page.screenshot({path:testInfo.outputPath('stage-03.png'),fullPage:true})
-  await page.getByRole('button',{name:'查看版本记录',exact:true}).click()
+  const wordPath=await page.getByRole('link',{name:'导出 Word'}).getAttribute('href')
+  expect(wordPath).toMatch(/\/word\?chemdraw=true&image_fallback=true$/)
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/正文与导出/}).click()
+  await expect(page.locator('.layer-draft-paper')).toBeVisible()
+  await expect(page.getByRole('link',{name:'导出 Word'})).toHaveAttribute('href',wordPath)
+  await page.getByRole('button',{name:'项目管理',exact:true}).click()
+  await page.getByRole('button',{name:'全部版本记录',exact:true}).click()
   await page.getByRole('button',{name:/现有技术对照修订稿/}).click()
   await expect(page.getByRole('heading',{name:'已保存的对照结果'})).toBeVisible()
   expect(errors).toEqual([])

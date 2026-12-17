@@ -7,7 +7,7 @@ from pathlib import Path
 
 import uvicorn
 
-from .app import BASE, create_app
+from .app import BASE, COOKIE, create_app
 from .backup import backup, restore
 from .storage import Store
 
@@ -69,6 +69,8 @@ def main():
     serve = commands.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--frontend-build", choices=("dist", "dist-integration"), default="dist",
+                       help="选择本工作树内已构建的前端目录")
     serve.add_argument("--tls-cert", type=Path)
     serve.add_argument("--tls-key", type=Path)
     serve.add_argument("--behind-local-tls-proxy", action="store_true")
@@ -105,7 +107,8 @@ def main():
                 os.environ["MARKUSH_LOCAL_ONLY"] = "1"
             protected = serve_settings(parser, args)
             mailbox = mailbox_settings(parser, args)
-            if not (BASE / "frontend" / "dist" / "index.html").is_file():
+            static = BASE / "frontend" / args.frontend_build
+            if not (static / "index.html").is_file():
                 parser.error("请先构建前端。")
             if args.allow_http_network:
                 print("警告：内网 HTTP 试用模式，流量不加密，仅限部门内网临时使用。", file=sys.stderr)
@@ -113,8 +116,10 @@ def main():
                 print(f"邮箱登录已启用：域名 {', '.join(mailbox['domains'])}；"
                       f"管理员 {', '.join(sorted(mailbox['admins']))}", file=sys.stderr)
             os.environ.setdefault("MARKUSH_ENABLE_LAYERING", "admin")
-            api = create_app(args.data, secure_cookie=protected, require_wal=protected,
-                             local_preview=args.local_preview, mailbox=mailbox)
+            # Browser cookies share a hostname even when the TCP ports differ.
+            cookie = "markush_integration_session" if args.frontend_build == "dist-integration" else COOKIE
+            api = create_app(args.data, static_dir=static, secure_cookie=protected, require_wal=protected,
+                             local_preview=args.local_preview, mailbox=mailbox, session_cookie=cookie)
             uvicorn.run(api, host=args.host, port=args.port, workers=1, access_log=False,
                         proxy_headers=not args.local_preview,
                         ssl_certfile=str(args.tls_cert) if args.tls_cert else None,

@@ -1,0 +1,71 @@
+import {test,expect} from '@playwright/test'
+import {randomUUID} from 'node:crypto'
+
+const action=(page,name)=>page.getByRole('button',{name,exact:true})
+
+test('普通账号注册、登录、切换身份及编辑者权限隔离',async({page},info)=>{
+  const errors=[]
+  page.on('pageerror',error=>errors.push(error.message))
+  page.on('request',request=>{
+    if(/^https?:/.test(request.url())&&new URL(request.url()).hostname!=='127.0.0.1')errors.push('Non-local request')
+  })
+  const account='synthetic-'+randomUUID()+'@simcere.com'
+  const password=process.env.MARKUSH_BROWSER_PASSWORD
+  await page.goto('/?classic=1')
+  await expect(action(page,'登录')).toBeVisible()
+  await page.screenshot({path:info.outputPath('login.png')})
+  await action(page,'注册新账号').click()
+  await page.getByLabel('公司邮箱',{exact:true}).fill(account)
+  await page.getByLabel('密码',{exact:true}).fill(password)
+  await page.getByLabel('确认密码',{exact:true}).fill(password)
+  await action(page,'注册并登录').click()
+  const steps=page.getByRole('navigation',{name:'工作步骤'})
+  await expect(steps.getByRole('button')).toHaveCount(5)
+  await expect(page.locator('.sidebar,.app-shell')).toHaveCount(0)
+  const me=await (await page.request.get('/api/me')).json()
+  expect(me.admin).toBe(0)
+  expect(me.local_only).toBe(process.env.MARKUSH_LOCAL_ONLY==='1')
+  await action(page,'新建项目').click()
+  await page.getByLabel('项目名称',{exact:true}).fill('合成项目 · 权限核对')
+  await action(page,'创建项目').click()
+  await expect(action(page,'项目管理')).toBeVisible()
+  const project=(await (await page.request.get('/api/projects')).json())[0]
+  const root='/api/projects/'+project.id
+  async function loginAs(name){
+    await action(page,'退出登录').click()
+    await page.getByLabel('账号',{exact:true}).fill(name)
+    await page.getByLabel('密码',{exact:true}).fill(password)
+    await action(page,'登录').click()
+    await expect(action(page,'新建项目')).toBeEnabled()
+  }
+  await loginAs('browser-test')
+  expect((await page.request.get(root+'/workspace')).ok()).toBe(false)
+  await loginAs(account)
+  await action(page,'项目管理').click()
+  await action(page,'项目成员').click()
+  await page.getByLabel('现有账号').fill('browser-test')
+  await action(page,'保存权限').click()
+  await expect(page.getByRole('status')).toContainText('已更新')
+  await action(page,'取消').click()
+  await loginAs('browser-test')
+  await action(page,'切换项目').click()
+  const dialog=page.getByRole('dialog',{name:'切换项目'})
+  await dialog.getByLabel('搜索项目').fill('权限核对')
+  await dialog.getByRole('button',{name:/合成项目 · 权限核对/}).first().click()
+  await expect(page.getByRole('heading',{name:'合成项目 · 权限核对'})).toBeVisible()
+  await action(page,'项目管理').click()
+  await expect(page.getByText('browser-test · 项目编辑')).toBeVisible()
+  await expect(action(page,'项目成员')).toHaveCount(0)
+  await expect(action(page,'删除项目')).toHaveCount(0)
+  expect((await page.request.get(root+'/members')).status()).toBe(403)
+  await page.keyboard.press('Escape')
+  await action(page,'载入 8 条合成示例').click()
+  await expect(action(page,'我已有通式')).toBeVisible()
+  const state=await (await page.request.get(root)).json()
+  expect(state.jobs).toEqual([])
+  expect(state.project.head_id).toBeNull()
+  await page.reload()
+  await expect(action(page,'我已有通式')).toHaveAttribute('aria-pressed','true')
+  await page.screenshot({path:info.outputPath('account-design.png')})
+  expect(errors).toEqual([])
+})

@@ -381,6 +381,14 @@ def install_routes(api, store, worker, current):
             audit(db, project, user["id"], "project.delete", project)
         return Response(status_code=204)
 
+    @api.get("/api/projects/{project}/members")
+    def members(project: str, user=Depends(current)):
+        with store.connection() as db:
+            access(db, project, user, review=True)
+            return [dict(row) for row in db.execute(
+                """SELECT u.username,m.role FROM members m JOIN users u ON u.id=m.user_id
+                   WHERE m.project_id=? ORDER BY m.role DESC,u.username""", (project,))]
+
     @api.put("/api/projects/{project}/members")
     def member(project: str, body: c.Member, user=Depends(current)):
         with store.connection(write=True) as db:
@@ -472,11 +480,10 @@ def install_routes(api, store, worker, current):
             row = scoped(db, "batches", project, batch)
             return {**dict(row), "records": decode(row["records"])}
 
-    if api.state.workspace_v2:
-        from .workspace import install_workspace
-        install_workspace(api, store, worker, current, access, scoped, job_view)
-        from .workspace_compare import install_compare
-        install_compare(api, store, current, access, scoped)
+    from .workspace import install_workspace
+    install_workspace(api, store, worker, current, access, scoped, job_view, layering_enabled_for)
+    from .workspace_compare import install_compare
+    install_compare(api, store, current, access, scoped)
 
     def activate_batch(db, project, filename, checksum, records, source_batch_id=None, draft_author=None,
                        synthetic_demo=False, validate_only=False):
@@ -512,8 +519,8 @@ def install_routes(api, store, worker, current):
     @api.post("/api/projects/{project}/imports", status_code=202)
     def upload_molecules(project: str, file: UploadFile = File(...), auto_draft: bool = False,
                          start: Literal["validate_only"] | None = None, user=Depends(current)):
-        if start and (not api.state.workspace_v2 or auto_draft):
-            raise HTTPException(409, "仅导入需要启用新版工作台，并关闭自动成稿。")
+        if start and auto_draft:
+            raise HTTPException(409, "仅导入与自动成稿不能同时使用。")
         with store.connection() as db:
             access(db, project, user)
         limit = 5 * 1024 * 1024
@@ -858,13 +865,12 @@ def install_routes(api, store, worker, current):
     commits = Stage1Commits(store, worker, access, scoped, editable_stage1_rules, total_formula_job,
                             evidence_rows, lambda: monotonic())
     edits = Stage1Edits(store, assessments, commits)
-    if api.state.workspace_v2:
-        from .workspace_cut import install_cuts
-        from .workspace_review import install_review
-        install_cuts(api, edits, current)
-        install_review(api, edits, current, access, scoped, word_attachment)
-        from .workspace_manuscript import install_manuscript
-        install_manuscript(api, edits, current, access, scoped, word_attachment)
+    from .workspace_cut import install_cuts
+    from .workspace_review import install_review
+    install_cuts(api, edits, current)
+    install_review(api, edits, current, access, scoped, word_attachment)
+    from .workspace_manuscript import install_manuscript
+    install_manuscript(api, edits, current, access, scoped, word_attachment)
     api.include_router(formula_router(store, worker, current, assessments))
     api.include_router(edit_router(edits, current))
     api.include_router(linked_router(edits, current, local_trials))
@@ -872,6 +878,14 @@ def install_routes(api, store, worker, current):
 
     @api.post("/api/projects/{project}/revisions/{revision}/restore", status_code=202)
     def restore_revision(project: str, revision: str, expected_head: str | None = None, user=Depends(current)):
+        return copy_revision(project, revision, expected_head, user, editable=False)
+
+    @api.post("/api/projects/{project}/revisions/{revision}/editable-copy", status_code=202)
+    def editable_copy(project: str, revision: str, user=Depends(current)):
+        # The URL identifies the exact reviewed head shown at confirmation time.
+        return copy_revision(project, revision, revision, user, editable=True)
+
+    def copy_revision(project, revision, expected_head, user, *, editable):
         with store.connection(write=True) as db:
             row = access(db, project, user)
             if not expected_head or row["head_id"] != expected_head:
@@ -879,13 +893,15 @@ def install_routes(api, store, worker, current):
             target = scoped(db, "revisions", project, revision)
             if target["batch_id"] != row["batch_id"]:
                 raise HTTPException(409, "该历史版本属于之前的分子批次，无法直接恢复到当前批次。")
-            if target["id"] == row["head_id"]:
+            if editable and (target["stage"] != 1 or not target["reviewed_at"]):
+                raise HTTPException(409, "仅可从当前已审核的基础稿建立修订版。")
+            if not editable and target["id"] == row["head_id"]:
                 raise HTTPException(409, "当前已处于该版本，无需恢复。")
             batch = scoped(db, "batches", project, row["batch_id"])
             records = decode(batch["records"])
             rules = decode(target["data"])
             previous_reason = (rules.get("reason") or "").strip()
-            restore_note = f"恢复至版本 {revision[:8]}"
+            restore_note = f"从已审核版本 {revision[:8]} 建立修订稿" if editable else f"恢复至版本 {revision[:8]}"
             rules["reason"] = f"{restore_note}（原说明：{previous_reason}）"[:2000] if previous_reason else restore_note
             rules["batch_id"] = row["batch_id"]
             rules["parent_id"] = row["head_id"]
@@ -898,7 +914,8 @@ def install_routes(api, store, worker, current):
                 if original:
                     alignment = (decode(original["result"] or original["payload"]) or {}).get("alignment")
             prior = prior_documents(db, project, rules.get("prior_document_ids") or []) if rules.get("prior_document_ids") else []
-            result = save_revision(db, project, user["id"], rules, records, prior, "revision.restore", alignment=alignment)
+            action = "revision.editable_copy" if editable else "revision.restore"
+            result = save_revision(db, project, user["id"], rules, records, prior, action, alignment=alignment)
         worker.wake.set()
         return result
 
@@ -980,10 +997,8 @@ def install_routes(api, store, worker, current):
             result = db.execute("SELECT id,status,result FROM jobs WHERE kind='coverage' AND target=? AND project_id=?",
                                 (revision, project)).fetchone()
             refs = evidence_rows(db, project, rules["case_evidence_ids"] + rules["support_evidence_ids"], allow_withdrawn=True)
-            if row["stage"] >= 2 and (not result or result["status"] != "done"):
+            if (row["stage"] >= 2 or chemdraw) and (not result or result["status"] != "done"):
                 raise HTTPException(409, "请等待草稿完成核算后再导出。")
-            if chemdraw and (row["stage"] != 1 or not result or result["status"] != "done"):
-                raise HTTPException(409, "ChemDraw Word 可在基础草稿核算完成后导出。")
             outcome = (decode(result["result"]) or {}) if result else {}
             if row["stage"] == 1 and result and result["status"] == "done":
                 raw_records = scoped(db, "batches", project, row["batch_id"])["records"]

@@ -47,7 +47,13 @@ test('意见反馈读取失败后可以重试并看到已提交的反馈', async
   await page.getByLabel('密码', {exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
   await page.getByRole('button', {name:'登录',exact:true}).click()
   const feedback = page.getByRole('button', {name:'意见反馈',exact:true})
-  await feedback.click()
+  const showFeedback = async () => {
+    await expect(page.getByRole('button',{name:'新建项目',exact:true})).toBeEnabled()
+    const menu=page.getByRole('button',{name:'项目管理',exact:true})
+    if (await page.getByRole('button',{name:'切换项目',exact:true}).count()) await menu.click()
+    await feedback.click()
+  }
+  await showFeedback()
   const dialog = page.getByRole('dialog', {name:'意见反馈'})
   const text = '合成验证：反馈列表重试后应保留本条意见'
   await dialog.locator('textarea').fill(text)
@@ -58,7 +64,7 @@ test('意见反馈读取失败后可以重试并看到已提交的反馈', async
   const path = '**/api/feedback'
   const onFailure = route => route.fulfill({status:503})
   await page.route(path, onFailure)
-  await feedback.click()
+  await showFeedback()
   await expect(dialog.getByRole('alert')).toContainText('暂时无法读取反馈。')
   await expect(dialog.getByText('还没有反馈。')).toHaveCount(0)
   await page.unroute(path, onFailure)
@@ -76,8 +82,8 @@ async function uploadCsv(page, file) {
 test('可在原项目加载时新建项目，并可确认删除已有草稿的项目', async ({page}) => {
   await openProject(page, '临时项目 A')
   await expect(page.getByRole('heading',{name:'临时项目 A',exact:true})).toBeVisible()
-  const projectPicker = page.getByRole('option',{name:'临时项目 A'})
-  const first = await projectPicker.getAttribute('data-project')
+  const projectPicker = page.getByRole('button',{name:'切换项目',exact:true})
+  const first = (await (await page.request.get('/api/projects')).json()).find(p=>p.name==='临时项目 A').id
   const newProject = page.getByRole('button',{name:'新建项目',exact:true})
   const createDialog = page.getByRole('dialog',{name:'新建项目'})
   const create = createDialog.getByRole('button',{name:'创建项目',exact:true})
@@ -92,9 +98,10 @@ test('可在原项目加载时新建项目，并可确认删除已有草稿的�
   let releaseDetails, detailsRequested
   const detailsWait = new Promise(resolve => { releaseDetails = resolve })
   const requested = new Promise(resolve => { detailsRequested = resolve })
-  const detailPath = '**/api/projects/'+first
+  const detailPath = '**/api/projects/'+first+'/workspace'
   await page.route(detailPath, async route => { detailsRequested(); await detailsWait; await route.continue() })
   await projectPicker.click()
+  await page.getByRole('dialog',{name:'切换项目'}).getByRole('button',{name:/临时项目 A/}).click()
   await requested
   try {
     await newProject.click()
@@ -103,15 +110,23 @@ test('可在原项目加载时新建项目，并可确认删除已有草稿的�
     await create.click()
     await expect(page.getByRole('heading',{name:'待删除的临时项目 C',exact:true})).toBeVisible()
   } finally {
-    const oldDetail = page.waitForResponse(response => response.url().endsWith('/api/projects/'+first))
+    const oldDetail = page.waitForResponse(response => response.url().endsWith('/api/projects/'+first+'/workspace'))
     releaseDetails()
     await oldDetail
     await page.unroute(detailPath)
   }
 
-  const importer = page.getByRole('button',{name:'导入分子',exact:true})
+  const importer = page.getByLabel('导入清单')
   await expect(importer).toBeEnabled()
-  await uploadCsv(page, fixturePath('01_correlated_sites.csv'))
+  await importer.setInputFiles(fixturePath('01_correlated_sites.csv'))
+  const action = name => page.getByRole('button',{name,exact:true})
+  await action('全自动生成').click()
+  await action('计算候选通式').click()
+  await action('采用整套分组').click()
+  await action('创建首稿并核算').click()
+  await expect(page.getByRole('table',{name:'取代基结构矩阵'})).toBeVisible()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await action('高级通式设置').click()
   await expect(coverageCount(page)).toHaveText('3 / 3')
   await expect(importer).toHaveCount(0)
   await expect(page.getByRole('button',{name:'导入新批次',exact:true})).toHaveCount(0)
@@ -130,7 +145,10 @@ test('可在原项目加载时新建项目，并可确认删除已有草稿的�
   await expect(page.getByRole('heading',{name:'临时项目 B',exact:true})).toBeVisible()
   await page.reload()
   await expect(page.getByRole('heading',{name:'临时项目 B',exact:true})).toBeVisible()
-  await expect(projectPicker.getByRole('option',{name:'待删除的临时项目 C',exact:true})).toHaveCount(0)
+  await projectPicker.click()
+  const picker = page.getByRole('dialog',{name:'切换项目'})
+  await expect(picker.getByRole('button',{name:/临时项目 B/})).toBeVisible()
+  await expect(picker.getByRole('button',{name:/待删除的临时项目 C/})).toHaveCount(0)
 })
 
 test('浏览器中编辑结构、核算并导出草稿', async ({ page }, testInfo) => {

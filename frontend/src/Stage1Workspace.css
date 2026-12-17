@@ -1,6 +1,4 @@
-.stage1-main .topbar { height: auto; min-height: 44px; padding: 6px 20px; }
-.stage1-main .content { gap: 12px; padding: 15px 20px 40px; grid-template-columns: minmax(0,1fr); }
-.stage1-main .content > .chain-job-progress {
+.stage1-main > .chain-job-progress {
   position: sticky; top: 0; z-index: 5; margin: 0; padding: 8px 14px;
   display: flex; gap: 6px 18px; flex-wrap: wrap; align-items: center;
 }
@@ -115,14 +113,10 @@
 .scope-examples { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit,minmax(min(100%,230px),1fr)); }
 .scope-examples .fragment-zoom .mol { width: 100%; margin: 0; height: clamp(132px,19vh,190px); }
 @media (max-width: 1160px) {
-  .stage1-main .content { padding: 10px 12px 35px; gap: 9px; }
-  .stage1-main .topbar { padding-inline: 12px; }
   .stage1-overview .stats-grid.stage1-stats, .scheme-bar { gap: 6px 12px; padding-inline: 12px; }
   .stage1-main .with-draft-document > .structure-card { padding: 9px 11px; }
 }
 @media (min-width: 801px) and (max-height: 690px) {
-  .stage1-main .topbar { min-height: 38px; padding-block: 3px; }
-  .stage1-main .content { padding-top: 6px; gap: 6px; }
   .stage1-overview .stats-grid.stage1-stats, .stage1-overview .stage1-attention,
   .scheme-bar { padding-block: 4px; }
   .stage1-main .total-comparison-grid { padding-block: 6px 3px; }

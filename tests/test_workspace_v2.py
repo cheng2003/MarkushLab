@@ -35,7 +35,6 @@ def wait(client, url):
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
     monkeypatch.setenv("MARKUSH_LOCAL_ONLY", "1")
-    monkeypatch.setenv("MARKUSH_WORKSPACE_V2", "1")
     app = create_app(tmp_path / "sandbox")
     with TestClient(app, headers=HEADERS) as client:
         key = secrets.token_hex(20)
@@ -180,15 +179,66 @@ def test_146_distinct_inputs_round_trip_without_automatic_generation(lab):
           f"preview+save+read={end-matched_at:.2f}s total={end-started:.2f}s")
 
 
-def test_feature_off_is_legacy_only(tmp_path, monkeypatch):
+@pytest.mark.parametrize("local", ["0", "1"])
+def test_accounts_always_have_the_same_workspace(tmp_path, monkeypatch, local):
     monkeypatch.delenv("MARKUSH_WORKSPACE_V2", raising=False)
-    monkeypatch.setenv("MARKUSH_LOCAL_ONLY", "1")
-    app = create_app(tmp_path / "closed", local_preview=True, run_worker=False)
-    with TestClient(app, headers=HEADERS, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
-        root = "/api/projects/" + post(client, "/api/projects", json={"name": "legacy"})["id"]
-        assert "workspace_v2" not in client.get("/api/me").json()
-        assert client.get(root+"/workspace").status_code == 404
-        assert upload(client, root).status_code == 409
-        assert upload(client, root, query="").json()["job_id"]
-        with app.state.store.connection() as db:
-            assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_cursors'").fetchone()
+    monkeypatch.setenv("MARKUSH_LOCAL_ONLY", local)
+    monkeypatch.setenv("MARKUSH_WORKSPACE_AGENT", "0")
+    app = create_app(tmp_path / "account", run_worker=False)
+    with TestClient(app, headers=HEADERS) as client:
+        assert client.get("/api/projects/unknown/workspace").status_code == 401
+        key = secrets.token_hex(20)
+        app.state.store.add_user("writer", key)
+        user = post(client, "/api/login", json=dict(username="writer", password=key))
+        assert user["workspace_v2"] and user["local_only"] == (local == "1")
+        root = "/api/projects/" + post(client, "/api/projects", json={"name": "one"})["id"]
+        batch = upload(client, root).json()
+        assert batch["job_id"] is None
+        assert client.get(root+"/workspace").json()["batch"]["id"] == batch["batch_id"]
+
+
+def test_integration_session_does_not_replace_an_existing_login(tmp_path):
+    app = create_app(tmp_path / "account", run_worker=False, session_cookie="markush_integration_session")
+    with TestClient(app, headers=HEADERS) as client:
+        client.cookies.set("markush_session", "unrelated")
+        key = secrets.token_hex(20)
+        app.state.store.add_user("writer", key)
+        post(client, "/api/login", json=dict(username="writer", password=key))
+        assert client.cookies["markush_session"] == "unrelated"
+        assert client.cookies["markush_integration_session"]
+        assert client.get("/api/me").json()["username"] == "writer"
+        assert client.post("/api/logout").is_success
+        assert client.get("/api/me").status_code == 401
+        assert "markush_integration_session" not in client.cookies
+        assert client.cookies["markush_session"] == "unrelated"
+
+
+def test_reviewed_copy_keeps_locks_and_project_access(lab):
+    from test_workspace_review import save_first
+
+    client, root, key = lab
+    initial = save_first(client, root)
+    assert client.post(initial+"/editable-copy").status_code == 409
+    locked = post(client, initial+"/assignment-decisions", json={"action": "lock", "lines": [2]})
+    base = root+"/revisions/"+locked["revision_id"]
+    post(client, base+"/review", json={"note": "Synthetic review", "acknowledge_differences": True})
+    post(client, "/api/login", json=dict(username="peer", password=key))
+    for path in [root+"/members", root+"/workspace", base]:
+        assert client.get(path).status_code == 404
+    assert client.post(base+"/editable-copy").status_code == 404
+    post(client, "/api/login", json=dict(username="writer", password=key))
+    assert client.put(root+"/members", json={"username": "peer", "role": "editor"}).is_success
+    assert {m["username"] for m in client.get(root+"/members").json()} == {"writer", "peer"}
+    post(client, "/api/login", json=dict(username="peer", password=key))
+    assert client.get(root+"/workspace").json()["project"]["role"] == "editor"
+    assert client.get(root+"/members").status_code == 403
+    assert client.delete(root).status_code == 403
+    copy = post(client, base+"/editable-copy")
+    wait(client, root+"/jobs/"+copy["job_id"])
+    assert client.post(base+"/editable-copy").status_code == 409
+    latest = root+"/revisions/"+copy["revision_id"]
+    rev = client.get(latest).json()["revision"]
+    assert rev["parent_id"] == locked["revision_id"] and rev["reviewed_at"] is None
+    assert client.get(base).json()["revision"]["reviewed_at"]
+    assert client.get(latest+"/workspace/variables").json()["rows"][0]["locked"]
+    assert client.post(latest+"/review", json={"note": "test"}).status_code == 403

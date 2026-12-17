@@ -5,7 +5,6 @@ import {Busy,Mol} from '../common'
 import InputAssignmentTrace from '../InputAssignmentTrace'
 import {applyConfirmedChange,useStage1Save} from '../Stage1Save'
 import {simpleFragmentName} from '../FormulaSubstituents'
-import {HistoryPicker} from './FormulaIntake'
 import CutDialog from './CutDialog'
 import VariableExport from './VariableExport'
 import RenameVariable from './RenameVariable'
@@ -242,7 +241,6 @@ function ReviewBody({workspace,data,path,openEditor}) {
       <div className="v2-modebar">{modes.map(([key,label])=><button key={key} aria-pressed={mode===key}
         onClick={()=>switchMode(key)}>{label}{key==='issues'?' '+issues.length:''}</button>)}</div>
       <div className="v2-stats">整稿还原 <b>{version.job.result.verified_ids.length} / {rows.length}</b></div>
-      <HistoryPicker workspace={workspace}/>
       <button className="button secondary small" disabled={!variables.length} onClick={()=>setDialog('word')}>
         <Download size={15}/>导出取代基</button>
       <button className="button primary small" onClick={()=>navigate({step:'document'})}>正文与导出<ArrowRight size={14}/></button>

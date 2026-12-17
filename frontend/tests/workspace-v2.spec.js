@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test'
 import {readFile} from 'node:fs/promises'
 
-test.skip(process.env.MARKUSH_WORKSPACE_V2!=='1' || process.env.MARKUSH_LOCAL_ONLY!=='1',
+test.skip(process.env.MARKUSH_LOCAL_ONLY!=='1',
   'Run against the isolated V2 browser server.')
 const button=(page,name)=>page.getByRole('button',{name,exact:true})
 const step=(page,name)=>page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:new RegExp(name)})
@@ -93,8 +93,9 @@ test('已有通式直接匹配、核对、导出并恢复个人位置', async({p
   expect((await readFile(await doc.path())).subarray(0,2).toString()).toEqual('PK')
   await page.reload()
   await expect(step(page,'正文与导出')).toHaveAttribute('aria-current','step')
-  await page.getByRole('link',{name:'经典工作台',exact:true}).click()
-  await expect(page.getByRole('link',{name:'返回新版工作台'})).toBeVisible()
+  await page.goto('/?classic=1')
+  await expect(step(page,'正文与导出')).toHaveAttribute('aria-current','step')
+  await expect(page.locator('.app-shell,.sidebar,a[href*="classic"]')).toHaveCount(0)
   expect(await head()).toBe(saved)
   expect(issues).toEqual([])
 })
@@ -257,32 +258,66 @@ test('全自动预览只在明确采用后写稿',async({page},info)=>{
   expect(issues).toEqual([])
 })
 
-test('分层或对照稿交回经典工作台，不请求基础通式核对数据',async({page},info)=>{
+test('同一工作台处理合并、归属、审核、修订和历史稿',async({page},info)=>{
   const {issues,head}=await start(page,info)
-  // Simulate a newer stage being saved in another tab. Do not mutate the actual draft.
-  let stage=2
-  let batchId
-  let projectId
-  await page.route('**/workspace',async route=>{
-    const response=await route.fetch()
-    const state=await response.json()
-    projectId=state.project.id
-    batchId=state.batch.id
-    state.project.head_id='later-stage'
-    state.cursor.step='check'
-    await route.fulfill({response,json:state})
-  })
-  await page.route('**/revisions/later-stage',route=>route.fulfill({json:{
-    revision:{id:'later-stage',stage,project_id:projectId,batch_id:batchId,data:{groups:[]}},
-    job:{status:'done',result:{}}
-  }}))
-  page.on('request',req=>{if(req.url().includes('/input-traces/')) issues.push('Unexpected stage 1 trace')})
-  for(const title of ['分层撰写','现有技术对照与修订']) {
-    await page.reload()
-    await expect(page.getByRole('link',{name:'在经典工作台继续'+title})).toHaveAttribute('href','/?classic=1')
-    await expect(page.getByRole('heading',{name:'取代基与来源'})).toHaveCount(0)
-    stage++
-  }
-  expect(await head()).toBeNull()
+  await button(page,'载入示例通式进行匹配').click()
+  await button(page,'预览批量拆分结果').click()
+  const save=button(page,'确认保存拆分结果'),check=button(page,'保存前检查改动')
+  await save.or(check).first().waitFor()
+  if(await save.isVisible())await save.click()
+  else {await check.click();await button(page,'确认保存新版本').click()}
+  await expect(page.getByRole('table',{name:'取代基结构矩阵'})).toBeVisible()
+  const saved=await head()
+  const open=async name=>{await button(page,'项目管理').click();await button(page,name).click()}
+  await open('项目成员')
+  const members=page.getByRole('dialog',{name:'项目成员'})
+  await expect(members).toContainText('browser-test')
+  await members.getByLabel('现有账号').fill('browser-admin')
+  await button(members,'保存权限').click()
+  await expect(members.getByRole('status')).toContainText('已更新')
+  await button(members,'取消').click()
+  await button(page,'切换项目').click()
+  await page.getByLabel('搜索项目').fill(info.title)
+  await page.locator('.pj-directory button').first().click()
+  await open('专利材料与依据')
+  await expect(page.locator('.materials-grid')).toBeVisible()
+  await open('审核意见')
+  await expect(page.locator('.review-grid')).toBeVisible()
+  await step(page,'通式设计').click()
+  await button(page,'查看分子 004').click()
+  await button(page,'高级通式设置').click()
+  await expect(page.getByLabel('选择分子',{exact:true})).toHaveValue('004')
+  await expect(page.getByRole('heading',{name:'通式方案与合并'})).toBeVisible()
+  await expect(page.locator('.workspace-panel')).toBeVisible()
+  await page.screenshot({path:info.outputPath('design-tools.png')})
+  await step(page,'取代基核对').click()
+  await button(page,'切分与归属').click()
+  await expect(page.locator('.workspace-panel')).toBeVisible()
+  await page.screenshot({path:info.outputPath('assignments.png')})
+  await button(page,'返回工作步骤').click()
+  await button(page,'核对与审核').click()
+  await button(page,'确认本版本').click()
+  await button(page,'确认并进入分层撰写').click()
+  await expect(page.locator('.layer-workspace')).toBeVisible()
+  await page.screenshot({path:info.outputPath('layers.png')})
+  await step(page,'正文与导出').click()
+  await open('现有技术对照')
+  await expect(page.locator('.prior-workspace')).toBeVisible()
+  await page.reload()
+  await expect(page.locator('.prior-workspace')).toBeVisible()
+  await step(page,'通式设计').click()
+  await button(page,'建立修订稿').click()
+  await button(page,'确认建立修订稿').click()
+  await expect(button(page,'编辑当前通式并重新匹配')).toBeEnabled()
+  expect(await head()).not.toBe(saved)
+  await open('全部版本记录')
+  await page.locator('.list-link').filter({hasText:saved.slice(0,8)}).click()
+  await expect(page.getByText('恢复为此版本',{exact:true})).toBeVisible()
+  await page.screenshot({path:info.outputPath('history.png')})
+  await button(page,'恢复为此版本').click()
+  await button(page,'确认恢复').click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await open('全部版本记录')
+  await expect(page.locator('.pj-tool .list-link')).toHaveCount(3)
   expect(issues).toEqual([])
 })

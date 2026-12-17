@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react'
 import { Download, ExternalLink, SearchCheck } from 'lucide-react'
-import { api, fileUrl, shortId } from './api'
+import { api, revisionWordUrl, fileUrl, shortId } from './api'
 import { Badge, Busy, Field, Modal, Mol } from './common'
 import { Comparison } from './layering'
 import Materials from './materials'
@@ -50,7 +50,7 @@ function PriorFindings({project, before, after, number, title}) {
   </section>
 }
 
-export default function PriorArt({project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLatest,onLayering,onHistory,onStructure,onRestore}) {
+export default function PriorArt({project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLayering,onStructure}) {
   const root='/projects/'+project
   const revision=version?.revision
   const result=version?.job.result
@@ -116,7 +116,7 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
 
   if (!editing&&!saved) return <section className="panel"><div className="panel-head">
     <div><h2>现有技术对照与修订</h2><p>请先确认当前基础稿或分层稿，再进入本阶段。</p></div>
-    <button className="button secondary small" onClick={()=>{onLatest();onLayering()}}>查看草稿</button>
+    <button className="button secondary small" onClick={onLayering}>查看草稿</button>
   </div></section>
 
   return <div className="layer-workspace prior-workspace">
@@ -125,7 +125,7 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
         <p>{saved?'修订版本':revision.stage===1?'已确认基础稿':'已确认分层稿'} {shortId(revision.id)}
           {saved&&' · 改前版本 '+shortId(revision.parent_id)}</p></div>
         <div className="toolbar">
-          {saved&&result&&<a className="button secondary small" href={'/api'+root+'/revisions/'+revision.id+'/word'}><Download size={16}/>导出 Word</a>}
+          {saved&&result&&<a className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出 Word</a>}
           {revision.reviewed_at?<Badge tone="good">{revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge>:
             <Badge tone="warn">待 IP 确认</Badge>}
         </div>
@@ -210,10 +210,7 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
       </section>}
     </>}
     <div className="toolbar">
-      {saved&&<button className="text-button" onClick={onHistory}>查看版本记录</button>}
       {saved&&<button className="text-button" onClick={onStructure}>查看结构与编辑规则</button>}
-      {!current&&revision&&revision.batch_id===data.batch?.id&&onRestore&&<button type="button" className="button secondary small" onClick={()=>onRestore(revision)}>恢复为此版本</button>}
-      {!current&&<button className="button secondary small" onClick={onLatest}>返回当前版本</button>}
     </div>
     {dialog&&<Modal title={dialog==='save'?'保存现有技术修订稿':'记录人工复核'} onClose={()=>{if(!busy)setDialog('')}}>
       <form className="dialog-form" onSubmit={event=>{

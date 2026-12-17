@@ -82,14 +82,12 @@ export function FormulaIntake({drawing,locked}) {
 }
 
 export function HistoryPicker({workspace,onUse,disabled}) {
-  const {root,state:{batch,version},refresh}=workspace
+  const {root,state:{batch,version}}=workspace
   const [open,setOpen]=useState(false)
   const [versions,setVersions]=useState([])
   const [selected,setSelected]=useState('')
   const [detail,setDetail]=useState(null)
   const [error,setError]=useState('')
-  const [confirm,setConfirm]=useState(false)
-  const [busy,setBusy]=useState(false)
   const active=version?.revision.id
   useEffect(()=>{
     if(!open) return
@@ -108,7 +106,6 @@ export function HistoryPicker({workspace,onUse,disabled}) {
     const controller=new AbortController()
     const {signal}=controller
     setDetail(null)
-    setConfirm(false)
     api(root+'/revisions/'+selected,{signal}).then(data=>{
       if(signal.aborted)return
       if(data.revision.batch_id!==batch.id||data.revision.id!==selected)throw new Error('历史版本与当前输入不一致。')
@@ -116,27 +113,18 @@ export function HistoryPicker({workspace,onUse,disabled}) {
     }).catch(e=>{if(!signal.aborted)setError(e.message)})
     return ()=>controller.abort()
   },[selected,open,root,batch.id])
-  async function restore() {
-    setBusy(true)
-    try {
-      await api(root+'/revisions/'+selected+'/restore?expected_head='+active,{method:'POST'})
-      setOpen(false)
-      await refresh('check')
-    } catch(e) {setError(e.message)}
-    finally {setBusy(false)}
-  }
   if(!active) return null
   return <>
     <button className="button secondary small" disabled={disabled} onClick={()=>{
       setError('');setVersions([]);setSelected('');setDetail(null);setOpen(true)
-    }}><History size={15}/>历史版本</button>
-    {open&&<Modal wide title="本批历史版本" pending={busy} onClose={()=>{if(!busy)setOpen(false)}}>
+    }}><History size={15}/>复用历史通式</button>
+    {open&&<Modal wide title="本批历史通式" onClose={()=>setOpen(false)}>
       <div className="ws-history">
         {error&&<p role="alert" className="field-error">{error}</p>}
-        {!!versions.length&&<select aria-label="选择历史版本" disabled={busy} value={selected}
+        {!!versions.length&&<select aria-label="选择历史版本" value={selected}
           onChange={e=>{
             if(e.target.value===selected)return
-            setConfirm(false);setError('');setSelected(e.target.value)
+            setError('');setSelected(e.target.value)
           }}>
           {versions.map(v=><option key={v.id} value={v.id}>{v.id===active?'当前稿 · ':''}{v.id.slice(0,8)} · {v.title} · {new Date(v.created*1000).toLocaleString('zh-CN')}</option>)}
         </select>}
@@ -147,17 +135,12 @@ export function HistoryPicker({workspace,onUse,disabled}) {
             <div className="ws-buttons">
               <a className="button secondary small" href={'/api/structure/cdxml?'+new URLSearchParams({
                 smiles:group.core,x_sites:String(group.x_sites||Number(!!group.x1))})}><Download size={14}/>CDXML</a>
-              {onUse&&<button className="button secondary small" disabled={busy||!!version.revision.reviewed_at}
+              {onUse&&<button className="button secondary small" disabled={!!version.revision.reviewed_at}
                 onClick={()=>{setOpen(false);onUse(group)}}>仅载入此图</button>}
             </div>
           </section>)}
         </div>
-        {active!==selected&&<div className="ws-buttons">
-          {confirm?<><p>将以 {selected.slice(0,8)} 的整稿生成新版本并重新核算。现有版本会保留。</p>
-            <button className="button secondary" disabled={busy} onClick={()=>setConfirm(false)}>取消</button>
-            <button className="button primary" disabled={busy} onClick={restore}>确认恢复并重新核算</button></>:
-            <button className="button secondary" onClick={()=>setConfirm(true)}>恢复此版本</button>}
-        </div>}</>:!error&&<Busy>正在读取历史版本…</Busy>}
+        {active!==selected&&<button className="button secondary" onClick={()=>workspace.open('approval',selected)}>查看整稿</button>}</>:!error&&<Busy>正在读取历史版本…</Busy>}
       </div>
     </Modal>}
   </>

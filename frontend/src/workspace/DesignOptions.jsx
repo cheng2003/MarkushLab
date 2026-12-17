@@ -84,7 +84,6 @@ function AdvancedSearch({workspace,drawing,locked}) {
     </div>:<p>{result.message||'本轮未找到可采用的单一通式。'}</p>)}
     <button className="button secondary" onClick={search} disabled={locked||waiting||!!(job&&opened&&!result&&!error)}>
       继续深度分析</button>
-    <a className="text-button" href="/?classic=1">逐层合并与 AI 深化</a>
   </div>
 }
 

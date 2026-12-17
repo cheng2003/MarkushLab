@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { ArrowRight, Atom, ChevronLeft, ChevronRight, Check, ChevronDown, CircleAlert, Code2, Download, FileText, FlaskConical, Layers, Pencil, Plus, Trash2, ZoomIn } from 'lucide-react'
-import { api, fileUrl, issueName, kindName, shortId, stageName } from './api'
+import { api, revisionWordUrl, fileUrl, issueName, kindName, shortId, stageName } from './api'
 import { ActionStatus, Badge, Busy, Empty, Field, Modal, Mol } from './common'
 import FormulaSubstituents from './FormulaSubstituents'
 import Stage1Overview, { scopeWarnings } from './Stage1Overview'
@@ -449,7 +449,7 @@ function useTotalResponse(path, job) {
   return job?.status==='done'&&response?.id===job.id ? response : null
 }
 
-export default function StructureWorkspace({ project,onScopeRefresh,data,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onLatest,onSaved,onLayering,onPrior,onRestore }) {
+export default function StructureTools({ project,mode,data,initialLine,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onSaved,onLayering,onRestore }) {
   const root='/projects/'+project
   const drawingEntryId=useId()
   const navigationRef=useRef(null)
@@ -479,7 +479,6 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const [highlight,setHighlight]=useState(null)
   const [schemeChoice,setSchemeChoice]=useState(null)
   const old=version&&version.revision.id!==data.project.head_id
-  const latestDeferred=!onLayering&&data.versions.find(item=>item.id===data.project.head_id)?.stage>1
   const waitingForVersion=Boolean(data.project.head_id&&!version)
   const outcome=version?.job.result
   const programTotalJob=version&&(data.jobs.find(item=>item.kind==='total_formula'&&item.target===version.revision.id)
@@ -614,7 +613,8 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const draftGroup=draft&&groups.find(item=>item.name===selectedDraftGroup)
   const sourceChoices=moleculeChoices(source?.records||[])
   const row=draftGroup ? source?.records.find(item=>Object.hasOwn(draftGroup.assignments,item.id))
-    : sourceChoices.find(item=>item.value===selected)?.record||source?.records[0]
+    : sourceChoices.find(item=>item.value===selected)?.record||
+      source?.records.find(item=>item.line===initialLine)||source?.records[0]
   const traceRevision=previewVersion?.revision.id
   const activeTarget=traceTarget && traceTarget.line===row?.line && traceTarget.revisionId===traceRevision ? traceTarget : null
   const activeHighlight=highlight && highlight.line===row?.line && highlight.revisionId===traceRevision ? highlight : null
@@ -815,7 +815,6 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         pendingDraftGroupRef.current=groupName
         setSchemeChoice(null)
         selectDraftGroup(groupName)
-        onLatest()
         await refresh()
       })
     } finally { setSchemeMessage('') }
@@ -935,7 +934,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     try {
       await run(async()=>{
         await api(root+'/batches/'+batch.id+'/'+action,{method:'POST'})
-        setDialog(null);onLatest();await refresh()
+        setDialog(null);await refresh()
       },message)
     } finally { setBatchTask(null) }
   }
@@ -1070,29 +1069,25 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     (!version&&buildingCandidates)||!batch?.records?.length)
   const toolbar=(
         <div className="toolbar">
-          {!stage1Structure&&version?.job.status==='done'&&<a className="button secondary small" href={'/api'+root+'/revisions/'+version.revision.id+'/word'}><Download size={16}/>导出 Word</a>}
-          {stage1Structure&&editVisibleFigures&&group&&<button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy||switchingScheme}
+          {!stage1Structure&&version?.job.status==='done'&&<a className="button secondary small" href={revisionWordUrl(root,version.revision.id)}><Download size={16}/>导出 Word</a>}
+          {mode==='rules'&&stage1Structure&&editVisibleFigures&&group&&<button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy||switchingScheme}
             onClick={()=>openGroupFigure(group,groupRef?.label||group.name,previewingTotal)}>
             <Pencil size={14}/>{fixedStructure?'编辑固定结构':'修改通式结构'}
           </button>}
-          {!old&&!previewingTotal&&!viewingGroupedReference&&!waitingForVersion&&(version||!buildingCandidates)&&(
+          {(!stage1Structure||mode!=='approval'&&!version?.revision.reviewed_at)&&!old&&!previewingTotal&&!viewingGroupedReference&&!waitingForVersion&&(version||!buildingCandidates)&&(
             <button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy||switchingScheme}
               onClick={()=>edit(version?.revision.stage||1)}>
               {!(version&&stage1Structure)&&<Pencil size={16}/>}
               {version ? (stage1Structure ? '编辑通式与组合规则' : '编辑规则') : '手动生成草稿'}
             </button>
           )}
-          {canDraw&&<section aria-label="整批手绘" id={drawingEntryId} tabIndex={-1}>
+          {mode==='rules'&&canDraw&&<section aria-label="整批手绘" id={drawingEntryId} tabIndex={-1}>
             <button type="button" className="button secondary small" disabled={drawingDisabled}
               onClick={()=>drawingRef.current?.openBlank()}><Pencil size={15}/>自定义通式并批量拆分</button>
           </section>}
         </div>
   )
-  const canRestore=old&&version.revision.batch_id===batch?.id&&Boolean(onRestore)
   return <>
-    {old&&<div className="alert warn"><span>正在查看历史版本 {shortId(version.revision.id)}。</span>
-      {canRestore&&<button type="button" className="button secondary small" onClick={()=>onRestore(version.revision)}>恢复为此版本</button>}
-      {!latestDeferred&&<button type="button" className="text-button" onClick={onLatest}>返回当前版本</button>}</div>}
     {historicalId&&!source&&(historical?.error
       ? <div role="alert" className="alert error">历史批次加载失败。{historical.error}</div>
       : <div role="status" className="alert"><Busy>正在读取历史批次…</Busy></div>)}
@@ -1114,7 +1109,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       提示：{retainedStereo.length} 个分子未标明手性/顺反构型，已按原样纳入。
     </div>}
     {stage1Structure&&partialScope&&<div className="alert warn">当前只核算草稿已列的组合。请核对这些组合是否就是基础稿的全部范围。</div>}
-    {stage1Structure ? <Stage1Overview records={source?.records} {...{variableCount,fixedCount,hasAtomVariables}}
+    {stage1Structure ? mode!=='assignments'&&<Stage1Overview records={source?.records} {...{variableCount,fixedCount,hasAtomVariables}}
       check={draftCheck} alignment={previewingTotal?total.alignment:draftCheck?.alignment} preview={!inDrawingView}
       limitsEnabled={!previewingTotal&&previewVersion?.revision.data.write_combination_limits}
       issues={showDifferences&&inDrawingView?issueCount:0} otherReasons={showDifferences&&inDrawingView?otherReasons.length:0}
@@ -1161,14 +1156,14 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         <Mol smiles={schemeOriginal.group.core} atoms={schemeOriginal.atoms} monochrome xSites={schemeOriginal.group.x_sites ?? (schemeOriginal.group.x1 ? 1 : 0)} alt={schemeOriginal.title+'结构图'}/>
       </div>
     </Modal>}
-    {stage1Structure&&version&&outcome&&showAssistedPanel&&(old||!assistedResponse?.result?.designs?.length)&&
+    {mode==='rules'&&stage1Structure&&version&&outcome&&showAssistedPanel&&(old||!assistedResponse?.result?.designs?.length)&&
       <AssistedFormulaControls key={revisionId+':assisted'} root={root} path={totalFormulaPath}
         available={canRequestModel} job={assistedJob} response={assistedResponse} selected={showingAssisted}
         reason={programTotal?.model_reason}
         canViewLocal={Boolean(programResponse?.result?.draft)} onPreview={previewStage1Scheme} refresh={refresh}/>}
     {stage1Structure&&!old&&!!version?.structure_locks?.length&&
       <p className="notice">已锁定 {version.structure_locks.length} 处骨架，可在「自定义通式并批量拆分」查看或解除。</p>}
-    {stage1Structure&&!old&&assistedResponse?.result?.designs?.length>0&&
+    {mode==='rules'&&stage1Structure&&!old&&assistedResponse?.result?.designs?.length>0&&
       <ModelDesignChoices result={assistedResponse.result} onPreview={previewDesign}
         disabled={switchingScheme||versionSwitching} onEdit={canDraw&&!batchAction&&!stage1CoverageBusy?editDesign:null}/>}
     <section className="panel workspace-panel" aria-label="结构与权利要求">
@@ -1179,7 +1174,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       {batchTask?.kind==='scaffolds'&&<ActionStatus floating>正在提交骨架生成任务…</ActionStatus>}
       {batchTask?.kind==='assignments'&&<ActionStatus floating>正在更新 {batchTask.count} 条分子拆分结果…</ActionStatus>}
       {switchingScheme&&!schemePreview&&<ActionStatus floating>{schemeMessage}</ActionStatus>}
-      {stage1Structure&&version&&outcome ? <TotalFormulaComparison actions={toolbar} key={batch?.id||project}
+      {stage1Structure&&mode==='rules'&&version&&outcome ? <TotalFormulaComparison actions={toolbar} key={batch?.id||project}
       expanded={expandedSchemes} setExpanded={setExpandedSchemes}
       {...{root,version,refresh,viewingUnique,outcome,alreadyUnique,groupedReference,schemes}}
       switchingScheme={switchingScheme||versionSwitching}
@@ -1193,7 +1188,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       model={data.stage1_model_available&&!old} modelBusy={['running','queued'].includes(assistedJob?.status)}
       onViewOriginal={setSchemeOriginal}
       onPreview={(mode,groupName)=>choosePreview(mode==='total'&&showingAssisted?'assisted':mode,groupName)}/>
-      : <div className="panel-head"><div><h2>{stage1Structure?'通式与分子':'结构与权利要求'}</h2>
+      : <div className="panel-head"><div><h2>{!stage1Structure?'结构与权利要求':mode==='approval'?'待核对内容':mode==='assignments'?'原始分子与切分位置':'通式与分子'}</h2>
         <p>{version?.revision.title||'候选通式与实际取代组合'}</p></div>{toolbar}</div>}
       <div className={'structure-columns'+(draft?' with-draft-document':stage1Structure?' candidate-structures':'')}>
         <div className="structure-card" ref={moleculeCard}><div className="card-heading">
@@ -1278,7 +1273,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
             <div className="draft-placeholder"><i/><i/><i/></div></>}
         </div>}
       </div>
-      {draft&&<Stage1ClaimPreview navigationRef={navigationRef} key={previewVersion.revision.id+':'+(showingAssisted?'assisted':previewingTotal?'total':'saved')}
+      {draft&&<Stage1ClaimPreview initialPanel={mode==='approval'?'checks':mode==='assignments'?'trace':null} navigationRef={navigationRef} key={previewVersion.revision.id+':'+(showingAssisted?'assisted':previewingTotal?'total':'saved')}
         {...{draft,source}} version={previewVersion} outcome={previewVersion.job.result}
         selectedGroup={group?.name} onSelectGroup={selectDraftGroup} onLocate={locateAssignment}
         onEditFigure={editVisibleFigures ? (item,fragment,location,initialMode)=>openDraftFigure(item,fragment,previewingTotal,location,initialMode) : undefined}
@@ -1286,7 +1281,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         coreGroups={coreGroups} onReviewCore={reviewCore}
         continuationPath={!showingAssisted&&!previewingTotal&&!viewingGroupedReference&&!versionSwitching&&version?.can_continue_scope
           ? root+'/revisions/'+revisionId+'/scope/continue' : null}
-        onScopeRefresh={async()=>{onScopeRefresh();await refresh()}}
+        onScopeRefresh={refresh}
         limitsPath={root+'/revisions/'+revisionId+'/combination-limits'}
         onToggleLimits={editLinkedRules&&!version?.revision.reviewed_at&&variableCount>0 ? toggleCombinationLimits : undefined}
         limitsBusy={batchAction||stage1CoverageBusy}
@@ -1313,7 +1308,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         </div>)}
         {version.revision.data.reason&&<p>修改理由 · {version.revision.data.reason}</p>}
       </details>}
-      {version && !old && !previewingTotal && !viewingGroupedReference && !chainAiPending && <div className="panel-bottom">
+      {mode==='approval' && version && !old && !previewingTotal && !viewingGroupedReference && !chainAiPending && <div className="panel-bottom pj-confirm">
         {version.revision.reviewed_at ? <Badge tone={stage1ReviewBlock?'warn':'good'}>{stage1ReviewBlock?'已审核 · 差异待核对':version.revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge> : !reviewable ? <span className="muted">由项目审核人确认本版本。</span> : <>
           {stage1ReviewBlock&&<span className="muted">{version.job.status==='done'?'确认后仍会保留待核对标记。':'核算完成后可确认本版本。'}</span>}
           {!stage1ReviewBlock&&savedDraft?.text_audit?.ok===false&&<span className="muted">当前有成文待核对项，可核对或带差异确认继续。</span>}
@@ -1330,15 +1325,8 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
             aria-describedby={onLayering?undefined:'layering-development-notice'}>
             进入分层撰写<ArrowRight size={15}/>
           </button>
-          {onPrior&&<button type="button" className="button secondary small" onClick={onPrior}>
-            进入{stageName[3]}<ArrowRight size={15}/>
-          </button>}
-          {!onLayering&&<span className="muted layering-development-notice" id="layering-development-notice">分层撰写功能开发中。</span>}
+          {!onLayering&&<span className="muted layering-development-notice" id="layering-development-notice">当前账号未开放案例分层。</span>}
         </>}
-        {reviewable&&version.revision.reviewed_at&&version.revision.stage===2&&onPrior&&
-          <button type="button" className="button primary small" onClick={onPrior}>
-            进入{stageName[3]}<ArrowRight size={15}/>
-          </button>}
       </div>}
     </section>
     {(showDifferences||showCandidateTools)&&<div className={showDifferences&&showCandidateTools?'two-col lower-panels':'lower-panels'}>

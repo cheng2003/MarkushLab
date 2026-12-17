@@ -55,6 +55,9 @@ export function useWorkspace(id, onLogout) {
         throw new Error('版本与当前项目不一致，请刷新。')
       }
       const next = data.cursor && {...data.cursor, batch:data.batch.id, expected_head:head}
+      // Pick a landing step only at load. A first visit can still navigate before
+      // the server has acknowledged the user's first saved position.
+      if (next?.generation===0 && version?.revision.stage>1) next.step='scope'
       generation.current = next?.generation || 0
       current.current = next
       conflicted.current = false

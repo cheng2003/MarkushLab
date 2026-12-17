@@ -1,11 +1,17 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react'
-import {ArrowRight, Check, ChevronDown, CirclePlus, Download, FileSpreadsheet, FlaskConical,
-  Hexagon, LogOut, PanelsTopLeft, RotateCw, ShieldCheck, UploadCloud} from 'lucide-react'
+import {ArrowRight, Check, CirclePlus, Download, FileSpreadsheet, FlaskConical,
+  Hexagon, LogOut, MessageSquare, RotateCw, ShieldCheck, UploadCloud} from 'lucide-react'
 import {api, issueName} from '../api'
 import {Busy, Modal, Mol} from '../common'
 import {useWorkspace} from './useWorkspace'
 import {Bench, Review} from './Workbench'
+import {ProjectMenu,ProjectPicker} from './ProjectMenu'
+import {titles} from './ProjectToolNames'
+import FeedbackDialog from '../feedback'
 import './workspace.css'
+import './project.css'
+
+const ProjectTools=React.lazy(()=>import('./ProjectTools'))
 
 // User-initiated teaching material only. It follows the normal CSV parser.
 // The engine gets neither expected outcomes nor any special-case identifiers.
@@ -36,8 +42,11 @@ const steps = [['import','导入化合物'],['design','通式设计'],['check','
                ['scope','分层与范围'],['document','正文与导出']]
 
 function StepNav({step,batch,navigate,version}) {
-  const verified=version?.job.result?.validation?.status==='verified'
-  const done={import:!!batch,design:!!version,check:verified,scope:false,document:false}
+  const validation=version?.job.result?.validation
+  const reviewed=!!version?.revision.reviewed_at
+  const passed=validation?.status==='verified'&&!batch?.records.some(r=>r.warnings?.length||r.problems.length)
+  const done={import:!!batch,design:!!version,check:passed||version?.revision.stage>1,
+    scope:version?.revision.stage===3||version?.revision.stage===2&&reviewed}
   return <nav className="v2-steps" aria-label="工作步骤">
     {steps.map(([id,title],i)=><button key={id} disabled={!batch&&i>0} onClick={()=>navigate({step:id})}
       aria-current={step===id?'step':undefined} className={step===id?'here':done[id]?'done':''}>
@@ -103,37 +112,105 @@ function Inputs({batch,navigate}) {
   </section>
 }
 
-function Project({id,onLogout,onImport,importing,tools,choose,actor}) {
-  const workspace={...useWorkspace(id,onLogout),actor}
+const tasks={rules:'design',assignments:'check',approval:'check',layers:'scope',prior:'scope',draft:'document'}
+const defaults={2:'layers',3:'prior'}
+function Project({id,user,onLogout,onImport,importing,tools,onDelete,feedback}){
+  const workspace=useWorkspace(id,onLogout)
   const {state,cursor,problem,busy,refresh,navigate}=workspace
-  if (!state&&!problem) return <Busy>正在读取项目…</Busy>
-  const step=cursor?.step||'import'
+  const [refs,setRefs]=useState([])
+  const [panel,setPanel]=useState(null)
+  const [copy,setCopy]=useState(null)
+  const [copying,setCopying]=useState(false)
+  const [copyError,setCopyError]=useState('')
   const batch=state?.batch
-  const stage=state?.version?.revision.stage
-  if(stage&&stage!==1) {
-    const title=stage===2?'分层撰写':'现有技术对照与修订'
-    return <section className="v2-panel v2-inputs">
-      <h2>{state.project.name}</h2>
-      <p>当前稿已进入“{title}”。新版工作台目前支持基础通式，请到经典工作台继续处理这份稿件。</p>
-      <a className="button primary" href="/?classic=1" onClick={()=>choose(id,stage===2?'layering':'prior')}>
-        在经典工作台继续{title}<ArrowRight size={16}/>
-      </a>
-    </section>
+  const revision=state?.version?.revision
+  const stage=revision?.stage
+  const manager=!!user.admin||state?.project.role==='reviewer'
+  const layering=state?.layering_enabled===true
+  const step=cursor?.step||'import'
+  const storageKey='markushlab.panel.'+user.id+'.'+id
+  const [remembered]=useState(()=>{
+    try{return JSON.parse(sessionStorage.getItem(storageKey))}catch{return null}
+  })
+  const preferred=panel??remembered
+  const choice=preferred?.batch===batch?.id&&preferred?.head===revision?.id&&
+    Object.hasOwn(titles,preferred?.tool)?preferred:null
+  // A later draft has its own data contract. Never address it as a basic draft.
+  const later=stage>1
+  const fallback=later?{design:'rules',check:'approval',scope:defaults[stage],document:'draft'}[step]:null
+  const tool=choice?.tool||fallback
+  const selected=choice?.selected||null
+  function open(name='',target=null){
+    const next={tool:name,selected:target,head:revision?.id,batch:batch?.id}
+    setPanel(next)
+    try{
+      if(name)sessionStorage.setItem(storageKey,JSON.stringify(next))
+      else sessionStorage.removeItem(storageKey)
+    }catch{}
+    if(tasks[name]&&tasks[name]!==step&&batch)navigate({step:tasks[name]})
   }
+  function changeStep(change){
+    open()
+    navigate(change)
+  }
+  function close(){
+    if(later)changeStep({step:tasks[defaults[stage]]})
+    else open()
+  }
+  function askCopy(){
+    setCopyError('');setCopy(revision.id)
+  }
+  async function fork(){
+    if(copying)return
+    setCopying(true)
+    try{
+      await api(workspace.root+'/revisions/'+copy+'/editable-copy',{method:'POST'})
+      setCopy(null);open()
+      await refresh('design')
+    }catch(e){e.status===401?onLogout():setCopyError(e.message)}
+    finally{setCopying(false)}
+  }
+  const projectWorkspace={...workspace,actor:user.id,onLogout,open,navigate:changeStep}
+  if(!state&&!problem)return <Busy>正在读取项目…</Busy>
+  const prohibited=(later&&tool!=='history'&&tool!=='materials'&&step!=='import'||['layers','prior','opinions'].includes(tool))&&!layering
   return <>
-    <StepNav {...{step,batch,navigate}} version={state?.version}/>
+    <StepNav step={step} batch={batch} navigate={changeStep} version={state?.version}/>
     {problem&&<div role="alert" className="alert error">{problem} <button className="text-button" onClick={()=>refresh()}>重新读取</button></div>}
-    {state&&!batch&&<ImportPanel project={id} onImport={onImport} busy={importing}/>}
-    {batch&&<div className="v2-frame">
+    {state&&<div className="v2-frame">
       <div className="v2-row v2-project-title">
-        <div><h1>{state.project.name}</h1>
-          <span className="v2-meta">{batch.records.length} 条输入 · {batch.unique} 种有效结构</span>
-          {batch.valid<batch.records.length&&<button className="text-button v2-warn" onClick={()=>navigate({step:'import'})}>{batch.records.length-batch.valid} 条输入异常</button>}</div>
-        <div><span className="v2-meta">{state.version?'当前稿 '+state.version.revision.id.slice(0,8):'尚未采用方案'}</span>
-          <button className="v2-icon" aria-label="重新读取项目" disabled={busy} onClick={()=>refresh()}><RotateCw size={16}/></button></div>
+        <div><h1 title={state.project.name}>{state.project.name}</h1>
+          {batch&&<span className="v2-meta">{batch.records.length} 条输入 · {batch.unique} 种有效结构</span>}
+          {batch?.valid<batch?.records.length&&<button className="text-button v2-warn" onClick={()=>changeStep({step:'import'})}>{batch.records.length-batch.valid} 条输入异常</button>}</div>
+        <div className="pj-actions">
+          {batch&&<span className="v2-meta">{revision?(revision.reviewed_at?'已审核 ':'当前稿 ')+revision.id.slice(0,8):'尚未采用方案'}</span>}
+          {!selected&&stage===1&&revision.reviewed_at&&<button className="button secondary small" onClick={askCopy}>建立修订稿</button>}
+          {!tool&&step==='design'&&batch&&<button className="button secondary small" title="比较通式方案、逐层合并、调整组合规则或使用 AI 深化" onClick={()=>open('rules')}>高级通式设置</button>}
+          {!tool&&step==='check'&&revision&&<button className="button secondary small" onClick={()=>open('assignments')}>切分与归属</button>}
+          {!tool&&['check','scope','document'].includes(step)&&revision&&<button className="button secondary small" onClick={()=>open('approval')}>核对与审核</button>}
+          {!tool&&step==='scope'&&revision&&layering&&<button className="button secondary small" onClick={()=>open('layers')}>案例与分层撰写</button>}
+
+          <ProjectMenu project={state.project} allowPrior={!!revision?.reviewed_at&&stage<3&&tool!=='prior'&&layering} {...{user,open,onDelete,onLogout,layering,manager,feedback}}/>
+          <button className="v2-icon" aria-label="重新读取项目" disabled={busy} onClick={()=>refresh()}><RotateCw size={16}/></button>
+        </div>
       </div>
-      {step==='import'?<Inputs {...{batch,navigate}}/>:
-        step==='design'||step==='check'?<Bench {...{workspace,tools}}/>:<Review workspace={workspace}/>}
+      {prohibited?<div className="alert warn">此稿已进入后续撰写阶段，当前账号未开放该功能。可从项目管理查看基础历史稿。</div>:
+        tool?<React.Suspense fallback={<Busy>正在打开项目工具…</Busy>}>
+          <ProjectTools key={[tool,selected,revision?.id].join('/')} workspace={projectWorkspace}
+            primary={later&&tool===fallback&&!selected} {...{tool,selected,tools,manager,open,close,refs,setRefs}}/>
+        </React.Suspense>:
+        !batch?<ImportPanel project={id} onImport={onImport} busy={importing}/>:
+        step==='import'?<Inputs batch={batch} navigate={changeStep}/>:
+        step==='design'||step==='check'?<Bench workspace={projectWorkspace} tools={tools}/>:<Review workspace={projectWorkspace}/>}
+      {copy&&<Modal title="从已审核稿建立修订稿" onClose={()=>{if(!copying)setCopy(null)}} pending={copying}>
+        <div className="dialog-form">
+          <p>将复制版本 {copy.slice(0,8)} 的通式、取值和规则，保留已锁定的归属并重新核算。原稿和审核记录将保留，修订稿需要重新审核。</p>
+          {copyError&&<p role="alert" className="alert error">{copyError}</p>}
+          <div className="modal-footer">
+            <button className="button secondary" disabled={copying} onClick={()=>setCopy(null)}>取消</button>
+            <button className="button primary" disabled={copying||copy!==revision?.id} onClick={fork}>确认建立修订稿</button>
+          </div>
+        </div>
+      </Modal>}
     </div>}
   </>
 }
@@ -151,27 +228,39 @@ export default function DesignWorkspace({user,onLogout,...tools}) {
   })
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
+  const [notice,setNotice]=useState('')
   const [adding,setAdding]=useState(false)
+  const [feedback,setFeedback]=useState(false)
   const storageKey='markushlab.project.'+user.id
-  const choose=useCallback((id,tab='structure')=>{
+  const choose=useCallback(id=>{
     setProject(id)
+    setNotice('')
     setError('')
-    try {sessionStorage.setItem(storageKey,JSON.stringify({project:id,tab,versionId:null}))} catch {}
+    try {sessionStorage.setItem(storageKey,JSON.stringify({project:id}))} catch {}
   },[storageKey])
   const load=useCallback(async()=>{
     try {
       const items=await api('/projects')
       setProjects(items)
       let stored
-      try {stored=JSON.parse(sessionStorage.getItem(storageKey))?.project} catch {}
+      try {
+        const saved=sessionStorage.getItem(storageKey)
+        stored=saved?.startsWith('{')?JSON.parse(saved).project:saved
+      }catch{}
       choose(items.find(p=>p.id===stored)?.id||items[0]?.id||'')
     } catch(e) {if (e.status===401) onLogout(); else setError(e.message)}
   },[storageKey,choose,onLogout])
   useEffect(()=>{load()},[load])
 
-  async function create(name) {
-    const {id}=await api('/projects',{method:'POST',body:{name}})
-    setProjects(list=>[{id,name},...list])
+  function onDelete(id) {
+    const remaining=projects.filter(p=>p.id!==id)
+    setProjects(remaining)
+    choose(remaining[0]?.id||'')
+    setNotice('项目已删除。')
+  }
+  async function create(name,description='') {
+    const {id}=await api('/projects',{method:'POST',body:{name,description}})
+    setProjects(list=>[{id,name,description,role:'reviewer',owner:user.username},...list])
     choose(id)
     return id
   }
@@ -201,33 +290,35 @@ export default function DesignWorkspace({user,onLogout,...tools}) {
   }
   return <div className="v2">
     <header className="v2-top">
-      <div className="v2-brand"><Hexagon size={28} strokeWidth={2.6}/> MarkushLab <span>V2</span></div>
-      {projects?.length>0&&<label className="v2-select">
-        <select aria-label="切换项目" disabled={busy} value={project} onChange={e=>choose(e.target.value)}>
-          {projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><ChevronDown size={15}/>
-      </label>}
+      <div className="v2-brand"><Hexagon size={28} strokeWidth={2.6}/> MarkushLab</div>
+      {projects?.length>0&&<ProjectPicker {...{projects,project,choose}} disabled={busy}/>}
       <button className="v2-plain" disabled={!projects||busy} onClick={()=>setAdding(true)}><CirclePlus size={16}/>新建项目</button>
       <span className="v2-spacer"/>
       <span className="v2-policy"><ShieldCheck size={15}/>{user.local_only?'仅本机计算 · 外部 AI 已关闭':'外部 AI 可用 · 仅用获授权的数据'}</span>
-      <a className="v2-plain" href="/?classic=1"><PanelsTopLeft size={16}/>经典工作台</a>
+      {!project&&<button className="v2-icon" aria-label="意见反馈" onClick={()=>setFeedback(true)}><MessageSquare size={16}/></button>}
       {!user.local_preview&&<button className="v2-icon" aria-label="退出登录"
         onClick={()=>act(async()=>{await api('/logout',{method:'POST'});onLogout()})}><LogOut size={16}/></button>}
     </header>
     <main className="v2-main">
+      {notice&&<div className="alert good" role="status"><span>{notice}</span><button className="text-button" onClick={()=>setNotice('')}>关闭</button></div>}
       {error&&!adding&&<div className="alert error" role="alert">{error} <button className="text-button" onClick={()=>{setReload(i=>i+1);load()}}>刷新项目</button></div>}
-      {project?<Project key={project+':'+reload} id={project} actor={user.id} importing={busy} {...{onImport,onLogout,choose}}
+      {project?<Project key={project+':'+reload} id={project} importing={busy} feedback={()=>setFeedback(true)} {...{user,onImport,onLogout,onDelete}}
         tools={{...tools,exampleBatches,exampleFormula:id=>({name:'教学示例',
           core:examples.find(item=>item.name===exampleBatches.get(id))?.core||single})}}/>:
         projects?<><StepNav step="import"/><ImportPanel {...{onImport,busy}}/></>:!error&&<Busy>正在加载项目…</Busy>}
     </main>
-    {adding&&<Modal title="新建项目" onClose={()=>setAdding(false)} pending={busy}>
+    {feedback&&<FeedbackDialog page="撰写工作台" admin={user.admin} onClose={()=>setFeedback(false)}/>}
+    {adding&&<Modal title="新建项目" onClose={()=>{setAdding(false);setError('')}} pending={busy}>
       <form className="dialog-form" onSubmit={e=>{
         e.preventDefault()
-        const name=new FormData(e.currentTarget).get('name').trim()
-        if(name) act(async()=>{await create(name);setAdding(false)})
+        const values=new FormData(e.currentTarget)
+        const name=values.get('name').trim()
+        if(!name){setError('请输入项目名称。');return}
+        act(async()=>{await create(name,values.get('description').trim());setAdding(false)})
       }}>
-        <label>项目名称 <input name="name" autoFocus required pattern=".*\S.*" maxLength={120} placeholder="输入项目名称"/></label>
-        {error&&<p className="alert error">{error}</p>}
+        <label>项目名称 <input name="name" autoFocus required maxLength={120} placeholder="输入项目名称"/></label>
+        <label>项目说明<textarea name="description" maxLength={600} rows={3} placeholder="可选"/></label>
+        {error&&<p role="alert" className="alert error">{error}</p>}
         <button className="button primary" disabled={busy}>创建项目</button>
       </form>
     </Modal>}

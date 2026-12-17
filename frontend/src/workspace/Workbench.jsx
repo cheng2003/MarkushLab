@@ -1,5 +1,5 @@
 import React, {Suspense, useEffect, useRef, useState} from 'react'
-import {ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight, Maximize, Focus,
+import {ArrowRight, Check, ChevronLeft, ChevronRight, Maximize, Focus,
   PencilLine, ScanLine, Search, Sparkles, ZoomIn, ZoomOut} from 'lucide-react'
 import {Busy, Modal, Mol} from '../common'
 import {issueName} from '../api'
@@ -182,7 +182,7 @@ export function Bench({workspace,tools:{StructureEditor,EditorErrorBoundary,exam
               {saved&&<button className="text-button" disabled={locked} onClick={()=>drawing.current.openFormula(saved,true)}>按原图重新匹配</button>}
               <HistoryPicker workspace={workspace} disabled={busy} onUse={locked?null:g=>drawing.current.openFormula(g)}/>
             </>}
-          {version?.revision.reviewed_at&&<p>当前版本已审核，请在经典工作台建立可编辑版本。</p>}
+          {version?.revision.reviewed_at&&<p>已审核版本只读。选择上方“建立修订稿”可保留原稿并继续编辑。</p>}
           {!batch.valid&&<p role="alert">请检查清单，当前没有可计算的输入。</p>}
           <div className="v2-lower"><h3>当前稿</h3><CurrentStatus workspace={workspace}/>
             {version&&<button className="button secondary" onClick={()=>navigate({step:'check'})}>核对取代基 <ArrowRight size={16}/></button>}</div>
@@ -221,7 +221,6 @@ export function Review({workspace}) {
     <WritingDesk key={version.revision.id} {...{workspace,scopeView}} inspect={ref}/>
     {scopeView&&<section className="v2-panel v2-review wd-check">
       <div className="v2-row"><h2>基础稿范围与组合核对</h2>
-        <a className="button secondary" href="/?classic=1"><BookOpen size={16}/>案例参考与高级分层</a>
       </div>
       <Stage1ClaimPreview key={version.revision.id} navigationRef={ref} initialPanel="scope" draft={version.stage1_draft}
       source={batch} version={version} outcome={version.job.result} alignment={version.job.result.alignment}

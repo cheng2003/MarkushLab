@@ -1,5 +1,5 @@
 .v2 { --pine:#096852; --coal:#162f35; --rim:#dae4e0; color:var(--coal); background:#f3f6f5; min-height:100vh; font-size:14px; }
-.v2-top,.v2-top>*:not(.v2-spacer),.v2-row,.v2-project-title>div,.v2-pager,.v2-steps,.v2-steps button,.v2-modebar,.v2-modebar button,.v2-tools,.v2-tag,.v2-review h2,.v2-drop a { display:flex;align-items:center;gap:9px; }
+.v2-top,.v2-top>*:not(.v2-spacer,.overlay),.v2-row,.v2-project-title>div,.v2-pager,.v2-steps,.v2-steps button,.v2-modebar,.v2-modebar button,.v2-tools,.v2-tag,.v2-review h2,.v2-drop a { display:flex;align-items:center;gap:9px; }
 .v2-top { height:62px;padding:0 clamp(18px,3vw,52px);background:#fff;border-bottom:1px solid var(--rim);gap:21px; }
 .v2-spacer {flex:1}
 .v2-top .v2-brand { color:#123732;font-size:20px;font-weight:750;letter-spacing:-.55px;gap:6px; }
@@ -8,9 +8,9 @@
 .v2-plain,.v2-icon {background:none;color:inherit;text-decoration:none;border:0;font-weight:550;font-size:13px;white-space:nowrap}
 .v2-icon {display:inline-grid;place-items:center;width:32px;height:32px;border:1px solid var(--rim);border-radius:7px;background:white}
 .v2-icon:hover:not(:disabled),.v2-plain:hover {color:var(--pine);background:#edf7f2}
-.v2-select {position:relative;min-width:0}
-.v2-select select {appearance:none;max-width:min(24vw,320px);padding-right:34px;overflow:hidden;text-overflow:ellipsis}
-.v2-select svg {position:absolute;right:10px;pointer-events:none}
+.v2-select {min-width:0;max-width:min(24vw,320px);padding:9px 11px;border:1px solid var(--rim);border-radius:7px;background:white;color:inherit}
+.v2-select span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.v2-select svg {flex-shrink:0}
 .v2-policy {color:#477265;font-size:12px;white-space:nowrap}
 .v2-main {max-width:1800px;margin:auto;padding:0 clamp(18px,3vw,52px) 18px}
 .v2-steps {justify-content:center;padding:17px 0;border-bottom:1px solid var(--rim);gap:0}
@@ -112,7 +112,6 @@
 .v2-scroll th,.v2-scroll td {padding:7px 14px;border-bottom:1px solid var(--rim);overflow-wrap:anywhere}
 .v2-scroll .mol.compact {margin:0;min-height:65px;height:65px}
 .v2-review>.draft-preview {margin-top:14px}
-.v2-top .v2-select select {max-width:24vw}
 @media(max-width:1100px){
   .v2-top {gap:12px}
   .v2-top .v2-policy {font-size:11px}
@@ -133,7 +132,7 @@
 @media(max-width:660px){
   .v2-main {padding-inline:10px}
   .v2-grid,.v2-grid.checking {grid-template-columns:1fr}
-  .v2-top .v2-select select {max-width:40vw}
+  .v2-top .v2-select {max-width:40vw}
   .v2-list {height:215px}
   .v2-modebar button {font-size:12px;gap:4px;flex-direction:column}
   .v2-row {flex-wrap:wrap}

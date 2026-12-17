@@ -11,6 +11,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from markush.__main__ import mailbox_settings, private_host, serve_settings
 from markush.app import create_app
 from markush.backup import backup, restore
+from markush.chemdraw import verify_word
 from markush.chemistry import propose
 from markush.storage import Store
 
@@ -130,7 +131,7 @@ def test_delete_project_with_documents_and_pending_jobs(tmp_path, monkeypatch):
             assert db.execute("SELECT 1 FROM audit WHERE project_id=? AND action='project.delete'", (target,)).fetchone()
 
 
-def test_end_to_end(tmp_path):
+def test_end_to_end(tmp_path, monkeypatch):
     app = create_app(tmp_path / "instance")
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("reviewer", PASSWORD)
@@ -212,6 +213,24 @@ def test_end_to_end(tmp_path):
         exported = Document(io.BytesIO(word.content))
         assert any(fourth["revision_id"] in paragraph.text for paragraph in exported.paragraphs)
         assert len(exported.inline_shapes) >= 1
+        for revision_id in (second_id, fourth["revision_id"]):
+            path = f"{project}/revisions/{revision_id}/word"
+            url = path + "?chemdraw=true&image_fallback=true"
+            plain = Document(io.BytesIO(client.get(path).content))
+            editable = client.get(url)
+            assert editable.status_code == 200
+            assert editable.headers["X-Markush-Word-Format"] == "chemdraw"
+            assert plain.inline_shapes
+            verify_word(editable.content, len(plain.inline_shapes))
+            with monkeypatch.context() as patch:
+                patch.setattr("markush.routes.word_available", lambda: False)
+                assert client.get(path + "?chemdraw=true").status_code == 409
+                fallback = client.get(url)
+                assert fallback.status_code == 200
+                assert fallback.headers["X-Markush-Word-Format"] == "images"
+                images = Document(io.BytesIO(fallback.content))
+                assert len(images.inline_shapes) == len(plain.inline_shapes)
+                assert [p.text for p in images.paragraphs] == [p.text for p in plain.paragraphs]
         archive = backup(app.state.store, tmp_path / "snapshot.zip")
     restore(tmp_path / "restored", archive)
     store = Store(tmp_path / "restored")
