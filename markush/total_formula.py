@@ -746,9 +746,9 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
     from .shared_layout import bridge_frameworks, ring_frameworks
 
     if any(row["problems"] for row in records):
-        return {"status": "pending_input", "message": "请先处理本批待确认的输入，再尝试总通式。"}
+        return {"status": "pending_input", "message": "请先处理本批待确认的输入，再生成单一通式。"}
     if len(records) < 2:
-        return {"status": "no_candidate", "message": "当前批次的结构不足以比较总通式。"}
+        return {"status": "no_candidate", "message": "当前批次的结构不足以比较单一通式。"}
     ordered = sorted(records, key=lambda row: (molecule(row["key"]).GetNumHeavyAtoms(), row["key"], row["id"]))
     mols = [molecule(row["key"]) for row in ordered]
     if len({row["key"] for row in ordered}) == 1:
@@ -786,7 +786,7 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
                            "not_started": trace["reference"].get("not_started", []),
                            "no_match": known_misses, "attempted": attempted}
     if time.monotonic() >= deadline:
-        return {"status": "search_limited", "message": "本次搜索范围内没有找到通过整批核算的总通式。"}
+        return {"status": "search_limited", "message": "本次未找到能还原全部分子的单一通式。"}
     common, limited = scaffold(mols)
     trace["scaffold_timeout"] = bool(limited)
     anchors = shared_ring_anchors(mols)
@@ -941,5 +941,5 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
     if best:
         return best
     if limited or trace.get("truncated") or time.monotonic() >= deadline:
-        return {"status": "search_limited", "message": "本次搜索范围内没有找到通过整批核算的总通式。"}
-    return {"status": "no_candidate", "message": "没有找到足够明确、能回拼整批的单一总通式。"}
+        return {"status": "search_limited", "message": "本次未找到能还原全部分子的单一通式。"}
+    return {"status": "no_candidate", "message": "未找到能明确拆分并还原全部分子的单一通式。"}

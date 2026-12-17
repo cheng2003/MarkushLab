@@ -114,7 +114,7 @@ def linked_router(edits, current, local_trials):
         if graph:
             if (body.ai_assign or body.ai_classify or body.reference_id
                     or body.remerge or body.strategy or body.retained_fragment):
-                raise ValueError("当前通式按实际连接端点拆分，请从候选中确认切法。")
+                raise ValueError("当前通式按实际连接端点拆分，请从候选中确认拆分方式。")
             cut = tuple(body.review_cut) if body.review_cut is not None else None
             plan = graph_split_plan(group, records, graph, review_cut=cut)
             if body.summary_only:
@@ -124,7 +124,7 @@ def linked_router(edits, current, local_trials):
         if body.reference_id is not None:
             if (not edges or not body.review_cut or body.summary_only or body.remerge
                     or body.ai_assign or body.ai_classify or body.strategy or body.retained_fragment):
-                raise ValueError("请先选择一组相连变量的切法。")
+                raise ValueError("请先选择一组相连变量的拆分方式。")
             return preview_similar_chain_cuts(group, records, edges, body.reference_id, tuple(body.review_cut))
         if body.summary_only and len(edges) <= 1:
             return None
@@ -197,7 +197,7 @@ def linked_router(edits, current, local_trials):
                                      cache=local_trials, snapshot=key)
         # No SQLite connection is held while the local tools or external model run.
         if snapshot()[0] != context:
-            raise HTTPException(409, "草稿、示教或核验结果已更新，请重新比较。")
+            raise HTTPException(409, "草稿、拆分示例或核验结果已更新，请重新比较。")
         report["timing"]["request_ms"] = round(1000*(perf_counter()-began))
         return report
 
@@ -221,7 +221,7 @@ def linked_router(edits, current, local_trials):
             rules, records = editable_stage1_rules(db, project, revision, user)
             version = scoped(db, "revisions", project, revision)
             if version["reviewed_at"]:
-                raise HTTPException(409, "该版本已审核，请从当前待核对的草稿重新试算。")
+                raise HTTPException(409, "该版本已审核，请从当前待核对的草稿重新预览。")
             job = scoped(db, "jobs", project, body.job_id)
             result = decode(job["result"]) or {}
             if (job["target"] != revision or job["kind"] != CHAIN_AI_JOB or job["status"] != "done"

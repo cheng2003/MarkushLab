@@ -22,9 +22,9 @@ class AnchorReview:
 
     def warnings(self):
         if self.moved:
-            yield f"{len(self.moved)} 条的变量位置或切口发生变化，请核对新图中的归属。"
+            yield f"{len(self.moved)} 条的变量位置或切口发生变化，请核对新图中的取代基分配。"
         if self.ambiguous:
-            yield f"{len(self.ambiguous)} 条在新图中有多种可回拼的归属，请确认位置后再保存。"
+            yield f"{len(self.ambiguous)} 条分子有多种拆分方式可还原原结构，请确认位置后再保存。"
         if self.unverified:
             yield f"{len(self.unverified)} 条尚未核清新旧位置的对应关系，请人工核对。"
 

@@ -39,18 +39,18 @@ test('操作等待提示区分本机与模型，失败后可重试，导出后�
   } finally { release() }
   await download
   await expect(status).toHaveCount(0)
-  await button(page,'画通式拆整批').click()
-  const modal=page.getByRole('dialog',{name:'画通式拆整批'})
+  await button(page,'自定义通式并批量拆分').click()
+  const modal=page.getByRole('dialog',{name:'自定义通式并批量拆分'})
   await modal.getByLabel('整批通式 SMILES').fill('N#Cc1cc(Cl)cc([*:17][*:26][*:32])c1')
   // Make AI controls visible in isolation. Never send the comparison to a model.
   await page.route('**/drawing',async route=>{
     const response=await route.fetch()
     await route.fulfill({response,json:{...await response.json(),ai_available:true}})
   },{times:1})
-  await button(modal,'试算整批').click()
-  await modal.getByText('比较整批切法',{exact:true}).click()
-  const local=button(modal,'本机比较')
-  const ai=button(modal,'让 AI 多轮试算')
+  await button(modal,'预览批量拆分结果').click()
+  await modal.getByText('比较整批拆分方式',{exact:true}).click()
+  const local=button(modal,'本地算法比较')
+  const ai=button(modal,'AI 多轮分析')
   const compare='**/drawing/compare'
   const block=new Promise(resolve=>{release=resolve})
   await page.route(compare,async route=>{
@@ -65,15 +65,15 @@ test('操作等待提示区分本机与模型，失败后可重试，导出后�
   await ai.click()
   try {
     await expect(local).toBeDisabled()
-    await expect(status).toContainText(/正在请求 WorkBuddy AI 多轮试算…已用 \d+ 秒/)
-    await expect(modal).not.toContainText('请先选择切法')
-    await expect(button(modal,'预检整批改动')).toBeDisabled()
+    await expect(status).toContainText(/正在请求 WorkBuddy AI 多轮分析…已用 \d+ 秒/)
+    await expect(modal).not.toContainText('请先选择拆分方式')
+    await expect(button(modal,'保存前检查改动')).toBeDisabled()
     await modal.evaluate(el=>{el.scrollTop=el.scrollHeight})
     await expect(status).toBeInViewport()
     await page.screenshot({path:info.outputPath('model-wait.png')})
   } finally { release() }
   await expect(modal).toContainText('模型暂不可用')
-  await expect(modal).toContainText('请先选择切法')
+  await expect(modal).toContainText('请先选择拆分方式')
   await expect(status).toHaveCount(0)
   await expect(ai).toBeEnabled()
   const localGate=new Promise(resolve=>{release=resolve})
@@ -83,21 +83,23 @@ test('操作等待提示区分本机与模型，失败后可重试，导出后�
   },{times:1})
   await local.click()
   try {
-    await expect(status).toContainText('本机正在比较切法')
+    await expect(status).toContainText('本机正在比较拆分方式')
     await expect(status).not.toContainText('WorkBuddy')
     await page.screenshot({path:info.outputPath('local-wait.png')})
   } finally { release() }
-  await expect(modal.getByRole('region',{name:'切法比较结果'})).toBeVisible()
+  await expect(modal.getByRole('region',{name:'拆分方式比较结果'})).toBeVisible()
   await expect(status).toHaveCount(0)
 })
 
-test('三种办公视口的双图、编号切换及成文范围快捷核对',async({page},info)=>{
+test('三种办公视口的双图、编号切换及权利要求覆盖范围快捷核对',async({page},info)=>{
   await start(page,'双图与组合入口','P1,Fc1nccc(C)c1\nP2,CCc1ccnc(F)c1\nP3,Cc1ccnc(Cl)c1')
   const overview=page.locator('.stage1-overview')
-  await expect(overview).toContainText('整稿回拼 3 / 3')
-  await expect(overview).toContainText('成文命中 3 / 3')
-  await expect(overview).toContainText('发现 1 个额外结构')
-  await expect(overview).toContainText('已核 4 / 4 组')
+  await expect(overview).toContainText('可还原原分子 3 / 3')
+  await expect(overview).toContainText('草稿覆盖分子 3 / 3')
+  await expect(button(overview,'查看权利要求覆盖范围')).toHaveAttribute('title',/输入以外的结构/)
+  await expect(overview).not.toContainText('输入以外的结构')
+  await expect(overview).not.toContainText(/已核|已核完|额外结构|4 \/ 4 组/)
+  await expect(page.getByRole('group',{name:'成文范围核算摘要'})).toHaveCount(0)
   const images=page.locator('.structure-card > .mol img')
   await expect(images).toHaveCount(2)
   for(const [width,height] of [[1366,768],[1920,1080],[1093,614]]) {
@@ -118,13 +120,14 @@ test('三种办公视口的双图、编号切换及成文范围快捷核对',asy
   await page.keyboard.press('Escape')
   await button(page,'上一分子').click()
   await expect(picker).toHaveValue('P1')
-  await button(overview,'查看组合').click()
+  await button(overview,'查看权利要求覆盖范围').click()
+  await expect(page.locator('.scope-details')).toContainText('还覆盖 1 个输入以外的结构')
   const example=button(page,'放大额外结构 1')
   await expect(example).toBeInViewport()
   await example.click()
   await expect(dialog.getByRole('img')).toHaveAttribute('src',await example.getByRole('img').getAttribute('src'))
   await page.keyboard.press('Escape')
-  await button(overview,'查看正文').click()
+  await button(overview,'查看权利要求草稿').click()
   await expect(page.getByRole('link',{name:'导出待核对稿 Word'})).toBeInViewport()
   await button(page,'带差异确认').click()
   await expect(dialog).toContainText('发现 1 个额外结构')

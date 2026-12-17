@@ -29,8 +29,9 @@
 .stage1-stats .stat strong { color: var(--ink); font-size: 16px; font-weight: 650; letter-spacing: 0; margin: 0; }
 .stage1-stats .stat small, .saved-drawing > strong { color: #924303; font-size: 13px; }
 .stage1-stats .stat > span { margin-left: 7px; }
-.stage1-stats .scope-progress { font-size: 12px; }
-.stage1-stats .jump-document, .scheme-bar .toolbar, .stage1-attention .button { margin-left: auto; }
+.stage1-stats .overview-links, .scheme-bar .toolbar { margin-left: auto; }
+.stage1-stats .overview-links { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.stage1-stats .overview-links .scope-alert { color: #874003; }
 .stage1-overview .text-button, .scheme-bar .text-button {
   display: inline-flex; align-items: center; gap: 5px; font-size: 13px;
 }

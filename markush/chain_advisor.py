@@ -250,13 +250,13 @@ class _Search:
         passed = [t for t in self.trials if t["passed"]]
         if not self.instruction:
             if any(t is not best and _rank(t) == _rank(best) for t in passed):
-                return None, "多种切法的本机核对结果相同，请选择切口或输入归属偏好。"
+                return None, "多种拆分方式的本机核对结果相同，请选择拆分位置或填写要求。"
             return best, ""
         if not all("preference_match" in t for t in passed):
             return None, "本机未能完整核对这句偏好，请核对候选切口。"
         matched = [t for t in passed if t["preference_match"]]
         if not matched:
-            return None, "本次试算的方案均与所填偏好有冲突，请核对切口。"
+            return None, "本次方案均与所填要求有冲突，请核对拆分位置。"
         if len(matched)>1:
             return None, "有多种方案符合所填偏好，请核对切口。"
         choice, = matched
@@ -536,7 +536,7 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
         local_ms = round(1000*(monotonic()-began))
         status, suggested, note = "local", None, local_note
         if not tools.members:
-            note = "没有可比较的常规切法或完整备选。请核对保留的编号或未完成的连接段。"
+            note = "没有可比较的常规拆分方式，请检查保留的分子和未拆分的连接段。"
         elif not trials:
             note = "本次计算达到时间上限，请缩小范围后重试。"
         elif scoped:
@@ -561,7 +561,7 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
     elif request.use_model and not suggested and len(passed)>1:
         # Keep the full local list, but never pass off its ordering as a model decision.
         selected = None
-        note += "多种归属均能回拼，请手动选择。"
+        note += "不同拆分方式都能还原原分子，请手动选择。"
     elif suggested:
         preferred = trials[suggested-1]
         best = max(passed, key=_rank)
@@ -591,7 +591,7 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
     elif (suggested and differences and not request.instruction.strip()
           and (selected is not preferred or not search.taught_supports(selected["trial"]))):
         selected, status = None, "needs_input"
-        note = "多种归属均能回拼，当前没有明确偏好或匹配的示教。请先确认切口位置。"
+        note = "不同拆分方式都能还原原分子，请先确认拆分位置。"
     elif suggested and request.instruction.strip():
         # A lower-ranked suggestion and the plan that would replace it can
         # disagree chemically. Never silently highlight either contradiction.
@@ -609,14 +609,14 @@ def compare_tools(tools, request, began, *, fixed, cache, snapshot, paired_evide
         note += "没有同一种位置能同时解释已选切法和排序首项，已取消预选。请对照后决定。"
         selected = local = None
     if getattr(tools, "fixed_menu", False) and tools.skipped:
-        note += f"共 {len(tools.members)} 个候选，{tools.skipped} 个未做整批试算。"
+        note += f"共 {len(tools.members)} 个候选，{tools.skipped} 个尚未核对全部分子。"
     # Preserve the historical ranking for comparison clients. Only a separately
     # verified result may appear as a preselected option in the workbench.
     provisional = bool(selected and suggested and request.instruction.strip() and
                        (selected is not local or search.incomplete or tools.skipped
                         or len(passed)!=len(trials) or selected.get("preference_match") is not True))
     if provisional:
-        note += "本机未证实唯一符合偏好的归属，模型意见仅供参考。请手动选择。"
+        note += "无法确定哪种拆分方式最符合要求，请手动选择。"
     return dict(trials=trials, selected=selected["trial"] if selected else None,
                 preselected=selected["trial"] if selected and not provisional else None,
                 local_selected=ranked["trial"] if ranked else None,

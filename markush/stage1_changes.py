@@ -204,7 +204,7 @@ def summarize_change(before, after, prior, outcome, total, *, pending=(), force=
     if any(k in old_groups and (old_groups[k]["core"] == new_groups[k]["core"]
                                 or _linked(old_groups[k]["core"]) or _linked(new_groups[k]["core"]))
            for k in groups_changed):
-        risks.append("已有分子的切分归属改变，仍能回拼，请核对切口与变量位置。")
+        risks.append("部分分子的拆分方式改变，仍能还原原结构，请核对拆分位置。")
 
     risks.extend(anchors.warnings())
     summary = dict(before=len(old_ids), after=len(new_ids), total=total, lost=lost,

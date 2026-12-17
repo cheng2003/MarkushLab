@@ -149,7 +149,7 @@ def check_ownership(records, group, alignment):
         return alignment
     return {**alignment, "status": "review" if review else "incomplete",
             "review_ids": review, "unassessed_ids": incomplete,
-            "message": ("同一骨架存在不同的变量归属，请核对相应编号。" if review else
+            "message": ("同一骨架有多种拆分方式，请核对取代基位置。" if review else
                         "部分分子未能独立确认变量位置，请核对相应编号。")}
 
 
@@ -181,7 +181,7 @@ def assess(records, groups, alignment, kind, limits):
     if not text_ok:
         risk.append("图与正文的取值待复核。")
     if not clean and not risk:
-        risk.append("请核对变量归属、片段或立体信息。")
+        risk.append("请核对变量位置、片段或立体信息。")
     flagged = sorted(set(alignment.get("review_ids", ())) | set(alignment.get("unassessed_ids", ())) |
                      {issue["id"] for issue in check["validation"]["issues"] if issue.get("id")})
     stereo = len(check.get("unspecified_stereo_ids", ()))

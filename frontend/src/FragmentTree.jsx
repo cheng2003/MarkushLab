@@ -40,7 +40,7 @@ export default function FragmentTree({plan,busy,onBack,onSave}) {
     {plan.blocked&&<p className="alert warn" role="alert">{plan.blocked}</p>}
     <div className="modal-footer">
       <button type="button" className="button secondary" data-initial-focus disabled={busy} onClick={onBack}>返回画布</button>
-      <button type="button" className="button primary" disabled={busy||!plan.preview_id} onClick={onSave}>采用分层并另存</button>
+      <button type="button" className="button primary" disabled={busy||!plan.preview_id} onClick={onSave}>另存分层拆分结果</button>
     </div>
   </DecisionDialog>
 }

@@ -137,7 +137,7 @@ def check_switch_history(db, head, target):
                 target_drawings = {drawing_key(g) for g in decode(row["data"])["groups"]}
             conflict |= active["drawing"] in target_drawings
         if conflict:
-            raise Stage1Conflict("两个方案的排除或示教决定不同。为保留当前决定，请在版本记录中"
+            raise Stage1Conflict("两个方案的排除或拆分示例决定不同。为保留当前决定，请在版本记录中"
                                 "核对目标方案后恢复为新版本。")
 
 
@@ -356,9 +356,9 @@ def catalog(payload):
             del auto[key]
             options = reviewed_cuts(group,parts,inputs[key])
             if lesson and not any(list(combo_key(o))==lesson for o in options):
-                undecided[key] = dict(code="prior_unresolved",reason="原示教未能按本图重现，请核对原归属。",options=[])
+                undecided[key] = dict(code="prior_unresolved",reason="原拆分示例未能按本图重现，请核对原拆分结果。",options=[])
                 continue
-            reason = ("已有人工示教，请核对本次归属。" if lesson else
+            reason = ("已有人工拆分示例，请核对本次拆分结果。" if lesson else
                       "请核对相连变量是否符合本次偏好，常规切口也需验证。")
             undecided[key] = dict(reason=reason, options=options,
                                   reviewed_cut=bool(review and not lesson and len(options)>1))
@@ -398,20 +398,20 @@ def resolve_choices(trial, body, *, allow_empty=False):
     excluded = set(requested)
     if (len(excluded | undo) != len(requested)+len(body.undo_ids)
             or not excluded <= available or not undo <= set(trial["undoable_ids"])):
-        raise Stage1Conflict("排除或撤回的编号不在当前试算中，或重复选择。")
+        raise Stage1Conflict("排除或撤回的编号不在当前预览中，或重复选择。")
     manual = {}
     for item in body.selections:
         pool = options.get((item.family,item.option), {})
         for key in item.ids:
             if key not in pool or key in manual or key in excluded or key in undo:
-                raise Stage1Conflict("同一编号只能采用本类的一种有效切法，不能同时排除或撤回。")
+                raise Stage1Conflict("同一编号只能采用本类的一种有效拆分方式，不能同时排除或撤回。")
             manual[key] = pool[key]
     if body.lock and not manual:
-        raise Stage1Conflict("请选择需要锁定的人工归属。")
+        raise Stage1Conflict("请选择需要锁定的人工拆分设置。")
     applied = {k:v for k,v in trial["auto"].items() if k not in excluded}
     applied.update(manual)
     if not allow_empty and not (applied or undo or excluded or trial["excluded_ids"]):
-        raise Stage1Conflict("请先选定要采用的归属或例外。")
+        raise Stage1Conflict("请先选定要采用的拆分结果或例外。")
     return applied, manual, excluded, undo
 
 
@@ -446,7 +446,7 @@ def _merge(previous, formula, applied, undo, history):
             existing[name] = restored
         destination = existing[name]
         if not _eligible(destination) or not same_formula(destination, old["formula"]):
-            raise Stage1Conflict("原通式已改变，不能直接撤回示教，请先核对当前归属。")
+            raise Stage1Conflict("原通式已改变，不能直接撤回拆分示例，请先核对当前拆分结果。")
         destination["assignments"][key] = old["parts"]
     groups = [g for g in groups if g["assignments"] or g["name"] not in touched]
     if not groups or len(groups)>1000:
@@ -497,7 +497,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     for key, terms in applied.items():
         if key not in rows or rebuild(formula["core"], terms, x_sites=atom_variable_count(formula),
                                      atom_choices=formula["atom_choices"]) != rows[key]["key"]:
-            raise Stage1Conflict("有取值未能按编号回拼，不能应用该方案。")
+            raise Stage1Conflict("有取值未能按编号还原，不能应用该方案。")
     groups = _merge(previous, formula, applied, undo, history)
     reason = f"整批手绘拆分，采用 {len(applied)} 条，人工选择 {len(manual)} 条，排除 {len(excluded)} 条，撤回 {len(undo)} 条"
     if released:
@@ -514,7 +514,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     alignment = edit_alignment(previous,draft,prior) if previous else None
     outcome = calculate(records,draft,[],lambda _:None,alignment=alignment)
     if not set(applied) <= set(outcome["verified_ids"]):
-        raise Stage1Conflict("整批试算未能核对所有选中编号。")
+        raise Stage1Conflict("批量拆分预览未能核对所有选中编号。")
     if previous is None:
         previous = dict(groups=[], claims=[], scope="finite")
         prior = dict(verified_ids=[], generated_smiles=[], validation={"checks":{}}, claim_ranges=[],
@@ -529,9 +529,9 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
                                             dict(assignments=applied, classes=[formula]),atom_choices=formula.get("atom_choices"))
         if match is not True:
             summary["preference_review"] = conflict or "无法完整验证所填偏好，请人工核对实际取值。"
-            summary["risks"].append("本次采用的归属需确认。" + summary["preference_review"])
+            summary["risks"].append("本次采用的拆分结果需确认。" + summary["preference_review"])
     if summary["lost"]:
-        summary["risks"].append("撤回后部分编号需要重新核对，请检查减少的回拼结果。")
+        summary["risks"].append("撤回后部分编号需要重新核对，请检查减少的还原结果。")
     owners = _owners(previous["groups"])
     updates = {}
     for key in set(applied) | excluded | undo | released:

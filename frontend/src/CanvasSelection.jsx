@@ -42,7 +42,7 @@ export function SelectionTools({representativeId, onPreview, preview, onApply, o
     <strong>选择要载入画布的结构</strong>
     {preview.options.map(option=><div key={option.core}>
       {option.merged&&<span>将 {option.merged.join('、')} 和选区内的骨架合并为 {option.labels[0]}。
-        原位取值将不再单列，整批重新试算并预检后才能另存。</span>}
+        原位取值将不再单列，请重新预览并检查改动后另存。</span>}
       <Mol smiles={option.core} xSites={count} compact monochrome alt={'选区预览 '+option.labels.join('、')}/>
       <button type="button" className="button secondary small" onClick={()=>onApply(option)}>
         {preview.options.length>1 ? '保留此侧（'+option.atoms+' 个原子）'
@@ -56,10 +56,10 @@ export function SelectionTools({representativeId, onPreview, preview, onApply, o
     <strong>{representativeId ? '代表分子 '+representativeId : '指定保留结构'}</strong>
     <span>用框选或套索选择母核，系统在边界单键补 R 位。也可点击一条键选择保留哪侧。</span>
     <div className="chips">
-      <button type="button" className="chip" onClick={()=>onPreview()}>保留选区为母核</button>
-      <button type="button" className="chip" onClick={()=>onPreview({cutBond:true})}>按选中键切分</button>
+      <button type="button" className="chip" onClick={()=>onPreview()}>将选中结构设为母核</button>
+      <button type="button" className="chip" onClick={()=>onPreview({cutBond:true})}>从选中的化学键断开</button>
       {onUnpin&&(batch||onSavePins)&&<button type="button" className="chip" onClick={()=>onPreview({pin:true})}
-        title="只固定选中的原子和内部连接，允许继续修改外围">锁定选区</button>}
+        title="只固定选中的原子和内部连接，允许继续修改外围">固定选中骨架</button>}
       {canMerge&&<button type="button" className="chip" title="一起框选至少两个编号 R 位及其相连骨架"
         onClick={()=>onPreview({merge:true})}>合并选中 R 位</button>}
     </div>
@@ -67,11 +67,11 @@ export function SelectionTools({representativeId, onPreview, preview, onApply, o
       <span>已选 {pins.length} 处。{batch?'保存整批时锁定图中高亮部分。外围仍可调整。'
         :onSavePins?'另存后会保留高亮部分，原稿保持不变。':'图已修改，请先取消选区锁定并保存新图。'}</span>
       {pins.map((item,i)=><div key={i}>
-        <Mol smiles={item.core} xSites={item.x_sites} atoms={item.atoms} compact alt={'待锁定选区 '+(i+1)}/>
+        <Mol smiles={item.core} xSites={item.x_sites} atoms={item.atoms} compact alt={'待固定的骨架 '+(i+1)}/>
         <button type="button" className="text-button" onClick={()=>onUnpin(i)}>取消选区 {i+1} 的锁定</button>
       </div>)}
       {onSavePins&&<button type="button" className="button secondary small" onClick={onSavePins}>
-        仅锁定选区并另存版本
+        固定选中骨架并另存版本
       </button>}
     </div>}
     {onRestore&&<button type="button" className="text-button" onClick={onRestore}>还原上次选区操作</button>}

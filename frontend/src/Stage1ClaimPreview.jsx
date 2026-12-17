@@ -32,10 +32,10 @@ function LinkedReviewRow({ block, splitPath, onEdit }) {
   const target = counts?.missing_sites.length
     ? counts.missing_sites.map(site=>siteName(Number(site.slice(1)), block.site_labels)).join('、')
     : linkedNames(block)
-  const details = [counts?.choices && `${counts.choices} 条有候选切法`,
+  const details = [counts?.choices && `${counts.choices} 条有候选拆分方式`,
     counts?.retainable && `${counts.retainable} 条可一起保留原通式`,
-    counts?.manual > (counts?.retainable || 0) && `${counts.manual-(counts.retainable||0)} 条暂无切法`,
-    counts?.ready && `${counts.ready} 条有唯一切法`].filter(Boolean)
+    counts?.manual > (counts?.retainable || 0) && `${counts.manual-(counts.retainable||0)} 条暂无拆分方式`,
+    counts?.ready && `${counts.ready} 条有唯一拆分方式`].filter(Boolean)
   return <div className="draft-review-row">
     <div aria-live="polite">
       <strong>{counts?.pending ? `${target} 有 ${counts.pending} 条待处理` : `${target} 的取值待核对`}</strong>
@@ -68,9 +68,9 @@ function AuditDetails({ issues }) {
 }
 
 const checkNames = {inputs:'输入记录', variables:'变量定义', reconstruction:'逐分子还原',
-  assignments:'变量归属', fragments:'正文片段', scope:'成文范围', reference:'参考连接位置'}
+  assignments:'变量分配', fragments:'正文片段', scope:'权利要求覆盖范围', reference:'参考连接位置'}
 const checkStatus = {verified:'程序核验通过', needs_correction:'存在待修正项',
-  partial:'范围核算未完成', expanded:'成文范围有扩展'}
+  partial:'范围核算未完成', expanded:'草稿还覆盖了其他结构'}
 
 // The assignment check concerns available mappings. An absent mapping cannot pass a position review.
 function assignmentGaps(result) {
@@ -158,28 +158,27 @@ function DraftScope({scope, inputCount, records, expanded=false, children}) {
   const [zoom,setZoom]=useState(null)
   const pending = scope.missing_ids.length || scope.unverified_ids.length
   const checks = scope.claim_checks || []
-  const showChecks = checks.length>1 || checks.some(item=>!item.complete || item.extra_count>0 ||
-    item.matched_count!==item.expected_count || item.review?.length)
-  return <details className="inline-details scope-details" open={expanded} aria-label="成文范围核对">
-    <summary>成文覆盖 {scope.covered_ids.length} / {inputCount}
-      {scope.extra_examples.length>0&&' · 可生成已列组合之外的结构'}
+  const showChecks = checks.length>1 || checks.some(item=>!item.complete ||
+    item.matched_count!==item.expected_count || item.review?.length || item.stop_notes?.length)
+  return <details className="inline-details scope-details" open={expanded} aria-label="权利要求覆盖范围核对">
+    <summary>草稿覆盖分子 {scope.covered_ids.length} / {inputCount}
+      {(!scope.complete||scope.work_limited)&&' · 尚未核验完'}
+      {!!(scope.extra_count||scope.extra_examples.length)&&
+        ' · 还覆盖'+(!scope.complete||scope.work_limited||scope.extra_count==null?'至少':'')+
+        ' '+(scope.extra_count??scope.extra_examples.length)+' 个输入以外的结构'}
     </summary>
     {distinct!=null&&distinct<inputCount&&<p>{inputCount} 个输入编号，按规范化结构去重后为 {distinct} 种。</p>}
-    {showChecks&&<div role="group" aria-label="逐项成文范围">
+    {showChecks&&<div role="group" aria-label="逐项覆盖范围">
       {checks.map(item=><p key={item.claim_id}>
         <strong>权利要求 {item.number}</strong>
         {!item.complete&&<strong> · 核算未完成</strong>}
         {' · 命中 '}{item.matched_count} / {item.expected_count} 个结构
-        {item.checked_combinations!=null&&<> · 已核对 {item.checked_combinations}
-          {item.candidate_combinations!=null&&<> / {item.candidate_combinations}</>} 组取值</>}
         {item.extra_count>0&&<strong> · 已发现{!item.complete&&'至少'} {item.extra_count} 个额外结构</strong>}
         {!!item.limited_groups?.length&&' · 已限定组合'}
         {!!item.conditional_groups?.length&&' · 已注明适用条件'}
         {item.review?.map(reason=><span key={reason}> · {reason}</span>)}
         {item.stop_notes?.map(reason=><span key={reason}> · {reason}</span>)}
       </p>)}
-      {checks.some(item=>item.checked_combinations!=null)&&
-        <p className="muted">取值按连接位统计，包含可能受化学条件限制的搭配。</p>}
     </div>}
     {children}
     {!!pending&&<p className="scope-ids">
@@ -224,11 +223,11 @@ function LimitPreview({path, enable, before, total, busy, onSave, onClose}) {
   },[path,enable,attempt])
   const scope=result?.draft_scope
   const possible=scope && (!enable || scope.limited_groups.length>0)
-  return <Modal title={enable?'关联限定预览':'取消关联限定'} pending={busy&&'正在更新关联限定…'} onClose={()=>{if (!busy) onClose()}}>
+  return <Modal title={enable?'预览取代基组合限制':'取消取代基组合限制'} pending={busy&&'正在更新取代基组合限制…'} onClose={()=>{if (!busy) onClose()}}>
     <div className="dialog-form">
-      {error?<p role="alert" className="field-error">{error}</p>:!scope?<p role="status">正在试算成文范围…</p>:<>
-        <strong>成文覆盖 {before.covered_ids.length} → {scope.covered_ids.length} / {total}</strong>
-        <p>{enable?'按已列组合约束变量搭配，可能收窄成文范围。':'取消可选的关联限定后，可能产生额外结构。从属项中明确指定的配对和化学适用条件仍会保留。'}</p>
+      {error?<p role="alert" className="field-error">{error}</p>:!scope?<p role="status">正在预览权利要求覆盖范围…</p>:<>
+        <strong>草稿覆盖分子 {before.covered_ids.length} → {scope.covered_ids.length} / {total}</strong>
+        <p>{enable?'按已列组合约束变量搭配，可能收窄权利要求覆盖范围。':'取消可选的取代基组合限制后，可能产生额外结构。从属项中明确指定的配对和化学适用条件仍会保留。'}</p>
         {result.risks?.map(risk=><p key={risk} className="alert warn">{risk}</p>)}
         <DraftScope scope={scope} inputCount={total}/>
         {result.status!=='verified'&&<p role="status">{checkStatus[result.status]||'仍需核对'}，保存后仍为待核对稿。</p>}
@@ -237,14 +236,14 @@ function LimitPreview({path, enable, before, total, busy, onSave, onClose}) {
           <p key={index}>{index===0||line.group!==result.paragraphs[index-1].group?<strong>{line.group} · </strong>:null}
             {formatPatentText(line.text,'limit-'+index)}</p>)}</div>}
         {!possible?<p role="alert">未能生成可核对的限定，请核对变量和片段。</p>:
-          saveError||!result.preview_id?<p role="alert" className="field-error">{saveError||'缺少预检凭据，请重新试算。'}</p>:
+          saveError||!result.preview_id?<p role="alert" className="field-error">{saveError||'缺少保存前检查凭据，请重新预览。'}</p>:
           <button className="button primary" type="button" disabled={busy} onClick={async()=>{
             try { await onSave(enable,result.preview_id);onClose() }
             catch (err) { setSaveError(err.message) }
           }}>{busy?'正在保存…':enable?'写入限定并生成新版本':'取消限定并生成新版本'}</button>}
       </>}
       {(error||saveError||(possible&&!result.preview_id))&&<button type="button" className="button secondary" disabled={busy}
-        onClick={()=>{setError('');setSaveError('');setResult(null);setAttempt(n=>n+1)}}>重新试算</button>}
+        onClick={()=>{setError('');setSaveError('');setResult(null);setAttempt(n=>n+1)}}>重新预览</button>}
     </div>
   </Modal>
 }
@@ -252,23 +251,23 @@ function LimitPreview({path, enable, before, total, busy, onSave, onClose}) {
 function RepairCoverage({preview, onLocate, labels}) {
   const locate = ids=>ids.map(id=><button key={id} type="button" className="text-button"
     onClick={()=>onLocate(id)}>编号 {id}</button>)
-  if (!preview.can_apply) return <p role="alert" className="field-error">{preview.reason || '建议未通过整批预检，请调整切法。'}</p>
+  if (!preview.can_apply) return <p role="alert" className="field-error">{preview.reason || '建议未通过整批保存前检查，请调整拆分方式。'}</p>
   const groups=preview.pending_groups || []
   const grouped=new Set(groups.flatMap(row=>row.ids))
   const others=(preview.remaining_ids||[]).filter(id=>!grouped.has(id))
   return <div className="repair-coverage">
-    <strong>预计回拼一致 {preview.before} → {preview.after} / {preview.total}</strong>
+    <strong>预计还原一致 {preview.before} → {preview.after} / {preview.total}</strong>
     {!!preview.protected&&<span> · 保留原有 {preview.protected} 条</span>}
-    {!preview.scope_complete&&<p>成文范围仍需核对。</p>}
+    {!preview.scope_complete&&<p>权利要求覆盖范围仍需核对。</p>}
     {!!preview.extra_count&&<p>已发现{!preview.scope_complete&&'至少'} {preview.extra_count} 个额外结构。</p>}
     {preview.reason&&<p>{preview.reason} {locate(preview.withheld_ids||[])}</p>}
     {!!preview.equivalent_ids?.length&&<details>
       <summary>局部对称分支等价 · {preview.equivalent_ids.length} 条</summary>
-      <p>同一连接原子上的相同分支可互换，母核位置不变。采用后可查看归属记录。</p>
+      <p>同一连接原子上的相同分支可互换，母核位置不变。采用后可查看分配结果记录。</p>
       {locate(preview.equivalent_ids)}
     </details>}
     {!!preview.remaining&&<details open={preview.remaining<=8}>
-      <summary>仍待回拼 {preview.remaining} 条</summary>
+      <summary>仍待还原 {preview.remaining} 条</summary>
       {groups.map(row=><div key={row.ids[0]}>{locate(row.ids)}
         <span>{row.sites.map(site=>labels[site]||site).join('—')} · {row.reason}</span>
         {!!(row.ring_hydrogen||row.optional_bond)&&<small>
@@ -331,7 +330,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
   }
   async function reclassify() {
     if (!splitPath || !instruction.trim()) return
-    await runPreview('正在按要求重新归类并核对切法…',splitPath,{
+    await runPreview('正在按要求重新归类并核对拆分方式…',splitPath,{
       group:report.group, ai_classify:true, instruction:instruction.trim(),
     },result=>{
       if (result.classes?.length || result.repair_preview) {
@@ -339,8 +338,8 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
         setSkipped([])
       } else {
         setError(result.skipped_families
-          ? '部分候选超出模型输入上限，未生成通过校验的新归类。可改为手动选切法。'
-          : '按当前要求未生成通过回拼校验的归类，可调整描述或改为手动选切法。')
+          ? '部分候选超出模型输入上限，未生成通过校验的新归类。可改为手动选拆分方式。'
+          : '按当前要求未生成通过结构还原检查的归类，可调整描述或改为手动选拆分方式。')
       }
     })
   }
@@ -355,13 +354,13 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
   })}</div>
   const showAdjustTrigger=Boolean((!applied||customProposal)&&(splitPath||onEditLinked))
   return <section className="chain-review-card" aria-label="AI 归类结果">
-    {(busy||reclassifying)&&<ActionStatus floating>{busy?'正在保存归属并重新核算…':reclassification.message}</ActionStatus>}
+    {(busy||reclassifying)&&<ActionStatus floating>{busy?'正在保存分配结果并重新核算…':reclassification.message}</ActionStatus>}
     <div className="chain-review-card-head">
       <div className="chain-review-title">
         <span className="chain-review-icon"><Layers3 size={18} aria-hidden="true"/></span>
         <div>
           <h4>{customProposal?'按要求调整的建议':ready?'AI 归类建议':applied?'已采用的归类结果':'AI 归类结果'}</h4>
-          {checkPath&&!proposal&&<p role="status">正在本地核对原子归属和成文范围…</p>}
+          {checkPath&&!proposal&&<p role="status">正在本地核对原子位置和权利要求覆盖范围…</p>}
           {!ready&&!applied&&!customProposal&&<p>本次没有生成可采用的类别。</p>}
           {!!(customProposal?customProposal.skipped_families:report.skipped_families)&&<p>
             {customProposal?customProposal.skipped_families:report.skipped_families} 个候选类别超出模型输入上限，未参与本次归类。
@@ -373,7 +372,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
       </span>}
     </div>
     {proposal?.error&&<p role="alert" className="field-error">{proposal.error}
-      <button type="button" className="text-button" onClick={()=>setRetry(n=>n+1)}>重新预检</button></p>}
+      <button type="button" className="text-button" onClick={()=>setRetry(n=>n+1)}>重新检查</button></p>}
     {preview&&(!skipped.length||!preview.can_apply
       ? <RepairCoverage preview={preview} onLocate={onLocate} labels={labels}/>
       : <p>选择已变更，保存前将重新核对所选编号及整批范围。</p>)}
@@ -396,7 +395,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
         </button>}
         {applied&&!customProposal&&onEditLinked&&<button type="button" className="text-button" disabled={busy}
           onClick={()=>onEditLinked(report.group)}>
-          重新调整切法
+          重新调整拆分方式
         </button>}
       </div>
       {(ready||customProposal)&&(onApply||onSaveRepair)&&<button type="button" className="button primary small"
@@ -406,7 +405,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
     </div>}
     {adjustOpen&&<div className="chain-adjust-panel" role="region" aria-label="调整 AI 归类分法">
       {splitPath&&onSaveRepair&&<div className="chain-adjust-row" {...prepareOnIntent('standard',!busy&&!reclassifying)}>
-        <input type="text" aria-label="串联变量归属要求" value={instruction} maxLength={300}
+        <input type="text" aria-label="串联变量分配要求" value={instruction} maxLength={300}
           disabled={busy||reclassifying}
           placeholder="写一句你的分法，如：靠近母核的苯环留在 R1，连接基归 R2"
           onChange={event=>setInstruction(event.target.value)}
@@ -420,7 +419,7 @@ function LinkedChainReport({report, structure, onApply, splitPath, onSaveRepair,
         <span className="muted">也可以完全不用 AI，自己挑 1 个代表分子的切口并批量套用到同类分子：</span>
         <button type="button" className="button secondary small" disabled={busy||reclassifying}
           onClick={()=>onEditLinked(report.group)}>
-          不用 AI，手动选切法
+          不用 AI，手动选拆分方式
         </button>
       </div>}
     </div>}
@@ -535,26 +534,21 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   }),[scope])
   const [showAllActions,setShowAllActions] = useState(false)
   const count = source?.records.length ?? '—'
-  const coverageText = verified!=null ? `回拼一致 ${verified} / ${count}` : ''
+  const coverageText = verified!=null ? `还原一致 ${verified} / ${count}` : ''
   const verifiedIds = (totalCheck || outcome)?.verified_ids
   const covered = scope && new Set(scope.covered_ids)
   const different = scope && verified!=null && (verified!==scope.covered_ids.length ||
     verifiedIds?.some(id=>!covered.has(id)))
   const expanded = Boolean(scope?.extra_count || scope?.extra_examples.length)
   const partial = scope && (!scope.complete || scope.work_limited)
-  const scopeSignals = [
-    different && (partial?'已核对编号有差异':'回拼与成文覆盖不一致'),
-    partial && '未算完', expanded && '有额外结构',
-    limitsEnabled && '已限定组合',
-  ].filter(Boolean)
   const allClean = validation?.status==='verified' && Object.values(validation.checks).every(Boolean) &&
     !issueCount && !assignmentGap && !positionReview && !auditIssues.length && !pendingLinked.length &&
     !validation.issues?.length && draft.text_audit?.ok && scope?.complete && !partial && !different && !expanded
   const reviewSignals = [
-    positionReview && '连接位置待核对',
+    positionReview && '取代基连接位置待确认',
     auditIssues.length>0 && `正文 ${auditIssues.length} 处`,
     assignmentGap,
-    chainAiJob?.status==='failed' && '自动归属未完成',
+    chainAiJob?.status==='failed' && '自动分配未完成',
     !totalCheck && outcome?.scope==='open' && '部分核算',
     !totalCheck && !!outcome?.extras?.length && `额外覆盖 ${outcome.extras.length} 条`,
   ].filter(Boolean)
@@ -689,7 +683,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
                 <img src={structureUrl(fragment.smiles, null, true, 0, true)} alt={description} loading="lazy"/>
               </button>
               {canSplit && <button type="button" className="draft-structure-split-btn"
-                title={nestedValue ? '继续嵌套拆分为下一级子 R 位' : '将此取代基拆分为子 R 位并批量归类同组片段'}
+                title={nestedValue ? '继续嵌套拆分为下一级子 R 位' : '将此取代基进一步拆分取代基并批量归类同组片段'}
                 onClick={()=>editFigure(fragment, true, location, 'split')}>
                 {nestedValue ? '嵌套再拆' : '拆子位点'}
               </button>}
@@ -710,9 +704,9 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         {(validation||auditIssues.length>0||reviewSignals.length>0)&&panelButton('checks',
           allClean?'程序核验通过':reviewSignals.length||validation?.status==='expanded'?'核验详情':'核验待处理',
           allClean?'passed':'attention',reviewSignals.join(' · '))}
-        {scope&&panelButton('scope',scopeSignals.length?`成文范围 · ${scopeSignals.join(' · ')}`:'成文范围',
+        {scope&&panelButton('scope','权利要求覆盖范围',
           (partial||different||expanded)?'attention':'')}
-        {validation&&panelButton('trace','片段溯源')}
+        {validation&&panelButton('trace','取代基来源')}
       </div>
       {wordReady&&<div className="title-actions"><a className="button secondary small" href={wordUrl.pathname+wordUrl.search}
         aria-disabled={exporting||undefined} onClick={exportSchemeWord}>
@@ -725,7 +719,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     {panel==='checks'&&<section ref={inspector} className="draft-inspector" aria-label="核验详情">
       <div className="draft-check-counts">
         <strong>{coverageText}</strong>
-        {scope&&<strong>成文覆盖 {scope.covered_ids.length} / {count}</strong>}
+        {scope&&<strong>草稿覆盖分子 {scope.covered_ids.length} / {count}</strong>}
         {different&&verified===scope.covered_ids.length&&<span>数量相同，命中的编号不同。</span>}
       </div>
       <div className="chips">{Object.entries(validation?.checks||{}).map(([key,ok])=>{
@@ -737,23 +731,22 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       })}</div>
       <p className="muted">{confirmedWord?'本次核验已由人工确认。':version.revision.reviewed_at&&!totalCheck&&!version.automatic_grouping?
         '此版有复核记录，仍请核对差异或复核依据。':'此稿尚未人工确认。'}切分位置和保护范围由专利人员判断。</p>
-      {positionReview&&<p className="muted">通式连接位置待核对，请核对上方通式与原图的连接位点。</p>}
-      {chainAiJob?.status==='failed'&&<p className="field-error">本次自动归属未完成，请查看待处理分组。</p>}
+      {positionReview&&<p className="muted">取代基连接位置待确认，请核对上方通式与原图的连接位点。</p>}
+      {chainAiJob?.status==='failed'&&<p className="field-error">本次自动分配未完成，请查看待处理分组。</p>}
       {auditIssues.length>0&&<AuditDetails issues={auditIssues}/>}
       <p className="muted">{onEditFigure?'点击片段图可修改结构，悬停可拆子位点。':'点击片段图可查看结构及对应编号。'}</p>
     </section>}
-    {panel==='trace'&&validation&&<section className="draft-inspector" aria-label="片段溯源">
-      <IntegrityReport report={validation} onLocate={onLocate&&((id,line,atoms)=>onLocate(id,line,atoms,'片段溯源'))}/>
+    {panel==='trace'&&validation&&<section className="draft-inspector" aria-label="取代基来源">
+      <IntegrityReport report={validation} onLocate={onLocate&&((id,line,atoms)=>onLocate(id,line,atoms,'取代基来源'))}/>
     </section>}
-    {panel==='scope'&&scope&&<section ref={inspector} className="draft-inspector" aria-label="成文范围">
-      {different&&<strong>{coverageText}</strong>}
-      {scope.continuation&&<p>本稿已保存 {scope.continuation.proofs} 条核验记录，含子变量和化学排除记录。</p>}
+    {panel==='scope'&&scope&&<section ref={inspector} className="draft-inspector" aria-label="权利要求覆盖范围">
+      {different&&<strong>{coverageText} · {partial?'部分分子尚未核验':'分子还原与草稿覆盖结果不同'}</strong>}
       {continuationPath&&<div className="scope-continuation">
         <p>可分段核对剩余组合，进度自动保存。续算不会改变取值或收窄正文。</p>
         <button type="button" className="button secondary small"
           disabled={progress.running?progress.pausing:editing||exporting}
           onClick={progress.running?progress.pause:progress.start}>
-          {progress.running?(progress.pausing?'本段结束后暂停':'暂停核算'):'继续核算成文范围'}
+          {progress.running?(progress.pausing?'本段结束后暂停':'暂停核算'):'继续核算权利要求覆盖范围'}
         </button>
         {progress.running&&<span role="status"> 正在核算… {progress.message}</span>}
       </div>}
@@ -765,7 +758,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         {onToggleLimits&&(limitsEnabled||(!matrix?.canLimit&&expanded))&&
           <button type="button" className="button secondary small" disabled={limitsBusy}
             onClick={()=>setLimitChange(!limitsEnabled)}>
-            {limitsEnabled?'取消关联限定':'预览按已列组合收窄范围'}
+            {limitsEnabled?'取消取代基组合限制':'预览按已列组合收窄范围'}
           </button>}
       </DraftScope>
     </section>}
@@ -824,7 +817,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
             {onSelectGroup?<button type="button" className={'chip '+(selectedGroup===block.group?'selected':'')}
               aria-pressed={selectedGroup===block.group} onClick={()=>onSelectGroup(block.group)}>{block.label}</button>:block.label}
             {block.linked_r&&!block.linked_r_pending&&onEditLinked&&<button type="button" className="button secondary small"
-              onClick={()=>onEditLinked(block.group)}>{block.linked_chain&&block.linked_sites.length===2 ? '调整切分位置' : '核对相连变量'}</button>}
+              onClick={()=>onEditLinked(block.group)}>{block.linked_chain&&block.linked_sites.length===2 ? '调整取代基拆分位置' : '检查相连取代基的拆分'}</button>}
           </figcaption>
         </figure>
         return <div className="draft-figure-grid" key={index}>

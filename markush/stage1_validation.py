@@ -335,7 +335,7 @@ def check_repair(before, after, identifiers):
     blocking = [item for item in after["validation"]["issues"]
                 if item.get("id") in changed or key(item) not in prior]
     if blocking:
-        raise ValueError("建议仍有变量归属或片段完整性问题。" + repair_issue_details(blocking))
+        raise ValueError("建议仍有变量分配或片段完整性问题。" + repair_issue_details(blocking))
     if any(issue not in before["claim_issues"] for issue in after["claim_issues"]):
         raise ValueError("建议引入新的条款范围问题，请核对组合限定。")
     old_scope, new_scope = before["draft_scope"], after["draft_scope"]

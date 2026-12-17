@@ -3,12 +3,12 @@ import { shortId } from './api'
 
 const kinds = {
   lock: {
-    status: '已锁定归属', apply: '锁定当前归属', clear: '解除锁定',
+    status: '已锁定拆分结果', apply: '锁定当前拆分结果', clear: '解除锁定',
     effect: '后续编辑需保留当前切口和取值。仅在能确认位置不变时允许重编号。',
     undo: '解除后可再次调整这些分子的切口和取值。',
   },
   reject_history: {
-    status: '已设为不复用历史切口', apply: '不复用历史切口', clear: '撤销不复用',
+    status: '已忽略上次拆分位置', apply: '忽略上次拆分位置', clear: '允许沿用上次拆分位置',
     effect: '不再套用旧切口。仍可按当前图重新拆分或手动填写取值。',
     undo: '撤销后，重新拆分时可再次参考历史切口。',
   },
@@ -75,7 +75,7 @@ function DecisionRows({group, groups, onLocate, onDecide, busy}) {
   }
   return <>
     {canSelect && <span>{action === 'clear' ? info.undo : info.effect}勾选分子后可一次保存为新版本。</span>}
-    {rows.length > 8 && <input type="search" aria-label="筛选分子归属" placeholder="按编号、通式或取值筛选"
+    {rows.length > 8 && <input type="search" aria-label="筛选分子拆分结果" placeholder="按编号、通式或取值筛选"
       value={filter} disabled={busy} onChange={e=>{setFilter(e.target.value);setSelection(new Set())}}/>}
     {canSelect && <label className="check-inline">
       <input type="checkbox" disabled={busy || !selectable.length}
@@ -118,9 +118,9 @@ export function AssignmentDecisions({version, onLocate, onDecide, busy}) {
   const group = groups.find(item=>item.key===selected) || groups[0]
   const summary = existing.map(item=>item.label+' '+item.rows.length+' 条').join(' · ')
   return <details className="inline-details assignment-decisions" onToggle={e=>setOpened(e.currentTarget.open)}>
-    <summary>{summary || '批量设置分子归属'}</summary>
+    <summary>{summary || '批量设置分子拆分结果'}</summary>
     {opened && <div className="assignment-decision">
-      {groups.length > 1 && <select aria-label="选择归属列表" value={group.key} disabled={busy}
+      {groups.length > 1 && <select aria-label="选择分配结果列表" value={group.key} disabled={busy}
         onChange={e=>setSelected(e.target.value)}>
         {groups.map(item=><option key={item.key} value={item.key}>{item.label}（{item.rows.length} 条）</option>)}
       </select>}

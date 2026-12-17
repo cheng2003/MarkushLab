@@ -59,7 +59,7 @@ async function openCore(page, title, rows, groups) {
   return {editor,decision,checkUnchanged,apply}
 }
 
-test('本组已全部回拼时可重算补入，排除其他组成员并保留不匹配的行', async ({page})=>{
+test('本组已全部还原时可重算补入，排除其他组成员并保留不匹配的行', async ({page})=>{
   const {editor,decision,checkUnchanged,apply} = await openCore(page,'重算已保存通式补入分子',[
     'A,N#Cc1ccc(F)cc1','B,N#Cc1ccc(Cl)cc1','C,N#Cc1ccc(Br)cc1','D,CCO',
   ],[
@@ -68,7 +68,7 @@ test('本组已全部回拼时可重算补入，排除其他组成员并保留�
   ])
   await button(editor,'重算已保存的图').click()
   await expect(decision).toContainText('本批有 2 条未归组')
-  await expect(decision).toContainText('回拼一致 2 → 3 / 4')
+  await expect(decision).toContainText('还原一致 2 → 3 / 4')
   await expect(button(decision,'保存重算结果')).toHaveCount(0)
   await decision.getByText('可补入的编号（1）',{exact:true}).click()
   await expect(decision.locator('details[open]')).toHaveText('可补入的编号（1）B')
@@ -96,9 +96,9 @@ for (const expand of [false,true]) {
     await save.click()
     const include = decision.getByRole('checkbox',{name:'同时补入 2 条未归组分子'})
     await expect(include).not.toBeChecked()
-    await expect(decision).toContainText('回拼一致 1 → 1 / 3')
+    await expect(decision).toContainText('还原一致 1 → 1 / 3')
     await include.check()
-    await expect(decision).toContainText('回拼一致 1 → 3 / 3')
+    await expect(decision).toContainText('还原一致 1 → 3 / 3')
     await expect(decision).toContainText('个额外结构')
     await expect(decision.locator('img')).toHaveCount(1)
     await checkUnchanged()
@@ -115,7 +115,7 @@ for (const expand of [false,true]) {
   })
 }
 
-test('双位切分按原画布分别试算环前环后，取消后只提交最后选择', async ({page})=>{
+test('双位切分按原画布分别预览环前环后，取消后只提交最后选择', async ({page})=>{
   const {editor,decision,checkUnchanged,apply} = await openCore(page,'按位置重算取代基',[
     'A,N#Cc1cc(Cl)cc(Nc2ccccc2C)c1','B,N#Cc1cc(Cl)cc(Nc2ccccc2F)c1',
   ],[{name:'G',core:'N#Cc1cc(Cl)cc([*:17])c1',assignments:{
@@ -134,15 +134,15 @@ test('双位切分按原画布分别试算环前环后，取消后只提交最�
   await editor.getByLabel('结构 SMILES').fill('N#Cc1cc(Cl)cc([*:17][*:32])c1')
   await button(editor,'载入画布').click()
   const original = await recalculate(save)
-  const options = decision.getByRole('group',{name:'按位置试算切法'})
+  const options = decision.getByRole('group',{name:'预览不同拆分位置'})
   const pick = id=>button(options,original.plan.strict.position_choices.find(option=>option.id===id).title)
   await expect(options.getByRole('button',{pressed:true})).toHaveCount(0)
-  await expect(decision).toContainText('回拼一致 2 → 0 / 2')
+  await expect(decision).toContainText('还原一致 2 → 0 / 2')
   const first = await recalculate(pick('after_first_ring'))
   await expect(pick('after_first_ring')).toHaveAttribute('aria-pressed','true')
-  await expect(decision).toContainText('回拼一致 2 → 2 / 2')
+  await expect(decision).toContainText('还原一致 2 → 2 / 2')
   const cancelled = await recalculate(button(options,'取消选择，暂不切分'))
-  await expect(decision).toContainText('回拼一致 2 → 0 / 2')
+  await expect(decision).toContainText('还原一致 2 → 0 / 2')
   const final = await recalculate(pick('after_unit_1'))
   await expect(pick('after_unit_1')).toHaveAttribute('aria-pressed','true')
   expect([first,cancelled,final].map(item=>item.request.position_strategy)).toEqual(['after_first_ring',null,'after_unit_1'])
@@ -150,7 +150,7 @@ test('双位切分按原画布分别试算环前环后，取消后只提交最�
   expect(new Set(trials.map(item=>item.plan.preview_id)).size).toBe(4)
   expect(new Set(trials.map(item=>item.request.replacement)).size).toBe(1)
   await checkUnchanged()
-  const saved = await apply('按此切法保存','strict',final.plan.preview_id)
+  const saved = await apply('按此拆分方式保存','strict',final.plan.preview_id)
   expect(saved.job.result.verified_ids.slice().sort()).toEqual(['A','B'])
   for (const terms of Object.values(saved.revision.data.groups[0].assignments)) {
     expect(terms.find(term=>term.startsWith('R32='))).toContain('c1')

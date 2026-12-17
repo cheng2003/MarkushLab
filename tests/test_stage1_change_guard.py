@@ -228,7 +228,7 @@ def test_manual_recut_cannot_hide_behind_smiles_traversal(project_client):
     group.update(core="C([*:1])[*:2]",assignments={"x":["ClC[*:1]","FCC[*:2]"]})
     detail = risk(client.post(root+"/revisions",json=dict(parent_id=rev,stage=1,title="重切",batch_id=batch,
                                                            groups=[group])))["strict"]
-    assert detail["before"] == detail["after"] == 1 and "切分归属" in "".join(detail["risks"])
+    assert detail["before"] == detail["after"] == 1 and "拆分方式改变" in "".join(detail["risks"])
 
 
 @pytest.mark.parametrize("reverse", [False, True])

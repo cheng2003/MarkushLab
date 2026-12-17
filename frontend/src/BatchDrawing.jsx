@@ -45,7 +45,7 @@ function RepresentativeInput({records, onDraw, replacing}) {
   const sample = choices.find(row=>row.id===selected) || choices[0]
   if (!sample) return null
   return <details onToggle={event=>setExpanded(event.currentTarget.open)}>
-    <summary>从输入分子选母核</summary>
+    <summary>从已有分子中选取母核</summary>
     {expanded&&<div className="drawing-sample">
       <Mol compact monochrome smiles={sample.key} alt={'代表分子 '+sample.id}/>
       <div>
@@ -58,7 +58,7 @@ function RepresentativeInput({records, onDraw, replacing}) {
           </button>
         </div>
         <p>在画布上框选希望保留的结构，或点选一条键切分。
-          {replacing&&'点击「使用并试算」后才会替换当前通式和 X 位取值。'}</p>
+          {replacing&&'点击「按此通式预览拆分」后才会替换当前通式和 X 位取值。'}</p>
       </div>
     </div>}
   </details>
@@ -119,7 +119,7 @@ function DrawingFamily({labels, family, index, initiallyOpen, records, choices, 
     setHighlight(0)
   }
   return <details className="drawing-family" open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary>第 {index+1} 类 · {family.ids.length} 条 · {family.options.length} 种切法
+    <summary>第 {index+1} 类 · {family.ids.length} 条 · {family.options.length} 种拆分方式
       {!!chosen.length&&<Badge tone="good">已选 {chosen.length} 条</Badge>}
       {!!waiting.length&&<Badge tone="warn">待选择 {waiting.length} 条</Badge>}
       {!!excludedCount&&<Badge>已排除 {excludedCount} 条</Badge>}
@@ -134,7 +134,7 @@ function DrawingFamily({labels, family, index, initiallyOpen, records, choices, 
           {alignments?.length>1 && <div>
             <div className="form-strip">{alignments.map((_,i)=><button type="button" className="text-button" key={i}
               aria-pressed={highlight===i} onClick={()=>setHighlight(i)}>骨架位置示例 {i+1}</button>)}</div>
-            <p>高亮部分为可能的骨架位置。采用取值后仍需核对原子归属。</p>
+            <p>高亮部分为可能的骨架位置。采用取值后仍需核对原子位置。</p>
           </div>}
           <Field label="查看本类分子"><select value={sample} onChange={e=>viewSample(e.target.value)}>
             {family.ids.map(id=><option key={id} value={id}>{id}{undo.has(id)?'（撤回）':excluded.has(id)?'（已排除）':''}</option>)}
@@ -143,7 +143,7 @@ function DrawingFamily({labels, family, index, initiallyOpen, records, choices, 
             <select disabled={!editable} value={editable?choices.get(sample)||'':''}
               onChange={e=>onChoose([sample],e.target.value)}>
               <option value="">{editable?(remaining.has(sample)?'待选择':'暂不采用'):undo.has(sample)?'已撤回':'已排除'}</option>
-              {family.options.map((option,n)=><option key={option.key} value={option.key}>切法 {n+1}</option>)}
+              {family.options.map((option,n)=><option key={option.key} value={option.key}>拆分方式 {n+1}</option>)}
             </select>
           </Field>}
         </div>
@@ -153,7 +153,7 @@ function DrawingFamily({labels, family, index, initiallyOpen, records, choices, 
         onExclude(id)
       }}/>
       {!editable&&available.length>0&&<p role="status">
-        {sample} 已{undo.has(sample)?'撤回':'排除'}，请切换分子后再调整切法。
+        {sample} 已{undo.has(sample)?'撤回':'排除'}，请切换分子后再调整拆分方式。
         <button type="button" className="text-button" onClick={()=>viewSample(available[0])}>切换到 {available[0]}</button>
       </p>}
       {editable&&<div className="drawing-options">
@@ -165,29 +165,29 @@ function DrawingFamily({labels, family, index, initiallyOpen, records, choices, 
           const changing = available.filter(id=>!untouched(id)&&choices.get(id)!==option.key)
           return <div key={option.key} className={'drawing-option'+(selected.length?' selected':'')}>
             <div className="form-strip">
-              <strong>切法 {n+1}{option.scope_label&&" · "+option.scope_label}</strong>
+              <strong>拆分方式 {n+1}{option.scope_label&&" · "+option.scope_label}</strong>
               {!!selected.length && <Badge tone="good">已选 {selected.length} 条</Badge>}
-              {!!previous.length && <span>上次示教 {previous.length} 条</span>}
+              {!!previous.length && <span>上次的拆分示例 {previous.length} 条</span>}
               {!!references.length && <details>
                 <summary>同批参照 {references.length} 条，仍需确认</summary>
                 {references.join('、')}
               </details>}
               {pending.length>0&&pending.length<available.length&&
                 <button type="button" className="button secondary small" onClick={()=>onChoose(pending,option.key)}>
-                  切法 {n+1} · 只填未选 {pending.length} 条
+                  拆分方式 {n+1} · 仅应用于未选的 {pending.length} 条
                 </button>}
               {changing.length>0&&family.ids.length>1
                 ? <details key={JSON.stringify([sample,changing,pending])}>
-                    <summary>整类改用切法 {n+1} · 替换 {changing.length} 条</summary>
+                    <summary>整类改用拆分方式 {n+1} · 替换 {changing.length} 条</summary>
                     <p>将替换已选或暂不采用的编号 {changing.join('、')}。</p>
                     <button type="button" className="button secondary small" onClick={()=>onChoose(available,option.key)}>
-                      确认改用切法 {n+1}（{available.length} 条）
+                      确认改用拆分方式 {n+1}（{available.length} 条）
                     </button>
                   </details>
                 : (pending.length===available.length||!pending.length)&&
                   <button type="button" className="button secondary small"
                     aria-pressed={applied} onClick={()=>onChoose(available,option.key)}>
-                    采用切法 {n+1}（{available.length} 条）
+                    采用拆分方式 {n+1}（{available.length} 条）
                   </button>}
             </div>
             <div className="drawing-terms">
@@ -229,7 +229,7 @@ function DrawingComparison({path,trial,records,base,menu,busy,setBusy,onPick}) {
   const proposal = option?.proposal
   const ids = proposal?.picks.flatMap(p=>p.ids) || []
   return <section className="drawing-family">
-    <ComparisonControls title="比较整批切法" available={trial.available} busy={!!busy}
+    <ComparisonControls title="比较整批拆分方式" available={trial.available} busy={!!busy}
       onCompare={(mode,include)=>{
         if (mode!=='local'&&trial.advice?.pending) trial.advice.discard()
         compare(mode,include)
@@ -245,14 +245,14 @@ function DrawingComparison({path,trial,records,base,menu,busy,setBusy,onPick}) {
     {comparison&&<ComparedFragments context={{labels:trial.result.site_labels,families:trial.result.families,records}}
       plans={comparison.trials.filter(t=>t.passed)} selected={option?.trial} choose={choose}/>}
     {proposal&&<>
-      <details><summary>候选涉及 {ids.length} 条，查看对应切法</summary>
+      <details><summary>候选涉及 {ids.length} 条，查看对应拆分方式</summary>
         {proposal.picks.map(p=><p key={p.family+'-'+p.option}>
-          第 {Number(p.family.slice(1))} 类，切法 {Number(p.option.slice(1))} · {p.ids.join('、')}
+          第 {Number(p.family.slice(1))} 类，拆分方式 {Number(p.option.slice(1))} · {p.ids.join('、')}
         </p>)}
       </details>
       <button type="button" className="button secondary small" disabled={!!busy}
         onClick={()=>onPick(proposal)}>填入方案 {option.trial} 的 {ids.length} 条选择</button>
-      <p>填入后仍可逐条调整。预检并确认保存后才会生成新版本。</p>
+      <p>确认保存前仍可逐条调整。</p>
     </>}
   </section>
 }
@@ -425,7 +425,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
   }
 
   async function check(scopeOption=null) {
-    setBusy('本机正在预检整批改动…')
+    setBusy('正在检查本次改动…')
     setError('')
     setSaveError('')
     try {
@@ -444,7 +444,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
 
   async function save(direct=false) {
     if (busy || (direct ? !ready : !preview || planBlocked(chosenPlan))) return
-    setBusy('正在保存整批归属…')
+    setBusy('正在保存整批分配结果…')
     setSaveError('')
     try {
       const response = await api(path+'/apply',{method:'POST',body:{
@@ -463,17 +463,17 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
   }
 
   return <>
-    <section className="drawing-results" aria-label="整批试算结果">
+    <section className="drawing-results" aria-label="批量拆分结果">
       {!!result.pins?.length&&<p role="status">确认保存时，将为本次采用的分子锁定 {result.pins.length} 处骨架。</p>}
       <div className={'drawing-sample drawing-overview'+(expanded?' expanded':'')}>
         <div className="drawing-core">
-          <Mol smiles={result.core} xSites={result.x_sites} monochrome alt="试算通式"
-            onEdit={()=>setExpanded(!expanded)} editLabel={expanded?'收起通式大图':'放大试算通式'}/>
+          <Mol smiles={result.core} xSites={result.x_sites} monochrome alt="预览通式"
+            onEdit={()=>setExpanded(!expanded)} editLabel={expanded?'收起通式大图':'放大预览通式'}/>
           {expanded?<ZoomOut size={16} aria-hidden="true"/>:<ZoomIn size={16} aria-hidden="true"/>}
         </div>
         <div>
           <div className="drawing-totals" role="status">
-            {remaining.size>0&&<strong>待选切法 {remaining.size} 条</strong>}
+            {remaining.size>0&&<strong>待选拆分方式 {remaining.size} 条</strong>}
             {pending.length>0&&<strong>暂未匹配 {pending.length} 条</strong>}
             {count>0&&!(unchanged&&trial.report?.drawing_summary)&&<strong>本图已选 {count} / {records.length} 条</strong>}
             {count>manual&&<span>自动匹配 {count-manual} 条</span>}
@@ -482,30 +482,30 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
           </div>
           {unchanged&&trial.report?.drawing_summary&&<DrawingSummary summary={trial.report.drawing_summary}/>}
           {trial.instruction&&<p>本次偏好 · {trial.instruction}</p>}
-          {!unchanged&&<p>选择已调整，请预检整稿回拼和成文范围。</p>}
-          {!!released.length&&<p>已取消排除 {released.length} 条。没有选定切法的编号仍待核对。</p>}
+          {!unchanged&&<p>选择已调整，请重新检查分子还原情况和覆盖范围。</p>}
+          {!!released.length&&<p>已取消排除 {released.length} 条。没有选定拆分方式的编号仍待核对。</p>}
           {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
         </div>
       </div>
-      {resume&&<p role="status">{resume.local?'已恢复本轮手选和例外，请重新预检。':'已恢复暂存的偏好和选择。锁定归属、模型授权与保存确认需重新操作。'}</p>}
+      {resume&&<p role="status">{resume.local?'已恢复本轮手选和例外，请重新检查。':'已恢复暂存的偏好和选择。锁定分配结果、模型授权与保存确认需重新操作。'}</p>}
       {trial.fallback&&<p role="status">{trial.fallback}</p>}
       {unchanged&&<DrawingReview context={context} report={trial.report} advice={busy&&advice?.pending?null:advice} single={single} anchor={adviceAnchor}
         onPick={applyCompared} onScope={check}/>}
       <SharedDecisions items={trial.report?.shared} {...{untouched,choices,available,unchanged,transfer}} onPick={applyCompared}/>
       <TeachingAdvice context={context} plan={transfer} onPick={applyCompared} anchor={teachingAnchor}/>
-      {missing&&<section className="drawing-review" aria-label="补位试算建议">
+      {missing&&<section className="drawing-review" aria-label="补位预览建议">
         <div className="drawing-sample">
           <Mol smiles={missing.core} xSites={missing.x_sites} monochrome alt={'补入 '+missing.label+' 的建议通式'}/>
           <div>
-            <strong>建议补入 {missing.label}，整批可回拼 {missing.after} / {records.length} 条</strong>
+            <strong>建议补入 {missing.label}，可还原 {missing.after} / {records.length} 条</strong>
             <p>{missing.reason}</p>
             {missing.recovered_ids.length<=6
-              ? <p>新增回拼编号：{missing.recovered_ids.join('、')}</p>
-              : <details><summary>新增回拼编号（{missing.recovered_ids.length}）</summary>{missing.recovered_ids.join('、')}</details>}
+              ? <p>新增还原编号：{missing.recovered_ids.join('、')}</p>
+              : <details><summary>新增还原编号（{missing.recovered_ids.length}）</summary>{missing.recovered_ids.join('、')}</details>}
             <p>{missing.kind==='atom' ? missing.label+' 可取 '+missing.atom_choices[missing.label].join(' 或 ')+'。'
-              :auto.length>0&&<>原已回拼的 {auto.length} 条在 {missing.label} 填氢（H）。</>}
-              新增位点可能扩大成文范围，请复核组合限制。</p>
-            <button className="button secondary small" type="button" onClick={()=>retryCore(missing.core,true,missing.atom_choices)}>补入 {missing.label} 重新试算</button>
+              :auto.length>0&&<>原已还原的 {auto.length} 条在 {missing.label} 填氢（H）。</>}
+              新增位点可能扩大权利要求覆盖范围，请复核组合限制。</p>
+            <button className="button secondary small" type="button" onClick={()=>retryCore(missing.core,true,missing.atom_choices)}>补入 {missing.label} 重新预览</button>
           </div>
         </div>
       </section>}
@@ -515,23 +515,23 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
           <div>
             <strong>有 {ids.length} 条输入标明了此构型</strong>
             <p>{ids.slice(0,6).join('、')}{ids.length>6?' 等':''}。当前通式未明确该构型，其他构型需另行核对。</p>
-            <button className="button secondary small" type="button" onClick={()=>retryCore(core)}>按此构型重新试算</button>
+            <button className="button secondary small" type="button" onClick={()=>retryCore(core)}>按此构型重新预览</button>
           </div>
         </div>
       </div>)}
       {auto.length>0&&<AutomaticMatches labels={result.site_labels} assignments={result.auto} records={byId} ids={auto}
         excluded={excluded} undo={undo} onExclude={exclude}/>}
       {protectedIds.length>0&&<details className="drawing-list">
-        <summary>受保护，保留原归属（{protectedIds.length}）</summary>
+        <summary>受保护，保留原拆分结果（{protectedIds.length}）</summary>
         {protectedIds.join('、')}
         <p>已锁定的编号如需修改，请先在分子追溯中解锁。</p>
       </details>}
       {pending.length>0&&<details className="drawing-list">
-        <summary>尚无可用切法（{pending.length}）</summary>
+        <summary>尚无可用拆分方式（{pending.length}）</summary>
         {pending.map(({id,reason},i)=><p key={i}>{id} · {reason}</p>)}
       </details>}
       {undoable.length>0&&<details className="drawing-list">
-        <summary>撤回上次示教并恢复原归属{undo.size>0&&'（已选 '+undo.size+' 条）'}</summary>
+        <summary>撤回上次的拆分示例并恢复原拆分结果{undo.size>0&&'（已选 '+undo.size+' 条）'}</summary>
         <div className="drawing-checks">{undoable.map(id=><label key={id}>
           <input type="checkbox" checked={undo.has(id)} onChange={()=>{setUndo(toggle(undo,id));setError('')}}/>
           撤回 {id}
@@ -544,7 +544,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
           heldBack.forEach(id=>{ if (!taught.has(id)) next.delete(id); else next.set(id,taught.get(id)) })
           setIndividual(next)
           setError('')
-        }}>取消暂不采用，恢复已有示教和统一选择</button>
+        }}>取消暂不采用，恢复已有拆分示例和统一选择</button>
       </div>}
       {positions.length>0&&<div className="drawing-family">
         <PositionChoices {...{positions,position,matching,individual,available}} preselected={individual===initial}
@@ -552,7 +552,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
         {affected.length>0&&<strong>按此位置选择 {affected.length} 条</strong>}
         {individual!==taught&&(individual.size>0||taught.size>0)&&<button className="text-button" type="button"
           onClick={()=>{setIndividual(taught);setExamples(new Map());setError('')}}>
-          {individual===initial?'撤销本轮预选，保留上次示教':'撤销本次逐类和逐条调整'}
+          {individual===initial?'撤销本轮预选，保留上次的拆分示例':'撤销本次逐类和逐条调整'}
         </button>}
       </div>}
       {!!menu.length&&<DrawingComparison key={JSON.stringify(base)} records={byId} {...{path,trial,base,menu,busy,setBusy}}
@@ -567,7 +567,7 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
       {families.map((family,index)=>family.ids.some(id=>id.includes(filter)&&(!pendingOnly||remaining.has(id))) ?
         <DrawingFamily labels={result.site_labels} key={family.key} {...{family,index,choices,excluded,undo,untouched,remaining}}
           initiallyOpen={index===firstOpen} records={byId} onChoose={choose} onExclude={exclude}/> : null)}
-      {pendingOnly&&!remaining.size&&<p>已没有待选切法。取消筛选可复查原有选择。</p>}
+      {pendingOnly&&!remaining.size&&<p>已没有待选拆分方式。取消筛选可复查原有选择。</p>}
     </section>
     <div className="drawing-footer">
       {error&&<div role="alert" className="alert error">{error}</div>}
@@ -576,34 +576,34 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
         {!!suggestedCount&&<button type="button" className="text-button" onClick={()=>focusSection(adviceAnchor)}>
           查看建议 · {suggestedCount} 条
         </button>}
-        {!busy&&!count&&!undo.size&&!suggestedCount&&<span>{remaining.size ? '请先选择切法' : '尚未选用本图取值'}</span>}
-        {transfer&&<button type="button" className="text-button" onClick={()=>focusSection(teachingAnchor)}>可按示教填入 {transfer.ids.length} 条 · 查看</button>}
+        {!busy&&!count&&!undo.size&&!suggestedCount&&<span>{remaining.size ? '请先选择拆分方式' : '尚未选用本图取值'}</span>}
+        {transfer&&<button type="button" className="text-button" onClick={()=>focusSection(teachingAnchor)}>可按示例批量应用 {transfer.ids.length} 条 · 查看</button>}
         {manual>0&&<label className="check-inline">
           <input type="checkbox" checked={lock} onChange={e=>{setLock(e.target.checked);setError('')}}/>
-          锁定本次选择的 {manual} 条归属
+          锁定本次选择的 {manual} 条分配结果
         </label>}
       </div>
       <div className="chips">
         {scratch&&<button type="button" className="button secondary" onClick={()=>saveProgress(progress.current)}
-          title="只暂存到当前账号和基础稿，不提交版本，不锁定归属或保存模型授权">暂存并关闭</button>}
+          title="只暂存到当前账号和基础稿，不提交版本，不锁定分配结果或保存模型授权">暂存并关闭</button>}
         <button type="button" className={'button '+(ready?'secondary':'primary')}
-          disabled={!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length))} onClick={()=>check()}>预检整批改动</button>
-        {ready&&<button type="button" className="button primary" onClick={()=>save(true)}>确认保存整批</button>}
+          disabled={!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length))} onClick={()=>check()}>保存前检查改动</button>
+        {ready&&<button type="button" className="button primary" onClick={()=>save(true)}>确认保存拆分结果</button>}
       </div>
     </div>
     {preview&&<DecisionDialog title="确认整批拆分" busy={!!busy} pending={busy} onBack={()=>setPreview(null)}>
       <p>当前草稿尚未修改。确认后将生成新版本。</p>
       <div className="core-options"><section>
-        {!!chosenPlan.pinned_count&&<strong>同时锁定选区 {chosenPlan.pinned_count} 处，后续改稿将核对其原子与连接。</strong>}
+        {!!chosenPlan.pinned_count&&<strong>同时固定选中骨架 {chosenPlan.pinned_count} 处，后续改稿将核对其原子与连接。</strong>}
         {preview.strict.scope_label&&<strong>整批将改为{preview.strict.scope_label}</strong>}
         {!!preview.strict.released_ids?.length&&<p>取消排除 {preview.strict.released_ids.join('、')}</p>}
         <DrawingSummary summary={preview.strict.drawing_summary}/>
         {preview.limited&&<div className="notice">
           <strong>自由组合会产生{!preview.limited.original_complete&&'至少'} {preview.limited.original_extras} 个额外结构</strong>
-          <p>如只保护已列搭配，可在本次保存时写入以下限定。每个编号的归属保持不变，限定后已核完整个范围，额外结构为 0。</p>
+          <p>如只保护已列搭配，可在本次保存时写入以下限定。每个编号的分配结果保持不变，限定后已核完整个范围，额外结构为 0。</p>
           {preview.limited.limit_paragraphs.map((item,i)=><p key={i}>{item.text}</p>)}
           <label><input type="checkbox" checked={useLimited} disabled={!!busy||planBlocked(preview.limited)}
-            onChange={event=>setUseLimited(event.target.checked)}/> 仅保留已列组合，写入关联限定</label>
+            onChange={event=>setUseLimited(event.target.checked)}/> 仅保留已列组合，写入取代基组合限制</label>
         </div>}
         <SaveImpact item={chosenPlan}/>
         {affected.length>0&&<p>其中 {affected.length} 条按位置统一选择，{rule.title}。</p>}
@@ -612,8 +612,8 @@ function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setB
           {preview.strict.applied_ids.join('、')}
         </details>}
         {!!excludedIds.length && <details><summary>排除例外（{excludedIds.length}）</summary>{excludedIds.join('、')}</details>}
-        {!!undo.size && <span>撤回上次示教并恢复原归属 {[...undo].join('、')}</span>}
-        {lock&&manual>0&&<strong>同时锁定 {manual} 条人工选择的归属。</strong>}
+        {!!undo.size && <span>撤回上次的拆分示例并恢复原拆分结果 {[...undo].join('、')}</span>}
+        {lock&&manual>0&&<strong>同时锁定 {manual} 条人工选择的分配结果。</strong>}
         {saveError&&<span className="field-error" role="alert">{saveError}</span>}
       </section></div>
       <div className="modal-footer">
@@ -764,12 +764,12 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
         if (canSuggest&&!task.instruction&&job.result.families.some(f=>f.options.some(o=>o.suggested_ids?.length))) {
           prepareAI('chain')
         }
-        setBusy('本机正在核对归属和成文范围…')
+        setBusy('本机正在核对分配结果和权利要求覆盖范围…')
         try {
           task.report = await api(path+'/assist',{method:'POST',body:{...base,instruction:instruction.trim()}})
         } catch (e) {
           if (e.status===409 || e.status===403) throw e
-          task.fallback = '自动预检未完成，已保留原始候选。请手动预检后再保存。'
+          task.fallback = '自动检查未完成，已保留原始候选。请点击「保存前检查改动」。'
         }
         if (!active) return
         const family = task.report?.follow_up
@@ -866,7 +866,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
         setPins(nextPins)
       },{
         title:'绘制整批通式',formulaInput:true,formulaXSites:sites||null,
-        batchChoices:choices,representativeId:sample?.id,submitLabel:'使用并试算',
+        batchChoices:choices,representativeId:sample?.id,submitLabel:'按此通式预览拆分',
         batchPins:pins,lockGroup:currentGroup?.name,
       })
     } catch (error) { setError(error.message) }
@@ -894,14 +894,14 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     remember()
     setError('')
     setTrial(null)
-    setBusy(`本机正在拆分并回拼 ${records.length} 条分子…`)
+    setBusy(`本机正在拆分并还原 ${records.length} 条分子…`)
     try {
       const job = await api(path,{method:'POST',body:{
         core:value.trim(), expected_head:expectedHead, atom_choices:atomChoices(atomText),
         ...(pending?.length?{pins:pending}:{}),
         ...(instruction.trim()?{check_cut_preference:true}:{}),
       }})
-      if (!job.job_id) throw new Error('未收到整批拆分任务编号，请重新试算。')
+      if (!job.job_id) throw new Error('未收到整批拆分任务编号，请重新预览。')
       setRestored(null)
       setResuming(false)
       // A local probe must not overwrite the original drawing's resume reference.
@@ -919,7 +919,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     }
   }
 
-  return <Modal wide title="画通式拆整批" onClose={requestClose} pending={!closing&&!overwrite&&busy}>
+  return <Modal wide title="自定义通式并批量拆分" onClose={requestClose} pending={!closing&&!overwrite&&busy}>
     <fieldset ref={panel} className="batch-drawing" disabled={!!busy||disabled}>
       {trial&&<div className="drawing-edit-bar">
         <span>{expectedHead?'按现稿重拆':'首次拆分'} · {records.length} 条输入 · 尚未保存</span>
@@ -928,7 +928,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
         </button>
       </div>}
       <div className="drawing-inputs" hidden={!!trial&&!editing}>
-      <p>按这张通式检查本批 {records.length} 条输入，确认前不会修改草稿。</p>
+      <p>绘制、输入或选择通式，预览 {records.length} 个分子的拆分结果。确认保存前，当前草稿保持不变。</p>
       {!!structureLocks?.length&&<details className="drawing-pins">
         <summary>已锁定 {structureLocks.length} 处骨架</summary>
         <p>修改时须保留高亮选区。解除后可在新版本中调整，不会修改原稿。</p>
@@ -939,12 +939,12 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
             解除骨架锁 {index+1}
           </button>}
         </div>)}
-        {(trial||previous)&&<p>请先完成或退出本次试算，再重新打开后解除。</p>}
+        {(trial||previous)&&<p>请先完成或退出本次预览，再重新打开后解除。</p>}
       </details>}
       {!!pins.length&&<details className="drawing-pins">
-        <summary>本次试算保留 {pins.length} 处选区</summary>
+        <summary>本次预览保留 {pins.length} 处选区</summary>
         {pins.map((pin,index)=><div key={index}>
-          <Mol smiles={pin.core} xSites={pin.x_sites} atoms={pin.atoms} compact alt={'待锁定选区 '+(index+1)}/>
+          <Mol smiles={pin.core} xSites={pin.x_sites} atoms={pin.atoms} compact alt={'待固定的骨架 '+(index+1)}/>
           <button type="button" className="text-button" onClick={()=>change(setPins,pins.filter((_,i)=>i!==index))}>
             取消选区 {index+1} 的锁定
           </button>
@@ -952,11 +952,11 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
       </details>}
       {initialFormula&&!core&&!trial&&<button type="button" className="button secondary small"
         onClick={()=>reuse(initialFormula)}>继续核对 {initialFormula.name}</button>}
-      {formulas?.length>0&&<Field label="沿用本稿通式"><select value="" onChange={e=>reuse(formulas[Number(e.target.value)])}>
-        <option disabled value="">选择已有通式，继续核对示教与例外</option>
+      {formulas?.length>0&&<Field label="选择已有通式"><select value="" onChange={e=>reuse(formulas[Number(e.target.value)])}>
+        <option disabled value="">选择本稿中的通式</option>
         {formulas.map((group,i)=><option key={group.name} value={i}>{group.name}</option>)}
       </select></Field>}
-      {scratch?.unavailable&&<p role="status">暂存服务不可用，可以继续试算和预检。</p>}
+      {scratch?.unavailable&&<p role="status">暂存服务不可用，可以继续预览和保存前检查。</p>}
       {scratch?.draft&&!trial&&!core&&!busy&&<div>
         <button type="button" className="button secondary small" onClick={()=>recover(scratch.draft)}>恢复暂存的选择</button>
         <p>暂存{choiceSummary(scratch.draft)}。仅恢复当前账号在本稿暂存的偏好和选择，不会发送模型请求。</p>
@@ -968,28 +968,28 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
           setRestored(null)
           setInstruction('')
           setError('')
-          setBusy('正在恢复本机试算…')
+          setBusy('正在恢复本机预览…')
           setJobId(resumeId)
-        }}>仅恢复通式和候选</button>
+        }}>恢复上次通式和候选</button>
         <p>恢复本标签页上次提交的图和本机候选。未保存的偏好、勾选和模型请求不会重放。</p>
       </div>}
       <div className="drawing-input">
         <Field label="整批通式 SMILES">
           <input className="mono" maxLength={4000} autoFocus value={core}
-            placeholder="支持 [*:1]、R1 或 *，也可以打开画布绘制"
+            placeholder="支持 [*:1]、R1 或 *，也可以在画布中绘制"
             onChange={e=>change(setCore,e.target.value)}/>
         </Field>
-        <button type="button" className="button secondary" onClick={()=>draw()}><Pencil size={15}/>打开画布</button>
-        <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或打开画布绘制':undefined} onClick={()=>run(core,!!original)}>试算整批</button>
+        <button type="button" className="button secondary" onClick={()=>draw()}><Pencil size={15}/>绘制通式</button>
+        <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或在画布中绘制':undefined} onClick={()=>run(core,!!original)}>预览批量拆分结果</button>
       </div>
       <RepresentativeInput records={records} onDraw={draw} replacing={!!(core||atoms)}/>
-      <Field label="本次整批拆分偏好（可选）">
+      <Field label="拆分要求（选填）">
         <input value={instruction} maxLength={300} placeholder="例如 R1 为亚甲基，R2 为单键直连"
           onChange={e=>change(setInstruction,e.target.value)}/>
       </Field>
       {autoAdvice&&<label className="check-inline">
         <input type="checkbox" checked={allowAdvice} onChange={e=>change(setAllowAdvice,e.target.checked)}/>
-        本机无法判定时允许向 WorkBuddy 发送偏好原文、匿名切口特征与示教统计。不会自动附上结构式，请勿填写机密信息。
+        本机无法判定时允许向 WorkBuddy 发送偏好原文、匿名切口特征与拆分示例统计。不会自动附上结构式，请勿填写机密信息。
       </label>}
       <details className="drawing-atoms">
         <summary>原子变量 X（选填）</summary>
@@ -1009,15 +1009,15 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
           change(setCore,original.core)
           setAtoms(original.atoms)
           setTrial(original.trial)
-        }}>返回原通式</button> 补位仅在本机试算，返回将放弃本次补位选择。
+        }}>返回原通式</button> 补位仅在本机预览，返回将放弃本次补位选择。
       </div>}
       {!trial&&error&&<div role="alert" className="alert error">{error}</div>}
       {trial&&<DrawingResults key={trial.jobId} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore} {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError}}/>}
     </fieldset>
     {closing&&<DecisionDialog title="还有未暂存的选择" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setClosing(null)}>
-      <p>{!trial&&'修改前的试算中，'}{choiceSummary(closing.draft)}。</p>
-      <p>暂存保留试算时的偏好、选区和选择，不生成版本。归属锁定、授权和未试算的修改不会保留。</p>
-      {scratch?.unavailable&&<p role="alert">暂存服务不可用。可继续核对或预检后保存新版本。</p>}
+      <p>{!trial&&'修改前的预览中，'}{choiceSummary(closing.draft)}。</p>
+      <p>暂存保留预览时的偏好、选区和选择，不生成版本。锁定设置、AI 授权和未预览的修改不会保留。</p>
+      {scratch?.unavailable&&<p role="alert">暂存服务不可用。可以继续核对并另存新版本。</p>}
       {!!stashError&&<p role="alert" className="field-error">{stashError} 本次选择仍在窗口中。</p>}
       <div className="modal-footer">
         <button type="button" className="text-button" disabled={!!busy} onClick={onClose}>放弃选择</button>
@@ -1027,7 +1027,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
       </div>
     </DecisionDialog>}
     {release&&<DecisionDialog title="解除骨架锁" busy={!!busy} pending={busy} onBack={()=>setRelease(null)}>
-      <p>将解除骨架锁 {release.index+1} 并另存版本。其他骨架锁和已确认的分子归属保持不变，当前未提交的图和偏好不会写入。</p>
+      <p>将解除骨架锁 {release.index+1} 并另存版本。其他骨架锁和已确认的分子拆分结果保持不变，当前未提交的图和偏好不会写入。</p>
       <div className="modal-footer">
         <button type="button" className="button secondary" data-initial-focus disabled={!!busy} onClick={()=>setRelease(null)}>返回</button>
         <button type="button" className="button primary" disabled={!!busy} onClick={async()=>{
@@ -1043,7 +1043,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     {overwrite&&<DecisionDialog title="覆盖已有暂存？" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setOverwrite(null)}>
       <p>原暂存包含{choiceSummary(scratch.draft)}。</p>
       <p>本次将暂存{choiceSummary(overwrite.draft)}。</p>
-      {scratch.draft.job_id!==overwrite.draft.job_id&&<p>两次试算的任务不同。</p>}
+      {scratch.draft.job_id!==overwrite.draft.job_id&&<p>两次预览的任务不同。</p>}
       {scratch.draft.instruction!==overwrite.draft.instruction&&<p>拆分偏好已改变。</p>}
       <p>每份基础稿只保留你的一份暂存。覆盖后无法恢复原暂存，草稿版本不变。</p>
       <div className="modal-footer">

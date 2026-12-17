@@ -97,7 +97,7 @@ export default function CombinationMatrix({data, scope, onLocate, limitsEnabled,
   return <section className="cm-panel" aria-label="成文组合矩阵">
     <div className="cm-heading"><div><h3>成文组合矩阵</h3>
       <p>{group.name} · 按两个位点交叉查看</p></div>
-      {limitsEnabled && <span className="cm-badge">已启用关联限定</span>}
+      {limitsEnabled && <span className="cm-badge">已启用取代基组合限制</span>}
     </div>
     <div className="cm-legend"><span><i className="cm-dot cm-source"/>输入编号</span>
       <span><i className="cm-dot cm-extra"/>成文额外结构</span>
@@ -128,7 +128,7 @@ export default function CombinationMatrix({data, scope, onLocate, limitsEnabled,
       <Mol smiles={unplacedWitness.smiles} compact monochrome alt="未定位的额外结构示例"/>
     </div> : selected && <div className="cm-detail">
       <div><strong>{pairLabel(selected)}</strong>
-        <p>{original ? '输入结构 · '+selected.ids.join('、') : '成文范围核算提供的额外结构示例'}</p>
+        <p>{original ? '输入结构 · '+selected.ids.join('、') : '权利要求覆盖范围核算提供的额外结构示例'}</p>
         {original && onLocate && <div className="cm-actions">{selected.ids.map(id=>
           <button type="button" key={id} onClick={()=>onLocate(id)}>溯源 {id}</button>)}</div>}
       </div>

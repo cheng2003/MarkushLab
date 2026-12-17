@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { prepareAI, prepareOnIntent, usePreviewRequest } from './aiPreview'
 
-const toolLabels = {inspect:'检查切口与示教', compare:'比较归属差异', trial:'重新试算整批',
+const toolLabels = {inspect:'检查切口与拆分示例', compare:'比较分配结果差异', trial:'重新检查全部分子',
   finish:'推荐已核验方案', abstain:'交给人工', request:'请求未完成'}
 
 export function preselected(report) {
@@ -26,8 +26,8 @@ export function useCutComparison({path, body, instruction, onBusy, onError}) {
   async function compare(mode, include) {
     clear()
     const id = request.current
-    const message=mode==='local'?'本机正在比较切法并逐条回拼…'
-      : mode==='multi'?'正在请求 WorkBuddy AI 多轮试算…':'正在检查单轮推荐的候选切法…'
+    const message=mode==='local'?'本机正在比较拆分方式并逐条还原…'
+      : mode==='multi'?'正在请求 WorkBuddy AI 多轮分析…':'正在检查单轮推荐的候选拆分方式…'
     await runPreview(message,path+'/compare',{
       ...body, instruction:instruction.trim(), use_model:mode!=='local',
       model_mode:mode==='single'?'single':'multi', include_structures:mode!=='local' && include,
@@ -38,7 +38,7 @@ export function useCutComparison({path, body, instruction, onBusy, onError}) {
   return {comparison:preview?.comparison, trial:preview?.trial, chooseTrial, compare, clear}
 }
 
-export default function ComparisonControls({title='比较其他切法',children,available,busy,held=[],onClear,onCompare,comparison,selectedTrial,chooseTrial,emptyHint,advanced=false}) {
+export default function ComparisonControls({title='比较其他拆分方式',children,available,busy,held=[],onClear,onCompare,comparison,selectedTrial,chooseTrial,emptyHint,advanced=false}) {
   const [share,setShare] = useState(false)
   const resultRef=useRef(null)
   useEffect(()=>{
@@ -49,11 +49,11 @@ export default function ComparisonControls({title='比较其他切法',children,
   const empty=comparison?.candidates===0 && !comparison.trials.length
   const requested=comparison && comparison.mode!=='local'
   const heading=empty ? (requested&&comparison.rounds===0?'没有可比较的整批方案，未调用 AI':'没有可比较的整批方案')
-    : !requested ? '' : comparison.model_status==='abstained'?'AI 未推荐切法'
+    : !requested ? '' : comparison.model_status==='abstained'?'AI 未推荐拆分方式'
     : comparison.model_status==='overridden'?'AI 建议未通过本机优先级核对'
     : comparison.model_status==='recommended'&&comparison.preselected!=null
       ? 'AI 推荐方案 '+comparison.preselected+'，请核对后再填入'
-    : comparison.rounds===0?'本次未取得 AI 建议':'未自动选定切法，请核对'
+    : comparison.rounds===0?'本次未取得 AI 建议':'未自动选定拆分方式，请核对'
   const run = mode=>{
     const include = share && mode!=='local'
     setShare(false)
@@ -63,27 +63,27 @@ export default function ComparisonControls({title='比较其他切法',children,
     <summary onClick={event=>{
       if (available&&!busy&&!event.currentTarget.parentElement.open) prepareAI('chain')
     }}>{advanced&&'高级设置 · '}<span>{title}</span>{held.length>0?' · 已留人工 '+held.length+' 条':''}</summary>
-    <p>仅预览可回拼的方案，保留已选取值和受保护的编号。</p>
+    <p>仅预览可还原的方案，保留已选取值和受保护的编号。</p>
     {children}
     <div className="chips">
       <button type="button" className="button secondary small" disabled={busy}
-        onClick={()=>run('local')}>本机比较</button>
+        onClick={()=>run('local')}>本地算法比较</button>
       {available&&<>
         <button type="button" className="button secondary small" disabled={busy} {...prepareOnIntent('chain',!busy)}
-          onClick={()=>run('single')}>让 AI 单轮推荐</button>
+          onClick={()=>run('single')}>AI 单次推荐</button>
         <button type="button" className="button secondary small" disabled={busy} {...prepareOnIntent('chain',!busy)}
-          onClick={()=>run('multi')}>让 AI 多轮试算</button>
+          onClick={()=>run('multi')}>AI 多轮分析</button>
       </>}
       {held.length>0&&<button type="button" className="text-button" disabled={busy}
         onClick={onClear}>取消保留 {held.length} 条</button>}
     </div>
-    {available&&<small className="muted">AI 比较会向 WorkBuddy 发送偏好、匿名切口特征、示教匹配数和试算汇总。请勿填写机密信息。</small>}
+    {available&&<small className="muted">AI 比较会向 WorkBuddy 发送偏好、匿名切口特征、拆分示例匹配数和预览汇总。请勿填写机密信息。</small>}
     {available&&<label className="ai-checkbox-row">
       <input type="checkbox" disabled={busy} checked={share} onChange={e=>setShare(e.target.checked)}/>
       仅本次比较向 WorkBuddy 提供最多 3 条分子结构和对应候选片段
     </label>}
     {held.length>0&&<p>本次比较留给人工的编号为 {held.join('、')}。关闭编辑窗口后清除。</p>}
-    {!!comparison&&<div role="region" aria-label="切法比较结果">
+    {!!comparison&&<div role="region" aria-label="拆分方式比较结果">
       <div ref={resultRef} className={heading?'comparison-result':''} role="status">
         {heading&&<strong>{heading}</strong>}
         {empty&&emptyHint ? '。'+emptyHint : comparison.note&&<p>{comparison.note}</p>}
@@ -95,10 +95,6 @@ export default function ComparisonControls({title='比较其他切法',children,
         {!!comparison.local_preview&&comparison.local_preview!==comparison.local_selected&&
           <small>按偏好核对后优先方案 {comparison.local_preview}</small>}
         {comparison.model_selected&&comparison.model_status!=='needs_input'&&<small>模型建议方案 {comparison.model_selected}</small>}
-        {comparison.prechecked>0&&<small>本机已核对 {comparison.prechecked} 类切口的化学特征</small>}
-        {comparison.rounds>0&&<small>模型请求 {comparison.rounds} 轮</small>}
-        {!!comparison.timing&&<small>用时 {((comparison.timing.request_ms??comparison.timing.total_ms)/1000).toFixed(1)} 秒
-          {comparison.timing.cache_hits>0&&' · 复用 '+comparison.timing.cache_hits+' 次本机核验'}</small>}
       </div>
       {!!comparison.skipped&&<p>另有 {comparison.skipped} 个候选类别超出本次比较上限。</p>}
       {!!comparison.history?.length&&<details>
@@ -107,27 +103,29 @@ export default function ComparisonControls({title='比较其他切法',children,
           {toolLabels[event.tool]||'请求未完成'}
           {event.trial&&' · 方案 '+event.trial}
           {event.evidence&&' · '+event.evidence.length+' 个切口类别'}
-          {event.changed!=null&&' · '+event.changed+' 条归属不同'}
+          {event.changed!=null&&' · '+event.changed+' 条分配结果不同'}
           {event.status!=='ok'&&' · 未采用'}
         </li>)}</ol>
       </details>}
       {comparison.trials.map(trial=><button type="button" key={trial.trial}
         className="chain-trial" disabled={busy||!trial.passed}
         aria-pressed={selectedTrial===trial.trial} onClick={()=>chooseTrial(trial)}>
-        <b>{trial.source==='local'?'本机':'AI 试算'}方案 {trial.trial}</b>
-        <span>{trial.passed?'回拼 '+trial.after+' / '+trial.proposal.repair_preview.total+' · '+trial.classes+' 类':'整批核验未通过'}</span>
-        {trial.passed&&<span>{trial.scope_complete?'范围已核完':'范围未核完'} · {trial.extras
-          ? <>已发现{!trial.scope_complete&&'至少'} {trial.extras} 个额外结构</> : '本次未发现额外结构'}</span>}
-        {trial.preference_match===true&&<small>原子归属符合所填偏好</small>}
+        <b>{trial.source==='local'?'本机':'AI 预览'}方案 {trial.trial}</b>
+        <span>{trial.passed?'还原 '+trial.after+' / '+trial.proposal.repair_preview.total+' · '+trial.classes+' 类':'整批核验未通过'}</span>
+        {trial.passed&&(!trial.scope_complete||trial.extras>0)&&<span>
+          {!trial.scope_complete&&'范围尚未核验完'}
+          {trial.extras>0&&<>{!trial.scope_complete?' · 至少 ':''}{trial.extras} 个输入以外的结构</>}
+        </span>}
+        {trial.preference_match===true&&<small>原子位置符合所填偏好</small>}
         {trial.preference_conflict&&<small>{trial.preference_conflict}</small>}
         {trial.description&&<small className="muted">切口示例 · {trial.description}</small>}
       </button>)}
       {comparison.differences?.map(d=><p className="muted" key={d.trials.join('-')}>
-        方案 {d.trials.join(' 和 ')} 有 {d.changed} 条归属不同
+        方案 {d.trials.join(' 和 ')} 有 {d.changed} 条分配结果不同
         {d.changed>0&&'（'+Object.keys(d.by_site).join('、')+'）'}
         {!!(d.only_first+d.only_second)&&'，另有 '+(d.only_first+d.only_second)+' 条只在其中一份建议中'}
       </p>)}
-      {comparison.trials.filter(trial=>trial.passed).length>1&&<small>多个方案可回拼，请根据代表图确认变量归属。</small>}
+      {comparison.trials.filter(trial=>trial.passed).length>1&&<small>多个方案可还原，请根据代表图确认变量分配。</small>}
     </div>}
   </details>
 }

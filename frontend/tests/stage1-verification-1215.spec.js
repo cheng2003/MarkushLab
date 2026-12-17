@@ -25,7 +25,7 @@ async function waitCoverageDone(page, project, revisionId) {
   throw new Error('Coverage job timed out')
 }
 
-test('合成吡啶 2x2 组合矩阵、只读关联限定预览、写入、取消与恢复上一版', async ({ page }) => {
+test('合成吡啶 2x2 组合矩阵、只读预览取代基组合限制、写入、取消与恢复上一版', async ({ page }) => {
   const project = await openProject(page, '验证6 · 吡啶2x2组合矩阵')
   const root = `/api/projects/${project}`
   const csv = 'id,SMILES\nP1,Cc1ccnc(F)c1\nP2,CCc1ccnc(F)c1\nP3,Cc1ccnc(Cl)c1\n'
@@ -59,7 +59,7 @@ test('合成吡啶 2x2 组合矩阵、只读关联限定预览、写入、取消
   await page.reload()
   const matrix = page.getByRole('region', { name: '成文组合矩阵' })
   await expect(matrix).toHaveCount(0)
-  await page.getByRole('button',{name:/^成文范围.*有额外结构/}).click()
+  await page.getByRole('button',{name:/^权利要求覆盖范围/}).click()
   await expect(matrix).toBeVisible()
   await expect(matrix.getByRole('button', { name: '额外结构', exact: true })).toBeVisible()
   await expect(matrix.getByRole('button', { name: 'P1', exact: true })).toBeVisible()
@@ -72,9 +72,9 @@ test('合成吡啶 2x2 组合矩阵、只读关联限定预览、写入、取消
   // Open readonly combination-limits preview modal and close -> version count MUST NOT change
   const beforeProj = await (await page.request.get(root)).json()
   await matrix.getByRole('button', { name: '预览按已列组合收窄范围', exact: true }).click()
-  const limModal = page.getByRole('dialog', { name: '关联限定预览' })
+  const limModal = page.getByRole('dialog', { name: '预览取代基组合限制' })
   await expect(limModal).toBeVisible()
-  await expect(limModal).toContainText('成文覆盖 3 → 3 / 3')
+  await expect(limModal).toContainText('草稿覆盖分子 3 → 3 / 3')
   const release = page.waitForResponse(r=>r.url().endsWith(root+'/previews/discard'))
   await page.keyboard.press('Escape')
   await expect(limModal).toHaveCount(0)
@@ -97,8 +97,8 @@ test('合成吡啶 2x2 组合矩阵、只读关联限定预览、写入、取消
 
   const draft = page.getByRole('region', { name: '基础权利要求草稿' })
   await expect(draft.getByText(/程序核验通过/)).toBeVisible()
-  await draft.getByRole('button',{name:/^成文范围.*已限定组合/}).click()
-  await expect(matrix.getByText('已启用关联限定', { exact: true })).toBeVisible()
+  await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
+  await expect(matrix.getByText('已启用取代基组合限制', { exact: true })).toBeVisible()
   await expect(matrix.getByRole('button', { name: '未列入限定', exact: true })).toBeVisible()
 
   // Verify Word download is valid docx
@@ -109,13 +109,13 @@ test('合成吡啶 2x2 组合矩阵、只读关联限定预览、写入、取消
   expect((await wResp.body()).slice(0, 2).toString()).toBe('PK')
 
   // Cancel limits via preview modal -> returns to expanded state
-  await draft.getByRole('button', { name: '取消关联限定', exact: true }).click()
-  const unlimModal = page.getByRole('dialog', { name: '取消关联限定' })
+  await draft.getByRole('button', { name: '取消取代基组合限制', exact: true }).click()
+  const unlimModal = page.getByRole('dialog', { name: '取消取代基组合限制' })
   await expect(unlimModal).toBeVisible()
-  await expect(unlimModal).toContainText('成文范围有扩展')
+  await expect(unlimModal).toContainText('草稿还覆盖了其他结构')
   await unlimModal.getByRole('button', { name: '取消限定并生成新版本', exact: true }).click()
   await expect(unlimModal).toHaveCount(0)
-  await draft.getByRole('button',{name:/^成文范围.*有额外结构/}).click()
+  await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
   await expect(matrix.getByRole('button', { name: '额外结构', exact: true })).toBeVisible()
 
   // Restore previous limited revision via API/UI and verify clean state returns
@@ -162,13 +162,13 @@ test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷�
 
   await page.reload()
   const beforeState = await (await page.request.get(root)).json()
-  await expect(page.getByRole('button',{name:'收起方案',exact:true})).toHaveAttribute('aria-expanded','true')
-  const uniqueCard = page.getByRole('article', { name: '唯一通式' })
-  await expect(uniqueCard.getByRole('button', { name: '查看唯一通式草稿', exact: true })).toBeVisible()
+  await expect(page.getByRole('button',{name:'收起通式方案',exact:true})).toHaveAttribute('aria-expanded','true')
+  const uniqueCard = page.getByRole('article', { name: '单一通式' })
+  await expect(uniqueCard.getByRole('button', { name: '预览单一通式草稿', exact: true })).toBeVisible()
 
   // Open readonly preview modal, close, reload -> head_id & version count unchanged!
-  await uniqueCard.getByRole('button', { name: '查看唯一通式草稿', exact: true }).click()
-  const modal = page.getByRole('dialog', { name: '唯一通式预览' })
+  await uniqueCard.getByRole('button', { name: '预览单一通式草稿', exact: true }).click()
+  const modal = page.getByRole('dialog', { name: '单一通式预览' })
   await expect(modal).toBeVisible()
   await expect(modal).toContainText('当前稿保持不变')
   await page.keyboard.press('Escape')
@@ -179,10 +179,10 @@ test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷�
   expect(afterClose.versions.length).toBe(beforeState.versions.length)
 
   // Now explicitly adopt unique scheme
-  await expect(page.getByRole('button',{name:'收起方案',exact:true})).toHaveAttribute('aria-expanded','true')
-  await uniqueCard.getByRole('button', { name: '查看唯一通式草稿', exact: true }).click()
+  await expect(page.getByRole('button',{name:'收起通式方案',exact:true})).toHaveAttribute('aria-expanded','true')
+  await uniqueCard.getByRole('button', { name: '预览单一通式草稿', exact: true }).click()
   await expect(modal).toBeVisible()
-  await modal.getByRole('button', { name: '采用此方案', exact: true }).click()
+  await modal.getByRole('button', { name: '采用为当前草稿', exact: true }).click()
   await expect(modal).toHaveCount(0)
   await expect(uniqueCard).toContainText('当前编辑')
 
@@ -192,15 +192,15 @@ test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷�
 
   // Preview grouped scheme -> close -> head unchanged -> adopt -> back to grouped
   const groupedCard = page.getByRole('article', { name: '分组通式' })
-  await groupedCard.getByRole('button', { name: '查看分组通式草稿', exact: true }).click()
+  await groupedCard.getByRole('button', { name: '预览分组通式草稿', exact: true }).click()
   const gModal = page.getByRole('dialog', { name: '分组通式预览' })
   await expect(gModal).toBeVisible()
   await expect(gModal).toContainText('采用后将回到该方案上次保存的版本')
   await page.keyboard.press('Escape')
   expect((await (await page.request.get(root)).json()).project.head_id).toBe(afterAdopt.project.head_id)
 
-  await groupedCard.getByRole('button', { name: '查看分组通式草稿', exact: true }).click()
-  await gModal.getByRole('button', { name: '采用此方案', exact: true }).click()
+  await groupedCard.getByRole('button', { name: '预览分组通式草稿', exact: true }).click()
+  await gModal.getByRole('button', { name: '采用为当前草稿', exact: true }).click()
   await expect(gModal).toHaveCount(0)
   await expect(groupedCard).toContainText('当前编辑')
   expect((await (await page.request.get(root)).json()).project.head_id).toBe(rev1)
@@ -303,7 +303,7 @@ test('局部对称等价分子在浏览器追溯面板展示等价说明与位�
   await expect(draft.getByText(/程序核验通过/)).toBeVisible()
   // Quick trace bar shows 位1 / 位2 highlight toggles
   const quickBar = page.locator('.trace-quick-bar')
-  await expect(quickBar).toContainText('回拼一致')
+  await expect(quickBar).toContainText('还原一致')
   const pos1 = quickBar.getByRole('button', { name: '位1', exact: true }).first()
   const pos2 = quickBar.getByRole('button', { name: '位2', exact: true }).first()
   await expect(pos1).toBeVisible()
@@ -354,10 +354,10 @@ test('复杂连接与非观测额外组合不被简化组合矩阵误导', async
   await expect(page.getByRole('region', { name: '成文组合矩阵' })).toHaveCount(0)
   const limit = page.getByRole('button', { name: '预览按已列组合收窄范围', exact: true })
   await expect(limit).toHaveCount(0)
-  await page.getByRole('button',{name:/^成文范围.*有额外结构/}).click()
+  await page.getByRole('button',{name:/^权利要求覆盖范围/}).click()
   await expect(page.getByRole('region', { name: '成文组合矩阵' })).toHaveCount(0)
   await limit.click()
-  await expect(page.getByRole('dialog', {name:'关联限定预览'})).toContainText('成文覆盖')
+  await expect(page.getByRole('dialog', {name:'预览取代基组合限制'})).toContainText('草稿覆盖分子')
   await page.keyboard.press('Escape')
 
   // 2. Non-observed explicit combination (unobserved extra example outside observed grid) -> MUST NOT show simplified matrix
@@ -394,7 +394,7 @@ test('复杂连接与非观测额外组合不被简化组合矩阵误导', async
   const { revision_id: rev2 } = await r2Resp.json()
   await waitCoverageDone(page, project, rev2)
   await page.reload()
-  await page.getByRole('button',{name:/^成文范围/}).click()
+  await page.getByRole('button',{name:/^权利要求覆盖范围/}).click()
   await expect(page.getByRole('region', { name: '成文组合矩阵' })).toHaveCount(0)
 })
 
@@ -581,7 +581,7 @@ test('多组独立 R 位缺值防堆叠、母核对比弹窗、全部通过绿�
   await pyGroup.getByRole('button', { name: '核对母核与变量', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '核对母核与变量', exact: true })
   await expect(dialog).toContainText('X1=N')
-  await expect(dialog).toContainText('有 2 条在上个版本回拼一致')
+  await expect(dialog).toContainText('有 2 条在上个版本还原一致')
   await expect(dialog.getByRole('img', { name: '上个版本的母核' })).toBeVisible()
   await dialog.getByRole('button', { name: '恢复上个版本…', exact: true }).click()
   await page.getByRole('dialog', { name: '恢复历史版本' }).getByRole('button', { name: '取消', exact: true }).click()
@@ -635,10 +635,10 @@ test('多组独立 R 位缺值防堆叠、母核对比弹窗、全部通过绿�
   await expect(page.locator('.finding-group').getByRole('button', { name: '核对母核与变量' })).toHaveCount(0)
   await draft.getByRole('button', { name: /核验/ }).click()
   await expect(draft.getByRole('region', { name: '核验详情' })).toBeVisible()
-  await draft.getByRole('button', { name: /片段溯源/ }).click()
-  await expect(draft.getByRole('region', { name: '片段溯源' })).toBeVisible()
-  await draft.getByRole('button', { name: /成文范围/ }).click()
-  await expect(draft.getByRole('region', { name: '成文范围' })).toBeVisible()
+  await draft.getByRole('button', { name: /取代基来源/ }).click()
+  await expect(draft.getByRole('region', { name: '取代基来源' })).toBeVisible()
+  await draft.getByRole('button', { name: /权利要求覆盖范围/ }).click()
+  await expect(draft.getByRole('region', { name: '权利要求覆盖范围' })).toBeVisible()
   await expect(draft.getByRole('button', { name: '预览按已列组合收窄范围' })).toHaveCount(0)
 })
 
@@ -687,7 +687,7 @@ test('串联变量统一提供批量处理切分入口，并验证窄屏草稿�
 })
 
 test('母核删去桥接位置先对比，返回画布不改稿，确认备选后刷新保持一致', async ({page}, testInfo) => {
-  const project = await openProject(page,'桥接迁移试算')
+  const project = await openProject(page,'桥接迁移预览')
   const root = '/api/projects/'+project
   const upload = await page.request.post(root+'/imports',{headers:HEADERS, multipart:{file:{
     name:'bridge.csv',mimeType:'text/csv',buffer:Buffer.from('id,SMILES\na,CN1CCNCC1\nb,CN1CCOCC1\n'),
@@ -711,8 +711,8 @@ test('母核删去桥接位置先对比，返回画布不改稿，确认备选�
   await editor.getByRole('button',{name:'载入画布',exact:true}).click()
   await save.click()
   const decision = page.getByRole('dialog',{name:'核对母核变化'})
-  await expect(decision).toContainText('回拼一致 2 → 0 / 2')
-  await expect(decision).toContainText('回拼一致 2 → 2 / 2')
+  await expect(decision).toContainText('还原一致 2 → 0 / 2')
+  await expect(decision).toContainText('还原一致 2 → 2 / 2')
   await expect.poll(()=>decision.locator('img').evaluateAll(images=>images.every(i=>i.naturalWidth>0))).toBeTruthy()
   await decision.screenshot({path:testInfo.outputPath('bridge-preview.png')})
   await decision.getByRole('button',{name:'返回画布'}).click()
@@ -730,7 +730,7 @@ test('母核删去桥接位置先对比，返回画布不改稿，确认备选�
   expect(data.stage1_draft.text_audit.ok).toBeTruthy()
 })
 
-test('比较切法可排除整类，切换方案并在人工确认后保存', async ({page},testInfo)=>{
+test('比较拆分方式可排除整类，切换方案并在人工确认后保存', async ({page},testInfo)=>{
   const project=await openProject(page,'比较串联变量')
   const root='/api/projects/'+project
   const csv='id,SMILES\nA,Oc1ccc(OCN)cc1\nB,Oc1ccc(OCCN)cc1\nC,Oc1ccc(OCCN)cc1\n'
@@ -750,10 +750,10 @@ test('比较切法可排除整类，切换方案并在人工确认后保存', as
   await page.reload()
   await page.getByRole('region',{name:/基础.*权利要求草稿/}).getByRole('button',{name:'批量处理切分'}).click()
   const dlg=page.getByRole('dialog')
-  await dlg.getByText('比较其他切法',{exact:true}).click()
-  const compare=dlg.getByRole('button',{name:'本机比较'})
+  await dlg.getByText('比较其他拆分方式',{exact:true}).click()
+  const compare=dlg.getByRole('button',{name:'本地算法比较'})
   await compare.click()
-  const options=dlg.getByRole('region',{name:'切法比较结果'})
+  const options=dlg.getByRole('region',{name:'拆分方式比较结果'})
   await expect(options.getByRole('button')).toHaveCount(2)
   await expect(options.getByRole('button',{pressed:true})).toHaveCount(0)
   await expect(dlg.locator('.chain-class-preview')).toHaveCount(0)
@@ -763,7 +763,7 @@ test('比较切法可排除整类，切换方案并在人工确认后保存', as
   await dlg.locator('.chain-class-preview summary').first().click()
   await dlg.getByRole('button',{name:'这类留给人工'}).click()
   await compare.click()
-  await expect(options).toContainText('没有可比较的常规切法')
+  await expect(options).toContainText('没有可比较的常规拆分方式')
   await dlg.getByRole('button',{name:'取消保留 2 条'}).click()
   await compare.click()
   const other=options.getByRole('button',{name:/本机方案 2/})
@@ -809,7 +809,7 @@ test('旧稿在画布直接重算已保存的图，原版本在确认前不变',
   const dlg=page.getByRole('dialog',{name:/编辑结构 · 式/})
   await dlg.getByRole('button',{name:'重算已保存的图'}).click()
   const compare=page.getByRole('dialog',{name:'核对母核变化'})
-  await expect(compare).toContainText('回拼一致 1 → 2 / 2')
+  await expect(compare).toContainText('还原一致 1 → 2 / 2')
   const getHead=async()=>(await (await page.request.get(root)).json()).project.head_id
   expect(await getHead()).toBe(head)
   await compare.getByRole('button',{name:'保存重算结果'}).click()
@@ -849,7 +849,7 @@ test('旧版核验不展示对照，实际审核提交时绑定当前页面的�
     await route.fulfill({response,json:data})
   })
   await page.reload()
-  await expect(page.locator('.stat').filter({hasText:'整稿回拼'})).toBeVisible({timeout:18000})
+  await expect(page.locator('.stat').filter({hasText:'可还原原分子'})).toBeVisible({timeout:18000})
   await expect(page.getByRole('region',{name:'核验结果对照'})).toHaveCount(0)
   await page.unroute('**'+path)
   await page.reload()
@@ -862,16 +862,16 @@ test('旧版核验不展示对照，实际审核提交时绑定当前页面的�
   expect((await (await page.request.get(path)).json()).stage1_assessment.reviewed).toEqual(current)
 })
 
-test('另一窗口保存新版本后，旧预检不能覆盖，原表单可继续查看', async ({page})=>{
+test('另一窗口保存新版本后，旧保存前检查不能覆盖，原表单可继续查看', async ({page})=>{
   const {root,detail} = await freshReference(page,'两窗口同时编辑')
   await page.reload()
-  const full = page.getByRole('button',{name:'编辑完整规则',exact:true})
+  const full = page.getByRole('button',{name:'编辑通式与组合规则',exact:true})
   await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeVisible()
   if (!await full.isVisible()) await page.getByText('更多操作',{exact:true}).click()
   await full.click()
   const editor = page.getByRole('dialog',{name:'编辑基础 Markush规则'})
   await editor.getByLabel('核算口径').selectOption('open')
-  await editor.getByRole('button',{name:'保存新版本并重算'}).click()
+  await editor.getByRole('button',{name:'另存新版本并核验'}).click()
   const impact = page.getByRole('dialog',{name:'核对保存影响'})
   await expect(impact).toContainText('只能部分核算')
   const other = await page.request.post(root+'/revisions',{headers:HEADERS, data:{
@@ -913,10 +913,10 @@ test('三乘三独立位点核对全部额外结构并收窄回三组输入', as
   expect(initial.job.result.verified_ids).toEqual(['T1','T2','T3'])
   await page.reload()
   const draft = page.getByRole('region',{name:'基础权利要求草稿',exact:true})
-  await draft.getByRole('button',{name:/^成文范围/}).click()
-  const scope = draft.getByRole('region',{name:'成文范围'})
-  await expect(scope).toContainText('已发现 6 个额外结构')
-  await expect(scope).toContainText('已核对 9 / 9 组取值')
+  await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
+  const scope = draft.getByRole('region',{name:'权利要求覆盖范围'})
+  await expect(scope).toContainText('还覆盖 6 个输入以外的结构')
+  await expect(scope).not.toContainText('已核对 9 / 9 组取值')
   await expect(scope.getByAltText('已列组合之外的结构示例')).toHaveCount(3)
   const matrix = draft.getByRole('region',{name:'成文组合矩阵'})
   await expect(matrix).toBeVisible()
@@ -931,8 +931,8 @@ test('三乘三独立位点核对全部额外结构并收窄回三组输入', as
     await expect(matrix.locator('.cm-detail').getByAltText('所选组合结构')).toBeVisible()
   }
   await matrix.getByRole('button',{name:'预览按已列组合收窄范围',exact:true}).click()
-  const preview = page.getByRole('dialog',{name:'关联限定预览'})
-  await expect(preview).toContainText('成文覆盖 3 → 3 / 3')
+  const preview = page.getByRole('dialog',{name:'预览取代基组合限制'})
+  await expect(preview).toContainText('草稿覆盖分子 3 → 3 / 3')
   await preview.getByRole('button',{name:'写入限定并生成新版本',exact:true}).click()
   await expect(preview).toHaveCount(0)
   const state = await (await page.request.get(root)).json()
@@ -940,7 +940,7 @@ test('三乘三独立位点核对全部额外结构并收窄回三组输入', as
   const limited = await waitCoverageDone(page, project, state.project.head_id)
   expect(limited.job.result.verified_ids).toEqual(['T1','T2','T3'])
   await page.reload()
-  await draft.getByRole('button',{name:/^成文范围/}).click()
-  await expect(matrix.getByText('已启用关联限定',{exact:true})).toBeVisible()
+  await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
+  await expect(matrix.getByText('已启用取代基组合限制',{exact:true})).toBeVisible()
   await expect(matrix.getByRole('button',{name:'未列入限定',exact:true})).toHaveCount(6)
 })

@@ -35,7 +35,7 @@ def test_local_compare_and_save_respect_exclusion_and_protect_old_rows(pending, 
     assert report["rounds"] == 0 and report["excluded"] == 1
     assert len(report["trials"]) == 2 and report["local_selected"] == 1
     assert report["selected"] is None and report["requires_review"]
-    assert "多种切法" in report["note"]
+    assert "多种拆分方式" in report["note"]
     for trial in report["trials"]:
         assert set(trial["proposal"]["assignments"]) == {"secret-b"}
     assert good(client.get(project))["project"]["head_id"] == head

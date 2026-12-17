@@ -84,7 +84,7 @@ test('历史版本读取中和失败后不能编辑、复核或导出前一版�
   async function unavailable() {
     await expect(draft).toHaveCount(0)
     await expect(page.getByRole('link',{name:/导出.*Word/})).toHaveCount(0)
-    await expect(button(page,'编辑母核 / 变量')).toHaveCount(0)
+    await expect(button(page,'修改通式结构')).toHaveCount(0)
     await expect(button(page,'确认本版本')).toHaveCount(0)
     await expect(button(page,'带差异确认')).toHaveCount(0)
   }
@@ -118,13 +118,13 @@ test('历史版本读取中和失败后不能编辑、复核或导出前一版�
   await expect(link).toHaveAttribute('href',new RegExp(current.id+'/word'))
 })
 
-test('未分配的输入与原始结构缺失导致未评估分开计数，不能显示为全批归属通过',async({page},info)=>{
-  await sample(page,'未分配归属',{incomplete:true})
+test('未分配的输入与原始结构缺失导致未评估分开计数，不能显示为全批分配结果通过',async({page},info)=>{
+  await sample(page,'未分配分配结果',{incomplete:true})
   const draft=draftOf(page)
   await draft.getByRole('button',{name:/核验详情.*未分配 1 条/}).click()
   const checks=draft.getByRole('region',{name:'核验详情'})
-  await expect(checks).toContainText('变量归属 · 未分配 1 条，位置未评估 1 条')
-  await expect(checks).not.toContainText('变量归属 · 通过')
+  await expect(checks).toContainText('变量分配 · 未分配 1 条，位置未评估 1 条')
+  await expect(checks).not.toContainText('变量分配 · 通过')
   await expect(draft.getByText('程序核验通过')).toHaveCount(0)
   await checks.screenshot({path:info.outputPath('unassigned.png')})
 })

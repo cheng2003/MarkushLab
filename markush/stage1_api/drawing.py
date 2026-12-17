@@ -37,7 +37,7 @@ def pin_trial(plan, trial):
         return
     keys = sorted(plan["summary"].get("applied_ids", []))
     if not keys:
-        raise HTTPException(409, "请先选择可按本图回拼的分子，再保存锁定选区。")
+        raise HTTPException(409, "请先选择可按本图还原的分子，再保存锁定选区。")
     plan["structure_add"] = [dict(reference=pin, ids=keys) for pin in trial["pins"]]
     plan["summary"]["pinned_count"] = len(trial["pins"])
 
@@ -50,7 +50,7 @@ def drawing_router(edits, worker, current, local_trials):
         with store.connection() as db:
             current_project = access(db, project, user)
             if current_project["head_id"] != head or current_project["batch_id"] != batch:
-                raise HTTPException(409, "当前批次或基础稿已更新，请重新试算。")
+                raise HTTPException(409, "当前批次或基础稿已更新，请重新预览。")
             if head is None:
                 records = decode(scoped(db,"batches",project,batch)["records"])
                 return Source("",None,fingerprint(encode(records)),""), None, records, None, {}, []
@@ -78,7 +78,7 @@ def drawing_router(edits, worker, current, local_trials):
         with store.connection(write=True) as db:
             current = access(db,project,user)
             if current["batch_id"] != batch or current["head_id"] != body.expected_head:
-                raise HTTPException(409, "当前批次或基础稿已更新，请重新试算。")
+                raise HTTPException(409, "当前批次或基础稿已更新，请重新预览。")
             job = enqueue(db,project,"stage1_draw",batch,payload,job_key(batch,payload))
         worker.wake.set()
         return {"job_id":job, "ai_available":workbuddy_sdk.available()}
@@ -99,7 +99,7 @@ def drawing_router(edits, worker, current, local_trials):
                 raise ValueError("请选择当前稿中的通式和要锁定的结构。")
             ids = sorted(group["assignments"])
             if not ids or not set(ids) <= set(prior["verified_ids"]):
-                raise HTTPException(409, "该组有编号尚未完成回拼。请先核对，或在整批试算中锁定通过的编号。")
+                raise HTTPException(409, "该组有编号尚未完成还原。请先核对，或在批量拆分预览中锁定通过的编号。")
             pins = [structure_locks.validate(pin.model_dump(), group) for pin in body.pins]
             change = {"structure_add": [dict(reference=pin, ids=ids) for pin in pins]}
             reason = f"锁定 {len(pins)} 处骨架，保护 {len(ids)} 条分子"
@@ -122,7 +122,7 @@ def drawing_router(edits, worker, current, local_trials):
             if (payload.get("version") != stage1_drawing.catalog_version(payload["formula"]) or payload["records"] != records
                     or payload["expected_head"] != body.expected_head or payload["rules_digest"] != source.parent_digest
                     or any(payload[k] != value for k,value in context.items())):
-                raise HTTPException(409, "拆分依据已更改，请重新试算。")
+                raise HTTPException(409, "拆分依据已更改，请重新预览。")
             source = replace(source, drawing_job=body.job_id, drawing_digest=fingerprint(job["payload"]+":"+job["result"]))
         return source, previous, records, prior, history, decisions, decode(job["result"])
 
@@ -148,7 +148,7 @@ def drawing_router(edits, worker, current, local_trials):
             job = scoped(db,"jobs",project,body.job_id)
             if (job["status"]!="done" or not job["result"]
                     or fingerprint(job["payload"]+":"+job["result"])!=source.drawing_digest):
-                raise HTTPException(409, "试算依据已更新，请重新核对。")
+                raise HTTPException(409, "预览依据已更新，请重新核对。")
             return write(db,project,user["id"],batch,body,trial,source.drawing_digest)
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/assist")
@@ -160,7 +160,7 @@ def drawing_router(edits, worker, current, local_trials):
             return drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,request)
         report = assist(batch,previous,records,prior,history,decisions,trial,body,compare)
         if drawing_snapshot(project,batch,body,user)[0] != source:
-            raise HTTPException(409, "整批试算依据已更新，请重新核对。")
+            raise HTTPException(409, "批量拆分预览依据已更新，请重新核对。")
         if plan := report.pop("ready_plan"):
             owner = draw_owner(project,batch,body.expected_head,user)
             pin_trial(plan, trial)
@@ -174,14 +174,14 @@ def drawing_router(edits, worker, current, local_trials):
 
     def drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body):
         if body.scope_option:
-            raise HTTPException(409, "范围备选请单独预检，不能与切法比较混用。")
+            raise HTTPException(409, "范围备选请单独检查，不能与拆分方式比较混用。")
         if body.interpret and body.use_model and not (store.root / CHAIN_AI_SETTING).is_file():
             raise HTTPException(409, "自动建议已关闭，请继续使用本机核对。")
         began = monotonic()
         tools = DrawingTools(batch,previous,records,prior,history,decisions,trial,body)
         if body.propagate:
             if body.use_model or body.interpret or body.include_structures:
-                raise HTTPException(400, "按示教复验只使用本机结构。")
+                raise HTTPException(400, "按拆分示例复验只使用本机结构。")
             return dict(trials=[], transfer=tools.transfer(), timing={})
         state = body.model_dump(exclude={"use_model","instruction","model_mode","include_structures","interpret"})
         if "excluded_ids" not in body.model_fields_set:
@@ -201,7 +201,7 @@ def drawing_router(edits, worker, current, local_trials):
         source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
         report = drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body)
         if drawing_snapshot(project,batch,body,user)[0] != source:
-            raise HTTPException(409, "整批试算依据已更新，请重新比较。")
+            raise HTTPException(409, "批量拆分预览依据已更新，请重新比较。")
         for entry in report["trials"]:
             if entry["proposal"]:
                 entry["proposal"] = {k:entry["proposal"][k] for k in ("choice","picks","repair_preview")}

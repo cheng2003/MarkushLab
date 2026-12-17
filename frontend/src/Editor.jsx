@@ -260,8 +260,8 @@ function UnassignedScan({ scan, inclusion, canChoose, include, onInclude, busy }
 }
 
 function CutPositions({options, selected, busy, onChoose}) {
-  return <div role="group" aria-label="按位置试算切法">
-    <p>选择切分位置后会重新试算整批影响。暂不选择时，多种切法都能回拼的分子留待核对。</p>
+  return <div role="group" aria-label="预览不同拆分位置">
+    <p>选择切分位置后会重新检查全部分子影响。暂不选择时，多种拆分方式都能还原的分子留待核对。</p>
     <div className="core-options">
       {options.map(option=>{
         const active = option.id===selected
@@ -269,7 +269,7 @@ function CutPositions({options, selected, busy, onChoose}) {
           aria-label={option.title} aria-pressed={active} disabled={busy} onClick={()=>{if (!active) onChoose(option.id)}}>
           <div className="position-strategy-head">
             <strong>{option.title}</strong>
-            <span className="chip">{active?'已选择':'可试算'} · 匹配 {option.matching} 条</span>
+            <span className="chip">{active?'已选择':'可预览'} · 匹配 {option.matching} 条</span>
           </div>
           <small className="muted">{option.description}</small>
           <div className="linked-r-split-preview position-multi-preview">
@@ -304,7 +304,7 @@ function CoreDecision({ plan, busy, error, onBack, onApply, onPosition }) {
         const label = alt ? '备选 · 补回连接位 R'+item.port : item.retry ? '沿用已保存的图' : '按当前画法'
         const action = choice === 'include_unassigned' ? `确认补入 ${item.include_ids.length} 条并保存`
           : alt ? '确认改图并保存备选' : item.retry ? '保存重算结果'
-          : plan.strict.selected_position ? '按此切法保存' : '按画布保存待核对稿'
+          : plan.strict.selected_position ? '按此拆分方式保存' : '按画布保存待核对稿'
         return <section key={alt?'alternative':'strict'}>
           <strong>{label}</strong>
           <Mol smiles={item.core} xSites={item.x_sites} monochrome alt={label}/>
@@ -849,12 +849,12 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       const plan = await previewCore(replacement,strategy)
       checkCanvas(version)
       if (!plan.preview_id || plan.preview_id===corePlan.preview_id || (plan.strict.selected_position??null)!==strategy) {
-        throw new Error('未能核对所选切法，请重新试算。')
+        throw new Error('未能核对所选拆分方式，请重新预览。')
       }
       setCorePlan({...plan,replacement,canvasVersion:version})
     } catch (error) {
       setCorePlan(null)
-      setError(error.message || '所选切法试算失败，请重新核对。')
+      setError(error.message || '所选拆分方式预览失败，请重新核对。')
     } finally { setSaving(false) }
   }
 
@@ -874,7 +874,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   async function save() {
     if (!ready || saving || previewing || corePlan || selection) return
     if (!isBatch && pins.length) {
-      setError('请先点「仅锁定选区并另存版本」，或取消待锁定的选区。如需同时修改结构和锁定，请使用「画通式拆整批」。')
+      setError('请先点「固定选中骨架并另存版本」，或取消待锁定的选区。如需同时修改结构和锁定，请使用「自定义通式并批量拆分」。')
       return
     }
     const version=canvasVersion.current
@@ -1063,10 +1063,10 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
         <button type="button" role="tab" className={'chip '+(mode==='replace'?'selected':'')} aria-selected={mode==='replace'}
           disabled={saving||previewing} onClick={()=>switchMode('replace')}>修改此片段</button>
         <button type="button" role="tab" className={'chip '+(mode==='split'?'selected':'')} aria-selected={mode==='split'}
-          disabled={saving||previewing} onClick={()=>switchMode('split')}>{splitConfig.nested?'继续拆分子 R 位':'拆分为子 R 位'}</button>
+          disabled={saving||previewing} onClick={()=>switchMode('split')}>{splitConfig.nested?'继续拆分取代基':'进一步拆分取代基'}</button>
       </div>}
       {canSplit&&splitConfig.treePath&&<button type="button" className="drawing-tool" disabled={!ready||saving||previewing}
-        onClick={previewTree}>按原片段自动分层</button>}
+        onClick={previewTree}>自动提取取代基的共同结构</button>}
       <button type="button" className="drawing-tool" disabled={!ready||saving||previewing} onClick={fitDrawing}>
         <Focus size={16} aria-hidden="true"/>适应画布
       </button>

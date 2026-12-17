@@ -138,7 +138,7 @@ def test_switching_old_scheme_cannot_revive_withdrawn_teaching(project_client):
     assert not start(client, root, path, restored, core)[1]["undoable_ids"]
     result = client.post(root + "/stage1-scheme/switch",
                          json=dict(scheme="grouped", expected_head=restored, expected_target=taught))
-    assert result.status_code == 409 and "示教" in result.text
+    assert result.status_code == 409 and "拆分示例" in result.text
     assert good(client.get(root))["project"]["head_id"] == restored
     recovered = good(restore_revision(client, root + "/revisions/" + taught + "/restore"))
     wait_job(client, root, recovered["job_id"])
@@ -293,7 +293,7 @@ def test_switch_cannot_forget_a_lesson_on_the_same_drawing(project_client):
     head = save(client, path, dict(body, selections=[chosen]))
     switched = client.post(root + "/stage1-scheme/switch",
                            json=dict(scheme="grouped", expected_head=head, expected_target=old))
-    assert switched.status_code == 409 and "示教" in switched.text
+    assert switched.status_code == 409 and "拆分示例" in switched.text
     assert good(client.get(root))["project"]["head_id"] == head
 
 

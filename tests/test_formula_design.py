@@ -166,3 +166,31 @@ def test_queue_slot_rechecks_consent_before_provider(monkeypatch):
     monkeypatch.setattr(workbuddy_sdk, "_stage1_request", lambda *args: pytest.fail("sent stale job"))
     with pytest.raises(workbuddy_sdk.WorkBuddySDKError, match="停止发送"):
         workbuddy_sdk.complete("test", profile="standard", before_send=lambda: False)
+
+
+def test_preview_cache_coalesces_reads_and_discards_errors():
+    import pytest
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from markush.stage1_api.formulas import _FormulaPreviews
+
+    cache = _FormulaPreviews()
+    started, release = Event(), Event()
+
+    def compute():
+        started.set()
+        assert release.wait(5)
+        return {"draft": [1]}
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(cache.get, "one", compute)
+        assert started.wait(5)
+        second = pool.submit(cache.get, "one", lambda: pytest.fail("duplicate check"))
+        release.set()
+        result = first.result()
+        assert second.result() == result
+        result["draft"].append(2)
+        assert cache.get("one", None) == {"draft": [1]}
+    with pytest.raises(ValueError):
+        cache.get("two", lambda: int("bad"))
+    assert cache.get("two", lambda: {"draft": [3]}) == {"draft": [3]}

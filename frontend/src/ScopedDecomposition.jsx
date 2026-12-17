@@ -12,7 +12,7 @@ function PendingStructure({ item, record }) {
       <Mol smiles={record?.key} atoms={item.atoms?.[alignment]} compact monochrome alt={`分子 ${item.id} 的对齐结构`}/>
       {item.core&&<p>尝试的骨架 <code>{item.core}</code></p>}
       {!!item.fragments?.length&&<code>{item.fragments.join(' | ')}</code>}
-      {item.rebuild&&<p>回拼所得结构 <code>{item.rebuild}</code></p>}
+      {item.rebuild&&<p>还原所得结构 <code>{item.rebuild}</code></p>}
       {item.atoms?.map((_,index)=><button type="button" className="text-button" key={index}
         aria-pressed={alignment===index} onClick={()=>setAlignment(index)}>查看对齐 {index+1}</button>)}
     </details>}
@@ -82,7 +82,7 @@ export default function ScopedDecomposition({ root, batchId, records, openEditor
   }
 
   return <details className="inline-details scoped-decomposition">
-    <summary>按编号重提通式</summary>
+    <summary>为选中分子另设通式</summary>
     <div className="stack">
       <Field label="筛选分子编号"><input value={filter} onChange={e=>setFilter(e.target.value)}
         onKeyDown={e=>{if(e.key==='Enter') e.preventDefault()}}/></Field>
@@ -99,27 +99,27 @@ export default function ScopedDecomposition({ root, batchId, records, openEditor
         </label>)}
         {!visible.length&&<span className="muted">没有可选编号。</span>}
       </fieldset>
-      <Field label="重提骨架 SMILES"><div className="input-action">
+      <Field label="新分组骨架 SMILES"><div className="input-action">
         <input className="mono" maxLength={4000} value={core} disabled={working} onChange={e=>changeCore(e.target.value)}
           onKeyDown={e=>{if(e.key==='Enter') e.preventDefault()}} placeholder="支持 [*:1]、[R1]、R1、* 或 ChemDraw SMILES"/>
         <button type="button" className="button secondary small" disabled={working}
-          aria-label="绘制重提骨架" onClick={()=>openEditor(core,changeCore,{formulaInput:true,title:'绘制重提骨架'})}><Pencil size={14}/>绘制</button>
+          aria-label="绘制新分组骨架" onClick={()=>openEditor(core,changeCore,{formulaInput:true,title:'绘制新分组骨架'})}><Pencil size={14}/>绘制</button>
       </div></Field>
       <div className="form-strip">
         <button type="button" className="button secondary small" disabled={working||!selected.length||!core.trim()}
           title={!selected.length?'请先勾选分子':!core.trim()?'请先填写或绘制骨架':undefined}
           onClick={previewSelection}>预览所选分子</button>
-        {working&&<Busy>本机正在核对拆分与回拼…</Busy>}
+        {working&&<Busy>本机正在核对拆分与还原…</Busy>}
       </div>
-      {preview&&<section className="scoped-preview" aria-label="重提通式预览">
+      {preview&&<section className="scoped-preview" aria-label="新分组通式预览">
         <div className="form-strip">
-          <Badge tone={canApply?'good':'warn'}>回拼通过 {preview.coverage.verified_ids.length} / {selected.length}</Badge>
+          <Badge tone={canApply?'good':'warn'}>还原通过 {preview.coverage.verified_ids.length} / {selected.length}</Badge>
           <span>漏覆盖 {preview.coverage.missing_ids.length} · 额外覆盖 {preview.coverage.extras.length}</span>
         </div>
         {preview.pending.map(item=><PendingStructure key={item.id} item={item} record={records.find(record=>record.id===item.id)}/>)}
         {preview.groups.map(group=><details className="inline-details" key={group.name}>
           <summary>{group.name} · {Object.keys(group.assignments).length} 条</summary>
-          <Mol smiles={group.core} compact monochrome alt="重提骨架"/>
+          <Mol smiles={group.core} compact monochrome alt="新分组骨架"/>
           <code>{group.core}</code>
           <div className="assignment-list">
             {Object.entries(group.assignments).map(([id,fragments])=><div className="list-row" key={id}>
@@ -134,7 +134,7 @@ export default function ScopedDecomposition({ root, batchId, records, openEditor
             setMessage(preserved ? '已纳入当前草稿。原通式的自定义组合已保留，请在保存前复核。'
               : '已纳入当前草稿。保存新版本后重算整批覆盖。')
           } catch (error) { setError(error.message) }
-        }}>采用本次重提</button>
+        }}>采用新分组</button>
       </section>}
       {error&&<div className="alert error" role="alert">{error}</div>}
       {message&&<div className="alert good" role="status">{message}</div>}

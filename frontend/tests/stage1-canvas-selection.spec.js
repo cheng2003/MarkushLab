@@ -28,19 +28,19 @@ async function workspace(page,title,rows,options={}) {
   }
   const head = async()=> (await (await page.request.get(root)).json()).project.head_id
   const before = await head()
-  await button(page,'画通式拆整批').click()
-  const modal=page.getByRole('dialog',{name:'画通式拆整批'})
+  await button(page,'自定义通式并批量拆分').click()
+  const modal=page.getByRole('dialog',{name:'自定义通式并批量拆分'})
   const editor=page.getByRole('dialog',{name:'绘制整批通式'})
   const canvas=editor.getByTestId('canvas')
-  const use=button(editor,'使用并试算')
+  const use=button(editor,'按此通式预览拆分')
   if (options.original) await modal.getByLabel('整批通式 SMILES').fill(options.original)
   if (options.x) {
     await modal.getByText('原子变量 X（选填）').click()
     await modal.getByLabel('X 位取值').fill(options.x)
   }
-  if (options.current) await button(modal,'打开画布').click()
+  if (options.current) await button(modal,'绘制通式').click()
   else {
-    await modal.getByText('从输入分子选母核',{exact:true}).click()
+    await modal.getByText('从已有分子中选取母核',{exact:true}).click()
     await modal.getByLabel('选择代表分子').selectOption(options.sample || 'A')
     await button(modal,'从该分子选母核').click()
   }
@@ -56,18 +56,18 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
   const {canvas,editor,modal,head,before,root}=ctx
   const points=await positions(canvas.getByTestId('atom'))
   await box(page,points.filter(p=>p.label!=='F'))
-  await button(editor,'锁定选区').click()
-  const pin=editor.getByRole('img',{name:'待锁定选区 1'})
+  await button(editor,'固定选中骨架').click()
+  const pin=editor.getByRole('img',{name:'待固定的骨架 1'})
   await expect.poll(()=>pin.evaluate(img=>img.naturalWidth)).toBeGreaterThan(0)
   await page.screenshot({path:info.outputPath('structure-lock.png')})
-  await button(editor,'保留选区为母核').click()
+  await button(editor,'将选中结构设为母核').click()
   await button(editor,'使用此母核').click()
   const {result,body}=await trial(page,ctx)
   expect(result.pins[0].core).toBe(body.core)
   expect(result.pins[0].core).not.toBe(body.pins[0].core)
   expect(result.pins[0].atoms).toHaveLength(9)
   expect(await head()).toBe(before)
-  await button(modal,'确认保存整批').click()
+  await button(modal,'确认保存拆分结果').click()
   await expect(modal).toHaveCount(0)
   const locked=await head()
   expect(locked).toBeTruthy()
@@ -80,7 +80,7 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
     await other.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
     await button(other,'登录').click()
     await other.getByRole('option',{name:'骨架锁 · 代表分子',exact:true}).click()
-    await button(other,'画通式拆整批').click()
+    await button(other,'自定义通式并批量拆分').click()
     await other.getByText('已锁定 1 处骨架',{exact:true}).click()
     const img=other.getByRole('img',{name:'骨架锁 1'})
     await expect.poll(()=>img.evaluate(node=>node.naturalWidth)).toBeGreaterThan(0)
@@ -89,7 +89,7 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
     await other.close()
   }
   await page.reload()
-  await button(page,'画通式拆整批').click()
+  await button(page,'自定义通式并批量拆分').click()
   await modal.getByText('已锁定 1 处骨架',{exact:true}).click()
   await expect(modal.getByRole('img',{name:'骨架锁 1'})).toBeVisible()
   await page.screenshot({path:info.outputPath('reopen.png')})
@@ -109,13 +109,13 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
 test('在现稿上只锁定骨架时保留所有已核对取值',async({page})=>{
   const {root,modal,canvas,editor,head,before}=await workspace(page,'骨架锁 · 不改图',examples.slice(0,3),{current:true})
   await button(editor,'关闭').click()
-  await modal.getByLabel('沿用本稿通式').selectOption({index:1})
-  await button(modal,'打开画布').click()
-  await expect(button(editor,'使用并试算')).toBeEnabled({timeout:30000})
+  await modal.getByLabel('选择已有通式').selectOption({index:1})
+  await button(modal,'绘制通式').click()
+  await expect(button(editor,'按此通式预览拆分')).toBeEnabled({timeout:30000})
   const points=await positions(canvas.getByTestId('atom'))
   await box(page,points)
-  await button(editor,'锁定选区').click()
-  await button(editor,'仅锁定选区并另存版本').click()
+  await button(editor,'固定选中骨架').click()
+  await button(editor,'固定选中骨架并另存版本').click()
   await expect(modal).toHaveCount(0)
   const locked=await head()
   const current=async id=>await (await page.request.get(root+'/revisions/'+id)).json()
@@ -132,15 +132,15 @@ test('直接在正文通式上框选锁定，不经整批重拆',async({page})=>
   await button(draft,'编辑结构 式（I-1）').click()
   const editor=page.getByRole('dialog',{name:'编辑结构 · 式（I-1）',exact:true})
   await expect(button(editor,'保存并重新核算')).toBeEnabled({timeout:30000})
-  if (!(await button(editor,'锁定选区').isVisible())) await button(editor,'变量设置').click()
-  await expect(button(editor,'锁定选区')).toBeVisible()
+  if (!(await button(editor,'固定选中骨架').isVisible())) await button(editor,'变量设置').click()
+  await expect(button(editor,'固定选中骨架')).toBeVisible()
   await box(page,await positions(editor.getByTestId('canvas').getByTestId('atom')))
-  await button(editor,'锁定选区').click()
-  await expect(button(editor,'仅锁定选区并另存版本')).toBeVisible()
+  await button(editor,'固定选中骨架').click()
+  await expect(button(editor,'固定选中骨架并另存版本')).toBeVisible()
   await button(editor,'保存并重新核算').click()
-  await expect(editor).toContainText('请先点「仅锁定选区并另存版本」')
+  await expect(editor).toContainText('请先点「固定选中骨架并另存版本」')
   expect(await head()).toBe(before)
-  await button(editor,'仅锁定选区并另存版本').click()
+  await button(editor,'固定选中骨架并另存版本').click()
   await expect(editor).toHaveCount(0)
   const locked=await head()
   expect(locked).not.toBe(before)
@@ -181,7 +181,7 @@ async function trial(page,{root,use,modal}) {
   return {body:response.request().postDataJSON(),result}
 }
 
-test('从代表分子框选保留母核，先预览再试算，预检前不动已保存版本',async({page},info)=>{
+test('从代表分子框选保留母核，先预览再预览，保存前检查前不动已保存版本',async({page},info)=>{
   const ctx=await workspace(page,'画布框选保留母核',examples)
   const {canvas,editor,modal,use,head,before}=ctx
   if (process.env.MARKUSH_LOCAL_ONLY==='1') await expect(button(editor,'从图片识别通式')).toHaveCount(0)
@@ -189,7 +189,7 @@ test('从代表分子框选保留母核，先预览再试算，预检前不动�
   const points=await positions(canvas.getByTestId('atom'))
   await box(page,points.filter(p=>p.label!=='F'))
   const request=page.waitForResponse(molPreview,{timeout:5000})
-  await button(editor,'保留选区为母核').click()
+  await button(editor,'将选中结构设为母核').click()
   const response=await request
   expect(response.ok(),await response.text()).toBeTruthy()
   expect(response.request().postDataJSON().atoms).toHaveLength(9)
@@ -205,7 +205,7 @@ test('从代表分子框选保留母核，先预览再试算，预检前不动�
   expect(body.core).toContain('[*:1]')
   expect(result.auto_ids.slice().sort()).toEqual(['A','B','C'])
   expect(result.pending.map(row=>row.id)).toEqual(['D'])
-  await expect(button(modal,'预检整批改动')).toBeEnabled()
+  await expect(button(modal,'保存前检查改动')).toBeEnabled()
   expect(await head()).toBe(before)
 })
 
@@ -213,7 +213,7 @@ test('选键分两侧，取消和还原保留画图前的内容',async({page},in
   const original='c1ccc([*:9])cc1'
   const {editor,canvas,modal,use,head,before}=await workspace(page,'画布切分选择保留侧',examples,{original,sample:'B'})
   await nearBond(page,canvas,'Cl')
-  await button(editor,'按选中键切分').click()
+  await button(editor,'从选中的化学键断开').click()
   const larger=button(editor,'保留此侧（9 个原子）')
   await expect(larger).toBeVisible({timeout:5000})
   await expect(button(editor,'保留此侧（1 个原子）')).toBeVisible()
@@ -221,7 +221,7 @@ test('选键分两侧，取消和还原保留画图前的内容',async({page},in
   await button(editor,'取消预览').click()
   await expect(use).toBeEnabled()
   await expect(atom(canvas,'Cl')).toHaveCount(1)
-  await button(editor,'按选中键切分').click()
+  await button(editor,'从选中的化学键断开').click()
   await larger.click()
   await expect(atom(canvas,'Cl')).toHaveCount(0)
   await button(editor,'还原上次选区操作').click()
@@ -231,7 +231,7 @@ test('选键分两侧，取消和还原保留画图前的内容',async({page},in
   expect(await head()).toBe(before)
 })
 
-test('点原子设置 X 位，拒绝遗漏基准元素并按选择执行整批试算',async({page})=>{
+test('点原子设置 X 位，拒绝遗漏基准元素并按选择执行整批预览',async({page})=>{
   const ctx=await workspace(page,'原子设为X',['CCOc1ccc(F)cc1','CCSc1ccc(F)cc1'])
   const {editor,canvas}=ctx
   await atom(canvas,'O').click({force:true})
@@ -289,7 +289,7 @@ test('手性输入分子选键后保留指定构型，按原流程核验',async(
   const ctx=await workspace(page,'手性分子选键',['N[C@H](F)[C@@H](Br)[C@H](Cl)CO','N[C@H](F)[C@@H](I)[C@H](Cl)CO'])
   const {editor,canvas}=ctx
   await nearBond(page,canvas,'Br')
-  await button(editor,'按选中键切分').click()
+  await button(editor,'从选中的化学键断开').click()
   await button(editor,'保留此侧（8 个原子）').click()
   await expect(atom(canvas,'Br')).toHaveCount(0)
   const {body,result}=await trial(page,ctx)
@@ -302,7 +302,7 @@ test('通式已有 R 与 X 位，选键后保持原位编号',async({page})=>{
   const ctx=await workspace(page,'保留已有R与X',['CCOc1cc(F)ccc1N','CCSc1cc(Br)ccc1N'],{current:true,original,x:'X1=O/S'})
   const {editor,canvas}=ctx
   await nearBond(page,canvas,'F')
-  await button(editor,'按选中键切分').click()
+  await button(editor,'从选中的化学键断开').click()
   await button(editor,'使用此母核').click()
   await expect(canvas.getByText('X1',{exact:true})).toHaveCount(1)
   const {body,result}=await trial(page,ctx)
@@ -312,7 +312,7 @@ test('通式已有 R 与 X 位，选键后保持原位编号',async({page})=>{
   expect(result.auto_ids.slice().sort()).toEqual(['A','B'])
 })
 
-test('合成 146 条复杂系列选键试算，整批预检可取消且逐条回拼',async({page},info)=>{
+test('合成 146 条复杂系列选键预览，整批保存前检查可取消且逐条还原',async({page},info)=>{
   const base=part=>'N#Cc1cc2cc('+part+')ccc2nc1C(=O)NCCN3CCOCC3'
   const rows=[base('F')]
   for (let n=1;n<=5;n++) {
@@ -326,7 +326,7 @@ test('合成 146 条复杂系列选键试算，整批预检可取消且逐条回
   const {editor,canvas,modal,head}=ctx
   await nearBond(page,canvas,'F')
   const selected=page.waitForResponse(molPreview)
-  await button(editor,'按选中键切分').click()
+  await button(editor,'从选中的化学键断开').click()
   const response=await selected
   expect(response.ok(),await response.text()).toBeTruthy()
   const {options}=await response.json()
@@ -338,7 +338,7 @@ test('合成 146 条复杂系列选键试算，整批预检可取消且逐条回
   expect(result.auto_ids.length).toBe(146)
   expect(new Set(Object.values(result.auto).map(terms=>JSON.stringify(terms))).size).toBe(146)
   const pending=page.waitForResponse('**/drawing/preview')
-  await button(modal,'预检整批改动').click()
+  await button(modal,'保存前检查改动').click()
   const preflight=await pending
   expect(preflight.ok()).toBeTruthy()
   expect((await preflight.json()).strict.drawing_summary).toMatchObject({applied:146,total:146,verified:146})
@@ -354,21 +354,21 @@ test('换选区后旧预览失效，载入复验失败时还原画布',async({pa
   const ctx=await workspace(page,'验证选区安全',examples)
   const {editor,canvas,head,before}=ctx
   await atom(canvas,'O').click({force:true})
-  await button(editor,'保留选区为母核').click()
+  await button(editor,'将选中结构设为母核').click()
   await expect(button(editor,'使用此母核')).toBeVisible()
   await atom(canvas,'F').click({force:true})
   await button(editor,'使用此母核').click()
   await expect(editor.getByRole('alert')).toContainText('选区已变动')
   await expect(canvas.getByTestId('atom')).toHaveCount(10)
   await nearBond(page,canvas,'F')
-  await button(editor,'按选中键切分').click()
+  await button(editor,'从选中的化学键断开').click()
   await page.route('**/api/structure/molfile-to-smiles',route=>route.fulfill({json:{smiles:'CC'}}),{times:1})
   await button(editor,'保留此侧（9 个原子）').click()
   await expect(editor.getByRole('alert')).toContainText('立体信息不一致')
   await expect(canvas.getByTestId('atom')).toHaveCount(10)
   await expect(atom(canvas,'F')).toHaveCount(1)
   await nearBond(page,canvas,'F')
-  await button(editor,'按选中键切分').click()
+  await button(editor,'从选中的化学键断开').click()
   await button(editor,'保留此侧（9 个原子）').click()
   await expect(button(editor,'还原上次选区操作')).toBeVisible()
   await expect(atom(canvas,'F')).toHaveCount(0)
@@ -379,7 +379,7 @@ test('拒绝切断苯环和把氧当碳链，画布原样保留',async({page})=>
   const {editor,canvas,use}=await workspace(page,'拒绝拆环',examples)
   const ringAtom=atom(canvas,'C').last()
   await ringAtom.click({force:true})
-  await button(editor,'保留选区为母核').click()
+  await button(editor,'将选中结构设为母核').click()
   await expect(editor.getByRole('alert')).toContainText(/完整环系|单键/)
   await atom(canvas,'O').click({force:true})
   await button(editor,'C1-C6').click()
@@ -389,9 +389,9 @@ test('拒绝切断苯环和把氧当碳链，画布原样保留',async({page})=>
   await expect(use).toBeEnabled()
 })
 
-test('显式合并两个 R 位，取消预览不改变量，确认后整批预检可回退',async({page},info)=>{
+test('显式合并两个 R 位，取消预览不改变量，确认后整批保存前检查可回退',async({page},info)=>{
   const original='NCc1ccc(C([*:1])[*:2])cc1'
-  const ctx=await workspace(page,'合并变量预检',[
+  const ctx=await workspace(page,'合并变量保存前检查',[
     'NCc1ccc(C(F)Cl)cc1','NCc1ccc(C(F)Br)cc1','NCc1ccc(C(O)Cl)cc1',
   ],{current:true,original})
   const {editor,canvas,head,before,modal,use}=ctx
@@ -425,7 +425,7 @@ test('显式合并两个 R 位，取消预览不改变量，确认后整批预�
   expect(body.core).toContain('[*:3]')
   expect(result.auto_ids.length).toBe(3)
   const pending=page.waitForResponse('**/drawing/preview')
-  await button(modal,'预检整批改动').click()
+  await button(modal,'保存前检查改动').click()
   const response=await pending
   expect(response.ok()).toBeTruthy()
   expect((await response.json()).strict.drawing_summary).toMatchObject({applied:3,total:3,verified:3})

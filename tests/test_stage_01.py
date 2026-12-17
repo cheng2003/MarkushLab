@@ -1058,7 +1058,7 @@ def test_stage1_regenerate_candidates_keeps_old_job_and_batch(project_client):
     assert [job["id"] for job in state["jobs"]] == [result["job_id"], imported["job_id"]]
 
 
-def test_total_formula_is_exact_and_separate_until_saved(project_client):
+def test_total_formula_is_exact_and_separate_until_saved(project_client, monkeypatch):
     client, project = project_client
     data = (b"id,SMILES\nA,Fc1ccc(Cc2ccccn2)cc1\nB,Fc1ccc(CCc2ccccn2)cc1\n"
             b"C,Fc1ccc(COCc2ccccn2)cc1\n")
@@ -1077,7 +1077,26 @@ def test_total_formula_is_exact_and_separate_until_saved(project_client):
     assert candidate["metrics"]["formulas"] == 1 and candidate["metrics"]["fixed_parts"] == 2
     assert candidate["check"] == {"verified": 3, "missing": 0, "extra": 0, "stereo_warnings": 0}
     assert candidate["alignment"]["reference_id"] in {"A", "B", "C"}
-    preview = good(client.get(route))["draft"]
+    from markush.stage1_api import formulas
+    from unittest.mock import Mock
+
+    check = Mock(wraps=formulas._check_preview)
+    monkeypatch.setattr(formulas, "_check_preview", check)
+    summary = good(client.get(f"{project}/revisions/{version}"))["total_formula_job"]
+    assert summary["result"] is None and summary["thumbnail"]["core"] == candidate["group"]["core"]
+    assert set(summary["thumbnail"]) == {"name", "core", "x1", "x_sites"}
+    assert check.call_count == 0
+    response = good(client.get(route))
+    assert response["job_id"] == job
+    assert good(client.get(route)) == response
+    assert check.call_count == 1
+    with monkeypatch.context() as context:
+        context.setattr(formulas.structure_locks, "for_revision", lambda *args: [object()])
+        context.setattr(formulas.structure_locks, "conflict", lambda *args: "locked")
+        locked = good(client.get(route))
+        assert locked["blocked"] == "locked" and not locked["preferred"]
+    assert good(client.get(route)) == response and check.call_count == 1
+    preview = response["draft"]
     assert preview["text_audit"] == {"ok": True, "issues": []}
     assert sorted(identifier for fragment in preview["fragments"] for identifier in fragment["input_ids"]) == ["A", "B", "C"]
     formula, = [block for block in preview["body"] if block["kind"] == "formula"]
@@ -1100,6 +1119,7 @@ def test_total_formula_is_exact_and_separate_until_saved(project_client):
         db.execute("UPDATE jobs SET request_key=?,result=? WHERE id=?",
                    ("total_formula:"+version, json.dumps(legacy), job))
     assert good(client.get(route))["needs_update"]
+    assert check.call_count == 2
     upgraded = good(client.post(route))["job_id"]
     assert upgraded != job
     latest = wait_job(client, project, upgraded)

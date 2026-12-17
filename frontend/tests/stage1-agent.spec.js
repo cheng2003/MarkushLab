@@ -3,7 +3,7 @@ import { coreEdit } from './stage1-actions.js'
 
 const HEADERS = { 'X-Markush-Request': '1' }
 
-test('智能分析显示服务端阶段，Esc 只停止对应的只读预览',async({page},info)=>{
+test('推荐取代基拆分方案显示服务端阶段，Esc 只停止对应的只读预览',async({page},info)=>{
   const hints=[]
   await page.route('**/api/ai/prepare/*',async route=>{
     const request=route.request()
@@ -13,8 +13,8 @@ test('智能分析显示服务端阶段，Esc 只停止对应的只读预览',as
     hints.push(request.url().split('/').pop())
     await route.fulfill({json:{ok:true}})
   })
-  const {dialog,expectHeadUnchanged}=await openComparison(page,'智能分析阶段与取消',{})
-  const analyze=dialog.getByRole('button',{name:'智能分析',exact:true})
+  const {dialog,expectHeadUnchanged}=await openComparison(page,'推荐取代基拆分方案阶段与取消',{})
+  const analyze=dialog.getByRole('button',{name:'推荐取代基拆分方案',exact:true})
   await analyze.focus()
   await expect.poll(()=>hints).toEqual(['standard','chain'])
   let release,request
@@ -63,9 +63,9 @@ test('智能分析显示服务端阶段，Esc 只停止对应的只读预览',as
 test('单轮无整批候选时说明未调用 AI，关闭可立即中止下一次等待',async({page})=>{
   const {dialog,results,expectHeadUnchanged}=await openComparison(page,'单轮空候选关闭',{
     candidates:0,trials:[],rounds:0,model_status:'local',selected:null,preselected:null,
-    note:'没有可比较的常规切法。',differences:[],local_selected:null,local_preview:null,
+    note:'没有可比较的常规拆分方式。',differences:[],local_selected:null,local_preview:null,
   })
-  const single=dialog.getByRole('button',{name:'让 AI 单轮推荐'})
+  const single=dialog.getByRole('button',{name:'AI 单次推荐'})
   await single.click()
   await expect(results).toContainText('未调用 AI')
   let release
@@ -90,19 +90,19 @@ test('单轮无整批候选时说明未调用 AI，关闭可立即中止下一�
 })
 
 test('WorkBuddy 结构授权仅用于本次比较，后续请求默认不携带授权', async ({page})=>{
-  // openComparison 将模型请求转为本机试算，再返回模拟结果。
+  // openComparison 将模型请求转为本机预览，再返回模拟结果。
   const {dialog,results,comparisons,expectHeadUnchanged} = await openComparison(page,'合成结构授权单次',{})
   const consent = dialog.getByRole('checkbox',{name:/仅本次比较向 WorkBuddy/})
   await expect(consent).not.toBeChecked()
   await consent.check()
-  await dialog.getByRole('button',{name:'让 AI 单轮推荐',exact:true}).click()
+  await dialog.getByRole('button',{name:'AI 单次推荐',exact:true}).click()
   await expect(results).toBeVisible()
   expect(comparisons[0]).toMatchObject({use_model:true,model_mode:'single',include_structures:true})
   await expect(consent).not.toBeChecked()
-  await dialog.getByRole('button',{name:'让 AI 多轮试算',exact:true}).click()
+  await dialog.getByRole('button',{name:'AI 多轮分析',exact:true}).click()
   // Wait for the second intercepted response to render before closing its page.
   await expect(results).toBeVisible()
-  await expect(dialog.getByRole('button',{name:'让 AI 多轮试算',exact:true})).toBeEnabled()
+  await expect(dialog.getByRole('button',{name:'AI 多轮分析',exact:true})).toBeEnabled()
   expect(comparisons).toHaveLength(2)
   expect(comparisons[1]).toMatchObject({use_model:true,model_mode:'multi',include_structures:false})
   await expect(consent).not.toBeChecked()
@@ -204,11 +204,11 @@ async function openComparison(page, name, modelReport) {
   await page.getByRole('region', { name: /基础.*权利要求草稿/ })
     .getByRole('button', { name: '批量处理切分', exact: true }).click()
   const dialog = page.getByRole('dialog')
-  await dialog.getByText('比较其他切法', { exact: true }).click()
+  await dialog.getByText('比较其他拆分方式', { exact: true }).click()
 
   return {
     dialog,
-    results: dialog.getByRole('region', { name: '切法比较结果' }),
+    results: dialog.getByRole('region', { name: '拆分方式比较结果' }),
     comparisons,
     async expectHeadUnchanged() {
       const response = await page.request.get(root)
@@ -218,7 +218,7 @@ async function openComparison(page, name, modelReport) {
   }
 }
 
-test('串联比较区区分本机比较和 AI 单轮推荐，本机规则拦截模型建议时保留本机优先方案', async ({ page }) => {
+test('串联比较区区分本地算法比较和 AI 单轮推荐，本机规则拦截模型建议时保留本机优先方案', async ({ page }) => {
   const { dialog, results, comparisons, expectHeadUnchanged } = await openComparison(page, '合成串联单轮推荐', {
     local_selected: 1,
     model_selected: 2,
@@ -231,13 +231,13 @@ test('串联比较区区分本机比较和 AI 单轮推荐，本机规则拦截�
     model_status: 'overridden',
   })
 
-  await dialog.getByRole('button', { name: '本机比较', exact: true }).click()
+  await dialog.getByRole('button', { name: '本地算法比较', exact: true }).click()
   await expect(results.getByRole('button', { name: /方案 [12]/ })).toHaveCount(2)
   expect(comparisons).toEqual([expect.objectContaining({ use_model: false })])
 
-  await dialog.getByLabel('串联变量归属要求').fill('优先保留靠近母核的连接基')
+  await dialog.getByLabel('串联变量分配要求').fill('优先保留靠近母核的连接基')
   await expect(results).toHaveCount(0)
-  await dialog.getByRole('button', { name: '让 AI 单轮推荐', exact: true }).click()
+  await dialog.getByRole('button', { name: 'AI 单次推荐', exact: true }).click()
   await expect(results).toContainText('未计偏好时排序首项 1')
   expect(comparisons[1]).toMatchObject({
     use_model: true,
@@ -257,12 +257,12 @@ test('串联比较区区分本机比较和 AI 单轮推荐，本机规则拦截�
   await expect(second).toHaveAttribute('aria-pressed', 'true')
   await expectHeadUnchanged()
 
-  await dialog.getByLabel('串联变量归属要求').fill('优先将连接基留在中间位点')
+  await dialog.getByLabel('串联变量分配要求').fill('优先将连接基留在中间位点')
   await expect(results).toHaveCount(0)
   await expectHeadUnchanged()
 })
 
-test('串联多轮试算弃权后可人工选择并排除整类，预览期间版本不变', async ({ page }) => {
+test('串联多轮分析弃权后可人工选择并排除整类，预览期间版本不变', async ({ page }) => {
   const { dialog, results, comparisons, expectHeadUnchanged } = await openComparison(page, '合成串联多轮弃权', {
     model_status: 'abstained',
     selected: null,
@@ -273,7 +273,7 @@ test('串联多轮试算弃权后可人工选择并排除整类，预览期间�
     history: [{ tool: 'abstain', status: 'ok', round: 1 }],
   })
 
-  await dialog.getByRole('button', { name: '让 AI 多轮试算', exact: true }).click()
+  await dialog.getByRole('button', { name: 'AI 多轮分析', exact: true }).click()
   await expect(results).toContainText('请确认切口')
   expect(comparisons).toEqual([expect.objectContaining({ use_model: true, model_mode: 'multi' })])
   const first = results.getByRole('button', { name: /方案 1/ })
@@ -291,8 +291,8 @@ test('串联多轮试算弃权后可人工选择并排除整类，预览期间�
   await expect(results).toHaveCount(0)
   await expectHeadUnchanged()
 
-  await dialog.getByRole('button', { name: '本机比较', exact: true }).click()
-  await expect(results).toContainText('没有可比较的常规切法')
+  await dialog.getByRole('button', { name: '本地算法比较', exact: true }).click()
+  await expect(results).toContainText('没有可比较的常规拆分方式')
   expect(comparisons[1]).toMatchObject({ use_model: false, excluded_ids: ['B', 'C'] })
   await expectHeadUnchanged()
 })
@@ -303,8 +303,8 @@ test('模型给出顺序而本机不能证实偏好时不预选，仍可手工�
     model_selected:2,selected:2,preselected:null,rounds:1,model_status:'recommended',
     requires_review:true,note:'请手动选择。',
   })
-  await dialog.getByLabel('串联变量归属要求').fill('倾向保留之前的习惯')
-  await dialog.getByRole('button',{name:'让 AI 多轮试算'}).click()
+  await dialog.getByLabel('串联变量分配要求').fill('倾向保留之前的习惯')
+  await dialog.getByRole('button',{name:'AI 多轮分析'}).click()
   await expect(results).toContainText('模型建议方案 2')
   await expect(results.locator('button[aria-pressed=true]')).toHaveCount(0)
   const second=results.getByRole('button',{name:/方案 2/})

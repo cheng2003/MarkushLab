@@ -36,7 +36,7 @@ function drawingFollowUp(summary,groups) {
   const owners=groups.filter(g=>Object.keys(g.assignments).some(id=>ids.has(id)))
   const formula=owners.length===1&&ids.size===applied&&[...ids].every(id=>Object.hasOwn(owners[0].assignments,id))
     ? owners[0] : undefined
-  const text=[pending&&`切法待选 ${pending} 条`,excluded&&`排除例外 ${excluded} 条`,
+  const text=[pending&&`拆分方式待选 ${pending} 条`,excluded&&`排除例外 ${excluded} 条`,
     unmatched&&`暂未匹配 ${unmatched} 条`].filter(Boolean).join(' · ')
   return {text,formula}
 }
@@ -61,7 +61,7 @@ function LinkedCutSuggestionButton({group,issues,assignments,onClick}) {
     assignments.some(item=>linkedRepairStatuses.has(item.status))
   const layout=useLinkedRSites(repairable ? group?.core : null)
   if (!repairable||!layout?.sites||layout.error||!Object.keys(layout.sites).length) return null
-  return <button type="button" className="button secondary small" onClick={onClick}>查看切法建议</button>
+  return <button type="button" className="button secondary small" onClick={onClick}>查看拆分方式建议</button>
 }
 
 // Give each input row one primary reason. Preserve every diagnostic in its detail.
@@ -78,8 +78,8 @@ function groupFindings(rows, repairGroupFor, draft) {
     const sites=(issue?.sites||[]).map(site=>/^R\d+$/.test(site)?formula?.site_labels?.[site.slice(1)]||site:site)
     const first=row.reasons?.[0]||row.reason
     const reason=group?.partial_evidence?.[row.id]?.reason || (issue?.code==='missing_sites' ? `${sites.join('、')} 缺少取值` :
-      issue?.reason || (failed?.status==='rebuild_mismatch'?'回拼结构与原分子不一致':
-        failed?'无法按当前取值回拼':issueName[first]||first||'漏覆盖'))
+      issue?.reason || (failed?.status==='rebuild_mismatch'?'还原结构与原分子不一致':
+        failed?'无法按当前取值还原':issueName[first]||first||'漏覆盖'))
     const linked=Boolean(group && (formula?.linked_chain||formula?.linked_graph) &&
       (formula.linked_r_pending || failed || issues.some(entry=>linkedRepairIssueCodes.has(entry.code))))
     const checkCore=group && !formula?.linked_r && issue?.code==='missing_sites'
@@ -127,7 +127,7 @@ function CoreReview({item, parentPath, onEdit, onRestore, onClose}) {
         <div><strong>当前版本</strong>
           <Mol smiles={group.core} xSites={atomSiteCount(group)} alt="当前版本的母核" monochrome/></div>
       </div>
-      {prior&&<p>这 {rows.length} 条中有 {matched} 条在上个版本回拼一致。恢复将把上个版本的全部通式和规则复制为新版本。</p>}
+      {prior&&<p>这 {rows.length} 条中有 {matched} 条在上个版本还原一致。恢复将把上个版本的全部通式和规则复制为新版本。</p>}
       <div className="modal-footer">
         <button type="button" className="button secondary" onClick={onClose}>关闭</button>
         {prior&&matched>0&&onRestore&&<button type="button" className="button secondary"
@@ -219,8 +219,8 @@ export function RuleEditor({ initial, initialGroup, focusMoleculeId, data, stage
     const names = new Set(remaining.map(item=>item.name))
     let index = 1
     const newGroups = replacements.map(item=>{
-      while(names.has('重提通式 '+index)) index++
-      return {...item,name:'重提通式 '+index++}
+      while(names.has('新分组通式 '+index)) index++
+      return {...item,name:'新分组通式 '+index++}
     })
     update({groups:[...remaining,...newGroups]})
     setActive(remaining.length)
@@ -245,7 +245,7 @@ export function RuleEditor({ initial, initialGroup, focusMoleculeId, data, stage
       }
       finally { setSaving(false) }
     }}>
-      {firstDraft&&!advanced&&<p className="muted">本次草稿包含下列全部通式和固定结构。点击任一项可查看结构和逐编号分配。保存后按整批输入核算，核算通过后可确认版本。</p>}
+      {firstDraft&&!advanced&&<p className="muted">本次草稿包含下列全部通式和固定结构。点击任一项可查看结构和逐个分子设置取代基。保存后按整批输入核算，核算通过后可确认版本。</p>}
       <div className="two-col"><Field label="草稿标题"><input value={form.title} onChange={e=>update({title:e.target.value})} required/></Field>
         <Field label="核算口径"><select value={form.scope} onChange={e=>update({scope:e.target.value})}>
           <option value="finite">完整有限枚举</option><option value="open">开放限定 · 部分核算</option></select></Field></div>
@@ -283,7 +283,7 @@ export function RuleEditor({ initial, initialGroup, focusMoleculeId, data, stage
       {stage===1&&variableGroups.length>0&&<label className="check-inline">
         <input type="checkbox" checked={Boolean(form.write_combination_limits)}
           onChange={event=>update({write_combination_limits:event.target.checked})}/>
-        <span>将允许组合作为关联限定写入正文</span>
+        <span>将允许组合作为取代基组合限制写入正文</span>
       </label>}
       {stage===1&&form.write_combination_limits&&
         <small className="muted">使用下方「允许组合」设置。默认采用已观察到的整组取值。</small>}
@@ -325,7 +325,7 @@ export function RuleEditor({ initial, initialGroup, focusMoleculeId, data, stage
             <p>原始 SMILES <code>{focusedRecord.raw||focusedRecord.key}</code></p>
             <p>现有取值</p><div className="chips">{focusedFragments.map((fragment,index)=><code className="chip" key={index}>{fragment}</code>)}</div>
           </section>}
-          <details className="inline-details" open={Boolean(sites||(focusMoleculeId&&Object.hasOwn(group.assignments,focusMoleculeId)))||undefined}><summary>逐编号分配 · {Object.keys(group.assignments).length} 条</summary>
+          <details className="inline-details" open={Boolean(sites||(focusMoleculeId&&Object.hasOwn(group.assignments,focusMoleculeId)))||undefined}><summary>逐个分子设置取代基 · {Object.keys(group.assignments).length} 条</summary>
             <div className="assignment-list">
               {Object.entries(group.assignments).map(([id,combo])=><div key={sites?id:JSON.stringify([id,combo])}
                 ref={id===focusMoleculeId?focusedAssignmentRef:null}
@@ -366,7 +366,6 @@ export function RuleEditor({ initial, initialGroup, focusMoleculeId, data, stage
           <summary>比较候选通式</summary>
           {comparableCandidates.map(item=><section key={item.id}>
             <p>{item.input_ids.length} 个分子 · {item.input_ids.join('、')}</p>
-            {item.assessment&&<p className="muted">按本组原始输入和默认成文范围核算。先看完整性、归属和范围，再比较环和常见官能团的切分、变量与片段数。采用后仍会整批重算。</p>}
             {[item,...item.alternatives].sort((a,b)=>(a.assessment?.rank??Infinity)-(b.assessment?.rank??Infinity)).map(option=>{
               const core=option.groups[0].core
               const assessment=option.assessment
@@ -375,10 +374,10 @@ export function RuleEditor({ initial, initialGroup, focusMoleculeId, data, stage
               return <div className="list-row" key={option.id}>
                 <div><strong>{option.id}</strong>
                   {assessment&&<div className="muted">{assessment.status==='unavailable'?'候选核算未完成':<>
-                    回拼 {assessment.verified}/{assessment.total} · {{
+                    还原 {assessment.verified}/{assessment.total} · {{
                       verified:'成文核算一致',expanded:'成文有额外结构',partial:'范围核算未完成',needs_correction:'存在待核对项'
                     }[assessment.status]}
-                    <br/>{assessment.variables} 个变量 · {assessment.fragments} 种具体取值 · {assessment.mapping_issues} 条归属问题
+                    <br/>{assessment.variables} 个变量 · {assessment.fragments} 种具体取值 · {assessment.mapping_issues} 条分配问题
                     {assessment.boundary_checked!=null&&<><br/>已定位切口 {assessment.boundary_checked}/{assessment.total}
                       {assessment.boundary_checked>0&&` · 切开环键 ${assessment.ring_cuts} 条分子 · 切开常见官能团 ${assessment.functional_cuts} 条分子`}
                     </>}
@@ -429,7 +428,7 @@ export function RuleEditor({ initial, initialGroup, focusMoleculeId, data, stage
       </>}
       {error&&<div className="alert error" role="alert">{error}</div>}
       <div className="modal-footer"><button type="button" className="button secondary" onClick={onClose}>取消</button>
-        <button className="button primary" disabled={saving}>{saving?'保存中…':firstDraft?'保存基础草稿并核算':'保存新版本并重算'}</button></div>
+        <button className="button primary" disabled={saving}>{saving?'保存中…':firstDraft?'保存基础草稿并核算':'另存新版本并核验'}</button></div>
     </form>
   </Modal>
 }
@@ -440,13 +439,14 @@ function useTotalResponse(path, job) {
     if(!path||job?.status!=='done') return
     let active=true
     api(path).then(result=>{
+      if(result.job_id && result.job_id!==job.id) throw new Error('通式方案已更新，请刷新后查看。')
       if(active) setResponse({id:job.id,result})
     }).catch(error=>{
       if(active) setResponse({id:job.id,error:error.message})
     })
     return()=>{active=false}
   },[path,job?.id,job?.status])
-  return response?.id===job?.id ? response : null
+  return job?.status==='done'&&response?.id===job.id ? response : null
 }
 
 export default function StructureWorkspace({ project,onScopeRefresh,data,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onLatest,onSaved,onLayering,onPrior,onRestore }) {
@@ -601,7 +601,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   const viewingUnique=old
     ? (previewingTotal||Boolean(groupedReference&&!viewingGroupedReference))
     : (activeScheme==='unique')
-  const schemeLabel=viewingUnique||(alreadyUnique&&!compareFormulas)?'唯一通式':compareFormulas?'分组通式':undefined
+  const schemeLabel=viewingUnique||(alreadyUnique&&!compareFormulas)?'单一通式':compareFormulas?'分组通式':undefined
   const previewVersion=viewingGroupedReference ? groupedReference : version
   const chainAiJob=!old&&!previewingTotal&&!viewingGroupedReference&&data.jobs.find(
     item=>item.kind==='linked_chain_ai'&&item.target===previewVersion?.revision.id)
@@ -716,10 +716,9 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     version.job.target===revisionId&&outcome
   const drawingSummary=savedOutcome?.drawing_summary
   const scope=savedOutcome?.draft_scope
-  const scopeNotice=scopeWarnings(scope)
   const followUp=canDraw&&drawingFollowUp(drawingSummary,savedGroups)
   const hasFindings=!!(findings.length||outcome?.missing_ids.length||outcome?.extras.length)
-  const showDifferences=!viewingGroupedReference&&(!stage1Structure||hasFindings||!!version?.delta||!!followUp||!!scopeNotice)
+  const showDifferences=!viewingGroupedReference&&(!stage1Structure||hasFindings||!!version?.delta||!!followUp)
   const showCandidateTools=!stage1Structure||(!version&&!waitingForVersion&&!buildingCandidates)
   function selectMolecule(id,line) {
     setTraceTarget(null)
@@ -774,13 +773,13 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         const reason = saved
           ? (saved.job.status!=='done' ? '目标草稿尚未完成核算。' : '')
           : !version.can_save_total_formula ? '当前稿含自定义限定，请先核对适用范围。'
-          : candidate.needs_update ? '请按当前规则重新试算连接位置。'
+          : candidate.needs_update ? '请按当前规则重新核对连接位置。'
           : candidate.model_reason==='position_review'||candidate.alignment?.status!=='consistent'||
               Boolean(candidate.alignment?.review_ids?.length||candidate.alignment?.unassessed_ids?.length)
             ? '连接位置尚未核对通过。'
           : !draft.text_audit?.ok ? '正文仍有待核对项。' : ''
         setSchemePreview({saved,candidate,draft,reason,groupName,
-          title:targetScheme==='grouped'?'分组通式':isAssisted?'模型唯一通式':'唯一通式',
+          title:targetScheme==='grouped'?'分组通式':isAssisted?'模型单一通式':'单一通式',
           body:{scheme:targetScheme, assisted:isAssisted, recreate:isAssisted, expected_head:revisionId,
             ...(saved ? {expected_target:saved.revision.id} : {expected_job:response.id})}})
       })
@@ -790,7 +789,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     const job=identifier.startsWith('model-') ? assistedResponse?.id : programResponse?.id
     if (old||!job||switchingScheme||versionSwitching) return
     const path=totalFormulaPath+'/designs/'+encodeURIComponent(identifier)
-    setSchemeMessage('正在复核候选的变量与成文范围…')
+    setSchemeMessage('正在复核候选的变量与权利要求覆盖范围…')
     try {
       await run(async()=>{
         const candidate=await api(path+'?job_id='+encodeURIComponent(job))
@@ -822,7 +821,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     } finally { setSchemeMessage('') }
   }
   function openDraftFigure(item, fragment = false, fromTotal = false, location = undefined, initialMode = 'replace') {
-    const sourceLabel = fromTotal ? '唯一通式' : '基础草稿'
+    const sourceLabel = fromTotal ? '单一通式' : '基础草稿'
     const query = fromTotal ? '?'+new URLSearchParams({
       total_job:totalFormulaJob.id, ...(showingAssisted?{assisted:'true'}:{}),
     }) : ''
@@ -873,7 +872,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         const result=await api(root+'/batches/'+batch.id+'/drawing/locks',{method:'POST',body:{
           expected_head:revisionId,group:value.lockGroup,pins:value.pins,
         }})
-        await onSaved(result,'已锁定选区并另存版本。后续调整将保留选中的原子和连接。')
+        await onSaved(result,'已固定所选骨架并另存版本。后续调整将保留选中的原子和连接。')
         return
       }
       const result=fragment
@@ -896,9 +895,9 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       title:`编辑结构 · ${item.label}`,
       hint:hint+(fragment
         ? canSplitHere
-          ? `仅修改当前这一个片段。若想把大基团拆成多个子 R 位并批量归类同组片段，请切换到上方「拆分为子 R 位」。保存时会从${sourceLabel}生成新版本。`
+          ? `仅修改当前这一个片段。若想把大基团拆成多个子 R 位并批量归类同组片段，请切换到上方「进一步拆分取代基」。保存时会从${sourceLabel}生成新版本。`
           : `保存时会从${sourceLabel}生成新版本。`
-        : `可以新增、相连或删除 R 位（删除 R 位时会自动清理旧分配并重算）。若只是想把某个大取代基写成 R1a/R1b 子位点层级，无需改通式，直接点击正文里的片段图选「拆分为子 R 位」即可。保存时会从${sourceLabel}生成新版本。`),
+        : `可以新增、相连或删除 R 位（删除 R 位时会自动清理旧分配并重算）。若只是想把某个大取代基写成 R1a/R1b 子位点层级，无需改通式，直接点击正文里的片段图选「进一步拆分取代基」即可。保存时会从${sourceLabel}生成新版本。`),
       cdxmlUrl:'/api/structure/cdxml?'+cdxml,
       submitLabel:'保存并重新核算', direct:true, formulaXSites:fragment?null:item.x_sites || 0,
       fragmentSites:fragment?(item.end_order || item.sites):null,
@@ -909,12 +908,12 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
   }
   async function toggleCombinationLimits(enable,previewId) {
     if (!version || old || batchAction || stage1CoverageBusy || versionSwitching) {
-      throw new Error('当前稿正在更新，请核对版本后重新试算。')
+      throw new Error('当前稿正在更新，请核对版本后重新预览。')
     }
     setBatchTask({kind:'limits'})
     try {
       const result=await applyConfirmedChange(root,revisionId,previewId)
-      await onSaved(result,enable ? '已写入关联限定并重新核算。' : '已取消关联限定并重新核算。')
+      await onSaved(result,enable ? '已写入取代基组合限制并重新核算。' : '已取消取代基组合限制并重新核算。')
     } finally { setBatchTask(null) }
   }
   async function removeFragmentSplit(split) {
@@ -961,7 +960,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     setBatchTask({kind:'assignments',count:lines.length})
     try {
       const result=await api(root+'/revisions/'+revisionId+'/assignment-decisions',{method:'POST',body:{action,lines}})
-      await onSaved(result,`已更新 ${lines.length} 个分子的归属决定，并保存为新版本。`)
+      await onSaved(result,`已更新 ${lines.length} 个分子的拆分设置，并保存为新版本。`)
     } finally { setBatchTask(null) }
   } : null
   const uniqueGroupById=new Map()
@@ -1057,7 +1056,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       <summary>查看失败结构或对齐位置</summary>
       {item.core&&<p>尝试的骨架 <code>{item.core}</code></p>}
       {!!item.fragments?.length&&<div className="chips">{item.fragments.map((part,i)=><code className="chip" key={i}>{part}</code>)}</div>}
-      {item.rebuild&&<p>回拼所得结构 <code>{item.rebuild}</code></p>}
+      {item.rebuild&&<p>还原所得结构 <code>{item.rebuild}</code></p>}
       {item.atoms?.map((match,i)=><button type="button" key={i} className="text-button" onClick={()=>{
         locateAssignment(item.id,item.line,match)
       }}>查看对齐 {i+1}</button>)}
@@ -1074,18 +1073,18 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
           {!stage1Structure&&version?.job.status==='done'&&<a className="button secondary small" href={'/api'+root+'/revisions/'+version.revision.id+'/word'}><Download size={16}/>导出 Word</a>}
           {stage1Structure&&editVisibleFigures&&group&&<button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy||switchingScheme}
             onClick={()=>openGroupFigure(group,groupRef?.label||group.name,previewingTotal)}>
-            <Pencil size={14}/>{fixedStructure?'编辑固定结构':'编辑母核 / 变量'}
+            <Pencil size={14}/>{fixedStructure?'编辑固定结构':'修改通式结构'}
           </button>}
           {!old&&!previewingTotal&&!viewingGroupedReference&&!waitingForVersion&&(version||!buildingCandidates)&&(
             <button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy||switchingScheme}
               onClick={()=>edit(version?.revision.stage||1)}>
               {!(version&&stage1Structure)&&<Pencil size={16}/>}
-              {version ? (stage1Structure ? '编辑完整规则' : '编辑规则') : '手动生成草稿'}
+              {version ? (stage1Structure ? '编辑通式与组合规则' : '编辑规则') : '手动生成草稿'}
             </button>
           )}
           {canDraw&&<section aria-label="整批手绘" id={drawingEntryId} tabIndex={-1}>
             <button type="button" className="button secondary small" disabled={drawingDisabled}
-              onClick={()=>drawingRef.current?.openBlank()}><Pencil size={15}/>画通式拆整批</button>
+              onClick={()=>drawingRef.current?.openBlank()}><Pencil size={15}/>自定义通式并批量拆分</button>
           </section>}
         </div>
   )
@@ -1143,13 +1142,13 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       <div className="scheme-decision">
         <div>
           <strong>当前稿保持不变</strong>
-          <p>{schemePreview.reason || (chainAiPending?'AI 辅助归类结束后可采用此方案。':schemePreview.saved
+          <p>{schemePreview.reason || (chainAiPending?'AI 辅助归类结束后可采用为当前草稿。':schemePreview.saved
             ? '采用后将回到该方案上次保存的版本。'
             : '采用后生成新草稿，仍需单独确认基础稿。')}</p>
         </div>
         <button type="button" className="button primary small"
           disabled={Boolean(schemePreview.reason)||switchingScheme||versionSwitching||batchAction||chainAiPending}
-          onClick={adoptScheme}>{switchingScheme?'正在采用…':'采用此方案'}</button>
+          onClick={adoptScheme}>{switchingScheme?'正在采用…':'采用为当前草稿'}</button>
       </div>
       <Stage1ClaimPreview draft={schemePreview.draft} source={source} version={schemePreview.saved||version}
         totalCheck={schemePreview.candidate?.check} outcome={schemePreview.saved?.job.result}
@@ -1168,7 +1167,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         reason={programTotal?.model_reason}
         canViewLocal={Boolean(programResponse?.result?.draft)} onPreview={previewStage1Scheme} refresh={refresh}/>}
     {stage1Structure&&!old&&!!version?.structure_locks?.length&&
-      <p className="notice">已锁定 {version.structure_locks.length} 处骨架，可在「画通式拆整批」查看或解除。</p>}
+      <p className="notice">已锁定 {version.structure_locks.length} 处骨架，可在「自定义通式并批量拆分」查看或解除。</p>}
     {stage1Structure&&!old&&assistedResponse?.result?.designs?.length>0&&
       <ModelDesignChoices result={assistedResponse.result} onPreview={previewDesign}
         disabled={switchingScheme||versionSwitching} onEdit={canDraw&&!batchAction&&!stage1CoverageBusy?editDesign:null}/>}
@@ -1178,7 +1177,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
         initialFormula={followUp?.formula} structureLocks={version?.structure_locks} records={batch.records}
         formulas={version?.revision.data.groups} revisionId={revisionId} {...{openEditor,onSaved}} disabled={drawingDisabled}/>}
       {batchTask?.kind==='scaffolds'&&<ActionStatus floating>正在提交骨架生成任务…</ActionStatus>}
-      {batchTask?.kind==='assignments'&&<ActionStatus floating>正在更新 {batchTask.count} 条分子归属…</ActionStatus>}
+      {batchTask?.kind==='assignments'&&<ActionStatus floating>正在更新 {batchTask.count} 条分子拆分结果…</ActionStatus>}
       {switchingScheme&&!schemePreview&&<ActionStatus floating>{schemeMessage}</ActionStatus>}
       {stage1Structure&&version&&outcome ? <TotalFormulaComparison actions={toolbar} key={batch?.id||project}
       expanded={expandedSchemes} setExpanded={setExpandedSchemes}
@@ -1187,6 +1186,8 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       result={total} loadError={response?.error} inputCount={source?.records.length}
       records={source?.records}
       job={totalFormulaJob} current={!old} compact={!compareFormulas}
+      thumbnail={!showingAssisted&&programTotalJob?.status==='done'&&version.total_formula_job?.id===programTotalJob.id
+        ? version.total_formula_job.thumbnail : null}
       onSwitchScheme={previewStage1Scheme} onDesignPreview={previewDesign}
       onDesignEdit={canDraw&&!batchAction&&!stage1CoverageBusy?editDesign:null}
       model={data.stage1_model_available&&!old} modelBusy={['running','queued'].includes(assistedJob?.status)}
@@ -1314,7 +1315,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       </details>}
       {version && !old && !previewingTotal && !viewingGroupedReference && !chainAiPending && <div className="panel-bottom">
         {version.revision.reviewed_at ? <Badge tone={stage1ReviewBlock?'warn':'good'}>{stage1ReviewBlock?'已审核 · 差异待核对':version.revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge> : !reviewable ? <span className="muted">由项目审核人确认本版本。</span> : <>
-          {stage1ReviewBlock&&<span className="muted">{version.job.status==='done'?'请核对变量、片段及成文范围。带差异确认会保留待核对状态。':'核算完成后可确认本版本。'}</span>}
+          {stage1ReviewBlock&&<span className="muted">{version.job.status==='done'?'确认后仍会保留待核对标记。':'核算完成后可确认本版本。'}</span>}
           {!stage1ReviewBlock&&savedDraft?.text_audit?.ok===false&&<span className="muted">当前有成文待核对项，可核对或带差异确认继续。</span>}
           {canRecheckListed&&<button type="button" className="button secondary small" onClick={()=>edit(1,'finite')}>按已列组合重算</button>}
           <button className="button secondary small"
@@ -1343,16 +1344,11 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
     {(showDifferences||showCandidateTools)&&<div className={showDifferences&&showCandidateTools?'two-col lower-panels':'lower-panels'}>
       {showDifferences&&<section className="panel" ref={differencesRef} tabIndex={-1}><div className="panel-head"><div>
         <h2>{groupedFindings?'分子归类与覆盖核对':'待确认与覆盖差异'}</h2>
-        <p>{groupedFindings?.length?`按通式和主要原因分为 ${groupedFindings.length} 组，每个分子只计一次。`
-          :scope?'按输入编号核对归组，按权利要求核算成文范围。':'按编号、位置和结构查看。'}</p></div>
+      </div>
         <Badge tone={findings.length||missing.length?'warn':scope?'':'good'}>
           {stage1Structure&&issueCount ? `${issueCount} 条分子待核对` : scope&&!otherReasons.length
-            ? '输入编号归组 · 暂无差异或待确认项' : `${issueCount||otherReasons.length} 项待确认`}
+            ? '分子分组无差异' : `${issueCount||otherReasons.length} 项待确认`}
         </Badge></div>
-        {scope&&<div className="list-row" role="group" aria-label="成文范围核算摘要">
-          <strong>成文范围</strong>
-          <Badge tone={scopeNotice?'warn':''}>{scopeNotice||'已核完，未发现额外结构'}</Badge>
-        </div>}
         {followUp&&<div className="list-row"><span>{followUp.text}</span>
           <a href={'#'+drawingEntryId}>返回手绘继续核对</a></div>}
         {job && ['queued','running'].includes(job.status)&&!version&&<div className="panel-padding"><Busy>{job.progress}</Busy></div>}
@@ -1391,7 +1387,7 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
           {item.search_limited&&<small>公共骨架搜索达到时限，按当前候选继续核对</small>}</div>
           {!old&&item.core&&!item.groups.some(group=>atomSiteCount(group))&&<button type="button" className="text-button" onClick={()=>fillCore(item.core)}>填入骨架</button>}</div>
           {!version&&item.alternatives?.length>0&&<details className="inline-details">
-            <summary>比较通式 · {item.input_ids.length} 个分子均通过回拼与覆盖核算</summary>
+            <summary>比较通式 · {item.input_ids.length} 个分子均通过还原与覆盖核算</summary>
             {[item,...item.alternatives].map(option=><div className="list-row" key={option.id}>
               <div><strong>{option.id}</strong><small>{option.groups[0].core}</small></div>
               <button type="button" className="text-button" aria-label={'使用候选 '+option.id}
@@ -1448,17 +1444,17 @@ export default function StructureWorkspace({ project,onScopeRefresh,data,version
       {staleReview?<div className="alert warn" role="alert">版本或核验依据已更新，请关闭窗口后重新核对。</div>:
         dialog.error&&<div className="alert error" role="alert">{dialog.error}</div>}
       {!staleReview&&dialog.differences&&<div className="alert warn review-differences" role="status">
-        <strong>整稿回拼一致 {outcome?.verified_ids?.length??0} / {source?.records.length??'—'}</strong>
+        <strong>可还原原分子 {outcome?.verified_ids?.length??0} / {source?.records.length??'—'}</strong>
         {!!outcome?.missing_ids?.length&&<span>已列组合漏覆盖 {outcome.missing_ids.length} 条</span>}
         {!!outcome?.extras?.length&&<span>已列组合额外覆盖 {outcome.extras.length} 个结构</span>}
         {!!report?.issues.length&&<span>变量和片段有 {report.issues.length} 项待核对</span>}
         {outcome?.alignment&&(outcome.alignment.status!=='consistent'||!!outcome.alignment.review_ids?.length||
-          !!outcome.alignment.unassessed_ids?.length)&&<span>连接位置待核对</span>}
+          !!outcome.alignment.unassessed_ids?.length)&&<span>取代基连接位置待确认</span>}
         {savedDraft?.text_audit?.ok===false&&<span>正文表述待核对</span>}
-        <span>成文范围 · {scopeWarnings(outcome?.draft_scope)||(outcome?.draft_scope?'已核完':'未核验')}</span>
+        <span>权利要求覆盖范围 · {scopeWarnings(outcome?.draft_scope)||(outcome?.draft_scope?'已核完':'未核验')}</span>
         <p>确认后本版不能直接续算或修改组合限定，差异仍保留。也可取消确认，直接导出待核对稿。</p>
       </div>}
-      {!staleReview&&!dialog.differences&&version?.revision.stage===1&&<p>请确认本版通式、取值归属和成文范围符合撰写意图。确认后如需调整，请另存新版本。</p>}
+      {!staleReview&&!dialog.differences&&version?.revision.stage===1&&<p>请确认本版通式、取代基分配和权利要求覆盖范围符合撰写意图。确认后如需调整，请另存新版本。</p>}
       {dialog.differences&&<label className="check-inline">
         <input type="checkbox" name="acknowledge_differences" required/>
         <span>已知悉以上差异，继续确认本版本</span>

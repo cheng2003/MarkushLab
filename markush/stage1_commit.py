@@ -18,7 +18,7 @@ PREVIEWS_PER_MEMBER = 8  # one user in one project, across endpoints and revisio
 PREVIEWS_PER_USER = 16
 PREVIEWS_PER_PROJECT = 16
 PREVIEWS_TOTAL = 32
-EXPIRED = "试算已失效，请返回编辑并重新核对。"
+EXPIRED = "预览已失效，请返回编辑并重新核对。"
 
 
 @dataclass(frozen=True)
@@ -128,7 +128,7 @@ class Stage1Commits:
             if (len(own) >= PREVIEWS_PER_MEMBER or by_actor >= PREVIEWS_PER_USER
                     or by_project >= PREVIEWS_PER_PROJECT or len(self.previews) >= PREVIEWS_TOTAL):
                 if not own:
-                    raise Stage1Conflict("试算暂时繁忙，请保留当前编辑，稍后重试。")
+                    raise Stage1Conflict("预览暂时繁忙，请保留当前编辑，稍后重试。")
                 del self.previews[own[0]]
             token = uid()
             self.previews[token] = Preview(owner, source, action, instant + PREVIEW_TTL, plans, ai_result)
@@ -182,13 +182,13 @@ class Stage1Commits:
             if (trial["kind"] != "stage1_draw" or trial["target"] != rules["batch_id"]
                     or trial["status"] != "done" or not trial["result"]
                     or fingerprint(trial["payload"] + ":" + trial["result"]) != source.drawing_digest):
-                raise Stage1Conflict("整批拆分试算已更新，请重新核对。")
+                raise Stage1Conflict("整批拆分预览已更新，请重新核对。")
         if revision is None and source.drawing_job:
             current = self.access(db, project, user)
             records = decode(self.scoped(db, "batches", project, rules["batch_id"])["records"])
             if (current["head_id"] or rules["parent_id"] or current["batch_id"] != rules["batch_id"]
                     or fingerprint(encode(records)) != source.records_digest):
-                raise Stage1Conflict("当前批次或基础稿已变化，请重新试算。")
+                raise Stage1Conflict("当前批次或基础稿已变化，请重新预览。")
             return records
         _, records = self.editable(db, project, revision, user)
         parent = self.scoped(db, "revisions", project, revision)
@@ -205,7 +205,7 @@ class Stage1Commits:
             latest = self.total_job(db, project, revision, source.assisted)
             if (not latest or latest["id"] != source.total_job or latest["status"] != "done"
                     or not latest["result"] or fingerprint(latest["result"]) != source.total_digest):
-                raise Stage1Conflict("总通式试算已更新，请重新核对。")
+                raise Stage1Conflict("单一通式结果已更新，请重新核对。")
         if source.ai_job is not None:
             latest = self.scoped(db, "jobs", project, source.ai_job)
             if (latest["status"] != "done" or latest["target"] != revision or not latest["result"]
@@ -232,7 +232,7 @@ class Stage1Commits:
                             (revision is None and endpoint == "drawing_first" and receipt["project_id"] == project
                              and tuple(receipt)[2:5] == owner[2:])):
                 if receipt["choice"] != choice:
-                    raise Stage1Conflict("该次试算已保存，不能更改选择。")
+                    raise Stage1Conflict("该次预览已保存，不能更改选择。")
                 return decode(receipt["response"])
             # Hashing and waiting for a writer may outlive or recycle the ticket.
             # A durable matching receipt above remains replayable in either case.

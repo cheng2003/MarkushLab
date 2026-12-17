@@ -6,9 +6,9 @@ import {simpleFragmentName} from './FormulaSubstituents'
 import './InputAssignmentTrace.css'
 
 const statusLabels = {
-  rebuilt: '回拼一致',
-  rebuild_failed: '已保留取值，回拼待核对',
-  rebuild_mismatch: '回拼与输入结构不一致',
+  rebuilt: '还原一致',
+  rebuild_failed: '已保留取值，还原待核对',
+  rebuild_mismatch: '还原与输入结构不一致',
   multiple_assignments: '存在多套通式分配',
   unassigned: '待分配通式',
   input_issue: '输入待确认',
@@ -25,7 +25,7 @@ const coverageLabels = {
 const draftCoverageLabels = {
   covered:'命中成文取值',
   missing:'未命中成文取值',
-  unverified:'成文覆盖待核对',
+  unverified:'草稿覆盖分子待核对',
 }
 
 function FragmentDetail({term, label}) {
@@ -229,11 +229,11 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         })}
       </div>}
     </div>}
-    {error&&<p role="alert" className="field-error">取值追溯加载失败。{error}
-      <button type="button" className="text-button" onClick={()=>setRetry(n=>n+1)}>重新加载追溯</button>
+    {error&&<p role="alert" className="field-error">取代基明细加载失败。{error}
+      <button type="button" className="text-button" onClick={()=>setRetry(n=>n+1)}>重新加载明细</button>
     </p>}
     <details ref={trace} className="inline-details input-assignment-trace" onToggle={event=>setOpened(event.currentTarget.open)}>
-      <summary>查看逐分子取值与追溯</summary>
+      <summary>查看该分子的取代基明细</summary>
       {opened&&!result&&!error&&<Busy>正在核对原始结构与取值…</Busy>}
       {result&&<>
         <p>输入第 {line} 行 · {statusLabels[result.status]}</p>
@@ -245,7 +245,7 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         <PartialEvidence entries={result.partial_evidence}/>
         {result.assignments.map(item=><Assignment key={item.group} item={item} onHighlight={onHighlight}/>)}
         {result.previous_assignment&&<details>
-          <summary>{result.previous_assignment.version_distance===1?'上一版本':'更早版本'}可回拼的完整取值</summary>
+          <summary>{result.previous_assignment.version_distance===1?'上一版本':'更早版本'}可还原的完整取值</summary>
           <Assignment item={result.previous_assignment} onHighlight={onHighlight}/>
         </details>}
         {activeAtoms?.length>0&&<Mol compact monochrome smiles={result.source.raw||result.source.key}

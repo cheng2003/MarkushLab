@@ -324,7 +324,7 @@ def test_recreate_unique_does_not_reparent_away_a_new_lock(project_client):
     switch = root+"/stage1-scheme/switch"
     for choice in ({"scheme":"unique","recreate":True,"expected_job":job},{"scheme":"grouped"}):
         denied = client.post(switch,json=choice)
-        assert denied.status_code == 409 and "人工归属" in denied.text
+        assert denied.status_code == 409 and "人工拆分设置" in denied.text
         assert good(client.get(root))["project"]["head_id"] == locked.split("/")[-1]
     cleared = good(_decision(client,locked,"clear",2))
     renewed = _saved(root,good(client.post(switch,json={"scheme":"unique","recreate":True,"expected_job":job})))

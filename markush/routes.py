@@ -86,6 +86,19 @@ def job_view(row, full=True):
             "result": result}
 
 
+def _formula_job_view(job):
+    """Display the stored drawing immediately. A thumbnail alone never enables adoption."""
+    if not job:
+        return None
+    view = job_view(job, False)
+    if job["status"] == "done":
+        result = decode(job["result"]) or {}
+        group = result.get("group")
+        if result.get("status") == "verified" and group and group.get("core"):
+            view["thumbnail"] = {key: group.get(key) for key in ("name", "core", "x_sites", "x1")}
+    return view
+
+
 @lru_cache(maxsize=64)
 def _cached_stage1_preview(serialized_rules, inherit):
     return stage1_preview(decode(serialized_rules), inherit=inherit)
@@ -128,7 +141,7 @@ def revision_scheme(rules):
     explicit = rules.get("scheme")
     if explicit in {"unique", "grouped"}:
         return explicit
-    if rules.get("title") == "唯一通式草稿":
+    if rules.get("title") in ("唯一通式草稿", "单一通式草稿"):
         return "unique"
     return "grouped"
 
@@ -739,7 +752,7 @@ def install_routes(api, store, worker, current):
                        "stage1_schemes": stage1_schemes,
                        "grouped_stage1_reference": grouped_reference,
                        "linked_chain_report": chain_report,
-                       "total_formula_job": job_view(total_job, False) if total_job else None,
+                       "total_formula_job": _formula_job_view(total_job),
                        "assisted_total_formula_job": job_view(assisted_job, False) if assisted_job else None,
                        "can_save_total_formula": row["stage"] == 1 and can_save_total_formula(rules),
                        "layering_draft": draft if row["stage"] >= 2 else None,

@@ -57,12 +57,11 @@ test('默认逐位的独立项下，两个同级从属项各自写明互斥的�
     dependent(2), r1, r2, pairing, '1）R1为氯，R2为甲基。', '2）R1为碘，R2为乙基。',
     dependent(3), r1, r2, pairing, ...crossed,
   ])
-  await draft.getByRole('button',{name:/^成文范围/}).click()
-  await expect(draft.getByRole('group',{name:'逐项成文范围'}).locator('p')).toHaveText([
-    '权利要求 1 · 命中 4 / 4 个结构 · 已核对 4 / 4 组取值',
-    '权利要求 2 · 命中 2 / 2 个结构 · 已核对 2 / 2 组取值 · 已限定组合',
-    '权利要求 3 · 命中 2 / 2 个结构 · 已核对 2 / 2 组取值 · 已限定组合',
-    '取值按连接位统计，包含可能受化学条件限制的搭配。',
+  await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
+  await expect(draft.getByRole('group',{name:'逐项覆盖范围'}).locator('p')).toHaveText([
+    '权利要求 1 · 命中 4 / 4 个结构',
+    '权利要求 2 · 命中 2 / 2 个结构 · 已限定组合',
+    '权利要求 3 · 命中 2 / 2 个结构 · 已限定组合',
   ])
 })
 
@@ -78,9 +77,9 @@ test('从属项固定 R2 后其余取值可自由组合，正文仍逐位列出'
 
 test('取消可选限定时预览提示仍保留从属项的配对，保存后仅独立项恢复逐位', async ({page})=>{
   const {draft,lines} = await openDraft(page,'合成案例 · 取消可选限定', [['B','C']],{write_combination_limits:true})
-  await draft.getByRole('button',{name:/^成文范围.*已限定组合/}).click()
-  await draft.getByRole('button',{name:'取消关联限定',exact:true}).click()
-  const dialog = page.getByRole('dialog',{name:'取消关联限定'})
+  await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
+  await draft.getByRole('button',{name:'取消取代基组合限制',exact:true}).click()
+  const dialog = page.getByRole('dialog',{name:'取消取代基组合限制'})
   await expect(dialog).toContainText('从属项中明确指定的配对和化学适用条件仍会保留')
   for (const pair of crossed) await expect(dialog).toContainText(pair)
   await dialog.getByRole('button',{name:'取消限定并生成新版本'}).click()
@@ -92,8 +91,8 @@ test('仅审核依据与当前核验结果一致的已保存版本显示已确�
   const {draft,path} = await openDraft(page,'合成案例 · 审核依据', [])
   const pending = draft.getByRole('link',{name:'导出待核对稿 Word'})
   await expect(pending).toBeVisible()
-  await draft.getByRole('button',{name:/^成文范围/}).click()
-  await expect(draft.getByRole('group',{name:'逐项成文范围'})).toHaveCount(0)
+  await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
+  await expect(draft.getByRole('group',{name:'逐项覆盖范围'})).toHaveCount(0)
   const {stage1_assessment} = await (await page.request.get(path)).json()
   const review = await page.request.post(path+'/review',{headers,data:{
     expected_result_digest:stage1_assessment.current.result_digest,

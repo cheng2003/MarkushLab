@@ -41,28 +41,28 @@ export function DecisionDialog({ title, busy, pending = '正在保存新版本�
 }
 
 const checks = {
-  inputs:'输入编号', variables:'变量定义', reconstruction:'逐条回拼', assignments:'取值归属',
-  fragments:'正文片段', scope:'成文范围', reference:'参考通式对齐',
+  inputs:'输入编号', variables:'变量定义', reconstruction:'逐条还原', assignments:'取代基分配',
+  fragments:'正文片段', scope:'权利要求覆盖范围', reference:'参考通式对齐',
 }
 
 export const planBlocked = item => Boolean(item?.blocked_reasons?.length)
 
 export function migrationNotes(item) {
   const distance = item?.history_distance
-  const history = distance > 1 ? [`按往前第 ${distance} 个版本的取值逐条回拼核对。`]
-    : distance === 1 || item?.history ? ['已用上一版取值逐条回拼核对。'] : []
+  const history = distance > 1 ? [`按往前第 ${distance} 个版本的取值逐条还原核对。`]
+    : distance === 1 || item?.history ? ['已用上一版取值逐条还原核对。'] : []
   return [...history, ...(item?.migrations || [])]
 }
 
 function AnchorExamples({ examples }) {
   const [open, setOpen] = useState(false)
   return <details className="anchor-examples" onToggle={event=>setOpen(event.currentTarget.open)}>
-    <summary>对照不同归属（示例 {examples.length} 条）</summary>
-    {open && <p>两种归属都能回拼。确认后采用“本次拟保存”栏中的取值，组合限定仍需单独核对。</p>}
+    <summary>对照不同分配结果（示例 {examples.length} 条）</summary>
+    {open && <p>两种分配结果都能还原。确认后采用“本次拟保存”栏中的取值，组合限定仍需单独核对。</p>}
     {open && examples.map(row=><div key={row.id}>
       <strong>{row.group} · {row.id}</strong>
       <div className="anchor-example-pair">
-        {[['本次拟保存',row.proposed],['另一种可回拼的归属',row.alternative]].map(([title,parts])=>
+        {[['本次拟保存',row.proposed],['另一种可还原的分配结果',row.alternative]].map(([title,parts])=>
           <div key={title}>
             <span>{title}</span>
             <div className="drawing-terms">
@@ -79,8 +79,8 @@ export function SaveImpact({ item }) {
   const pending=Object.keys(checks).filter(key=>item.checks?.[key]===false &&
     !(key==='scope' && (extras || !item.scope_complete)))
   return <>
-    <b className={item.lost.length || !item.after ? 'core-loss' : ''}>回拼一致 {item.before} → {item.after} / {item.total}</b>
-    <span>成文已覆盖 {item.scope_covered} / {item.total}{!item.scope_complete && ' · 范围尚未核完'}</span>
+    <b className={item.lost.length || !item.after ? 'core-loss' : ''}>还原一致 {item.before} → {item.after} / {item.total}</b>
+    <span>草稿已覆盖 {item.scope_covered} / {item.total}{!item.scope_complete && ' · 范围尚未核完'}</span>
     {planBlocked(item) && <div role="alert" className="core-blocked">
       <strong>此方案暂时无法保存</strong>
       {item.blocked_reasons.map((reason,index)=><div key={index}>{reason}</div>)}
@@ -89,10 +89,10 @@ export function SaveImpact({ item }) {
     {item.risks?.map(risk=><strong key={risk} className="core-loss">{risk}</strong>)}
     {!!item.anchor_examples?.length && <AnchorExamples examples={item.anchor_examples}/>}
     {item.reasons?.map(({reason,count})=><span className="core-loss" key={reason}>{count} 条 · {reason}</span>)}
-    {!!extras && <span className="core-loss">成文范围需核对 · 发现{(!item.scope_complete||item.extra_count==null)&&'至少'} {extras} 个额外结构</span>}
+    {!!extras && <span className="core-loss">权利要求覆盖范围需核对 · 发现{(!item.scope_complete||item.extra_count==null)&&'至少'} {extras} 个额外结构</span>}
     {!!pending.length && <span className="core-loss">{pending.map(key=>checks[key]).join('、')}需核对</span>}
-    {[[item.lost,'不再回拼一致'],[item.scope_lost,'成文不再确认覆盖'],[item.gained,'新增回拼一致'],[item.changed,'取值变化'],
-      [item.anchor_moved_ids,'位置或切口变化'],[item.ambiguous_ids,'存在多种归属'],[item.anchor_unverified_ids,'位置待核对']]
+    {[[item.lost,'不再还原一致'],[item.scope_lost,'成文不再确认覆盖'],[item.gained,'新增还原一致'],[item.changed,'取值变化'],
+      [item.anchor_moved_ids,'位置或切口变化'],[item.ambiguous_ids,'存在多种分配结果'],[item.anchor_unverified_ids,'位置待核对']]
       .map(([ids,title])=>ids?.length>0 && <details key={title}><summary>{title}（{ids.length}）</summary>{ids.join('、')}</details>)}
   </>
 }
@@ -100,7 +100,7 @@ export function SaveImpact({ item }) {
 const applyPath=(root,id)=>root+'/revisions/'+id+'/changes/apply'
 
 export function applyConfirmedChange(root, baseId, previewId) {
-  if (!baseId || !previewId) throw new Error('缺少预检凭据，请重新试算。')
+  if (!baseId || !previewId) throw new Error('缺少保存前检查凭据，请重新预览。')
   return api(applyPath(root,baseId),{method:'POST',body:{preview_id:previewId,choice:'strict',confirmed:true}})
 }
 
@@ -124,7 +124,7 @@ export function useStage1Save(root) {
       if (error.status!==409 || detail?.code!=='stage1_confirmation_required') throw error
       current.ticket = detail.preview_id
       if (!baseId || detail.apply_path!==applyPath(root,baseId) || !detail.preview_id || !detail.strict) {
-        throw new Error('无法核对本次保存对应的版本，请重新预检。')
+        throw new Error('无法核对本次保存对应的版本，请重新检查。')
       }
       if (request.current!==current) throw new DOMException('编辑已结束。','AbortError')
       checkCanvas?.()

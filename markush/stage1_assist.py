@@ -202,7 +202,7 @@ def _limited(reason="timeout", identifier=None):
 
 def verify_layout(records, proposed, *, deadline=None):
     template, site_labels, values = prepare_layout(proposed)
-    group = {"name": "模型辅助唯一通式", **proposed.model_dump(exclude_none=True),
+    group = {"name": "AI 辅助单一通式", **proposed.model_dump(exclude_none=True),
              "assignments": {}, "combinations": None}
     if not proposed.x_sites:
         group.pop("x_sites")
@@ -282,7 +282,7 @@ def suggest(records, progress, *, before_send=None):
     )
     progress("按模型连接位提取组合并回拼", completed=1, total=2)
     if not candidate:
-        return {"status": "no_candidate", "message": "模型未找到适合整批分子的唯一通式。", "model_call": details}
+        return {"status": "no_candidate", "message": "AI 未找到适用于全部分子的单一通式。", "model_call": details}
     return {**_check(records, candidate), "model_call": details}
 
 
@@ -393,7 +393,7 @@ def refine(records, progress, *, instruction="", compact=True, before_send=None,
             result = _limited()
             break
         if not candidate:
-            result = {"status": "no_candidate", "message": "模型未找到适合整批分子的唯一通式。"}
+            result = {"status": "no_candidate", "message": "AI 未找到适用于全部分子的单一通式。"}
             break
         response = (candidate if isinstance(candidate, ProposedDrawings) else
                     ProposedDrawings(candidates=[candidate.model_dump()]))

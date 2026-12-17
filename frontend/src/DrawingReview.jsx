@@ -4,8 +4,8 @@ import { preselected } from './CutComparison'
 import Fragment from './AssignmentFragment'
 import { ActionStatus, Field, Mol } from './common'
 
-const status = {automatic:'自动匹配',selected:'按选择采用',undecided:'切法待选',protected:'受保护',
-  excluded:'本图排除',undo:'撤回示教',invalid:'导入异常',unmatched:'暂未匹配'}
+const status = {automatic:'自动匹配',selected:'按选择采用',undecided:'拆分方式待选',protected:'受保护',
+  excluded:'本图排除',undo:'撤回拆分示例',invalid:'导入异常',unmatched:'暂未匹配'}
 
 export function DrawingSummary({summary,saved}) {
   if (!summary) return null
@@ -13,10 +13,10 @@ export function DrawingSummary({summary,saved}) {
   return <details className="drawing-summary">
     <summary>
       {saved?'本图采用':'本图拟采用'} {applied} / {total}{retained>0&&' · 沿用原组 '+retained+' 条'}
-      {!saved&&' · 整稿回拼 '+verified+' / '+total}
+      {!saved&&' · 可还原原分子 '+verified+' / '+total}
     </summary>
-    {saved&&<p>保存时整稿回拼 {verified} / {total}</p>}
-    <p>按原始输入逐行列出。本图采用数包含已选取值，位置归属与成文范围另行核对。</p>
+    {saved&&<p>保存时可还原原分子 {verified} / {total}</p>}
+    <p>请另行核对取代基位置和权利要求覆盖范围。</p>
     <div>{rows.map(row=><p key={row.line}>
       <b>{row.id||'第 '+row.line+' 行'}</b> · {status[row.status]}
       {row.retained.length>0&&' · 沿用 '+row.retained.join('、')}
@@ -58,12 +58,12 @@ export function PositionChoices({positions,position,onChange,matching,individual
             :p.unknown?' · '+p.unknown+' 条无法对照':' · 与已选相符')}</option>)}
       </select>
     </Field>
-    <p>{menu.some(p=>p.ids.length)?'只填入未选编号，保留上次示教、单独调整和例外。':'没有可统一填入的编号，可逐类调整。'}</p>
+    <p>{menu.some(p=>p.ids.length)?'只填入未选编号，保留上次的拆分示例、单独调整和例外。':'没有可统一填入的编号，可逐类调整。'}</p>
     {!preselected&&!!examples.length&&<p>{candidate
       ? '只有“'+candidate.title+'”与已选的 '+examples.length+' 条均相符。请核对是否沿用。'
       : aligned.length?'有 '+aligned.length+' 种位置与已选的 '+examples.length+' 条均相符。'
-      :'暂无一种位置能解释全部已选切法。'}</p>}
-    {count>1&&<p>编号 {example} 在{examples.length?'相符的':'这些'}位置方案中有 {count} 种不同切法，可优先对照。</p>}
+      :'暂无一种位置能解释全部已选拆分方式。'}</p>}
+    {count>1&&<p>编号 {example} 在{examples.length?'相符的':'这些'}位置方案中有 {count} 种不同拆分方式，可优先对照。</p>}
   </>
 }
 
@@ -77,14 +77,14 @@ export function ComparedFragments({context,plans,selected,choose}) {
   if (!id) return null
   const family = families.find(f=>f.ids.includes(id))
   if (!family) return null
-  return <section className={'drawing-family-body'+(choose?'':' drawing-proof')} aria-label={choose?'同一分子的归属对比':'建议取值核对'}>
+  return <section className={'drawing-family-body'+(choose?'':' drawing-proof')} aria-label={choose?'同一分子的分配结果对比':'建议取值核对'}>
     <div className="drawing-sample">
       <Mol compact monochrome smiles={records.get(id)?.key} alt={'对比分子 '+id}/>
       <div>
         <Field label={choose?'对照编号':'核对建议编号'}><select value={id} onChange={e=>setSample(e.target.value)}>
           {ids.map(k=><option key={k}>{k}</option>)}
         </select></Field>
-        {choose&&count>1&&id===example&&<p>此编号可对照 {count} 种不同切法。</p>}
+        {choose&&count>1&&id===example&&<p>此编号可对照 {count} 种不同拆分方式。</p>}
         {choose&&<p>下方对照同一分子在各方案中的相连变量。选择方案将同时作用于本次比较的 {ids.length} 条。</p>}
       </div>
     </div>
@@ -96,7 +96,7 @@ export function ComparedFragments({context,plans,selected,choose}) {
         const active = choose&&plan.trial===selected
         return <div key={plan.trial||id} className={'drawing-option'+(active?' selected':'')}>
           {choose?<button type="button" className="button secondary small" aria-pressed={active}
-            onClick={()=>choose(plan)}>查看方案 {plan.trial} 的归属</button>:<strong>第 {pick.family.slice(1)} 类 · 切法 {pick.option.slice(1)}</strong>}
+            onClick={()=>choose(plan)}>查看方案 {plan.trial} 的分配结果</button>:<strong>第 {pick.family.slice(1)} 类 · 拆分方式 {pick.option.slice(1)}</strong>}
           <div className="drawing-terms">
             {parts.filter(s=>/^R\d+=/.test(s)).map(term=><Fragment labels={labels} key={term} term={term}/>)}
           </div>
@@ -107,23 +107,23 @@ export function ComparedFragments({context,plans,selected,choose}) {
 }
 
 function VerifiedPicks({plan,onPick,children,context}) {
-  const entries = plan.picks.map(p=>'第 '+p.family.slice(1)+' 类切法 '+p.option.slice(1)+' · '+p.ids.join('、'))
+  const entries = plan.picks.map(p=>'第 '+p.family.slice(1)+' 类拆分方式 '+p.option.slice(1)+' · '+p.ids.join('、'))
   return <div className="drawing-verified">
     <div className="drawing-apply">
       <div>
-        <p>本机复验 {plan.ids.length} 条 · 整稿回拼 {plan.after} 条 · <span className={plan.extra_count||!plan.scope_complete?'drawing-risk':''}>
+        <p>本机复验 {plan.ids.length} 条 · 可还原原分子 {plan.after} 条 · <span className={plan.extra_count||!plan.scope_complete?'drawing-risk':''}>
           {plan.scope_complete?'额外结构 '+plan.extra_count+' 个'
             :'范围尚未核完，'+(plan.extra_count?'至少 '+plan.extra_count+' 个额外结构':'暂未发现额外结构')}
         </span></p>
         {entries.join('　').length<=90
           ? <div className="drawing-picks">{entries.map(entry=><span key={entry}>{entry}</span>)}</div>
-          : <details><summary>查看全部 {plan.ids.length} 条编号和切法</summary>
+          : <details><summary>查看全部 {plan.ids.length} 条编号和拆分方式</summary>
               {entries.map(entry=><p key={entry}>{entry}</p>)}
             </details>}
       </div>
       <div>
         <button className="button primary small" type="button" onClick={()=>onPick(plan)}>{children}</button>
-        <small>填入后仍需预检并确认保存</small>
+        <small>填入后仍需保存前检查并确认保存</small>
       </div>
     </div>
     <ComparedFragments context={context} plans={[{proposal:plan}]}/>
@@ -158,15 +158,15 @@ function brief(words) {
 
 export function TeachingAdvice({plan,onPick,anchor,context}) {
   if (!plan) return null
-  return <section className="drawing-review" aria-label="示教复验" ref={anchor} tabIndex={-1}>
-    <strong>参照 {plan.examples.join('、')} 的切法</strong>
+  return <section className="drawing-review" aria-label="核对拆分示例" ref={anchor} tabIndex={-1}>
+    <strong>参照 {plan.examples.join('、')} 的拆分方式</strong>
     <p>推测规则为 {Object.entries(plan.conditions).map(([site,words])=>site+' '+brief(words)).join('，')}。请核对是否适用于其他编号。</p>
     {plan.variable_linker&&<p className="field-error">{plan.variable_linker} 的直链亚烷基长度有变化。
       已按其他位置独立复核切口，请确认允许链长变化。</p>}
     <details><summary>查看完整核验条件</summary>
       {Object.entries(plan.conditions).map(([site,words])=><p key={site}>{site} · {words.join('、')}</p>)}
     </details>
-    <VerifiedPicks context={context} plan={plan} onPick={onPick}>确认示教并填入另 {plan.ids.length} 条</VerifiedPicks>
+    <VerifiedPicks context={context} plan={plan} onPick={onPick}>按示例填入另外 {plan.ids.length} 条</VerifiedPicks>
   </section>
 }
 
@@ -188,16 +188,16 @@ function ModelAdvice({advice,single,onPick,context,anchor}) {
   const feedback = attempts.at(-1)
   const revised = attempts.length>1&&attempts[0].conditions&&feedback.conditions
   const combined = advice.combined
-  const singleLabel = single&&'确认理解并填入第 '+advice.family.slice(1)+' 类切法 '+single.choice.slice(1)
+  const singleLabel = single&&'确认理解并填入第 '+advice.family.slice(1)+' 类拆分方式 '+single.choice.slice(1)
   const local = single&&!combined&&!interpreted&&advice.model_selected!==single.trial
   const title = local?'本机候选':combined||single?'WorkBuddy 建议':'WorkBuddy 核对结果'
   return <section className="drawing-review drawing-model" aria-label={title} ref={anchor} tabIndex={-1}>
     <strong>{title}</strong>
     {interpreted&&<span> · 模型理解为 {Object.entries(interpreted.conditions).map(([k,v])=>k+' '+v).join('，')}</span>}
     {feedback&&<p>按条件筛查的编号中，{[
-      feedback.unique&&feedback.unique+' 条切法唯一',
-      feedback.ambiguous&&feedback.ambiguous+' 条有多种切法',
-      feedback.unmatched&&feedback.unmatched+' 条没有符合条件的切法',
+      feedback.unique&&feedback.unique+' 条拆分方式唯一',
+      feedback.ambiguous&&feedback.ambiguous+' 条有多种拆分方式',
+      feedback.unmatched&&feedback.unmatched+' 条没有符合条件的拆分方式',
     ].filter(Boolean).join('，')||'暂无可筛查编号'}。</p>}
     {!combined&&!single&&<p>{advice.note||'无可直接采用的建议，请核对下方候选。'}</p>}
     {local&&advice.note&&<p>{advice.note}</p>}
@@ -209,11 +209,11 @@ function ModelAdvice({advice,single,onPick,context,anchor}) {
         <VerifiedPicks context={context} plan={single} onPick={onPick}>{singleLabel}</VerifiedPicks>
       </details>)}
     {(advice.rounds>0||revised||((combined||single)&&!local&&advice.note))&&<details>
-      <summary>{revised?'查看追加试算前后的条件':'查看核对过程'}</summary>
+      <summary>{revised?'查看追加预览前后的条件':'查看核对过程'}</summary>
       {advice.rounds>0&&<p>已请求 {advice.rounds} 轮</p>}
       {(combined||single)&&!local&&advice.note&&<p>{advice.note}</p>}
       {attempts.filter(item=>item.conditions).map(item=><p key={item.round}>第 {item.round} 轮 · {Object.entries(item.conditions).map(
-        ([site,terms])=>site+' '+terms.join('且')).join('，')} · {item.unique} 条切法唯一，{item.ambiguous} 条有歧义，{item.unmatched} 条不匹配</p>)}
+        ([site,terms])=>site+' '+terms.join('且')).join('，')} · {item.unique} 条拆分方式唯一，{item.ambiguous} 条有歧义，{item.unmatched} 条不匹配</p>)}
     </details>}
   </section>
 }
@@ -225,9 +225,9 @@ export default function DrawingReview({report,advice,single,anchor,onPick,onScop
   const reasons = [...new Set(questions.map(q=>q.reason).filter(Boolean))]
   return <>
   <ModelAdvice context={context} advice={advice} single={single} anchor={anchor} onPick={onPick}/>
-  <section className="drawing-review" aria-label="自动预检">
-    <strong>{report.question_count?'本机初筛 · 归属需核对':'当前没有待选切法'}
-      {skipped>0&&' · 另有 '+skipped+' 个候选未做整稿试算'}</strong>
+  <section className="drawing-review" aria-label="自动检查">
+    <strong>{report.question_count?'本机初筛 · 分配结果需核对':'当前没有待选拆分方式'}
+      {skipped>0&&' · 另有 '+skipped+' 个候选未做整稿预览'}</strong>
     {reasons.slice(0,2).map(reason=><p key={reason}>{reason}</p>)}
     {questions.length>1&&<details><summary>查看各类待选原因</summary>
       {questions.map(q=><p key={q.family}>第 {q.family.slice(1)} 类（{q.ids.length} 条） · {q.reason}</p>)}
@@ -235,7 +235,7 @@ export default function DrawingReview({report,advice,single,anchor,onPick,onScop
     {report.drawing_summary&&<p className={preflight.extra_count||!preflight.scope_complete?'drawing-risk':''}>
       {preflight.scope_complete?'已核算正文范围，发现 '+preflight.extra_count+' 个额外结构'
         :'正文范围尚未核完，'+(preflight.extra_count?'至少发现 '+preflight.extra_count+' 个额外结构':'暂未发现额外结构')}。
-      {report.preview_id&&'可确认保存，位置归属和保护范围仍需专业复核。'}
+      {report.preview_id&&'可确认保存，取代基位置和保护范围仍需专业复核。'}
     </p>}
     {preflight.preference_review&&<p className="field-error">偏好待确认 · {preflight.preference_review}</p>}
     {preflight.blocked_reasons?.map((s,i)=><p className="field-error" key={i}>{s}</p>)}
@@ -244,17 +244,17 @@ export default function DrawingReview({report,advice,single,anchor,onPick,onScop
     {!!alternatives.length&&<div>
       <strong>相同输入的其他写法</strong>
       {alternatives.map(a=><div key={a.key} className="drawing-shared-actions">
-        <p>{a.label} · 回拼 {a.verified} 条 · 额外结构{a.scope_complete?' ':'至少 '}{a.extra_count} 个</p>
-        <button type="button" className="button secondary small" onClick={()=>onScope(a.key)}>预检{a.label}</button>
+        <p>{a.label} · 还原 {a.verified} 条 · 额外结构{a.scope_complete?' ':'至少 '}{a.extra_count} 个</p>
+        <button type="button" className="button secondary small" onClick={()=>onScope(a.key)}>保存前检查{a.label}</button>
       </div>)}
-      <p>请核对是否允许直连、氢或自由组合。预检不会改稿，确认保存后可以撤回切法。</p>
+      <p>请核对是否允许直连、氢或自由组合。保存前检查不会改稿，确认保存后可以撤回拆分方式。</p>
     </div>}
-    {comparisons.length>0&&<details><summary>查看各切法的整稿回拼与范围</summary>
+    {comparisons.length>0&&<details><summary>查看各拆分方式的分子还原情况与覆盖范围</summary>
       {attempts>0&&<p>已比较 {attempts} 个方案</p>}
       {comparisons.map(c=><div key={c.family}>
         <b>第 {c.family.slice(1)} 类</b>
-        {!c.options.length&&<p>本次没有通过核验的切法。</p>}
-        {c.options.map(o=><p key={o.option}>切法 {o.option.slice(1)} · 回拼 {o.after} 条 · 额外结构
+        {!c.options.length&&<p>本次没有通过核验的拆分方式。</p>}
+        {c.options.map(o=><p key={o.option}>拆分方式 {o.option.slice(1)} · 还原 {o.after} 条 · 额外结构
           {o.scope_complete?' ':'至少 '}{o.extra_count} 个</p>)}
       </div>)}
     </details>}
@@ -271,11 +271,11 @@ function Overlap({plan,remaining,choice}) {
   const there = plan.ids.filter(id=>!common.includes(id))
   const different = choice && common.filter(id=>choice.picks.some(p=>p.ids.includes(id)&&p.option!==proposed.get(id)))
   return <details>
-    <summary>与下方示教建议重合 {common.length} 条 · 仅共同切口 {here.length} 条 · 仅示教 {there.length} 条</summary>
-    <p>重合编号 {common.join('、')}。请同时核对各编号的切法。</p>
-    {!!different?.length&&<p className="field-error">与参照一致的切法和示教推测有分歧 · {different.join('、')}</p>}
+    <summary>与下方拆分示例建议重合 {common.length} 条 · 仅共同切口 {here.length} 条 · 仅拆分示例 {there.length} 条</summary>
+    <p>重合编号 {common.join('、')}。请同时核对各编号的拆分方式。</p>
+    {!!different?.length&&<p className="field-error">与参照一致的拆分方式和拆分示例推测有分歧 · {different.join('、')}</p>}
     {!!here.length&&<p>仅共同切口 · {here.join('、')}</p>}
-    {!!there.length&&<p>仅示教 · {there.join('、')}</p>}
+    {!!there.length&&<p>仅拆分示例 · {there.join('、')}</p>}
   </details>
 }
 
@@ -294,12 +294,12 @@ export function SharedDecisions({items,untouched,choices,available,onPick,unchan
       <strong>{q.atom}归给哪一侧？</strong>
       <p>涉及 {q.families.length} 类，{remaining.length} 条待选。只填入未决定的行，已选项和例外保持原状。</p>
       {conflict&&<p className="field-error">已有选择不一致，不推断共同偏好。请核对例外。</p>}
-      {!conflict&&hint&&<p>{linked?'上次示教的 '+prior.join('、'):'本次已选的 '+manual.join('、')} 可供参照，仍需确认。</p>}
+      {!conflict&&hint&&<p>{linked?'上次的拆分示例的 '+prior.join('、'):'本次已选的 '+manual.join('、')} 可供参照，仍需确认。</p>}
       <Overlap plan={transfer} remaining={remaining} choice={!conflict&&q.choices.find(c=>c.key===hint)}/>
-      <details><summary>查看待选编号和各类切法</summary>
+      <details><summary>查看待选编号和各类拆分方式</summary>
         {q.choices.map(c=><p key={c.key}>{q.atom}归 {c.label} · {c.picks.map(p=>{
           const ids=p.ids.filter(untouched)
-          return ids.length?'第 '+p.family.slice(1)+' 类切法 '+p.option.slice(1)+'（'+ids.join('、')+'）':''
+          return ids.length?'第 '+p.family.slice(1)+' 类拆分方式 '+p.option.slice(1)+'（'+ids.join('、')+'）':''
         }).filter(Boolean).join('，')}</p>)}
       </details>
       <div className="drawing-shared-actions">
@@ -308,10 +308,10 @@ export function SharedDecisions({items,untouched,choices,available,onPick,unchan
             {q.atom}归 {c.label} · 填入 {remaining.length} 条
           </button>
           {!conflict&&hint===c.key&&<small>与参照一致</small>}
-          {unchanged&&<p>整稿回拼 {c.after} 条 · 额外结构{c.scope_complete?' ':'至少 '}{c.extra_count} 个</p>}
+          {unchanged&&<p>可还原原分子 {c.after} 条 · 额外结构{c.scope_complete?' ':'至少 '}{c.extra_count} 个</p>}
         </div>)}
       </div>
-      {!unchanged&&<p>已有调整，请以重新预检的整稿结果为准。</p>}
+      {!unchanged&&<p>已有调整，请以重新检查的整稿结果为准。</p>}
     </section>
   })
 }

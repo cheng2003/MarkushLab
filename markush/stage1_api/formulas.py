@@ -1,7 +1,10 @@
 """Total formula candidates and switching between draft schemes."""
 import hmac
 import secrets
+from collections import OrderedDict
+from concurrent.futures import Future
 from functools import lru_cache
+from threading import Lock
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -14,6 +17,7 @@ from ..export import structure_references
 from ..formula_design import public_result
 from ..layout_sampling import check_instruction
 from ..model_design import refinement_context
+from ..stage1_assessments import assessment_identity
 from ..stage1_decisions import decisions_for
 from ..shared_layout import absorb_fixed_structures
 from ..stage1_validation import clean_stage1, consistent_reference, stage1_preview
@@ -76,7 +80,7 @@ def total_formula_job(db, project, revision, assisted=False):
 def total_formula_result(db, project, revision, expected_job=None, *, assisted=False):
     row = total_formula_job(db, project, revision, assisted)
     if expected_job is not None and (not row or row["id"] != expected_job):
-        raise HTTPException(409, "总通式试算结果已更新，请刷新后重新打开画布。")
+        raise HTTPException(409, "单一通式结果已更新，请刷新后重新打开画布。")
     return decode(row["result"]) if row and row["status"] == "done" else None
 
 
@@ -89,25 +93,25 @@ def assisted_total_input(db, project, revision, user):
     if not check.get("exact") or check["generated_count"] < 2:
         raise HTTPException(409, "请先核对本批的结构覆盖。")
     if not program_job or program_job["status"] not in {"done", "failed"}:
-        raise HTTPException(409, "请等本地唯一通式试算结束。")
+        raise HTTPException(409, "请等待本地生成单一通式。")
     return rules, records, decode(program_job["result"]) or {}
 
 
 def require_model_available(revision, rules, records, local):
     if program_total_blocks_model(revision, rules, records, local):
-        raise HTTPException(409, "本地唯一通式已通过核对，无需再调用模型。")
+        raise HTTPException(409, "本地单一通式已通过核对，无需再调用模型。")
     if not stage1_assist.available():
         raise HTTPException(409, "WorkBuddy 模型依赖或访问密钥尚未配置。")
 
 
 def verified_total_rules(revision, original, records, candidate):
     if not candidate or candidate.get("status") != "verified":
-        raise HTTPException(409, "请先生成并核验总通式备选。")
+        raise HTTPException(409, "请先生成并核验候选单一通式。")
     group = candidate["group"]
     check = coverage(records, [group])
     if not check["exact"] or len(check["verified_ids"]) != len(records):
-        raise HTTPException(409, "总通式未通过整批核算。")
-    alignment = candidate.get("alignment") or {"status": "unchecked", "message": "旧结果尚未核对参考位置，请重新试算总通式。"}
+        raise HTTPException(409, "单一通式未能还原全部分子。")
+    alignment = candidate.get("alignment") or {"status": "unchecked", "message": "旧结果尚未核对参考位置，请重新生成单一通式。"}
     check["alignment"] = alignment
     origin = "WorkBuddy 建议骨架，由本地程序提取整组取值并核对。" if candidate.get("model_call") else ""
     reason = origin + "整批结构按一张通式及已观察到的整组取值限定。" + alignment.get("message", "")
@@ -115,7 +119,7 @@ def verified_total_rules(revision, original, records, candidate):
         ids = alignment.get(field, [])
         if ids:
             reason += label + "：" + "、".join(ids[:20]) + (f"等 {len(ids)} 条。" if len(ids) > 20 else "。")
-    rule = c.Revision(batch_id=original["batch_id"], stage=1, parent_id=revision, title="唯一通式草稿",
+    rule = c.Revision(batch_id=original["batch_id"], stage=1, parent_id=revision, title="单一通式草稿",
                       write_combination_limits=original.get("write_combination_limits", False),
                       groups=[group], reason=reason)
     return rule.model_dump(), check
@@ -146,7 +150,7 @@ def replacement_block(db, project, revision, rules):
     if scoped(db, "revisions", project, revision)["reviewed_at"]:
         return "当前稿已审核，请先从可编辑版本开始。"
     if decisions_for(db, revision) or stage1_drawing.history_for(db, revision):
-        return "当前稿已有人工归属或手绘记录，请在原稿继续调整。"
+        return "当前稿已有人工拆分设置或手绘记录，请在原稿继续调整。"
     return ""
 
 
@@ -164,9 +168,9 @@ def total_formula_for_save(db, project, revision, rules, records, expected_job=N
     alternative.update(case_evidence_ids=rules["case_evidence_ids"], support_evidence_ids=rules["support_evidence_ids"],
                        claims=rules["claims"], prior_document_ids=rules.get("prior_document_ids", []), scheme="unique")
     if candidate.get("algorithm_version", 1) != ALIGNMENT_VERSION:
-        raise HTTPException(409, "旧试算尚未按当前规则核对连接位置，请重新试算。")
+        raise HTTPException(409, "旧方案的连接位置尚未按当前规则核对，请重新生成。")
     if total_formula_review_reason(candidate, stage1_preview(alternative)):
-        raise HTTPException(409, "请先核对唯一通式的连接位置和正文，再设为基础稿。")
+        raise HTTPException(409, "请先核对单一通式的连接位置和正文，再设为基础稿。")
     return alternative, candidate["alignment"]
 
 
@@ -226,15 +230,67 @@ def review_design(snapshot, job_id, identifier, project, actor):
     if not blocked and (not clean_stage1(outcome) or not draft["text_audit"]["ok"]
                         or not consistent_reference(alignment)
                         or len(outcome["verified_ids"]) != len(records)):
-        blocked = "位置、片段或成文范围仍待复核，请先保留原稿。"
+        blocked = "位置、片段或权利要求覆盖范围仍待核对，请先保留原稿。"
     payload = encode([project, actor, job_id, identifier, rules, alignment,
                       outcome["validation"]["render_digest"], blocked]).encode()
     preview = hmac.digest(_PREVIEW_SECRET, payload, "sha256").hex()
     return outcome, draft, blocked, preview
 
 
+class _FormulaPreviews:
+    """Cache read-only draft checks per app. Never reuse an approval or a lock decision."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.ready = OrderedDict()
+        self.pending = {}
+
+    def get(self, key, compute):
+        with self.lock:
+            if key in self.ready:
+                self.ready.move_to_end(key)
+                raw = self.ready[key]
+            else:
+                raw = None
+                future = self.pending.get(key)
+                owner = future is None
+                if owner:
+                    future = self.pending[key] = Future()
+        if raw is not None:
+            return decode(raw)
+        if not owner:
+            return decode(future.result())
+        try:
+            value = compute()
+            raw = encode(value).encode("utf-8")
+            with self.lock:
+                if len(raw) <= 16_000_000:
+                    self.ready[key] = raw
+                    while len(self.ready) > 32 or sum(map(len, self.ready.values())) > 32_000_000:
+                        self.ready.popitem(last=False)
+            future.set_result(raw)
+            return value
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with self.lock:
+                del self.pending[key]
+
+
+def _check_preview(base, records, candidate):
+    inputs = decode(records)
+    rules, _ = verified_total_rules(base["id"], decode(base["data"]), inputs, candidate)
+    draft = stage1_preview(rules)
+    checked = calculate(inputs, rules, [], lambda _: None,
+                        alignment=candidate.get("alignment") or {"status": "unchecked"})
+    return {"draft": draft, "draft_scope": checked["draft_scope"],
+            "validation": validation_summary(checked), "clean": clean_stage1(checked)}
+
+
 def formula_router(store, worker, current, assessments):
     api = APIRouter()
+    previews = _FormulaPreviews()
 
     @api.post("/api/projects/{project}/revisions/{revision}/total-formula", status_code=202)
     def start_total_formula(project: str, revision: str, refresh: bool = False, deep: bool = False,
@@ -244,13 +300,13 @@ def formula_router(store, worker, current, assessments):
             version = scoped(db, "revisions", project, revision)
             rules = decode(version["data"])
             if version["stage"] != 1:
-                raise HTTPException(409, "仅可对第一步的基础草稿试算唯一通式。")
+                raise HTTPException(409, "只能在第一步为基础草稿生成单一通式。")
             base = db.execute("SELECT result FROM jobs WHERE project_id=? AND target=? AND kind='coverage' AND status='done'",
                               (project, revision)).fetchone()
             if not base or not decode(base["result"]).get("exact"):
                 raise HTTPException(409, "请先完成当前基础草稿的精确覆盖核算。")
             if decode(base["result"])["generated_count"] < 2:
-                raise HTTPException(409, "当前批次只有一种结构，无需试算唯一通式。")
+                raise HTTPException(409, "当前批次只有一种结构，无需生成单一通式。")
             batch = scoped(db, "batches", project, version["batch_id"])
             if deep:
                 editable_stage1_rules(db, project, revision, user)
@@ -281,7 +337,7 @@ def formula_router(store, worker, current, assessments):
                     old = decode(existing["payload"])
                     if all(old.get(k) == v for k, v in request.items()):
                         return {"job_id": existing["id"]}
-                    raise HTTPException(409, "当前版本已有模型试算，请待完成后再调整。")
+                    raise HTTPException(409, "当前版本正在生成 AI 候选，请完成后再调整。")
                 key += ":" + uid()
             else:
                 if existing:
@@ -302,7 +358,8 @@ def formula_router(store, worker, current, assessments):
         with store.connection() as db:
             access(db, project, user)
             base = scoped(db, "revisions", project, revision)
-            raw = total_formula_result(db, project, revision, assisted=assisted)
+            job = total_formula_job(db, project, revision, assisted)
+            raw = decode(job["result"]) if job and job["status"] == "done" else None
             locks = structure_locks.for_revision(db, revision)
             if locks and raw:
                 for option in raw.get("designs", []):
@@ -315,7 +372,7 @@ def formula_router(store, worker, current, assessments):
                             raw["summary"]["blocked"] = blocked
             candidate = public_result(raw)
             if not candidate:
-                raise HTTPException(409, "总通式试算尚未完成。")
+                raise HTTPException(409, "单一通式尚未生成。")
             if candidate["status"] != "verified":
                 if assisted and candidate.get("message") == "模型给出的骨架或连接位无法通过本地核对。":
                     return {**candidate, "message": "模型已返回骨架，但该次本地核对抛出异常。旧版未保留具体原因。"}
@@ -325,16 +382,17 @@ def formula_router(store, worker, current, assessments):
                     return {**candidate, **stage1_assist.rejected(error.code, str(error))}
                 return {**candidate, "model_reason": "no_verified_formula"} if not assisted else candidate
             batch = scoped(db, "batches", project, base["batch_id"])
-            rules, _ = verified_total_rules(revision, decode(base["data"]), decode(batch["records"]), candidate)
-        draft = stage1_preview(rules)
-        checked = calculate(decode(batch["records"]), rules, [], lambda _: None,
-                            alignment=candidate.get("alignment") or {"status": "unchecked"})
+        # Authorize and read the current job/locks on every GET. Key the expensive part
+        # by the exact project, revision, job contents, inputs and chemistry policy.
+        key = (job["kind"], ALIGNMENT_VERSION, assessment_identity(base, job, batch["records"])[2])
+        preview = previews.get(key, lambda: _check_preview(base, batch["records"], candidate))
         needs_update = candidate.get("algorithm_version", 1) != ALIGNMENT_VERSION
-        model_reason = total_formula_review_reason(candidate, draft)
-        preferred = not candidate.get("blocked") and not needs_update and model_reason is None and clean_stage1(checked)
-        return {**candidate, "needs_update": needs_update, "preferred": preferred, "model_reason": model_reason,
-                "draft": draft, "check": {**candidate["check"], "draft_scope": checked["draft_scope"],
-                                           "validation": validation_summary(checked)}}
+        model_reason = total_formula_review_reason(candidate, preview["draft"])
+        preferred = not candidate.get("blocked") and not needs_update and model_reason is None and preview["clean"]
+        return {**candidate, "job_id": job["id"], "needs_update": needs_update,
+                "preferred": preferred, "model_reason": model_reason,
+                "draft": preview["draft"], "check": {**candidate["check"], "draft_scope": preview["draft_scope"],
+                                                      "validation": preview["validation"]}}
 
     @api.get("/api/projects/{project}/revisions/{revision}/total-formula/designs/{identifier}")
     def preview_design(project: str, revision: str, identifier: str, job_id: str, user=Depends(current)):
@@ -394,13 +452,13 @@ def formula_router(store, worker, current, assessments):
                     if alt_job and alt_job["status"] == "done":
                         source_id, job = alt_id, alt_job
                 if not job or job["status"] != "done":
-                    raise HTTPException(409, "唯一通式尚未试算完成，请先点击试算唯一通式。")
+                    raise HTTPException(409, "单一通式尚未生成，请先点击「尝试生成单一通式」。")
                 if body.expected_job is not None and job["id"] != body.expected_job:
-                    raise HTTPException(409, "试算结果已更新，请重新预览。")
+                    raise HTTPException(409, "候选通式已更新，请重新预览。")
                 # A prior job can supply a candidate, never the parent or the
                 # current version's evidence, restrictions or user decisions.
                 if source_id != head_id and decisions_for(db, head_id) != decisions_for(db, source_id):
-                    raise HTTPException(409, "试算后人工归属决定已更新，请在当前稿重新试算唯一通式。")
+                    raise HTTPException(409, "人工拆分设置已更新，请在当前稿重新生成单一通式。")
                 if source_id != head_id:
                     stage1_drawing.check_switch_history(db, head_id, source_id)
                 records = decode(scoped(db, "batches", project, batch_id)["records"])
@@ -420,7 +478,7 @@ def formula_router(store, worker, current, assessments):
                     if latest_head["stage"] != 1:
                         raise HTTPException(409, "项目已进入后续阶段，不能直接切换第一阶段通式方案。")
                     if decisions_for(wdb, head_id) != decisions_for(wdb, switch_existing):
-                        raise HTTPException(409, "两个方案的人工归属决定不同，请先核对分子追溯中的锁定与历史复用设置。")
+                        raise HTTPException(409, "两个方案的人工拆分设置不同，请在取代基明细中核对锁定和历史设置。")
                     stage1_drawing.check_switch_history(wdb, head_id, switch_existing)
                     wdb.execute("UPDATE projects SET head_id=? WHERE id=?", (switch_existing, project))
                     audit(wdb, project, user["id"], "project.switch_scheme", switch_existing)
@@ -435,7 +493,7 @@ def formula_router(store, worker, current, assessments):
             latest_job = total_formula_job(db, project, source_id, body.assisted)
             if (not latest_job or latest_job["id"] != job["id"] or latest_job["status"] != "done"
                     or latest_job["result"] != job["result"]):
-                raise HTTPException(409, "试算结果已更新，请重新预览。")
+                raise HTTPException(409, "候选通式已更新，请重新预览。")
             latest_head = scoped(db, "revisions", project, latest_project["head_id"])
             if latest_head["stage"] != 1:
                 raise HTTPException(409, "项目已进入后续阶段，不能直接切换第一阶段通式方案。")
@@ -466,14 +524,14 @@ def formula_router(store, worker, current, assessments):
         if assisted and not clean_stage1(outcome):
             raise HTTPException(409, "模型候选仍需核对，请先保留原稿。")
         if confirm and not clean_stage1(outcome):
-            raise HTTPException(409, "唯一通式存在变量归属或成文范围差异，请先保存为待核对草稿。")
+            raise HTTPException(409, "单一通式的变量分配或权利要求覆盖范围有差异，请先保存为待核对草稿。")
         with store.connection(write=True) as db:
             if confirm:
                 access(db, project, user, review=True)
             rules, records = editable_stage1_rules(db, project, revision, user)
             latest = total_formula_for_save(db, project, revision, rules, records, expected_job, assisted=assisted)
             if latest != (alternative, alignment):
-                raise HTTPException(409, "试算结果已更新，请重新预览。")
+                raise HTTPException(409, "候选通式已更新，请重新预览。")
             saved = save_revision(db, project, user["id"], alternative, records, [], "revision.total_formula",
                                   outcome=outcome)
             if confirm:
@@ -498,7 +556,7 @@ def formula_router(store, worker, current, assessments):
             records = decode(batch["records"])
             alternative, check = verified_total_rules(revision, decode(base["data"]), records, candidate)
         check = calculate(records, alternative, [], lambda _: None, alignment=check["alignment"])
-        data, word_format = checked_draft_docx({**p, "name": p["name"] + " · 唯一通式"},
+        data, word_format = checked_draft_docx({**p, "name": p["name"] + " · 单一通式"},
                                                {"id": revision + " · 比较稿", "stage": 1}, alternative, check, [],
                                                chemdraw=chemdraw, image_fallback=image_fallback)
         suffix = "assisted-total-formula" if assisted else "total-formula"
