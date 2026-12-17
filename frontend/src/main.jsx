@@ -13,6 +13,7 @@ import './styles.css'
 import './Stage1Status.css'
 
 const StructureEditor = lazy(() => import('./Editor'))
+const DesignWorkspace = lazy(() => import('./workspace/DesignWorkspace'))
 
 class EditorErrorBoundary extends React.Component {
   constructor(props) {
@@ -548,6 +549,7 @@ function Workspace({ user, onLogout }) {
         {view === item.id && <ChevronRight size={14} className="nav-arrow"/>}</button>)}</nav>
       <div className="side-footer"><span className="avatar"><UserRound size={17}/></span><div><strong title={user.username}>{user.username}</strong>
         <small>{user.local_preview ? '仅本机访问' : user.admin ? '系统管理员' : '项目成员'}</small>
+        {user.workspace_v2&&<a href="/" style={{color:'inherit'}}>返回新版工作台</a>}
         {user.local_only&&<small title="当前服务已关闭外部模型">纯本地分析</small>}</div>
         <button type="button" className="icon-button" aria-label="意见反馈" title="意见反馈" onClick={() => setFeedback(true)}><MessageSquare size={17}/></button>
         {!user.local_preview&&<button className="icon-button" aria-label="退出登录" onClick={() => run(async () => {
@@ -678,6 +680,11 @@ function App() {
   }, [])
   useEffect(() => { api('/me').then(acceptUser).catch(() => setUser(null)) }, [acceptUser])
   if (user === undefined) return <div className="loading"><Busy>正在连接 MarkushLab…</Busy></div>
+  if (user?.workspace_v2 && !new URLSearchParams(window.location.search).has('classic')) {
+    return <Suspense fallback={<div className="loading"><Busy>正在打开设计工作台…</Busy></div>}>
+      <DesignWorkspace {...{user,onLogout,StructureEditor,EditorErrorBoundary}}/>
+    </Suspense>
+  }
   return user ? <Workspace user={user} onLogout={onLogout}/> : <Login onLogin={acceptUser}/>
 }
 

@@ -636,7 +636,7 @@ function choiceSummary(draft) {
     draft.position?'另有跨类位置选择':null].filter(Boolean).join('，')
 }
 
-function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula,structureLocks}) {
+function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula,structureLocks,canvas}) {
   const [instruction,setInstruction] = useState('')
   const pendingAdvice = useRef(null)
   useEffect(()=>()=>pendingAdvice.current?.abort(),[])
@@ -872,6 +872,16 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     } catch (error) { setError(error.message) }
   }
 
+  // Reuse the same editor, constraints and submission path for direct entry.
+  const initialCanvas = useRef(canvas)
+  useEffect(()=>{
+    if (!initialCanvas.current) return
+    const {sample,match} = initialCanvas.current
+    initialCanvas.current = null
+    if (match) run()
+    else draw(sample)
+  },[])
+
   function reuse(group) {
     if (!group) return
     setSourceGroup(group.name)
@@ -1062,16 +1072,19 @@ export default function BatchDrawing({root,batchId,revisionId,records,formulas,o
   const close = ()=>setOpened(current=>current===opened ? null : current)
   useEffect(()=>setOpened(current=>current?.source===source ? current : null),[source])
   useImperativeHandle(drawingRef,()=>({
+    openCanvas(sample,group) {
+      if (!blocked) setOpened({source,group,canvas:{sample}})
+    },
     openBlank() {
       if (!blocked) setOpened({source})
     },
-    openFormula(group) {
+    openFormula(group,match=false) {
       if (blocked || !group?.core) return
-      setOpened(current=>current?.source===source ? current : {source,group})
+      setOpened(current=>current?.source===source ? current : {source,group,canvas:match?{match}:null})
     },
   }),[blocked,source])
   return <>
-    {opened?.source===source&&<DrawingDialog key={source} selectedFormula={opened.group}
+    {opened?.source===source&&<DrawingDialog key={source} selectedFormula={opened.group} canvas={opened.canvas}
       {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice,initialFormula,structureLocks}} onClose={close}
       onSaved={async result=>{close();await onSaved(result)}}/>}
   </>

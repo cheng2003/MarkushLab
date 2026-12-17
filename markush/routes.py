@@ -3,6 +3,7 @@ import os
 from functools import lru_cache
 from time import monotonic
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, File, HTTPException, Response, UploadFile
 
@@ -471,40 +472,54 @@ def install_routes(api, store, worker, current):
             row = scoped(db, "batches", project, batch)
             return {**dict(row), "records": decode(row["records"])}
 
-    def activate_batch(db, project, filename, checksum, records, source_batch_id=None, draft_author=None, synthetic_demo=False):
+    if api.state.workspace_v2:
+        from .workspace import install_workspace
+        install_workspace(api, store, worker, current, access, scoped, job_view)
+
+    def activate_batch(db, project, filename, checksum, records, source_batch_id=None, draft_author=None,
+                       synthetic_demo=False, validate_only=False):
         identifier = uid()
         db.execute("""INSERT INTO batches(id,project_id,filename,sha256,records,created,source_batch_id)
                       VALUES(?,?,?,?,?,?,?)""",
                    (identifier, project, filename, checksum, encode(records), now(), source_batch_id))
         db.execute("UPDATE projects SET batch_id=?,head_id=NULL WHERE id=?", (identifier, project))
+        if validate_only:
+            return {"batch_id": identifier, "job_id": None}
         job = enqueue(db, project, "scaffolds", identifier,
                       {"records": records, "draft_author": draft_author, "synthetic_demo": synthetic_demo},
                       "scaffolds:" + identifier)
         return {"batch_id": identifier, "job_id": job}
 
-    def save_batch(project, user, raw, filename, auto_draft, synthetic_demo=False):
+    def save_batch(project, user, raw, filename, auto_draft, synthetic_demo=False, *, validate_only=False):
         parser = {".csv": import_csv, ".xlsx": import_xlsx}.get(Path(filename).suffix.casefold())
         if parser is None:
             raise HTTPException(415, "请上传 Excel（.xlsx）或 CSV 文件。旧版 .xls 请先另存为 .xlsx。")
         records = parser(raw, retain_unspecified=True)
         with store.connection(write=True) as db:
-            access(db, project, user)
+            existing = access(db, project, user)
+            if validate_only and existing["batch_id"]:
+                raise HTTPException(409, "项目已有输入。请新建项目，保留原批次和已保存方案。")
             result = activate_batch(db, project, filename[:180], digest(raw), records,
                                     draft_author=user["id"] if auto_draft else None,
-                                    synthetic_demo=synthetic_demo)
+                                    synthetic_demo=synthetic_demo, validate_only=validate_only)
             audit(db, project, user["id"], "batch.import", result["batch_id"])
-        worker.wake.set()
+        if result["job_id"]:
+            worker.wake.set()
         return result
 
     @api.post("/api/projects/{project}/imports", status_code=202)
-    def upload_molecules(project: str, file: UploadFile = File(...), auto_draft: bool = False, user=Depends(current)):
+    def upload_molecules(project: str, file: UploadFile = File(...), auto_draft: bool = False,
+                         start: Literal["validate_only"] | None = None, user=Depends(current)):
+        if start and (not api.state.workspace_v2 or auto_draft):
+            raise HTTPException(409, "仅导入需要启用新版工作台，并关闭自动成稿。")
         with store.connection() as db:
             access(db, project, user)
         limit = 5 * 1024 * 1024
         raw = file.file.read(limit + 1)
         if len(raw) > limit:
             raise HTTPException(413, "分子文件超过 5 MB。")
-        return save_batch(project, user, raw, file.filename or "input.csv", auto_draft)
+        return save_batch(project, user, raw, file.filename or "input.csv", auto_draft,
+                          validate_only=start == "validate_only")
 
     @api.post("/api/projects/{project}/demo", status_code=202)
     def demo(project: str, auto_draft: bool = False, user=Depends(current)):
@@ -841,6 +856,11 @@ def install_routes(api, store, worker, current):
     commits = Stage1Commits(store, worker, access, scoped, editable_stage1_rules, total_formula_job,
                             evidence_rows, lambda: monotonic())
     edits = Stage1Edits(store, assessments, commits)
+    if api.state.workspace_v2:
+        from .workspace_cut import install_cuts
+        from .workspace_review import install_review
+        install_cuts(api, edits, current)
+        install_review(api, edits, current, access, scoped, word_attachment)
     api.include_router(formula_router(store, worker, current, assessments))
     api.include_router(edit_router(edits, current))
     api.include_router(linked_router(edits, current, local_trials))

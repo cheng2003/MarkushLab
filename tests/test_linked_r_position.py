@@ -285,12 +285,16 @@ def test_workbuddy_failure_never_resends_to_another_provider(monkeypatch, cancel
 
 
 def test_direct_provider_requires_absent_workbuddy_credentials(monkeypatch):
+    # This routing check uses fake keys only. It must not inherit the server's policy.
+    monkeypatch.setenv("MARKUSH_LOCAL_ONLY", "0")
     monkeypatch.setattr(workbuddy_sdk, "available", lambda: False)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only")
     monkeypatch.setattr(workbuddy_sdk, "api_keys", lambda: ["configured-but-unavailable"])
     assert not linked_r_batch._ai_model_available()
     monkeypatch.setattr(workbuddy_sdk, "api_keys", lambda: [])
     assert linked_r_batch._ai_model_available()
+    monkeypatch.setenv("MARKUSH_LOCAL_ONLY", "1")
+    assert not linked_r_batch._ai_model_available()
 
 
 def test_chain_calculation_stops_between_candidates_and_does_not_cancel_other_requests(monkeypatch):

@@ -1,0 +1,168 @@
+"""Isolated, synthetic workspace tests. No model configuration is required."""
+import secrets
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from markush.app import create_app
+
+
+HEADERS = {"X-Markush-Request": "1"}
+TABLE = "ID,SMILES\n001,COc1ccc(F)cc1\n010,CCOc1ccc(F)cc1\n011,CCCOc1ccc(F)cc1\n"
+
+
+def post(client, url, **kwargs):
+    result = client.post(url, **kwargs)
+    assert result.is_success, result.text
+    return result.json()
+
+
+def upload(client, root, text=TABLE, query="?start=validate_only"):
+    return client.post(root + "/imports" + query, files={"file": ("sample.csv", text, "text/csv")})
+
+
+def wait(client, url):
+    for _ in range(300):
+        job = client.get(url).json()
+        if job["status"] == "done":
+            return job["result"]
+        assert job["status"] != "failed", job["error"]
+        time.sleep(.05)
+    pytest.fail("local computation did not finish")
+
+
+@pytest.fixture
+def lab(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_LOCAL_ONLY", "1")
+    monkeypatch.setenv("MARKUSH_WORKSPACE_V2", "1")
+    app = create_app(tmp_path / "sandbox")
+    with TestClient(app, headers=HEADERS) as client:
+        key = secrets.token_hex(20)
+        for name in ("writer", "peer"):
+            app.state.store.add_user(name, key)
+        post(client, "/api/login", json=dict(username="writer", password=key))
+        root = "/api/projects/" + post(client, "/api/projects", json={"name": "Workspace"})["id"]
+        yield client, root, key
+
+
+def test_validate_preserves_input_without_queue_or_overwriting(lab):
+    client, root, _ = lab
+    assert client.get("/api/me").json()["workspace_v2"]
+    assert upload(client, root, query="?start=validate_only&auto_draft=true").status_code == 409
+    imported = upload(client, root, TABLE+"012,COc1ccc(F)cc1\n013,not_a_molecule\n").json()
+    assert imported["job_id"] is None
+    assert upload(client, root).status_code == 409
+    state = client.get(root+"/workspace").json()
+    assert state["batch"]["id"] == imported["batch_id"]
+    assert (len(state["batch"]["records"]), state["batch"]["valid"], state["batch"]["unique"]) == (5, 4, 3)
+    assert not client.get(root).json()["jobs"]
+    assert not state["project"]["head_id"]
+
+
+def test_cursor_is_personal_and_rejects_stale_writes(lab):
+    client, root, key = lab
+    batch = upload(client, root).json()["batch_id"]
+    url = root+"/batches/"+batch+"/workspace/cursor"
+    pos = dict(mode="representative", step="design", line=2, generation=0, expected_head=None)
+    assert client.put(url, json={**pos, "line": 100}).status_code == 422
+    assert client.put(url, json=pos).json()["generation"] == 1
+    assert client.put(url, json=pos).status_code == 409
+    assert client.get(root+"/workspace").json()["cursor"]["mode"] == "representative"
+    post(client, "/api/login", json=dict(username="peer", password=key))
+    assert client.get(root+"/workspace").status_code == 404
+    assert client.put(url, json=pos).status_code == 404
+    post(client, "/api/login", json=dict(username="writer", password=key))
+    assert client.put(root+"/members", json=dict(username="peer", role="editor")).is_success
+    post(client, "/api/login", json=dict(username="peer", password=key))
+    assert client.get(root+"/workspace").json()["cursor"]["generation"] == 0
+    assert client.put(url, json={**pos, "mode": "auto"}).is_success
+    assert not client.get(root).json()["versions"]
+
+
+def test_manual_first_real_match_and_saved_head_is_protected(lab):
+    client, root, _ = lab
+    base = root+"/batches/"+upload(client, root).json()["batch_id"]
+    drawing = base+"/drawing"
+    trial = post(client, drawing, json=dict(core="[*:1]Oc1ccc(F)cc1", expected_head=None))
+    wait(client, root+"/jobs/"+trial["job_id"])
+    plan = post(client, drawing+"/preview", json=dict(expected_head=None, job_id=trial["job_id"]))
+    assert plan["strict"]["drawing_summary"]["verified"] == 3
+    assert client.get(root+"/workspace").json()["project"]["head_id"] is None
+    confirmation = dict(preview_id=plan["preview_id"], expected_head=None, confirmed=True)
+    saved = post(client, drawing+"/apply", json=confirmation)
+    assert post(client, drawing+"/apply", json=confirmation) == saved
+    job = post(client, base+"/design-runs")
+    wait(client, root+"/jobs/"+job["job_id"])
+    assert client.post(base+"/design-runs/adopt", json={**job, "confirmed": True}).status_code == 409
+    assert client.get(root+"/workspace").json()["project"]["head_id"] == saved["revision_id"]
+
+
+def test_auto_preview_is_explicit_and_untrusted_payloads_cannot_replace_the_draft(lab):
+    client, root, _ = lab
+    url = root+"/batches/"+upload(client, root).json()["batch_id"]+"/design-runs"
+    job = post(client, url)
+    assert post(client, url) == job
+    wait(client, root+"/jobs/"+job["job_id"])
+    state = client.get(root+"/workspace").json()
+    assert not state["project"]["head_id"] and state["design"]["result"]["candidates"]
+    apply = url+"/adopt"
+    assert client.post(apply, json={**job, "confirmed": False}).status_code == 409
+    assert client.post(apply, json={**job, "confirmed": True, "groups": []}).status_code == 422
+    saved = post(client, apply, json={**job, "confirmed": True})
+    assert client.post(apply, json={**job, "confirmed": True}).status_code == 409
+    wait(client, root+"/jobs/"+saved["job_id"])
+    assert client.get(root+"/workspace").json()["project"]["head_id"] == saved["revision_id"]
+
+
+def test_legacy_import_still_queues_and_old_batch_is_rejected(lab):
+    client, root, _ = lab
+    batch = upload(client, root).json()["batch_id"]
+    old = upload(client, root, query="?auto_draft=true").json()
+    wait(client, root+"/jobs/"+old["job_id"])
+    assert client.get(root+"/workspace").json()["project"]["head_id"]
+    assert client.post(root+"/batches/"+batch+"/design-runs").status_code == 409
+
+
+def test_146_distinct_inputs_round_trip_without_automatic_generation(lab):
+    client, root, _ = lab
+    # Two independent alkyl chain lengths on opposite sides of an amide.
+    # Each structure has a single phenoxy attachment. No external fixtures.
+    text = "ID,SMILES\n" + "".join(
+        f"S{i:03d},{'C' * (1+i//13)}C(=O)N{'C' * (1+i%13)}Oc1ccc(F)cc1\n"
+        for i in range(146))
+    started = time.monotonic()
+    batch = upload(client, root, text).json()
+    checked = client.get(root+"/workspace").json()
+    assert checked["batch"]["unique"] == checked["batch"]["valid"] == 146
+    assert not batch["job_id"] and not checked["design"]
+    checked_at = time.monotonic()
+    path = root+"/batches/"+batch["batch_id"]+"/drawing"
+    trial = post(client, path, json={"expected_head": None, "core": "[*:1]Oc1ccc(F)cc1"})
+    wait(client, root+"/jobs/"+trial["job_id"])
+    matched_at = time.monotonic()
+    plan = post(client, path+"/preview", json=dict(expected_head=None, job_id=trial["job_id"]))
+    summary = plan["strict"]["drawing_summary"]
+    assert summary["verified"] == summary["applied"] == 146 and summary["retained"] == 0
+    assert len(summary["rows"]) == 146
+    saved = post(client, path+"/apply", json=dict(expected_head=None, preview_id=plan["preview_id"], confirmed=True))
+    version = client.get(root+"/revisions/"+saved["revision_id"]).json()
+    assert set(version["job"]["result"]["verified_ids"]) == {f"S{i:03d}" for i in range(146)}
+    assert not any(j["kind"] != "stage1_draw" and j["kind"] != "coverage" for j in client.get(root).json()["jobs"])
+    end = time.monotonic()
+    print(f"146 rows: import={checked_at-started:.2f}s match={matched_at-checked_at:.2f}s "
+          f"preview+save+read={end-matched_at:.2f}s total={end-started:.2f}s")
+
+
+def test_feature_off_is_legacy_only(tmp_path, monkeypatch):
+    monkeypatch.delenv("MARKUSH_WORKSPACE_V2", raising=False)
+    monkeypatch.setenv("MARKUSH_LOCAL_ONLY", "1")
+    app = create_app(tmp_path / "closed", local_preview=True, run_worker=False)
+    with TestClient(app, headers=HEADERS, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        root = "/api/projects/" + post(client, "/api/projects", json={"name": "legacy"})["id"]
+        assert "workspace_v2" not in client.get("/api/me").json()
+        assert client.get(root+"/workspace").status_code == 404
+        assert upload(client, root).status_code == 409
+        assert upload(client, root, query="").json()["job_id"]
+        with app.state.store.connection() as db:
+            assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_cursors'").fetchone()

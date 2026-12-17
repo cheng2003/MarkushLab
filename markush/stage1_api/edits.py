@@ -66,12 +66,12 @@ class Stage1Edits:
         return source, rules, records, baseline, history
 
     def submit(self, project, revision, user, source, action, previous, draft, records, prior,
-                    *, pending=(), outcome=None, ai_result=None, migration=None):
+                    *, pending=(), outcome=None, ai_result=None, migration=None, force_confirmation=False):
         normalize_evidence(draft)
         if outcome is None:
             alignment = edit_alignment(previous, draft, prior)
             outcome = calculate(records, draft, [], lambda _: None, alignment=alignment)
-        summary = summarize_change(previous, draft, prior, outcome, len(records), pending=pending,
+        summary = summarize_change(previous, draft, prior, outcome, len(records), pending=pending, force=force_confirmation,
                                    migration=migration, records=records)
         plan = {"summary": summary, "rules": draft, "outcome": outcome}
         return self.commits.submit(project, revision, user, source, action, plan, ai_result=ai_result)
@@ -163,7 +163,7 @@ def edit_router(edits, current):
 
     @api.post("/api/projects/{project}/revisions/{revision}/fragment", status_code=202)
     def replace_fragment(project: str, revision: str, body: c.FragmentEdit, total_job: str | None = None,
-                         assisted: bool = False, user=Depends(current)):
+                         assisted: bool = False, confirm_impact: bool = False, user=Depends(current)):
         source, previous, records, prior, _ = edits.snapshot(project, revision, user, total_job, assisted)
         rules = deepcopy(previous)
         claim_body = stage1_claim_body(rules, stage1_draft(rules))
@@ -213,7 +213,8 @@ def edit_router(edits, current):
         if not found:
             raise HTTPException(404, "当前编辑位置未引用该片段。")
         rules.update(parent_id=revision, reason="修改总通式备选的片段结构" if total_job else "修改基础稿片段结构")
-        return edits.submit(project, revision, user, source, "revision.fragment_edit", previous, rules, records, prior)
+        return edits.submit(project, revision, user, source, "revision.fragment_edit", previous, rules, records, prior,
+                            force_confirmation=confirm_impact)
 
     @api.post("/api/projects/{project}/revisions/{revision}/fragment-split/tree")
     def preview_tree(project: str, revision: str, body: c.FragmentTreePreview, total_job: str | None = None,
