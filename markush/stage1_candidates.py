@@ -184,6 +184,13 @@ def split_concrete(group, records, concrete, variables, vacancies):
     """
     from .linked_r_graph import internal_connections
 
+    # A purely atomic variation has no fragments to decompose. Only a full
+    # stereo-aware identity is eligible, and accept() still rebuilds the X terms.
+    if variables and not vacancies and not draft_attachment_atoms(molecule(group["core"])):
+        from .chemistry import identity
+        target = identity(molecule(concrete))
+        return [(row["id"], list(variables)) for row in records if row["key"] == target], []
+
     mapping = {}
     if concrete != group["core"]:
         core = molecule(group["core"])

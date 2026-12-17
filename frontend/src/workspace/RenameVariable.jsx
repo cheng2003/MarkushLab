@@ -19,7 +19,7 @@ export default function RenameVariable({workspace,column,path,onClose}) {
       } else {
         await applyConfirmedChange(workspace.root,workspace.state.version.revision.id,plan.preview_id)
         onClose()
-        await workspace.refresh('check')
+        await workspace.refresh(workspace.cursor.step)
       }
     } catch(e){setError(e.message)}
     finally{setBusy(false)}

@@ -596,6 +596,13 @@ class Worker:
                     progress("逐个核算候选的分子归属与成文范围")
                     assess_candidates(payload["records"], candidates, calculate)
                 result = {"candidates": candidates}
+                if payload.get("workspace_compare"):
+                    from .workspace_design import compare_designs
+                    try:
+                        result["shelf"] = compare_designs(payload["records"], candidates, progress)
+                    except (ValueError, RuntimeError, IndexError, OverflowError):
+                        result["shelf"] = dict(limited=True, options=[], baseline=[],
+                                               notes=["部分候选未能核算，保留初始分组。"])
                 if payload.get("synthetic_demo"):
                     result["comparison"] = compare_demo(payload["records"], candidates, progress)
             elif row["kind"] == "total_formula":

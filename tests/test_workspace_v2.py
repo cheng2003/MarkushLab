@@ -60,6 +60,32 @@ def test_validate_preserves_input_without_queue_or_overwriting(lab):
     assert not state["project"]["head_id"]
 
 
+def test_recoverable_canvas_is_private_ordered_and_never_runs_a_trial(lab):
+    from rdkit import Chem
+    from uuid import uuid4
+
+    client, root, key = lab
+    batch = upload(client, root).json()["batch_id"]
+    url = root+"/batches/"+batch+"/workspace/canvases"
+    data = dict(expected_head=None, editor=str(uuid4()), sequence=2, choices={}, pins=[],
+                molfile=Chem.MolToMolBlock(Chem.MolFromSmiles("[*:1]Oc1ccc(F)cc1"), forceV3000=True))
+    assert client.put(url, json=data).is_success
+    assert client.put(url, json={**data, "sequence": 1}).status_code == 409
+    assert client.put(url, json={**data, "expected_head": "stale"}).status_code == 409
+    assert client.put(url, json={**data, "sequence": 3, "molfile": "invalid"}).status_code == 400
+    items = client.get(url).json()
+    assert len(items) == 1 and items[0]["group"]["core"] and not items[0]["stale"]
+    assert client.put(root+"/members", json=dict(username="peer", role="editor")).is_success
+    post(client, "/api/login", json=dict(username="peer", password=key))
+    assert client.get(url).json() == []
+    for _ in range(6):
+        assert client.put(url, json={**data, "editor": str(uuid4())}).is_success
+    assert len(client.get(url).json()) == 5
+    post(client, "/api/login", json=dict(username="writer", password=key))
+    assert client.get(url).json() == items
+    assert not client.get(root).json()["jobs"] and not client.get(root).json()["versions"]
+
+
 def test_cursor_is_personal_and_rejects_stale_writes(lab):
     client, root, key = lab
     batch = upload(client, root).json()["batch_id"]

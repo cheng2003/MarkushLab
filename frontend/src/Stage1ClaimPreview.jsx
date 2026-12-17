@@ -484,7 +484,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
                                              onEditFigure, onEditLinked, linkedSplitPath, onRemoveSplit, wordPath, schemeLabel,
                                              comparing, totalCheck, alignment, chainAiJob, chainReport, onApplyChain,
                                              onSaveChainRepair, onToggleLimits, limitsPath, limitsBusy: editing, limitsEnabled,
-                                             continuationPath, onScopeRefresh, issueCount = 0, coreGroups = [], onReviewCore }) {
+                                             continuationPath, onScopeRefresh, issueCount = 0, coreGroups = [], onReviewCore, initialPanel = null }) {
   const [fragment, setFragment] = useState(null)
   const [removingSplitId, setRemovingSplitId] = useState(null)
   const [removeError, setRemoveError] = useState('')
@@ -516,7 +516,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     !(reviewingChain&&block.group===chainReport.group))
     .map(block=>[block.group,block])).values()]
   const auditIssues = draft.text_audit?.issues || []
-  const [panel,setPanel] = useState(null)
+  const [panel,setPanel] = useState(initialPanel)
   function showInspector(key) {
     setPanel(key)
     requestAnimationFrame(()=>{

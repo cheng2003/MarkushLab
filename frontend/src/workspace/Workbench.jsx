@@ -1,13 +1,19 @@
 import React, {Suspense, useEffect, useRef, useState} from 'react'
-import {ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight, FileText, Focus, Layers,
+import {ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight, Maximize, Focus,
   PencilLine, ScanLine, Search, Sparkles, ZoomIn, ZoomOut} from 'lucide-react'
 import {Busy, Modal, Mol} from '../common'
 import {issueName} from '../api'
 import BatchDrawing from '../BatchDrawing'
 import {FormulaIntake,HistoryPicker} from './FormulaIntake'
 import VariableReview from './VariableReview'
+import {Comparison, RepresentativeTools, useRepresentatives} from './Representatives'
 import './review.css'
 import Stage1ClaimPreview from '../Stage1ClaimPreview'
+import WritingDesk from './WritingDesk'
+import {Ideas,SaveIdea} from './Ideas'
+import {VariableMap,SavedPanel,useSavedVariables} from './VariableMap'
+import {applyConfirmedChange} from '../Stage1Save'
+import {DesignList,AutoTools,useDesignChoice} from './DesignOptions'
 
 const modes = [
   ['provided','我已有通式',PencilLine],
@@ -47,24 +53,39 @@ function InputList({batch,row,navigate,verified}) {
   </aside>
 }
 
-function StructureView({row,group,atoms,batch,navigate,children}) {
+function StructureView({row,group,atoms,batch,navigate,children,workspace,control}) {
   const [zoom,setZoom]=useState(1)
+  const board=useRef()
+  const drag=useRef(null)
+  function pan(e){
+    if(!drag.current)return
+    e.currentTarget.scrollLeft=drag.current.left+drag.current.x-e.clientX
+    e.currentTarget.scrollTop=drag.current.top+drag.current.y-e.clientY
+  }
   const position=batch.records.indexOf(row)
   useEffect(()=>setZoom(1),[row.line,group?.core])
   const title=group?.name||'原始分子 '+(row.id||'第 '+row.line+' 行')
-  return <section className="v2-panel v2-structure">
+  return <section className="v2-panel v2-structure" ref={board}>
     <div className="v2-row"><h3>{title}</h3>
       <div className="v2-tools">
         <button className="v2-icon" aria-label="缩小" disabled={zoom<=.5} onClick={()=>setZoom(z=>z-.25)}><ZoomOut size={16}/></button>
         <span>{Math.round(zoom*100)}%</span>
         <button className="v2-icon" aria-label="放大" disabled={zoom>=2} onClick={()=>setZoom(z=>z+.25)}><ZoomIn size={16}/></button>
         <button className="v2-icon" aria-label="还原大小" onClick={()=>setZoom(1)}><Focus size={16}/></button>
+        {document.fullscreenEnabled&&<button className="v2-icon" aria-label="切换全屏" onClick={()=>
+          (document.fullscreenElement?document.exitFullscreen():board.current.requestFullscreen()).catch(()=>{})}><Maximize size={15}/></button>}
       </div>
     </div>
-    <div className="v2-graph">
+    <div className="v2-graph" style={{cursor:zoom>1?'grab':'default'}} onPointerDown={e=>{
+      if(zoom<=1||e.target.closest('.vf-point'))return
+      e.preventDefault()
+      e.currentTarget.setPointerCapture(e.pointerId)
+      drag.current={left:e.currentTarget.scrollLeft,top:e.currentTarget.scrollTop,x:e.clientX,y:e.clientY}
+    }} onPointerMove={pan} onLostPointerCapture={()=>{drag.current=null}}>
       <div className="v2-zoom" style={{width:zoom*100+'%',height:zoom*100+'%'}}>
-        <Mol smiles={group?.core||row.key} alt={title} atoms={group?null:atoms}
-          xSites={group?.x_sites||(group?.x1?1:0)}/>
+        {control&&group?<VariableMap {...{workspace,group}} active={control.current?.key} onChoose={control.setChoice}/>:
+          <Mol smiles={group?.core||row.key} alt={title} atoms={group?null:atoms}
+            xSites={group?.x_sites||(group?.x1?1:0)}/>}
       </div>
     </div>
     {!group&&<div className="v2-pager">
@@ -78,38 +99,7 @@ function StructureView({row,group,atoms,batch,navigate,children}) {
   </section>
 }
 
-function AutoTools({workspace,groups,index,setIndex,drawing,locked}) {
-  const {busy,compute,adopt,state:{design,version,batch}}=workspace
-  const [confirm,setConfirm]=useState(false)
-  const ids=new Set(groups.flatMap(item=>Object.keys(item.assignments)))
-  const missing=batch.records.filter(row=>row.problems.length||!ids.has(row.id))
-  const view=groups[index]
-  return <>
-    <h2>全自动生成</h2>
-    {!design&&<><p>从全部有效分子提取共同骨架，查看程序建议的分组。计算完成后由你决定是否采用。</p>
-      <button className="button primary" disabled={busy||!batch.valid} onClick={compute}><Sparkles size={16}/>计算候选通式</button></>}
-    {['queued','running'].includes(design?.status)&&<Busy>{design.progress||'正在计算候选…'}</Busy>}
-    {design?.status==='failed'&&<><p role="alert">{design.error}</p>
-      <button className="button secondary" disabled={busy} onClick={compute}>重新计算</button></>}
-    {design?.status==='done'&&<>
-      <p>预览中有 {groups.length} 组结构，未分配 {missing.length} 条。采用后再核验整稿。</p>
-      {missing.length>0&&<details><summary>查看未分配编号</summary><p>{missing.map(r=>r.id||'第 '+r.line+' 行').join('、')}</p></details>}
-      {groups.map((g,i)=><button className="v2-option" aria-pressed={i===index} key={i} onClick={()=>setIndex(i)}>
-        <span>{g.name}</span><small>{Object.keys(g.assignments).length} 条</small>
-      </button>)}
-      {view&&<>
-        {!version&&<button className="button primary" disabled={busy} onClick={()=>setConfirm(true)}>采用整套分组</button>}
-        <button className="button secondary" disabled={locked} onClick={()=>drawing.current.openFormula(view)}>用此图手动调整</button>
-        {version&&<p>当前稿已保留。可将候选图带入编辑器，预览变更后另存新版本。</p>}
-      </>}
-      {!groups.length&&<p>没有可用候选，可改用已有通式或代表分子。</p>}
-    </>}
-    {confirm&&<Modal title="采用整套分组" onClose={()=>setConfirm(false)} pending={busy}>
-      <div className="dialog-form"><p>以本批计算出的全部 {groups.length} 组结构创建首稿并核算。未分配 {missing.length} 条，仍需核对。</p>
-        <button className="button primary" disabled={busy} onClick={()=>{setConfirm(false);adopt()}}>创建首稿并核算</button></div>
-    </Modal>}
-  </>
-}
+
 
 function CurrentStatus({workspace}) {
   const {state:{version,batch}}=workspace
@@ -136,6 +126,8 @@ export function Bench({workspace,tools:{StructureEditor,EditorErrorBoundary,exam
   const [index,setIndex]=useState(0)
 
   const drawing=useRef()
+  const comparison=useRepresentatives(workspace)
+  const choices=useDesignChoice(workspace)
   const row=batch.records.find(r=>r.line===cursor.line)||batch.records.find(r=>!r.problems.length)||batch.records[0]
   const groups=design?.result?.candidates.flatMap(c=>c.groups)||[]
   const savedGroups=version?.revision.data.groups||[]
@@ -143,38 +135,41 @@ export function Bench({workspace,tools:{StructureEditor,EditorErrorBoundary,exam
   const checking=cursor.step==='check'
   const representative=cursor.mode==='representative'
   const automatic=cursor.mode==='auto'
-  const group=checking||representative?null:automatic?groups[index]:saved
+  const group=checking||representative?null:automatic?(choices.choice?.group||groups[index]):saved
   const ready=version?.job.status==='done'
   const locked=busy||!batch.valid||!!(version&&(!ready||version.revision.reviewed_at||version.revision.stage!==1))
   const verified=ready?new Set(version.job.result.verified_ids):null
   const revisionId=version?.revision.id
+  const savedControl=useSavedVariables(workspace,automatic?null:group)
 
-  const openEditor=(value,onSave,options)=>setEditor({value,onSave,options})
+  const openEditor=(value,onSave,options)=>setEditor({value,onSave,options,
+    draft:options?.batchChoices&&globalThis.crypto?.randomUUID?{
+      path:root+'/batches/'+batch.id+'/workspace/canvases',head:revisionId||null,editor:crypto.randomUUID()
+    }:undefined})
   return <>
     {checking?(ready?<VariableReview key={revisionId} {...{workspace,openEditor}}/>:
       <section className="v2-panel v2-review"><ToDesign workspace={workspace}/></section>):<>
     <div className="v2-modebar">
       {modes.map(([id,label,Icon])=><button key={id} aria-pressed={cursor.mode===id} disabled={busy}
         onClick={()=>navigate({mode:id})}><Icon size={17}/>{label}</button>)}
+      <Ideas {...{workspace,drawing,locked}}/>
     </div>
-    <div className="v2-grid">
-      <InputList {...{row,batch,navigate,verified}}/>
-      <StructureView {...{row,group,batch,navigate}}>
+    {comparison.shown?<Comparison {...{batch,drawing,locked,comparison}}/>:<div className="v2-grid">
+      {automatic&&design?.status==='done'?<DesignList {...{workspace,groups,index,setIndex,choices}}/>:
+        <InputList {...{row,batch,navigate,verified}}/>}
+      <StructureView {...{row,group,batch,navigate,workspace}} control={automatic?null:savedControl}>
         <div className="v2-caption">
           {row.problems.length?row.problems.map(k=>issueName[k]||k).join('，'):
-            group?automatic?'候选预览 · 仅查看不会修改当前稿':'已保存的通式 · 原始结构见左侧':
+            group?automatic?'候选预览 · 仅查看不会修改当前稿':'点图中变量查看取值 · 放大后可拖动':
             representative?'将所选分子带入画布，框选母核或点键切分。':'原始结构参考 · 可从右侧打开通式画布。'}
         </div>
       </StructureView>
       <aside className="v2-panel v2-side">
 
-          {automatic?<AutoTools {...{workspace,groups,index,setIndex,drawing,locked}}/>:representative?
-            <><h2>从代表分子开始</h2>
-              <p>以编号 {row.id||'缺失'} 的原始图为起点。选择保留结构后，系统会用整批输入进行匹配。</p>
-              <button className="button primary" disabled={locked||!!row.problems.length} onClick={()=>drawing.current.openCanvas(row)}>
-                <ScanLine size={16}/>从该分子选母核</button>
-            </>:<>
+          {automatic?<AutoTools {...{workspace,groups,index,setIndex,drawing,locked,choices,comparison}}/>:representative?
+            <RepresentativeTools {...{row,batch,navigate,drawing,locked,comparison}}/>:<>
               <h2>使用已有通式</h2>
+              <SavedPanel control={savedControl}/>
               <p>载入 ChemDraw 文件或结构文本，核对变量后匹配整批。确认前保留当前稿。</p>
               {saved&&<button className="button primary" disabled={locked}
                 onClick={()=>drawing.current.openCanvas(null,saved)}>编辑当前通式并重新匹配</button>}
@@ -183,7 +178,7 @@ export function Bench({workspace,tools:{StructureEditor,EditorErrorBoundary,exam
                 <PencilLine size={16}/>绘制通式</button>
               <button className="button secondary" disabled={locked} onClick={()=>drawing.current.openBlank()}>输入通式或恢复暂存</button>
               {!version&&exampleBatches.has(batch.id)&&<button className="text-button" disabled={locked}
-                onClick={()=>drawing.current.openFormula(exampleFormula)}>载入示例通式进行匹配</button>}
+                onClick={()=>drawing.current.openFormula(exampleFormula(batch.id))}>载入示例通式进行匹配</button>}
               {saved&&<button className="text-button" disabled={locked} onClick={()=>drawing.current.openFormula(saved,true)}>按原图重新匹配</button>}
               <HistoryPicker workspace={workspace} disabled={busy} onUse={locked?null:g=>drawing.current.openFormula(g)}/>
             </>}
@@ -192,14 +187,15 @@ export function Bench({workspace,tools:{StructureEditor,EditorErrorBoundary,exam
           <div className="v2-lower"><h3>当前稿</h3><CurrentStatus workspace={workspace}/>
             {version&&<button className="button secondary" onClick={()=>navigate({step:'check'})}>核对取代基 <ArrowRight size={16}/></button>}</div>
       </aside>
-    </div>
+    </div>}
     <BatchDrawing drawingRef={drawing} root={root} batchId={batch.id} revisionId={revisionId}
       records={batch.records} formulas={savedGroups} structureLocks={version?.structure_locks}
+      saveIdea={(jobId,expectedHead)=><SaveIdea key={jobId} {...{jobId,expectedHead}} path={root+'/batches/'+batch.id}/>}
       openEditor={openEditor} onSaved={()=>refresh('check')} disabled={locked} autoAdvice={false}/>
     </>}
     {editor&&<EditorErrorBoundary onClose={()=>setEditor(null)}>
       <Suspense fallback={<Modal title="打开画布" onClose={()=>setEditor(null)}><Busy>正在加载结构编辑器…</Busy></Modal>}>
-        <StructureEditor {...editor.options} value={editor.value} onClose={()=>setEditor(null)}
+      <StructureEditor {...editor.options} canvasDraft={editor.draft} value={editor.value} onClose={()=>setEditor(null)}
           onSave={async(value,checkCanvas)=>{await editor.onSave(value,checkCanvas);setEditor(null)}}/>
       </Suspense></EditorErrorBoundary>}
   </>
@@ -208,21 +204,33 @@ export function Bench({workspace,tools:{StructureEditor,EditorErrorBoundary,exam
 export function Review({workspace}) {
   const {state:{batch,version},root,cursor,navigate}=workspace
   const scopeView=cursor.step==='scope'
+  const [editing,setEditing]=useState(false)
+  const path=root+'/revisions/'+version?.revision.id
+  async function toggleLimits(enable,previewId) {
+    setEditing(true)
+    try {
+      await applyConfirmedChange(root,version.revision.id,previewId)
+      await workspace.refresh(cursor.step)
+    } finally {setEditing(false)}
+  }
   const ref=useRef()
-  useEffect(()=>{
-    if (scopeView) ref.current?.showScope()
-  },[version?.revision.id,version?.job.status,scopeView])
+
   const ready=version?.stage1_draft&&version.job.status==='done'
-  return <section className="v2-panel v2-review">
-    <div className="v2-row">
-      <h2>{scopeView?<><Layers size={18}/>分层与范围</>:<><FileText size={18}/>正文与导出</>}</h2>
-      <a className="button secondary" href="/?classic=1"><BookOpen size={16}/>经典工作台的分层与高级编辑</a>
-    </div>
-    {ready?<Stage1ClaimPreview key={cursor.step+version.revision.id} navigationRef={ref} draft={version.stage1_draft}
+  if(!ready)return <section className="v2-panel v2-review"><ToDesign workspace={workspace}/></section>
+  return <>
+    <WritingDesk key={version.revision.id} {...{workspace,scopeView}} inspect={ref}/>
+    {scopeView&&<section className="v2-panel v2-review wd-check">
+      <div className="v2-row"><h2>基础稿范围与组合核对</h2>
+        <a className="button secondary" href="/?classic=1"><BookOpen size={16}/>案例参考与高级分层</a>
+      </div>
+      <Stage1ClaimPreview key={version.revision.id} navigationRef={ref} initialPanel="scope" draft={version.stage1_draft}
       source={batch} version={version} outcome={version.job.result} alignment={version.job.result.alignment}
       issueCount={batch.records.length-batch.valid} limitsEnabled={version.revision.data.write_combination_limits}
-      wordPath={root+'/revisions/'+version.revision.id+'/word'}
-      onLocate={(id,line)=>navigate({step:'check',line:line||batch.records.find(row=>row.id===id)?.line||null})}/>:
-      <ToDesign workspace={workspace}/>}
-  </section>
+      limitsPath={path+'/combination-limits'} limitsBusy={editing}
+      onToggleLimits={!version.revision.reviewed_at?toggleLimits:undefined}
+      continuationPath={version.can_continue_scope?path+'/scope/continue':null}
+      onScopeRefresh={()=>workspace.refresh(cursor.step)}
+      onLocate={(id,line)=>navigate({step:'check',line:line||batch.records.find(row=>row.id===id)?.line||null})}/>
+    </section>}
+  </>
 }

@@ -475,6 +475,8 @@ def install_routes(api, store, worker, current):
     if api.state.workspace_v2:
         from .workspace import install_workspace
         install_workspace(api, store, worker, current, access, scoped, job_view)
+        from .workspace_compare import install_compare
+        install_compare(api, store, current, access, scoped)
 
     def activate_batch(db, project, filename, checksum, records, source_batch_id=None, draft_author=None,
                        synthetic_demo=False, validate_only=False):
@@ -861,6 +863,8 @@ def install_routes(api, store, worker, current):
         from .workspace_review import install_review
         install_cuts(api, edits, current)
         install_review(api, edits, current, access, scoped, word_attachment)
+        from .workspace_manuscript import install_manuscript
+        install_manuscript(api, edits, current, access, scoped, word_attachment)
     api.include_router(formula_router(store, worker, current, assessments))
     api.include_router(edit_router(edits, current))
     api.include_router(linked_router(edits, current, local_trials))

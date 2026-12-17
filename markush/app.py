@@ -39,8 +39,9 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         raise ValueError("本机预览与邮箱登录需分别启动。")
     store = Store(data_dir or os.environ.get("MARKUSH_DATA", BASE / "instance"))
     worker = Worker(store)
-    # The new workspace is an explicit local-only development option.
-    workspace_v2 = local_only() and os.environ.get("MARKUSH_WORKSPACE_V2") == "1"
+    # An online development preview requires a separate, explicit process opt-in.
+    agent_preview = local_preview and os.environ.get("MARKUSH_WORKSPACE_AGENT") == "1"
+    workspace_v2 = (local_only() or agent_preview) and os.environ.get("MARKUSH_WORKSPACE_V2") == "1"
     static = Path(static_dir or BASE / "frontend" / "dist")
     attempts = {}
     auth_lock = Lock()
@@ -143,7 +144,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
 
     def client_user(user):
         if workspace_v2:
-            return {**user, "local_only": True, "workspace_v2": True}
+            return {**user, "local_only": local_only(), "workspace_v2": True}
         return {**user, "local_only": True} if local_only() else user
 
     def start_session(db, user_id, response):

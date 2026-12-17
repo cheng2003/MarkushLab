@@ -5,7 +5,8 @@ from fastapi import Depends, HTTPException
 from pydantic import Field
 
 from .contracts import Revision, Strict
-from .storage import audit, decode, enqueue, save_revision
+from .stage1_api.selection import Choices, StructurePin
+from .storage import audit, decode, encode, enqueue, now, save_revision, uid
 
 
 class Cursor(Strict):
@@ -14,6 +15,21 @@ class Cursor(Strict):
     line: int | None = Field(default=None, strict=True, ge=1)
     expected_head: str | None
     generation: int = Field(ge=0, strict=True)
+
+
+class SaveIdea(Strict):
+    name: str = Field(min_length=1, max_length=80)
+    expected_head: str | None
+    job_id: str = Field(min_length=1, max_length=80)
+
+
+class CanvasDraft(Strict):
+    editor: str = Field(pattern=r"^[a-f0-9-]{36}$")
+    sequence: int = Field(strict=True, ge=1, le=2_147_483_647)
+    expected_head: str | None
+    molfile: str = Field(min_length=1, max_length=100000)
+    choices: Choices = Field(max_length=12)
+    pins: list[StructurePin] = Field(max_length=16)
 
 
 class Adopt(Strict):
@@ -29,6 +45,22 @@ def initialize(store):
             actor TEXT NOT NULL REFERENCES users(id),
             generation INTEGER NOT NULL, step TEXT NOT NULL, mode TEXT NOT NULL, line INTEGER,
             PRIMARY KEY(project_id,batch_id,actor))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS workspace_canvases(
+            project_id TEXT NOT NULL REFERENCES projects(id), batch_id TEXT NOT NULL REFERENCES batches(id),
+            actor TEXT NOT NULL REFERENCES users(id), editor TEXT NOT NULL, sequence INTEGER NOT NULL,
+            basis TEXT, updated INTEGER NOT NULL, snapshot TEXT NOT NULL,
+            PRIMARY KEY(project_id,batch_id,actor,editor))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS workspace_ideas(
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+            batch_id TEXT NOT NULL REFERENCES batches(id), actor TEXT NOT NULL REFERENCES users(id),
+            name TEXT NOT NULL, created INTEGER NOT NULL, basis TEXT, snapshot TEXT NOT NULL,
+            UNIQUE(project_id,batch_id,actor,name))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS workspace_manuscripts(
+            serial INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL REFERENCES projects(id),
+            batch_id TEXT NOT NULL REFERENCES batches(id), revision_id TEXT NOT NULL REFERENCES revisions(id),
+            actor TEXT NOT NULL REFERENCES users(id), created INTEGER NOT NULL, edits TEXT NOT NULL)""")
+        db.execute("""CREATE INDEX IF NOT EXISTS workspace_manuscripts_version
+                      ON workspace_manuscripts(project_id,batch_id,revision_id,serial)""")
 
 
 def _cursor(db, project, batch, actor):
@@ -94,6 +126,99 @@ def install_workspace(api, store, worker, current, access, scoped, job_view):
                        (project, batch, actor, body.generation + 1, body.step, body.mode, body.line))
             return _cursor(db, project, batch, actor)
 
+    canvases = "/api/projects/{project}/batches/{batch}/workspace/canvases"
+
+    @api.get(canvases)
+    def list_canvases(project: str, batch: str, user=Depends(current)):
+        with store.connection() as db:
+            db.execute("BEGIN")
+            state = active(db, project, batch, user)
+            items = db.execute("""SELECT * FROM workspace_canvases WHERE project_id=? AND batch_id=? AND actor=?
+                                  ORDER BY updated DESC, rowid DESC LIMIT 5""", (project, batch, user["id"]))
+            return [dict(editor=row["editor"], updated=row["updated"], stale=state["head_id"] != row["basis"],
+                         **decode(row["snapshot"])) for row in items]
+
+    @api.put(canvases)
+    def save_canvas(project: str, batch: str, body: CanvasDraft, user=Depends(current)):
+        from .chemistry import atom_variable_positions, draft_formula_molfile_to_smiles, molecule
+        from .structure_locks import validate
+
+        with store.connection() as db:
+            if active(db, project, batch, user)["head_id"] != body.expected_head:
+                raise HTTPException(409, "基础稿已更新，请刷新后重新打开画布。")
+        core = draft_formula_molfile_to_smiles(body.molfile)
+        count = len(body.choices)
+        mol = molecule(core)
+        if {a.GetAtomMapNum() for a in mol.GetAtoms() if a.GetAtomicNum() and a.GetAtomMapNum()} != set(range(1, count+1)):
+            raise ValueError("请补全 X 位及取值。")
+        atom_variable_positions(mol, count, atom_choices=body.choices or None)
+        group = dict(core=core, x_sites=count, atom_choices=body.choices or None)
+        pins = [validate(pin.model_dump(), group) for pin in body.pins]
+        owner = (project, batch, user["id"])
+        with store.connection(write=True) as db:
+            if active(db, project, batch, user)["head_id"] != body.expected_head:
+                raise HTTPException(409, "基础稿已更新，本次未暂存。")
+            changed = db.execute("""INSERT INTO workspace_canvases
+                (project_id,batch_id,actor,editor,sequence,basis,updated,snapshot)
+                VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(project_id,batch_id,actor,editor) DO UPDATE
+                SET sequence=excluded.sequence,updated=excluded.updated,snapshot=excluded.snapshot
+                WHERE workspace_canvases.sequence<excluded.sequence AND workspace_canvases.basis IS excluded.basis""",
+                (*owner, body.editor, body.sequence, body.expected_head, now(), encode(dict(group=group, pins=pins))))
+            if not changed.rowcount:
+                raise HTTPException(409, "暂存已有更新，已忽略较早的请求。")
+            # Keep five distinct editing sessions. Explicitly named ideas and revisions are never rotated.
+            db.execute("""DELETE FROM workspace_canvases WHERE rowid IN (
+                          SELECT rowid FROM workspace_canvases WHERE project_id=? AND batch_id=? AND actor=?
+                          ORDER BY updated DESC, rowid DESC LIMIT -1 OFFSET 5)""", owner)
+        return {"sequence": body.sequence}
+
+    ideas = "/api/projects/{project}/batches/{batch}/workspace/ideas"
+
+    @api.get(ideas)
+    def personal_ideas(project: str, batch: str, user=Depends(current)):
+        with store.connection() as db:
+            db.execute("BEGIN")
+            state = active(db, project, batch, user)
+            rows = db.execute("""SELECT id,name,created,basis,snapshot FROM workspace_ideas
+                WHERE project_id=? AND batch_id=? AND actor=? ORDER BY created DESC,rowid DESC""",
+                              (project, batch, user["id"]))
+            return [dict(id=row["id"], name=row["name"], created=row["created"],
+                         stale=row["basis"] != state["head_id"], **decode(row["snapshot"])) for row in rows]
+
+    @api.post(ideas)
+    def save_idea(project: str, batch: str, body: SaveIdea, user=Depends(current)):
+        from .drawing_scratch import job_key
+        from .stage1_drawing import catalog_version
+        with store.connection(write=True) as db:
+            state = active(db, project, batch, user)
+            job = scoped(db, "jobs", project, body.job_id)
+            if (body.expected_head != state["head_id"] or job["kind"] != "stage1_draw"
+                    or job["target"] != batch or job["status"] != "done"):
+                raise HTTPException(409, "请先用当前稿和这批输入完成一次整批试算。")
+            payload = decode(job["payload"])
+            if (payload.get("expected_head") != body.expected_head
+                    or payload.get("version") != catalog_version(payload["formula"])
+                    or job["request_key"] != job_key(batch, payload)
+                    or payload["records"] != decode(scoped(db, "batches", project, batch)["records"])):
+                raise HTTPException(409, "试算依据已改变，请重新匹配。")
+            trial = decode(job["result"])
+            # Preserve only the chemical input and diagnostics. No approval or
+            # manual assignment may be replayed when loading a private drawing.
+            snapshot = dict(group=payload["formula"], pins=payload.get("pins", []),
+                            matched=trial["auto_ids"],
+                            pending=[r["id"] for r in payload["records"] if _valid(r) and r["id"] not in trial["auto"]],
+                            invalid=[r["line"] for r in payload["records"] if not _valid(r)])
+            identifier = uid()
+            saved = db.execute("""INSERT INTO workspace_ideas
+                (id,project_id,batch_id,actor,name,created,basis,snapshot)
+                VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(project_id,batch_id,actor,name) DO NOTHING""",
+                               (identifier, project, batch, user["id"], body.name, now(), body.expected_head,
+                                encode(snapshot)))
+            if not saved.rowcount:
+                raise HTTPException(409, "已有同名个人方案，请使用其他名称。")
+            audit(db, project, user["id"], "workspace.idea.save", identifier)
+            return {"id": identifier}
+
     @api.post("/api/projects/{project}/batches/{batch}/design-runs", status_code=202)
     def preview_designs(project: str, batch: str, user=Depends(current)):
         with store.connection(write=True) as db:
@@ -103,7 +228,7 @@ def install_workspace(api, store, worker, current, access, scoped, job_view):
             if not any(map(_valid, records)):
                 raise HTTPException(422, "没有可用于计算的有效输入。")
             # Intentionally omit draft_author. A late result can never adopt itself.
-            job = enqueue(db, project, "scaffolds", batch, {"records": records}, _key(batch))
+            job = enqueue(db, project, "scaffolds", batch, {"records": records, "workspace_compare": True}, _key(batch))
         worker.wake.set()
         return {"job_id": job}
 

@@ -636,7 +636,7 @@ function choiceSummary(draft) {
     draft.position?'另有跨类位置选择':null].filter(Boolean).join('，')
 }
 
-function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula,structureLocks,canvas}) {
+function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula,saveIdea,structureLocks,canvas}) {
   const [instruction,setInstruction] = useState('')
   const pendingAdvice = useRef(null)
   useEffect(()=>()=>pendingAdvice.current?.abort(),[])
@@ -659,7 +659,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
   const [core,setCore] = useState(selectedFormula?.core || '')
   const [sourceGroup,setSourceGroup] = useState(selectedFormula?.name)
   const [atoms,setAtoms] = useState(()=>groupAtoms(selectedFormula))
-  const [pins,setPins] = useState([])
+  const [pins,setPins] = useState(()=>canvas?.pins||[])
   const [release,setRelease] = useState(null)
   const [jobId,setJobId] = useState(null)
   const [available,setAvailable] = useState(false)
@@ -933,6 +933,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
     <fieldset ref={panel} className="batch-drawing" disabled={!!busy||disabled}>
       {trial&&<div className="drawing-edit-bar">
         <span>{expectedHead?'按现稿重拆':'首次拆分'} · {records.length} 条输入 · 尚未保存</span>
+        {saveIdea?.(trial.jobId,expectedHead)}
         <button type="button" className="text-button" aria-expanded={editing} onClick={()=>setEditing(!editing)}>
           <Pencil size={14}/>{editing?'收起通式和偏好':'修改通式和偏好'}
         </button>
@@ -1064,7 +1065,7 @@ function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,on
   </Modal>
 }
 
-export default function BatchDrawing({root,batchId,revisionId,records,formulas,openEditor,onSaved,disabled,autoAdvice,initialFormula,drawingRef,structureLocks}) {
+export default function BatchDrawing({root,batchId,revisionId,records,formulas,openEditor,onSaved,disabled,autoAdvice,initialFormula,drawingRef,saveIdea,structureLocks}) {
   const [opened,setOpened] = useState(null)
   const expectedHead = revisionId || null
   const source = JSON.stringify([root,batchId,expectedHead])
@@ -1072,20 +1073,20 @@ export default function BatchDrawing({root,batchId,revisionId,records,formulas,o
   const close = ()=>setOpened(current=>current===opened ? null : current)
   useEffect(()=>setOpened(current=>current?.source===source ? current : null),[source])
   useImperativeHandle(drawingRef,()=>({
-    openCanvas(sample,group) {
-      if (!blocked) setOpened({source,group,canvas:{sample}})
+    openCanvas(sample,group,pins=[]) {
+      if (!blocked) setOpened({source,group,canvas:{sample,pins}})
     },
     openBlank() {
       if (!blocked) setOpened({source})
     },
-    openFormula(group,match=false) {
+    openFormula(group,match=false,pins=[]) {
       if (blocked || !group?.core) return
-      setOpened(current=>current?.source===source ? current : {source,group,canvas:match?{match}:null})
+      setOpened(current=>current?.source===source ? current : {source,group,canvas:match?{match,pins}:null})
     },
   }),[blocked,source])
   return <>
     {opened?.source===source&&<DrawingDialog key={source} selectedFormula={opened.group} canvas={opened.canvas}
-      {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice,initialFormula,structureLocks}} onClose={close}
+      {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice,initialFormula,saveIdea,structureLocks}} onClose={close}
       onSaved={async result=>{close();await onSaved(result)}}/>}
   </>
 }

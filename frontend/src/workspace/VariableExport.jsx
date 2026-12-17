@@ -4,7 +4,7 @@ import {Busy,Modal} from '../common'
 export default function VariableExport({data,initial,path,onClose}) {
   const {variables,rows,digest}=data
   const [keys,setKeys]=useState(initial?[initial]:variables.map(v=>v.key))
-  const [editable,setEditable]=useState(false)
+  const [editable,setEditable]=useState(true)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const [notice,setNotice]=useState('')

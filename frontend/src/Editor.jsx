@@ -328,7 +328,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
                                           formulaXSites: initialXSites = null, batchChoices, representativeId,
                                           batchPins = [], lockGroup = null, lockChoices,
                                           fragmentSites = null, fragmentConnectionNote, splitConfig = null,
-                                          outputMolfile = false, formulaInput = false, initialMode = 'replace' }) {
+                                          outputMolfile = false, formulaInput = false, initialMode = 'replace', canvasDraft }) {
   const instance = useRef(null)
   const shellRef = useRef(null)
   const canvasVersion = useRef(0)
@@ -337,6 +337,9 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const isBatch = batchChoices !== undefined
   const [choices, setChoices] = useState(batchChoices)
   const [pins, setPins] = useState(batchPins)
+  const [draftStatus,setDraftStatus] = useState('')
+  const draftVersion = useRef(0)
+  const draftSettings = useRef({choices,pins,version:0})
   const formulaXSites = isBatch ? Object.keys(choices).length : initialXSites
   const xCountRef = useRef(formulaXSites || 0)
   const [selection, setSelection] = useState(null)
@@ -451,6 +454,35 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     ketcher.changeEvent.add(clearPreview)
     return () => ketcher.changeEvent.remove(clearPreview)
   }, [ready])
+
+  useEffect(()=>{
+    const ketcher=instance.current
+    if(!canvasDraft||!ready||!isBatch||!ketcher)return
+    let timer,active=true
+    const queue=()=>{
+      clearTimeout(timer)
+      const sequence=++draftVersion.current
+      setDraftStatus('改动尚未试算 · 正在暂存…')
+      timer=setTimeout(async()=>{
+        const fresh=()=>active&&sequence===draftVersion.current
+        try{
+          const molfile=await exportMolfileWithAliases(ketcher,customPortsRef.current)
+          if(!fresh())return
+          if(!molfile||!ketcher.editor.struct().atoms.size)throw new Error('empty')
+          await api(canvasDraft.path,{method:'PUT',body:{editor:canvasDraft.editor,sequence,
+            expected_head:canvasDraft.head,molfile,choices,pins}})
+          if(fresh())setDraftStatus('已暂存到我的方案 · 尚未试算')
+        }catch(e){
+          if(fresh())setDraftStatus(e.status===409?'暂存冲突 · 请检查当前稿':'这次修改未暂存 · 请检查结构或连接')
+        }
+      },750)
+    }
+    ketcher.changeEvent.add(queue)
+    if(draftSettings.current.choices!==choices||draftSettings.current.pins!==pins||
+        draftSettings.current.version!==canvasVersion.current)queue()
+    draftSettings.current={choices,pins,version:canvasVersion.current}
+    return ()=>{active=false;clearTimeout(timer);ketcher.changeEvent.remove(queue)}
+  },[ready,canvasDraft,isBatch,choices,pins])
 
   useEffect(() => () => {
     scaffoldXCleanupRef.current?.()
@@ -1073,7 +1105,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       <div className="drawing-tool-hint" aria-live="polite">
         {toolHint
           ? <><strong>{toolHint.label}</strong>{toolHint.tip&&<span>{toolHint.tip}</span>}</>
-          : <span>悬停或点击画板工具查看中文说明</span>}
+          : <span>{draftStatus||'悬停或点击画板工具查看中文说明'}</span>}
       </div>
       <div className="drawing-panel-controls">
         {(direct||isFormula)&&panelButton('smiles','SMILES','通过 SMILES 载入结构',null)}

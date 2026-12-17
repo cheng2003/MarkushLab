@@ -197,7 +197,12 @@ function ReviewBody({workspace,data,path,openEditor}) {
   const [keyword,setKeyword]=useState('')
   const [filter,setFilter]=useState('')
   const [valueFilter,setValueFilter]=useState('')
-  const [choice,setChoice]=useState(null)
+  const [choice,setChoice]=useState(()=>{
+    try {
+      const target=JSON.parse(sessionStorage.getItem(JSON.stringify(['writing',workspace.actor,root,batch.id])+'.trace'))
+      return target?.line===cursor.line?target:null
+    } catch {return null}
+  })
   const [highlight,setHighlight]=useState()
   const [scale,setScale]=useState('normal')
   const [dialog,setDialog]=useState('')

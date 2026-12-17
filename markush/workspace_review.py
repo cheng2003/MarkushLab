@@ -1,4 +1,5 @@
 """One projection of the saved assignment audit for the matrix, gallery and Word."""
+from base64 import b64encode
 from collections import defaultdict
 from copy import deepcopy
 import re
@@ -9,9 +10,11 @@ from defusedxml import ElementTree
 from docx import Document
 from fastapi import Depends, File, HTTPException, UploadFile
 from pydantic import Field
+from rdkit.Chem.Draw import rdMolDraw2D
 
 from .chemistry import (CUSTOM_VAR_LABEL, CHAIN_LENGTH_LABEL, atom_variable_count,
-                        core_site_labels, fragment_endpoint_order, linked_r_layout,
+                        core_site_labels, draw_variable_labels, fragment_endpoint_order, linked_r_layout,
+                        ring_labels, _svg_ring_labels,
                         molecule, validated_formula_smiles)
 from .chemdraw import EditableFigures, word_available
 from .contracts import Strict
@@ -231,6 +234,43 @@ def install_review(api, edits, current, access, scoped, word_attachment):
         return review_data(decode(records), decode(row["data"]), checked, decisions)
 
     path = "/api/projects/{project}/revisions/{revision}/workspace/variables"
+
+    @api.get("/api/projects/{project}/revisions/{revision}/workspace/figures/{index}")
+    def variable_locations(project: str, revision: str, index: int, monochrome: bool = False, user=Depends(current)):
+        with store.connection() as db:
+            db.execute("BEGIN")
+            state = access(db, project, user)
+            row = scoped(db, "revisions", project, revision)
+            if state["head_id"] != revision or state["batch_id"] != row["batch_id"] or row["stage"] != 1:
+                raise HTTPException(409, "当前版本已变化，请重新载入。")
+            groups = decode(row["data"])["groups"]
+        if index < 0 or index >= len(groups):
+            raise HTTPException(404, "没有这张通式。")
+        formula = groups[index]
+        mol = molecule(formula["core"])
+        count = atom_variable_count(formula)
+        drawer = rdMolDraw2D.MolDraw2DSVG(680, 410)
+        options = drawer.drawOptions()
+        if monochrome:
+            options.useBWAtomPalette()
+        options.clearBackground = False
+        options.padding = .13
+        options.bondLineWidth = 2.5
+        draw_variable_labels(mol, options, x_sites=count)
+        drawer.DrawMolecule(mol)
+        drawer.FinishDrawing()
+        positions = []
+        labels = core_site_labels(mol)
+        for atom in mol.GetAtoms():
+            n = atom.GetAtomMapNum()
+            if not n or (atom.GetAtomicNum() and n > count):
+                continue
+            slot = ("X" if atom.GetAtomicNum() else "R")+str(n)
+            coordinate = drawer.GetDrawCoords(atom.GetIdx())
+            positions.append(dict(key=f"{index}/{slot}", label=slot if atom.GetAtomicNum() else labels[n],
+                                  x=round(coordinate.x, 2), y=round(coordinate.y, 2)))
+        svg = _svg_ring_labels(drawer.GetDrawingText(), ring_labels(mol))
+        return {"sites": positions, "svg": b64encode(svg.encode()).decode("ascii")}
 
     @api.get(path)
     def variables(project: str, revision: str, user=Depends(current)):
