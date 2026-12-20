@@ -53,7 +53,18 @@ class DrawingAssist(Strict):
     instruction: str = Field("", max_length=300)
 
 
+class DrawingBatch(Strict):
+    strategy: str = Field(min_length=1, max_length=80)
+    ids: list[str] = Field(min_length=1, max_length=1000)
+
+
+class DrawingIllustration(DrawingAssist):
+    identifier: str = Field(min_length=1, max_length=4000)
+    options: list[str] = Field(min_length=1, max_length=3)
+
+
 class DrawingScratch(DrawingAssist):
+    batches: list[DrawingBatch] = Field(default_factory=list, max_length=1000)
     previous_token: str | None = Field(None, max_length=80)
     individual: list[tuple[str,str]] = Field(default_factory=list, max_length=1000)
     position: str = Field("", max_length=80)
@@ -68,6 +79,7 @@ class DrawingChoice(Strict):
 
 
 class DrawingPreview(DrawingAssist):
+    batches: list[DrawingBatch] = Field(default_factory=list, max_length=1000)
     scope_option: Literal["direct","terminal_h"] | None = None
     selections: list[DrawingChoice] = Field(default_factory=list, max_length=1000)
     excluded_ids: list[str] = Field(default_factory=list, max_length=1000)

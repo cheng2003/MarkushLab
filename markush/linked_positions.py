@@ -75,7 +75,7 @@ def acyclic_functional_groups(mol, anchor_idx, bond_type):
     return groups, group_of
 
 
-def segment_fragment_units(fragment, connection):
+def segment_fragment_units(fragment, connection, *, reject_ties=False):
     """Segment a substituent outward from `connection.anchor` into ordered chemical building-block units.
 
     Returns a dict:
@@ -179,6 +179,7 @@ def segment_fragment_units(fragment, connection):
     # Walk down the main outward axis (heaviest child at each step), skipping trivial 1-atom ring decorations
     # when multiple tiny substituents sit on a terminal ring (e.g. two =O on a cyclic sulfone ring).
     chain = []  # [(node_id, kind, exit_bond_idx)]
+    ambiguous_axis = False
     cur = root_node
     while True:
         children = [(nb, bidx) for nb, bidx in s_adj[cur] if parent[nb][0] == cur]
@@ -190,6 +191,16 @@ def segment_fragment_units(fragment, connection):
                 and weight[best_nb] <= 1 and len(children) > 1):
             chain.append((cur, nodes[cur]["kind"], None))
             break
+        if reject_ties and len(children)>1:
+            # Never let atom traversal order decide between distinct branches.
+            tied = [bond for child,bond in children if weight[child]==weight[best_nb]
+                    and (nodes[child]["kind"]=="ring") == (nodes[best_nb]["kind"]=="ring")]
+            if len(tied)>1 and len({cut_bond_pair(fragment,b,connection) for b in tied})>1:
+                # Earlier cuts are still uniquely defined. There is no
+                # meaningful "last unit" beyond the fork.
+                ambiguous_axis = True
+                chain.append((cur, nodes[cur]["kind"], None))
+                break
         chain.append((cur, nodes[cur]["kind"], best_bidx))
         cur = best_nb
 
@@ -214,6 +225,8 @@ def segment_fragment_units(fragment, connection):
             "is_hydrogen": False,
         })
     result = {"unit_count": len(chain), "unit_kinds": unit_kinds, "cuts": cuts}
+    if ambiguous_axis:
+        result["ambiguous_axis"] = True
     terminal, kind, _ = chain[-1]
     if kind == "ring" and unit_kinds.count("ring") == 1 and len(s_adj[terminal]) <= 1:
         result["terminal_first_ring_atoms"] = tuple(sorted(nodes[terminal]["atoms"]))

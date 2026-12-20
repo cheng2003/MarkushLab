@@ -1,0 +1,423 @@
+"""Build selectable whole-row plans from the same verified cuts used by the editors.
+
+A family is a review unit. A plan is an explicit mapping from input ID to a
+local family option, never an ordinal shared across different menus.
+"""
+from collections import defaultdict
+from functools import lru_cache
+
+from rdkit import Chem, rdBase
+
+from .ai_preview import checkpoint
+from .chemistry import (atom_variable_count, direct_bond_type, molecule, rebuild,
+                        serialize_draft_mol, split_linked_r_values)
+from .linked_positions import choose_cut_for_strategy, segment_fragment_units
+from .linked_review import chain_cut_end
+from .linked_solver import chain_sites, chain_split_plan, matches_before_chain_extension, verified_cut
+from .linked_topology import linked_r_chain, linked_r_components
+from .stage1_candidates import MAX_ROW_CHOICES
+from .stage1_mutations import combo_key, remap_ports
+from .term_semantics import CandidateSearchLimit, ReconstructionUncertain
+
+
+def _tree_extension(core, previous):
+    """Prune new leaves. Require the identical earlier drawing, including labels and bonds."""
+    def numbers(mol):
+        return {a.GetAtomMapNum() for a in mol.GetAtoms() if not a.GetAtomicNum()}
+
+    added = numbers(core) - numbers(previous)
+    if not added:
+        return False
+    current,old = linked_r_components(core),linked_r_components(previous)
+    if not old or any(n!=1 or g.closures for g,n in (*current,*old)):
+        return False
+    leaves = {int(e.far_site[1:]) for g,_ in current for e in g.edges}
+    if not added <= leaves:
+        return False
+    trimmed = Chem.RWMol(core)
+    for atom in reversed(list(core.GetAtoms())):
+        if not atom.GetAtomicNum() and atom.GetAtomMapNum() in added:
+            trimmed.RemoveAtom(atom.GetIdx())
+    return serialize_draft_mol(trimmed)==serialize_draft_mol(previous)
+
+
+def extension_sources(formula, groups):
+    """An unchanged, uniquely rooted subgraph only. A different X domain is a new problem."""
+    core = molecule(formula["core"])
+    edges = linked_r_chain(core)
+    def domain(g):
+        return atom_variable_count(g), {k:sorted(v) for k,v in (g.get("atom_choices") or {}).items()}
+
+    result = []
+    for group in groups:
+        if (group.get("combinations") is not None or group.get("sub_definitions")
+                or domain(group) != domain(formula)):
+            continue
+        previous = molecule(group["core"])
+        old = linked_r_chain(previous)
+        if edges:
+            if (not old or len(old) >= len(edges) or any(
+                    (a.near_site,a.far_site,a.bond_type) != (b.near_site,b.far_site,b.bond_type)
+                    for a,b in zip(old, edges))):
+                continue
+            if not matches_before_chain_extension(formula["core"],group["core"],edges):
+                continue
+        elif not _tree_extension(core,previous):
+            continue
+        if group.get("assignments"):
+            result.append({k:group.get(k) for k in ("core","x_sites","atom_choices","assignments")})
+    return result
+
+
+def _split_values(parts, sites):
+    values, regular = split_linked_r_values(parts)
+    if set(sites) != values.keys():
+        raise ValueError("相连变量的端点不完整。")
+    return values, combo_key(regular)
+
+
+def _parts(ordinary, sites, cut):
+    return [*ordinary, *(f"{s}={v}" for s,v in zip(sites,cut,strict=True))]
+
+
+def _contract(parts, edges, previous):
+    """Join only the newly added branches and compare the complete old assignment."""
+    old = tuple(e for g,_ in linked_r_components(molecule(previous)) for e in g.edges)
+    old_sites = set(chain_sites(old))
+    old_ports = {(e.near_site,e.far_site):e.join for e in old}
+    values,ordinary = split_linked_r_values(parts)
+    ports = {}
+    for edge in reversed(edges):
+        a,b = edge.near_site,edge.far_site
+        if (a,b) in old_ports:
+            ports[edge.join] = old_ports[a,b]
+            continue
+        with rdBase.BlockLogs():
+            joined = Chem.molzip(molecule(values[a]),molecule(values.pop(b)))
+            if joined is None or Chem.SanitizeMol(joined,catchErrors=True):
+                raise ValueError("新增变量未能合回原位置")
+            values[a] = Chem.MolToSmiles(Chem.RemoveHs(joined),isomericSmiles=True)
+    terms = [f"{s}={v}" if s in old_sites else v for s,v in values.items()]
+    return combo_key([*ordinary,*remap_ports(terms,ports)])
+
+
+def _unique_cut(segment, mode, remaining):
+    if mode == "back":
+        index = segment["unit_count"] - remaining
+        return next((c for c in segment["cuts"] if c["index"] == index),None)
+    return choose_cut_for_strategy(segment,mode)
+
+
+def _policies(edges, labels, start):
+    """One policy per positional intention, independent of path length or R numbering."""
+    names = [labels[s] for s in chain_sites(edges)]
+    # A strategy specifies every interface, including those after a selected ring.
+    count = len(edges) - start
+    if count >= 2:
+        yield ("after_first_ring", "after_unit_1"), f"{names[start]} 保留首环，之后从近端逐段切分"
+        yield ("after_first_ring", "back"), f"{names[start]} 保留首环，之后从末端逐段切分"
+        yield ("after_unit_1", "after_first_ring"), f"{names[start]} 取第一段，之后依次保留下一环系"
+        yield ("after_unit_1", "back"), "第一段单列，其余从末端逐段切分"
+    else:
+        yield ("after_first_ring",), f"{names[start]} 保留第一个环系"
+    yield ("after_unit_1",), (f"第一段归 {names[start]}，其余归 {names[-1]}" if count == 1
+                             else f"从近端逐段切分，余下归 {names[-1]}")
+    yield ("back",), (f"最后一段归 {names[-1]}，其余归 {names[start]}" if count == 1
+                      else f"从末端逐段切分，余下归 {names[start]}")
+
+
+@lru_cache(maxsize=4096)
+def _composition(smiles):
+    """A visible fragment description, used only for explicit whole-row proposals."""
+    fragment = molecule(smiles)
+    atoms = [a for a in fragment.GetAtoms() if a.GetAtomicNum()]
+    if not atoms or any(a.GetFormalCharge() or a.GetIsotope() or a.GetAtomicNum()==1 for a in atoms):
+        return None
+    if len(atoms)==1 and atoms[0].GetAtomicNum()!=6:
+        return "单个"+atoms[0].GetSymbol()
+    if any(a.GetIsAromatic() for a in atoms):
+        return "含芳环"
+    if any(a.IsInRing() for a in atoms):
+        return "含非芳环"
+    if all(a.GetAtomicNum()==6 and str(a.GetHybridization())=="SP3" for a in atoms):
+        return "饱和碳链"
+    return "无环含"+"、".join(sorted({a.GetSymbol() for a in atoms}))
+
+
+class BatchCuts:
+    def __init__(self, group, records, sources, history, all_history):
+        self.group = group
+        self.records = records
+        self.history = history
+        self.all_history = all_history
+        core = molecule(group["core"])
+        self.chain = linked_r_chain(core)
+        components = linked_r_components(core)
+        self.edges = tuple(e for g,_ in components for e in g.edges)
+        self.supported = all(n == 1 and not g.closures for g,n in components)
+        self.sites = chain_sites(self.edges)
+        self.sources = {k:src for src in sources for k in src["assignments"]}
+        self.paths = {}
+        self.skip = defaultdict(list)
+        self.eligible = set()
+        self.segments = lru_cache(maxsize=2048)(
+            lambda tail,edge: segment_fragment_units(molecule(tail),edge,reject_ties=True))
+
+    def _start(self, key, row, item, options):
+        """Return unchanged terms, fixed near fragments and the remaining original tail."""
+        from .workspace_cut import _fragment
+        if key in self.sources:
+            src = self.sources[key]
+            before = src["assignments"][key]
+            if not verified_cut(src,before,row["key"],rebuild):
+                raise ValueError("原稿取值未通过还原")
+            old = linked_r_chain(molecule(src["core"]))
+            ports = {o.join:n.join for o,n in zip(old,self.chain)}
+            values, ordinary = _split_values(remap_ports(before,ports),chain_sites(old))
+            return ordinary,tuple(values[s] for s in self.sites[:len(old)]),values[self.sites[len(old)]]
+        initial = item.get("unsplit")
+        if initial:
+            fragment,ordinary = _fragment(initial,self.chain[0],False)
+        else:
+            # A supplemental direct link may have reopened a previously unique cut.
+            fragment,ordinary = _fragment(options[0],self.chain[0],self.chain)
+        return combo_key(ordinary),(),Chem.MolToSmiles(fragment, isomericSmiles=True)
+
+    def _tail_choices(self, row, ordinary, prefix, tail):
+        """Ask the existing independent chain solver, including its explicit H/direct alternatives."""
+        key = row["id"]
+        original = _parts(ordinary,self.sites[:len(prefix)+1],(*prefix,tail))
+        plan = chain_split_plan({**self.group,"assignments":{key:original}}, [row], self.chain, independent=True)
+        if key in plan["assignments"]:
+            yield plan["assignments"][key]
+        for item in plan["pending_groups"]:
+            if item.get("code") == "search_limited":
+                raise CandidateSearchLimit(item["reason"])
+            if item.get("code") == "calculation_failed":
+                raise ReconstructionUncertain(item["reason"])
+            for kind in ("cuts","ring_hydrogen_cuts","optional_bond_cuts"):
+                for cut in item.get(kind,()):
+                    yield _parts(ordinary,self.sites,(*prefix,*cut))
+
+    def _walk(self, start, modes):
+        ordinary,prefix,tail = start
+        cuts = list(prefix)
+        for i,edge in enumerate(self.chain[len(prefix):]):
+            seg = self.segments(tail,edge)
+            mode = modes[min(i,len(modes)-1)]
+            cut = _unique_cut(seg,mode,len(self.chain)-len(cuts))
+            if seg.get("ambiguous_axis") and (mode=="back" or not cut):
+                return None,None
+            if not cut or cut.get("is_hydrogen"):
+                return None,(ordinary,tuple(cuts),tail)
+            cuts.append(cut["near"])
+            tail = cut["far"]
+        return combo_key(_parts(ordinary,self.sites,(*cuts,tail))),None
+
+    def _extend(self, row, item, options):
+        """Only add solver-verified alternatives for a demonstrated or positional prefix."""
+        key = row["id"]
+        start = self._start(key,row,item,options)
+        prefix = start[1]
+        self.paths[key] = start
+        existing = {combo_key(parts):parts for parts in options}
+        prefixes = {start} if prefix else set()
+        # Also cover first drawings with no saved prefix. A ring can be terminal
+        # or a single atom can leave H. Do not silently choose either expression.
+        for modes,_ in _policies(self.chain,{s:s for s in self.sites},len(prefix)):
+            _,stopped = self._walk(start,modes)
+            if stopped and len(stopped[1]) == len(self.chain)-1:
+                segment = self.segments(stopped[2],self.chain[-1])
+                if not segment["cuts"] or segment["cuts"][0].get("is_hydrogen"):
+                    prefixes.add(stopped)
+        allowed = set()
+        for partial in sorted(prefixes):
+            for result in self._tail_choices(row,*partial):
+                if not prefix and not item.get("unsplit"):
+                    # A unique heavy cut reopened only to compare a direct
+                    # link must not introduce a new terminal H convention.
+                    values,_ = split_linked_r_values(result)
+                    if not molecule(values[self.sites[-1]]).GetNumHeavyAtoms():
+                        continue
+                signature = combo_key(result)
+                allowed.add(signature)
+                existing.setdefault(signature,result)
+                if len(existing) > MAX_ROW_CHOICES:
+                    raise CandidateSearchLimit("补充原切口候选达到上限。")
+        if prefix:
+            self.allowed[key] = allowed
+        return list(existing.values())
+
+    def prepare(self, auto, pending):
+        self.allowed = {}
+        if not self.supported:
+            self.skip["闭环或多锚点，请核对连接方向"] = [k for k,v in pending.items() if v["options"]]
+            return
+        for row in self.records:
+            checkpoint()
+            key = row["id"]
+            item = pending.get(key,{})
+            options = item.get("options") or ([auto[key]] if key in auto else [])
+            # A supplemental direct link or H may not be enumerated when
+            # reopening. Require the exact saved assignment and a new rebuild.
+            prior = self.history.get(key,{}).get("chosen")
+            if prior and (options or item.get("code")=="prior_unresolved"):
+                saved = (self.all_history[key].get("state") or {}).get("parts")
+                if saved and list(combo_key(saved)) == list(prior) and not any(
+                        combo_key(o)==tuple(prior) for o in options):
+                    try:
+                        if len(options)<MAX_ROW_CHOICES and verified_cut(self.group,saved,row["key"],rebuild):
+                            pending[key] = dict(options=[*options,saved], reason="原拆分已按本图重新还原，请核对。")
+                            auto.pop(key,None)
+                    except (RuntimeError,ValueError):
+                        pass  # Leave the original unresolved diagnostic intact.
+            if not options:
+                continue
+            if key in self.history:
+                continue
+            if key in self.all_history and key not in self.sources:
+                self.skip["已有其他通式的人工记录，保留原选择"].append(key)
+                if key in auto:
+                    pending[key] = dict(options=[auto.pop(key)],reason="原稿有人工选择，请单独核对。")
+                continue
+            if item.get("alignments") or (key not in auto and not (item.get("unsplit") or item.get("inner_link"))):
+                self.skip["骨架或其他位置有多种归属"].append(key)
+                continue
+            if key in auto and key not in self.sources:
+                continue
+            try:
+                contexts = {_split_values(v,self.sites)[1] for v in options}
+                if len(contexts) != 1:
+                    raise ValueError("其他位置有多种归属")
+                if self.chain:
+                    options = self._extend(row,item,options)
+                elif key in self.sources:
+                    src = self.sources[key]
+                    before = src["assignments"][key]
+                    if not verified_cut(src,before,row["key"],rebuild):
+                        raise ValueError("原稿取值未通过还原")
+                    self.allowed[key] = {combo_key(o) for o in options
+                                         if _contract(o,self.edges,src["core"])==combo_key(before)}
+                if key in self.allowed and not self.allowed[key]:
+                    raise ValueError("沿用上次切口后没有可用候选")
+            except (ValueError,RuntimeError) as exc:
+                self.paths.pop(key,None)
+                self.skip["原切口或连接端未核完，需单独核对"].append(key)
+                if isinstance(exc,(CandidateSearchLimit,ReconstructionUncertain)):
+                    code = "search_limited" if isinstance(exc,CandidateSearchLimit) else "calculation_failed"
+                    pending[key] = dict(options=[],code=code,reason=str(exc))
+                    auto.pop(key,None)
+                elif key in auto and key in self.sources:
+                    pending[key] = dict(options=[auto.pop(key)],reason="未能核对原切口，请单独确认。")
+                continue
+            if key in auto and len(options)==1:
+                continue
+            if key in auto or len(options) != len(item["options"]):
+                pending[key] = dict(item, options=options, reason="已补充保留前段后的可还原切法，请核对各段归属。")
+                auto.pop(key,None)
+            self.eligible.add(key)
+
+    def _positions(self, key, choices, labels, plans):
+        start = self.paths[key]
+        offset = len(start[1])
+        for modes,title in _policies(self.chain,labels,offset):
+            sig,stopped = self._walk(start,modes)
+            carried = "、".join(labels[s] for s in self.sites[:offset])
+            title = (f"保留 {carried}，" if carried else "") + title
+            if sig in choices:
+                plans["position",title][key] = choices[sig]
+            elif stopped and len(stopped[1]) == len(self.chain)-1:
+                ordinary,prefix,tail = stopped
+                cuts = self.segments(tail,self.chain[-1])["cuts"]
+                if cuts and not cuts[0].get("is_hydrogen"):
+                    continue
+                # An explicit second decision. Keep exactly the same prefix, not
+                # just any direct/H option that happens to occur in this row.
+                fixed = set(combo_key(_parts(ordinary,self.sites[:-2],prefix)))
+                kinds = defaultdict(list)
+                for parts,option in choices.items():
+                    if not fixed.issubset(parts):
+                        continue
+                    values,_ = split_linked_r_values(parts)
+                    near,far = (molecule(values[s]) for s in self.sites[-2:])
+                    if direct_bond_type(near) and far.GetNumHeavyAtoms():
+                        kinds["direct"].append(option)
+                    elif (near.GetNumHeavyAtoms() and far.GetNumAtoms()==2
+                          and any(a.GetAtomicNum()==1 and not a.GetIsotope() for a in far.GetAtoms())):
+                        kinds["hydrogen"].append(option)
+                lead = "、".join(labels[s] for s in self.sites[:-2])
+                prefix_mode = modes[0] if offset < len(prefix) else "saved"
+                for kind,opts in kinds.items():
+                    if len(opts) != 1:
+                        continue
+                    near,far = (labels[s] for s in self.sites[-2:])
+                    context = {"saved":f"保留 {lead}", "after_first_ring":"保留首环",
+                               "after_unit_1":"保留近端分段", "back":"从末端分段"}[prefix_mode]
+                    detail = f"{near} 用单键直连，剩余归 {far}" if kind=="direct" else f"剩余归 {near}，{far} 取氢"
+                    if len(self.chain)-offset>2:
+                        context = title+"，末段不足时"
+                    plans[kind,context+"，"+detail][key] = opts[0]
+
+    def menu(self, families, labels):
+        from .linked_review import describe_cut_environments
+        positions,classes,roles = defaultdict(dict),defaultdict(dict),defaultdict(dict)
+        inherited = []
+        for family in families:
+            for key in family["ids"]:
+                if key not in self.eligible:
+                    continue
+                checkpoint()
+                choices = {}
+                for option in family["options"]:
+                    parts = combo_key(option["assignments"][key])
+                    if key not in self.allowed or parts in self.allowed[key]:
+                        choices[parts] = option["key"]
+                if key in self.allowed:
+                    inherited.append(key)
+                if key in self.paths:
+                    self._positions(key,choices,labels,positions)
+                if key in self.allowed and len(choices)==1:
+                    parts,option = next(iter(choices.items()))
+                    values,_ = split_linked_r_values(parts)
+                    if all(molecule(v).GetNumHeavyAtoms() for v in values.values()):
+                        positions["position","保留原切口，新增位置仅有一种已核验的常规切法"][key] = option
+                matches,compositions = defaultdict(list),defaultdict(list)
+                for parts,option in choices.items():
+                    values,_ = split_linked_r_values(parts)
+                    signature = tuple(_composition(values[s]) for s in self.sites)
+                    if all(signature):
+                        compositions[signature].append(option)
+                    ends = tuple((chain_cut_end(values[e.near_site],e.join,e.anchor),
+                                  chain_cut_end(values[e.far_site],e.join)) for e in self.edges)
+                    if all(a and b and a[0] not in ("H","*") and b[0] not in ("H","*") for a,b in ends):
+                        matches[ends].append(option)
+                for ends,hits in matches.items():
+                    if len(hits)==1:
+                        classes[ends][key] = hits[0]
+                for signature,hits in compositions.items():
+                    if len(hits)==1:
+                        roles[signature][key] = hits[0]
+        plans,seen = [],set()
+
+        def add(kind,title,options,detail=""):
+            signature = tuple(sorted(options.items()))
+            if signature in seen or not options:
+                return
+            seen.add(signature)
+            plans.append(dict(id=f"B{len(plans)+1}",kind=kind,title=title,detail=detail,options_by_id=options))
+
+        for (kind,title),options in positions.items():
+            if len(options)>1 or kind!="position":
+                add(kind,title,options)
+        for signature,options in sorted(roles.items(),key=lambda kv:(-len(kv[1]),kv[0])):
+            if len(options)<2:
+                break
+            add("role","，".join(f"{labels[s]} {value}" for s,value in zip(self.sites,signature)),options)
+        for ends,options in sorted(classes.items(),key=lambda kv:(-len(kv[1]),kv[0])):
+            if len(options)<2:
+                break
+            boundary,detail = describe_cut_environments(ends)
+            detail += " 各切口两端的杂化类型依次为 " + "、".join(f"{a[2]}–{b[2]}" for a,b in ends) + "。"
+            add("class",boundary,options,detail)
+        return dict(plans=plans, inherited_ids=inherited, skipped=dict(self.skip),
+                    edges=[[labels[e.near_site],labels[e.far_site]] for e in self.edges])

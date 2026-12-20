@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ZoomIn, ZoomOut } from 'lucide-react'
 import { useDrawingSave } from './useDrawingSave'
+import BatchCutPlans from './BatchCutPlans'
 import { issueName } from './api'
 import { Field, Mol } from './common'
 import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
@@ -70,7 +71,8 @@ function sameChoices(left, right) {
     return a.every(id=>values.has(id))
   }
   const current = new Map(left.individual)
-  return left.position===right.position && same(left.excluded_ids,right.excluded_ids) &&
+  return JSON.stringify(left.batches||[])===JSON.stringify(right.batches||[]) &&
+    left.position===right.position && same(left.excluded_ids,right.excluded_ids) &&
     same(left.undo_ids,right.undo_ids) && current.size===right.individual.length &&
     right.individual.every(([id,option])=>current.get(id)===option)
 }
@@ -89,6 +91,9 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const positions = result.position_choices || []
   const resume = trial.restored
   const [position,setPosition] = useState(resume?.position||'')
+  const [batches,setBatches] = useState(()=>resume?.batches||[])
+  const [redo,setRedo] = useState([])
+  const plans = useMemo(()=>new Map(result.batch_cuts?.plans.map(p=>[p.id,p])),[result])
   const taught = useMemo(()=>initialChoices(families),[families])
   const [initial] = useState(()=>{
     const selected = new Map(taught)
@@ -101,7 +106,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   // Remember the exact cuts a human demonstrated. A restored choice or a
   // batch suggestion only becomes a new lesson after a direct selection.
   const [examples,setExamples] = useState(()=>new Map(resume ? [] :
-    undoable.filter(id=>taught.has(id)).map(id=>[id,taught.get(id)])))
+    undoable.filter(id=>taught.has(id)&&!result.previous_batch_ids?.includes(id)).map(id=>[id,taught.get(id)])))
   const [expanded,setExpanded] = useState(false)
   const [excluded,setExcluded] = useState(()=>new Set(resume?.excluded_ids||result.excluded_ids))
   const [undo,setUndo] = useState(()=>new Set(resume?.undo_ids))
@@ -116,6 +121,13 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   function resolvePosition(selected) {
     const affected = selected ? matching(selected) : []
     const choices = new Map(affected.map(id=>[id,selected.options_by_id[id]]))
+    const active = []
+    for (const {strategy,ids} of batches) {
+      const plan=plans.get(strategy)
+      const applied=ids.filter(id=>available(id)&&!individual.has(id)&&!choices.has(id)&&plan?.options_by_id[id])
+      if(applied.length)active.push({strategy,ids:applied})
+      for(const id of applied)choices.set(id,plan.options_by_id[id])
+    }
     for (const [id,option] of individual) {
       if (option) choices.set(id,option)
     }
@@ -128,6 +140,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     }
     const manual = selections.reduce((sum,item)=>sum+item.ids.length,0)
     const selection = {selections,excluded_ids:excludedIds,undo_ids:[...undo],lock:lock&&manual>0,instruction:trial.instruction}
+    if(active.length)selection.batches=active
     return {affected,choices,manual,count:auto.filter(available).length+manual,selection}
   }
   const {affected,choices,manual,count,selection}=resolvePosition(rule)
@@ -155,8 +168,8 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     }
   })
   const base = {expected_head:expectedHead,job_id:jobId,selections,excluded_ids:excludedIds,
-    undo_ids:[...undo],held_ids:[...individual.keys()]}
-  const unchanged = !resume&&individual===initial&&!position&&!undo.size&&!lock&&
+    undo_ids:[...undo],held_ids:[...individual.keys()],batches:selection.batches}
+  const unchanged = !resume&&individual===initial&&!position&&!batches.length&&!undo.size&&!lock&&
     excluded.size===result.excluded_ids.length&&result.excluded_ids.every(k=>excluded.has(k))
   const reportSummary=unchanged&&trial.report?.drawing_summary
   const retainedOnly=reportSummary&&unmatched.length>0&&reportSummary.retained===unmatched.length&&
@@ -167,6 +180,10 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const context = {labels:result.site_labels,families,records:byId}
   const adviceAnchor = useRef(null)
   const teachingAnchor = useRef(null)
+  const batchAnchor = useRef(null)
+  const demonstrations = [...examples].filter(([id])=>available(id))
+  const hasBatchExamples = demonstrations.length>0 && [...plans.values()].some(p=>
+    demonstrations.every(([id,key])=>p.options_by_id[id]===key)&&Object.keys(p.options_by_id).some(untouched))
   const transfer = useTeaching(path,focus?JSON.stringify({...base,family:focus,propagate:true}):'')
   const missing = !expectedHead&&unchanged&&trial.report?.missing_site
   const [discardedAdvice,setDiscardedAdvice] = useState(false)
@@ -189,7 +206,8 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const draft = useMemo(()=>({
     expected_head:expectedHead,job_id:jobId,instruction:trial.instruction,
     individual:[...individual],position,excluded_ids:[...excluded],undo_ids:[...undo],
-  }),[expectedHead,jobId,trial.instruction,individual,position,excluded,undo])
+    ...(batches.length?{batches}:{}),
+  }),[expectedHead,jobId,trial.instruction,individual,position,excluded,undo,batches])
   // Opening a result, or restoring a saved draft, should not trigger a discard warning.
   const fromScratch = !!resume && (resume===scratch?.draft || !!resume.fromScratch)
   const baseline = fromScratch && scratch?.draft || {
@@ -252,7 +270,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const summary=chosenPlan?.drawing_summary
   // The old formula can still reconstruct every input even if very few rows
   // use the new split. Only the confirmed server plan can authorize this shortcut.
-  const openDocument=positionPanel&&affected.length>0&&summary?.total===records.length&&
+  const openDocument=(positionPanel&&affected.length>0||actor&&selection.batches?.length>0)&&summary?.total===records.length&&
     summary.applied===summary.total&&summary.verified===summary.total&&
     !summary.retained&&chosenPlan.scope_covered===summary.total
   function selectPosition(value) {
@@ -318,6 +336,10 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
         </div>
       </div>
       {positionPanel&&positionChoices}
+      {!!plans.size&&<BatchCutPlans {...{plans,path,expectedHead,jobId,busy,untouched,remaining,batches,redo,available}}
+        data={result.batch_cuts} active={selection.batches||[]} examples={demonstrations} anchor={batchAnchor}
+        onChange={(next,stack)=>{setBatches(next);setRedo(stack);setError('')}}
+        onReview={id=>setResumeAt({id})}/>}
       {resume&&<p role="status">{resume.local?'已恢复本轮手选和例外，请重新检查。':'已恢复暂存的偏好和选择。锁定分配结果、模型授权与保存确认需重新操作。'}</p>}
       {trial.fallback&&<p role="status">{trial.fallback}</p>}
       {!compact&&review}
@@ -407,6 +429,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
           查看建议 · {suggestedCount} 条
         </button>}
         {!busy&&!count&&!undo.size&&!suggestedCount&&<span>{remaining.size ? '请先选择拆分方式' : '尚未选用本图取值'}</span>}
+        {hasBatchExamples&&<button type="button" className="text-button" onClick={()=>focusSection(batchAnchor)}>查看符合示例的整批切法</button>}
         {transfer&&<button type="button" className="text-button" onClick={()=>focusSection(teachingAnchor)}>可按示例批量应用 {transfer.ids.length} 条 · 查看</button>}
         {manual>0&&<label className="check-inline">
           <input type="checkbox" checked={lock} onChange={e=>{setLock(e.target.checked);setError('')}}/>

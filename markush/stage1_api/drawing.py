@@ -74,7 +74,7 @@ def drawing_router(edits, worker, current, local_trials):
         context = stage1_drawing.drawing_context(previous,decisions,history)
         pins = [structure_locks.validate(pin.model_dump(), formula) for pin in body.pins]
         payload = job_payload(formula, body.expected_head, body.check_cut_preference,
-                              source.parent_digest, records, context, pins=pins)
+                              source.parent_digest, records, context, pins=pins, previous=previous)
         with store.connection(write=True) as db:
             current = access(db,project,user)
             if current["batch_id"] != batch or current["head_id"] != body.expected_head:
@@ -160,6 +160,12 @@ def drawing_router(edits, worker, current, local_trials):
                     or fingerprint(job["payload"]+":"+job["result"])!=source.drawing_digest):
                 raise HTTPException(409, "预览依据已更新，请重新核对。")
             return write(db,project,user["id"],batch,body,trial,source.drawing_digest)
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/illustrate")
+    def illustrate_drawing(project: str, batch: str, body: c.DrawingIllustration, user=Depends(current)):
+        from ..drawing_illustration import illustrate
+        _, _, records, _, _, _, trial = drawing_snapshot(project,batch,body,user)
+        return illustrate(trial,records,body)
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/assist")
     def assist_drawing(project: str, batch: str, body: c.DrawingAssist, user=Depends(current)):

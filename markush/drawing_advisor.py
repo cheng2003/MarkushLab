@@ -131,7 +131,8 @@ class DrawingTools(CutEvidence):
     def transfer(self):
         """Generalize explicit examples within this drawing, never as a new positive lesson."""
         body, trial = self.body, self.drawing
-        if (body.instruction.strip() or body.lock or body.undo_ids or self.positions
+        if (body.instruction.strip() or body.lock or body.undo_ids or self.positions or body.batches
+                or set(trial.get("previous_batch_ids",())).intersection(self.selected)
                 or not body.selections or not self.eligible):
             return None
         examples = self.selected

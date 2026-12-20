@@ -6,12 +6,17 @@ from .stage1_drawing import catalog_version, drawing_context, history_for
 from .storage import decode, encode, enqueue, fingerprint, now, uid
 
 
-def job_payload(formula, head, preference, rules_digest, records, context, *, pins=None):
+def job_payload(formula, head, preference, rules_digest, records, context, *, pins=None, previous=None):
     """Use the exact same cache identity on a fresh trial and on a verified rebind."""
     payload = dict(version=catalog_version(formula), formula=formula, expected_head=head,
                    check_cut_preference=preference, rules_digest=rules_digest, records=records, **context)
     if pins:
         payload["pins"] = pins
+    if previous and str(payload["version"]).endswith(".batch1"):
+        from .drawing_batch import extension_sources
+        sources = extension_sources(formula, previous["groups"])
+        if sources:
+            payload["extension_sources"] = sources
     return payload
 
 
@@ -46,6 +51,8 @@ def read(db,project,actor,batch,head):
 
 
 def _check_choices(body, trial):
+    from .stage1_drawing import batch_sources
+    batch_sources(trial, body)
     options = {k:{o["key"] for o in f["options"]} for f in trial["families"] for k in f["ids"]}
     excluded, undo = set(body.excluded_ids), set(body.undo_ids)
     if (len(dict(body.individual))!=len(body.individual)
@@ -71,7 +78,8 @@ def _store(db, key, body, drawing_digest):
     db.execute("""INSERT INTO stage1_drawing_scratch VALUES(?,?,?,?,?,?,?,?)
         ON CONFLICT(project_id,actor,batch_id,parent_id) DO UPDATE SET token=excluded.token,
         drawing_digest=excluded.drawing_digest, body=excluded.body, created=excluded.created""",
-        (*key,token,drawing_digest,encode(body.model_dump(exclude={"previous_token"})),now()))
+        (*key,token,drawing_digest,encode(body.model_dump(exclude={"previous_token"} if body.batches
+                                                    else {"previous_token","batches"})),now()))
     return {"token":token}
 
 
@@ -107,10 +115,10 @@ def inherit_title_edit(db, project, actor, batch, parent, revision, records):
         payload = decode(job["payload"])
         formula, preference = payload["formula"], payload["check_cut_preference"]
         pins = payload.get("pins")
-        expected = job_payload(formula, parent, preference, fingerprint(rows[parent]), records, previous, pins=pins)
+        expected = job_payload(formula, parent, preference, fingerprint(rows[parent]), records, previous, pins=pins, previous=before)
         if payload!=expected or job["request_key"]!=job_key(batch,expected):
             return
-        rebound = job_payload(formula, revision, preference, fingerprint(rows[revision]), records, current, pins=pins)
+        rebound = job_payload(formula, revision, preference, fingerprint(rows[revision]), records, current, pins=pins, previous=after)
         trial = decode(job["result"])
         if trial.get("pins") != pins or any(trial[k]!=v for k,v in formula.items()):
             return

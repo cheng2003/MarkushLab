@@ -49,7 +49,7 @@ export function FamilyReview({families,...props}) {
   React.useEffect(()=>{
     if(!resumeAt)return
     setQuery('')
-    setPendingOnly(true)
+    setPendingOnly(remaining.has(resumeAt.id))
     setIndex(families.findIndex(f=>f.ids.includes(resumeAt.id)))
   },[resumeAt,families])
   const search=query.trim()

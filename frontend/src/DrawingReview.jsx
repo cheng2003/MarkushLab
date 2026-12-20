@@ -85,6 +85,10 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
         {flagged>0&&<strong className="drawing-risk"> · {flagged} 条核验有疑点</strong>}
       </summary>
       {saved&&<p>保存时可还原原分子 {verified} / {total}</p>}
+      {summary.batch_sources&&Array.from(new Set(Object.values(summary.batch_sources)),title=>{
+        const ids=Object.keys(summary.batch_sources).filter(id=>summary.batch_sources[id]===title)
+        return <p key={title}><strong>{title}（{ids.length} 条）</strong> {ids.join('、')}</p>
+      })}
       <MatchBreakdown rows={rows}/>
     </details>
   </>

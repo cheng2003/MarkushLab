@@ -1,0 +1,24 @@
+.cut-plans {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0,1fr);
+  gap: 8px;
+  border: 1px solid #acd2c5;
+  border-radius: 10px;
+  background: #edf7f3;
+  color: #34594d;
+  font-size: 13px;
+  padding: 10px 12px;
+}
+.cut-plans .cut-row { display: flex; gap: 5px 14px; align-items: center; flex-wrap: wrap; }
+.cut-plans strong { color: #124d40; font-size: 15px; }
+.cut-plans .cut-row b { color: #994326; }
+.cut-plans select { max-width: 175px; width: auto; padding: 3px 6px; font-size: 13px; min-height: 29px; }
+.cut-previews { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,315px),1fr)); gap: 10px; }
+.cut-previews section { padding: 9px 12px; border-radius: 8px; border: 1px solid #c7ded6; background: white; min-width: 0; }
+.cut-previews .cut-row strong { font-size: 14px; flex: 1 1 155px; }
+.cut-previews img { width: 100%; height: clamp(140px,22vh,244px); object-fit: contain; display: block; }
+.cut-previews i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; }
+.cut-plans summary { cursor:pointer; color: #186450; }
+.cut-ids { display: flex; flex-wrap: wrap; gap: 3px 8px; max-height: 125px; overflow: auto; }
+.cut-ids button { min-width: 28px; }

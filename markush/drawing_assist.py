@@ -93,6 +93,9 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
             and not history and not decisions and not held and not trial.get("pending")):
         selections, plan = _explicit_batch(batch, records, trial, base, instruction, started+3)
         attempts = int(plan is not None)
+    # Keep the explicit batch choices open. Per-family simulations otherwise
+    # spend their budget on the first few rows before the user sees a plan.
+    batch_ids = {k for p in trial.get("batch_cuts",{}).get("plans",()) for k in p["options_by_id"]}
     for family in (() if plan else trial["families"]):
         ids = [k for k in family["ids"] if k not in held]
         if not ids:
@@ -100,6 +103,9 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         focus = family["key"]
         options = family["options"]
         item = dict(family=focus, ids=ids, reason=family["reason"])
+        if not instruction and len(trial["families"])>8 and batch_ids.intersection(ids):
+            questions.append(dict(item,reason="可按整批切法处理，也可单独核对。"))
+            continue
         if family.get("alignments") or len(options)<2 or not any(
                 term.startswith("R") and "=" in term for term in options[0]["assignments"][ids[0]]):
             questions.append(item)

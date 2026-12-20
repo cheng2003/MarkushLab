@@ -113,6 +113,7 @@ def history_protection(group, history):
     scoped = _for_drawing(history, drawing_key(group))
     protected = group["assignments"].keys() & scoped.keys()
     taught = {key for key in protected if not scoped[key]["excluded"] and scoped[key]["chosen"]
+              and not history[key].get("batch_source")
               and scoped[key]["chosen"] == list(combo_key(group["assignments"][key]))}
     return protected, taught
 
@@ -250,6 +251,8 @@ def inherit_teaching(db, revision, rules, updates, *, parent):
                     drawing = drawing_key(state["formula"])
                 entry.update(drawing=drawing,
                              chosen=list(combo_key(state["parts"])), before=_move_owner(item["before"], moves))
+                if item.get("batch_source"):
+                    entry["batch_source"] = item["batch_source"]
             if entry.get("excluded_drawings") or entry.get("chosen"):
                 decisions[key] = entry
     for key, item in (updates or {}).items():
@@ -320,8 +323,10 @@ def catalog_version(formula):
         version = f"{version}.ports1"
     if core and atom_variable_count(formula) and multi_anchor_ports(core):
         version = f"{version}.anchor1"
-    if core and len(linked_r_chain(core)) > 1:
-        return f"{version}.inner1"
+    if core:
+        from .linked_topology import linked_r_components
+        if sum(len(g.edges) for g, _ in linked_r_components(core)) > 1:
+            return f"{version}.batch1"
     return version
 
 
@@ -369,6 +374,11 @@ def catalog(payload):
                       "请核对相连变量是否符合本次偏好，常规切口也需验证。")
             undecided[key] = dict(reason=reason, options=options,
                                   reviewed_cut=bool(review and not lesson and len(options)>1))
+    batch = None
+    if str(payload.get("version") or catalog_version(group)).endswith(".batch1"):
+        from .drawing_batch import BatchCuts
+        batch = BatchCuts(group, active, payload.get("extension_sources", ()), history, payload["history"])
+        batch.prepare(auto, undecided)
     families = grouped_choices(undecided)
     if reopened:
         families.append(dict(reopened, key=f"F{len(families)+1}"))
@@ -386,6 +396,8 @@ def catalog(payload):
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
     labels = site_names(group["core"])
     return {**group, **({"pins": payload["pins"]} if payload.get("pins") else {}),
+            **({"batch_cuts":batch.menu(families, labels)} if batch else {}),
+            "previous_batch_ids":[k for k in undoable if payload["history"][k].get("batch_source")],
             "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
             "position_choices":positions, "cut_ids":[k for k,item in undecided.items() if item.get("unsplit") or item.get("inner_link")],
             "reviewed_cut_ids":[k for k,item in undecided.items() if item.get("reviewed_cut")],
@@ -396,7 +408,25 @@ def catalog(payload):
                 dict(id=r["id"], code="invalid_input", reason="、".join(r["problems"])) for r in rows if r["problems"]]}
 
 
+def batch_sources(trial, body):
+    """Check provenance against server choices, including partial batches after overrides."""
+    if not body.batches:
+        return {}
+    plans = {p["id"]:p for p in trial.get("batch_cuts",{}).get("plans",())}
+    picks = {k:p.option for p in body.selections for k in p.ids} if hasattr(body,"selections") else None
+    sources = {}
+    for batch in body.batches:
+        plan = plans.get(batch.strategy)
+        for key in batch.ids:
+            if (not plan or key in sources or key not in plan["options_by_id"] or
+                    (picks is not None and picks.get(key) != plan["options_by_id"][key])):
+                raise Stage1Conflict("整批切法与本次选中的编号或归属不符，请重新核对。")
+            sources[key] = plan["title"]
+    return sources
+
+
 def resolve_choices(trial, body, *, allow_empty=False):
+    batch_sources(trial, body)
     options = {(f["key"],o["key"]):o["assignments"] for f in trial["families"] for o in f["options"]}
     available = set(trial["auto"]) | {k for f in trial["families"] for k in f["ids"]}
     undo = set(body.undo_ids)
@@ -502,6 +532,8 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     from .work import calculate
 
     if body.scope_option:
+        if body.batches:
+            raise Stage1Conflict("整批切法不能与另一种范围方案同时采用。")
         from .drawing_alternatives import scope_plan
         return scope_plan(batch, previous, records, prior, history, decisions, trial, body)
 
@@ -515,7 +547,10 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
                                      atom_choices=formula["atom_choices"]) != rows[key]["key"]:
             raise Stage1Conflict("有取值未能按编号还原，不能应用该方案。")
     groups = _merge(previous, formula, applied, undo, history)
-    reason = f"整批手绘拆分，采用 {len(applied)} 条，人工选择 {len(manual)} 条，排除 {len(excluded)} 条，撤回 {len(undo)} 条"
+    sources = batch_sources(trial, body)
+    reason = f"整批手绘拆分，采用 {len(applied)} 条，人工选择 {len(manual)-len(sources)} 条，排除 {len(excluded)} 条，撤回 {len(undo)} 条"
+    if sources:
+        reason += f"，按整批切法选择 {len(sources)} 条"
     if released:
         reason += f"，取消排除 {len(released)} 条"
     if previous:
@@ -538,6 +573,8 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     summary = summarize_change(previous,draft,prior,outcome,len(records),force=True,records=records)
     summary["drawing_summary"] = outcome["drawing_summary"] = drawing_summary(
         records, trial, groups, applied, manual, excluded, undo, outcome)
+    if sources:
+        summary["drawing_summary"]["batch_sources"] = sources
     summary.update(applied_ids=list(applied), manual_ids=list(manual), excluded_ids=sorted(excluded),
                    undo_ids=sorted(undo), released_ids=sorted(released))
     if applied and body.instruction.strip():
@@ -560,6 +597,11 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
             before = (old["before"] if old.get("chosen") and old["drawing"] == signature
                       else assignment_owner(owners[key], key))
             item = dict(drawing=signature, chosen=list(combo_key(applied[key])), before=before)
+        if key in sources:
+            item["batch_source"] = sources[key]
+        elif (old.get("batch_source") and item.get("chosen") == old.get("chosen")
+              and item.get("drawing") == old.get("drawing")):
+            item["batch_source"] = old["batch_source"]
         item.update(_exceptions(old, exclude=signature) if key in excluded else _exceptions(old, release=signature))
         updates[key] = item or None
     return dict(summary=summary, rules=draft, outcome=outcome, teaching=updates,
