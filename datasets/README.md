@@ -16,5 +16,12 @@ original input strings; the unique counts below are for review only.
 
 The HZX set has 146 input IDs, not 143.
 
-These files contain no patent text, claims, PDFs, project records, or account
-data.
+The three CSV files above contain no patent text, claims, PDFs, project records,
+or account data.
+
+## Colleague project exports
+
+`colleague_projects/` contains six per-project input workbooks exported from the
+live workbench on 2026-12-17. They contain raw `编号` and `SMILES` inputs only.
+See [`colleague_projects/README.md`](colleague_projects/README.md) for the file
+list and notes.
