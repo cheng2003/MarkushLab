@@ -89,9 +89,7 @@ function Login({ onLogin }) {
     <h2>{mailbox ? '登录工作台' : mode === 'register' ? '注册账号' : '登录工作台'}</h2>
     {config === null ? <p>正在连接…</p> : mailbox
       ? <p>输入公司邮箱即可进入，无需密码。</p>
-      : mode === 'register'
-        ? <p>注册新账号，密码由你自己设置。</p>
-        : <p>使用账号密码登录，或注册新账号。</p>}
+      : null}
     {config === null ? null : mailbox
       ? <Field label="公司邮箱"><input name="email" type="email" autoComplete="email" required autoFocus placeholder={`name@${domain}`}/></Field>
       : mode === 'register'

@@ -95,11 +95,13 @@ def test_workbuddy_sdk_retries_transient_error_once(monkeypatch):
 
 
 def test_async_upper_layering_deduplicates_and_runs_in_background(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     entered = threading.Event()
     release = threading.Event()
     calls = []
 
-    def slow_suggest(prompt, _):
+    def slow_suggest(prompt, _, *, before_send):
+        assert before_send()
         calls.append(1)
         entered.set()
         release.wait(timeout=5)

@@ -2,12 +2,13 @@
 from rdkit import Chem
 
 from .chemistry import atom_variable_count, core_site_labels, molecule, validated_formula_smiles
-from .linked_r_batch import _linked_r_components, chain_sites, LinkedRGraph
+from .linked_topology import linked_r_components
+from .linked_r_batch import chain_sites, LinkedRGraph
 from .linked_r_graph import graph_candidates
 
 
 def rooted_edges(mol):
-    components = _linked_r_components(mol, strict=True)
+    components = linked_r_components(mol, strict=True)
     if len(components) != 1:
         return ()
     graph, anchors = components[0]

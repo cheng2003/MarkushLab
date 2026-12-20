@@ -30,6 +30,7 @@ def test_deepseek_upper_request_explicitly_requests_json(monkeypatch):
 
     client_class = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **options: client_class(transport=httpx.MockTransport(respond), **options))
+    monkeypatch.delenv("MARKUSH_LOCAL_ONLY", raising=False)  # MockTransport only
     monkeypatch.setenv("DEEPSEEK_API_KEY", "unit-test-key")
     choice, = review.upper_model_choices("deepseek", '返回 {"suggestions":[]}。', None, None, [])
     assert choice.candidate_id == "U1"
@@ -38,6 +39,7 @@ def test_deepseek_upper_request_explicitly_requests_json(monkeypatch):
 
 @pytest.mark.parametrize("ocr_kind", [None, "case", "support"])
 def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_path, monkeypatch, ocr_kind):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     def propose(prompt, _):
         payload = json.loads(prompt.split("\n", 1)[1])
         candidate, = payload["candidates"]
@@ -160,6 +162,7 @@ def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_
 
 
 def test_parallel_upper_definitions_keep_only_observed_pairs_and_distinct_word_figures(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     aromatic = [
         "COc1ccc([*:3])cc1F", "CCOc1ccc([*:3])cc1Cl", "COc1ccc([*:3])cc1",
         "c1ccc([*:3])cc1Cl", "c1ccc([*:3])cc1",
@@ -322,6 +325,7 @@ def test_reindex_hides_old_ocr_from_search_and_keeps_historical_citation(tmp_pat
 
 
 def test_core_r_removal_acknowledged_review_and_linked_r_upper_layering(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     monkeypatch.setattr(review, "workbuddy_api_available", lambda *_: True)
     monkeypatch.setattr(review, "request_suggestions", lambda prompt, _: {"suggestions": []})
     app = create_app(tmp_path)

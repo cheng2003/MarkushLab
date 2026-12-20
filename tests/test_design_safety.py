@@ -71,6 +71,7 @@ def test_authorization_can_expire_while_runner_initializes(monkeypatch):
     runner = Runner()
     task = workbuddy_sdk.TaskSession.__new__(workbuddy_sdk.TaskSession)
     task.runner, task.profile, task.turn, task.prepared = runner, "layout", 0, False
+    monkeypatch.delenv("MARKUSH_LOCAL_ONLY", raising=False)  # provider is stubbed above
     with pytest.raises(workbuddy_sdk.WorkBuddySDKError, match="停止发送"):
         task.request("synthetic",None,monotonic()+3,before_send=lambda: not runner.started)
 
@@ -89,3 +90,58 @@ def test_restoring_backup_never_replays_an_ai_consent(tmp_path):
         jobs = {r["kind"]:r["status"] for r in db.execute("SELECT kind,status FROM jobs")}
     assert jobs.pop("total_formula") == "queued"
     assert len(jobs)==4 and set(jobs.values()) == {"failed"}
+
+
+@pytest.mark.parametrize("status", ["running", "queued"])
+def test_restart_keeps_local_jobs_and_expires_pending_sends(tmp_path, monkeypatch, status):
+    from markush.job_consent import MODEL_JOBS, LOCAL_DOCUMENT_JOBS
+    from markush.storage import decode
+    from markush.work import Worker
+    from markush import work
+
+    store = Store(tmp_path)
+    store.initialize()
+    with store.connection(write=True) as db:
+        db.execute("INSERT INTO projects(id,name,description,created) VALUES ('p','test','',1)")
+        for kind in (*MODEL_JOBS, *LOCAL_DOCUMENT_JOBS, "total_formula"):
+            enqueue(db, "p", kind, "v", {"actor": "old", "allow_external": True}, kind)
+        db.execute("UPDATE jobs SET status=?", (status,))
+    monkeypatch.setattr(work, "_pool_size", lambda *_: 0)
+    Worker(store).start()
+    with store.connection() as db:
+        for row in db.execute("SELECT * FROM jobs"):
+            assert row["status"] == ("failed" if row["kind"] in MODEL_JOBS else "queued")
+            if row["kind"] != "total_formula":
+                assert not decode(row["payload"])
+
+
+def test_chain_consent_is_bound_to_actor_job_batch_and_head(tmp_path):
+    from markush.job_consent import authorized_user
+    from markush.linked_r_batch import CHAIN_AI_JOB, CHAIN_AI_SETTING
+    store = Store(tmp_path)
+    store.initialize()
+    (store.root / CHAIN_AI_SETTING).touch()
+    actor = store.add_user("tester", "synthetic-only")
+    with store.connection(write=True) as db:
+        db.execute("INSERT INTO projects(id,name,description,created,head_id,batch_id) VALUES ('p','test','',1,'r','b')")
+        db.execute("INSERT INTO members VALUES ('p',?,'editor')", (actor,))
+        db.execute("INSERT INTO batches(id,project_id,filename,sha256,records,created) VALUES ('b','p','s','','[]',1)")
+        db.execute("""INSERT INTO revisions(id,project_id,batch_id,stage,data,author,created)
+                      VALUES ('r','p','b',1,'{}',?,1)""", (actor,))
+        payload = {"actor": actor, "allow_external": True, "group": "g", "batch_id": "b"}
+        key = enqueue(db, "p", CHAIN_AI_JOB, "r", payload, "chain")
+        db.execute("UPDATE jobs SET status='running'")
+        job = db.execute("SELECT * FROM jobs WHERE id=?", (key,)).fetchone()
+    assert authorized_user(store, job)["id"] == actor
+    for statement in ("UPDATE projects SET head_id=NULL", "UPDATE projects SET batch_id=NULL",
+                      "DELETE FROM members", "UPDATE jobs SET status='failed'",
+                      "UPDATE jobs SET payload=json_remove(payload,'$.actor')", "UPDATE revisions SET reviewed_at=1"):
+        with store.connection(write=True) as db:
+            db.execute(statement)
+        assert authorized_user(store, job) is None
+        with store.connection(write=True) as db:
+            db.execute("UPDATE projects SET head_id='r',batch_id='b'")
+            db.execute("INSERT OR IGNORE INTO members VALUES ('p',?,'editor')", (actor,))
+            db.execute("UPDATE jobs SET status='running',payload=?", (job["payload"],))
+            db.execute("UPDATE revisions SET reviewed_at=NULL")
+        assert authorized_user(store, job)

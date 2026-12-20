@@ -1,3 +1,4 @@
+import {openProject,importDraft} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 test.use({viewport:{width:1366,height:768}})
@@ -5,14 +6,7 @@ const button = (root,name)=>root.getByRole('button',{name,exact:true})
 const atom = (canvas,label)=>canvas.locator('[data-testid="atom"][data-atomLabel="'+label+'"]')
 
 async function workspace(page,title,rows,options={}) {
-  await page.goto('/')
-  await page.getByLabel('账号',{exact:true}).fill('browser-test')
-  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await button(page,'登录').click()
-  await button(page,'新建项目').last().click()
-  await page.getByLabel('项目名称',{exact:true}).fill(title)
-  await button(page,'创建项目').click()
-  const project=await page.getByRole('option',{name:title,exact:true}).getAttribute('data-project')
+  const project=await openProject(page,title)
   const root='/api/projects/'+project
   const csv=['编号,SMILES',...rows.map((smiles,i)=>(i<26?String.fromCharCode(65+i):'M'+(i+1))+','+smiles)].join('\n')
   const file = {name:'series.csv',mimeType:'text/csv',buffer:Buffer.from(csv)}
@@ -22,8 +16,9 @@ async function workspace(page,title,rows,options={}) {
     })
     expect(upload.ok()).toBeTruthy()
     await page.reload()
+    await button(page,'指定骨架拆分').click()
   } else {
-    await page.getByLabel('Excel 或 CSV 分子文件').setInputFiles(file)
+    await importDraft(page,file)
     await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible()
   }
   const head = async()=> (await (await page.request.get(root)).json()).project.head_id
@@ -79,7 +74,10 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
     await other.getByLabel('账号',{exact:true}).fill('browser-admin')
     await other.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
     await button(other,'登录').click()
-    await other.getByRole('option',{name:'骨架锁 · 代表分子',exact:true}).click()
+    await button(other,'切换项目').click()
+    await other.getByRole('dialog',{name:'切换项目'}).getByText('骨架锁 · 代表分子',{exact:true}).click()
+    await other.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+    await button(other,'比较通式方案').click()
     await button(other,'自定义通式并批量拆分').click()
     await other.getByText('已锁定 1 处骨架',{exact:true}).click()
     const img=other.getByRole('img',{name:'骨架锁 1'})
@@ -89,6 +87,8 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
     await other.close()
   }
   await page.reload()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await button(page,'比较通式方案').click()
   await button(page,'自定义通式并批量拆分').click()
   await modal.getByText('已锁定 1 处骨架',{exact:true}).click()
   await expect(modal.getByRole('img',{name:'骨架锁 1'})).toBeVisible()
@@ -116,6 +116,8 @@ test('在现稿上只锁定骨架时保留所有已核对取值',async({page})=>
   await box(page,points)
   await button(editor,'固定选中骨架').click()
   await button(editor,'固定选中骨架并另存版本').click()
+  // The drawing dialog is already hidden while the editor is on top.
+  await expect(editor).toHaveCount(0)
   await expect(modal).toHaveCount(0)
   const locked=await head()
   const current=async id=>await (await page.request.get(root+'/revisions/'+id)).json()
@@ -205,7 +207,28 @@ test('从代表分子框选保留母核，先预览再预览，保存前检查�
   expect(body.core).toContain('[*:1]')
   expect(result.auto_ids.slice().sort()).toEqual(['A','B','C'])
   expect(result.pending.map(row=>row.id)).toEqual(['D'])
-  await expect(button(modal,'保存前检查改动')).toBeEnabled()
+  await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toBeEnabled()
+  expect(await head()).toBe(before)
+})
+
+test('代表分子重新载入后仍核对原图，换成不同结构时不再沿用原图',async({page})=>{
+  const {editor,canvas,head,before,root}=await workspace(page,'代表分子原图核对',examples,{noDraft:true})
+  const original=(await (await page.request.get(root)).json()).batch.records.find(r=>r.id==='A').key
+  expect(original).toBeTruthy()
+  for(const [smiles,label,reference] of [[examples[1],'Cl',undefined],[original,'F',original]]){
+    await button(editor,'通过 SMILES 载入结构').click()
+    await editor.getByLabel('结构 SMILES').fill(smiles)
+    await button(editor,'载入画布').click()
+    await expect(atom(canvas,label)).toHaveCount(1)
+    await button(editor,'变量设置').click()
+    await nearBond(page,canvas,label)
+    const selected=page.waitForResponse(molPreview)
+    await button(editor,'从选中的化学键断开').click()
+    const response=await selected
+    expect(response.ok(),await response.text()).toBeTruthy()
+    expect(response.request().postDataJSON().reference).toBe(reference)
+    await button(editor,'取消预览').click()
+  }
   expect(await head()).toBe(before)
 })
 
@@ -224,8 +247,22 @@ test('选键分两侧，取消和还原保留画图前的内容',async({page},in
   await button(editor,'从选中的化学键断开').click()
   await larger.click()
   await expect(atom(canvas,'Cl')).toHaveCount(0)
-  await button(editor,'还原上次选区操作').click()
-  await expect(atom(canvas,'Cl')).toHaveCount(1)
+  const undo=button(editor,'还原上次选区操作')
+  await expect(undo).toBeVisible()
+  // The atom is visible before the verification response releases the canvas.
+  let release
+  const held=new Promise(resolve=>{release=resolve})
+  const check='**/api/structure/molfile-to-smiles'
+  await page.route(check,async route=>{await held;await route.continue()},{times:1})
+  const verifying=page.waitForRequest(check,{timeout:10000})
+  try {
+    await undo.click()
+    await verifying
+    await expect(atom(canvas,'Cl')).toHaveCount(1)
+    await expect(button(editor,'关闭')).toBeDisabled({timeout:2500})
+  } finally {release()}
+  await expect(editor.getByText('已还原上次选区操作',{exact:true})).toBeVisible()
+  await expect(button(editor,'关闭')).toBeEnabled()
   await button(editor,'关闭').click()
   await expect(modal.getByLabel('整批通式 SMILES')).toHaveValue(original)
   expect(await head()).toBe(before)
@@ -338,7 +375,7 @@ test('合成 146 条复杂系列选键预览，整批保存前检查可取消且
   expect(result.auto_ids.length).toBe(146)
   expect(new Set(Object.values(result.auto).map(terms=>JSON.stringify(terms))).size).toBe(146)
   const pending=page.waitForResponse('**/drawing/preview')
-  await button(modal,'保存前检查改动').click()
+  await modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/}).click()
   const preflight=await pending
   expect(preflight.ok()).toBeTruthy()
   expect((await preflight.json()).strict.drawing_summary).toMatchObject({applied:146,total:146,verified:146})
@@ -346,7 +383,7 @@ test('合成 146 条复杂系列选键预览，整批保存前检查可取消且
   await expect(decision).toBeVisible()
   await expect(button(decision,'确认保存新版本')).toBeEnabled()
   await page.screenshot({path:info.outputPath('preflight.png')})
-  await button(decision,'返回选择').click()
+  await button(decision,'返回修改').click()
   expect(await head()).toBeNull()
 })
 
@@ -425,11 +462,11 @@ test('显式合并两个 R 位，取消预览不改变量，确认后整批保�
   expect(body.core).toContain('[*:3]')
   expect(result.auto_ids.length).toBe(3)
   const pending=page.waitForResponse('**/drawing/preview')
-  await button(modal,'保存前检查改动').click()
+  await modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/}).click()
   const response=await pending
   expect(response.ok()).toBeTruthy()
   expect((await response.json()).strict.drawing_summary).toMatchObject({applied:3,total:3,verified:3})
-  await button(page,'返回选择').click()
+  await button(page,'返回修改').click()
   expect(await head()).toBe(before)
 })
 

@@ -1,4 +1,5 @@
 import React,{useState} from 'react'
+import {Sparkles} from 'lucide-react'
 import {api} from '../api'
 
 const scopes={one:'仅当前编号',family:'同类待确认编号',identical:'相同片段',proximal:'近端相同且切口唯一'}
@@ -10,9 +11,9 @@ export function Description({stats}) {
 
 export default function ChemicalAdvice({enabled,path,target,options,basis,choose,busy,setBusy}) {
   const [result,setResult]=useState(null)
-  if(!enabled)return <small>当前未启用模型，可直接比较程序核验的方案。</small>
+  if(!enabled)return null
   async function ask(){
-    setBusy('Agent 正在比较已还原的候选…')
+    setBusy('正在比较方案…')
     setResult(null)
     try{
       const data=await api(path+'/advise',{method:'POST',body:target})
@@ -25,7 +26,7 @@ export default function ChemicalAdvice({enabled,path,target,options,basis,choose
     finally{setBusy('')}
   }
   return <div className="ws-advice">
-    <button className="button secondary small" disabled={!!busy} onClick={ask}>请 Agent 比较归属</button>
+    <button className="button ai small" disabled={!!busy} onClick={ask}><Sparkles size={14}/>请 AI 比较拆分方式</button>
     <small>点击后仅发送候选的结构特征、位置编号及统计量，不发送分子式、结构串、项目或样本编号。</small>
     {result&&<>{result.warning?<p className="v2-warn">{result.warning}</p>:<>
       <strong>{result.defer?'建议人工决定':options[result.index].label+' · '+scopes[result.scope]+'（'+result.count+' 条）'}</strong>

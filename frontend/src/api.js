@@ -40,6 +40,10 @@ export async function api(path, { method = 'GET', body, signal, previewId, keepa
     throw error
   }
   if (data?.preview_id) rememberTicket(path, data.preview_id)
+  // A merge preview issues a separate ticket for every usable choice.
+  if (path.endsWith('/workspace/merge')) {
+    for (const choice of data?.choices || []) rememberTicket(path, choice.preview_id)
+  }
   return data
 }
 
@@ -57,7 +61,7 @@ export const dateTime = stamp => new Date(stamp * 1000).toLocaleString('zh-CN', 
 export const sectionName = { claim: '权利要求', example: '实施例', description: '说明书', figure: '图式' }
 export const kindName = { case: '参考案例', prior: '现有技术', support: '本案依据' }
 export const issueName = {
-  unspecified_stereo: '立体信息未指定', blank_smiles: 'SMILES 为空', invalid_smiles: 'SMILES 无法解析',
+  unspecified_stereo: '未标明手性或双键构型', blank_smiles: 'SMILES 为空', invalid_smiles: 'SMILES 无法解析',
   multiple_components: '含多个组分', duplicate_id: '编号重复', missing_id: '编号缺失',
   query_atom_in_input: '含虚原子', enhanced_stereo: '增强立体信息待确认',
 }

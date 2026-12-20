@@ -15,14 +15,11 @@ from .contracts import Strict
 from .export import (stage1_claim_body, stage1_draft,
                      _preferred_l3_sentence)
 from .generalization import generalize_rules, load_rule_config
-from .stage1_commit import completed_coverage
-from .stage1_decisions import decisions_for
-from .storage import audit, decode, encode, fingerprint, now
+from .workspace_advice import can_advise, request_advice
+from .storage import saved_manuscript, audit, decode, encode, fingerprint, now
 from .upper_layering import complete_definitions, upper_candidates
-from .workspace_proposals import can_advise
-from .workspace_review import review_data
-from .workspace_proof import bind_sources, assess_final, display_value
-from .workspace_evidence import checked_with_evidence
+from .workspace_review import bound_review, current_base, read_review_basis
+from .workspace_proof import assess_final, display_value
 
 SECTIONS = ("figures", "definition", "actual", "layers", "maximum", "preferred", "audit")
 FRAGMENT = re.compile(r"片段 A[1-9]\d*")
@@ -93,7 +90,6 @@ def projection(data, rules, checked, config):
     figures = {f["label"]: f for f in claims["fragments"]}
     groups = rules["groups"]
     columns = data["variables"]
-    bind_sources(columns, checked, groups)
     notes = []
     try:
         # Give the generalizer the exact nested figures shown on the page.
@@ -155,6 +151,12 @@ def projection(data, rules, checked, config):
         column.update(categories=[dict(name=c["name"], count=c["matched_count"]) for c in categories],
                       additions=additions, nested=nested, uncovered=len(report.get("uncovered", [])),
                       summary=report.get("l3_sentence", ""), children=report.get("sub_variables", []))
+        # Only display the report's own structures and source IDs. This list is
+        # not part of the text context, the editing basis or the model request.
+        column["uncovered_items"] = [
+            {"smiles": item["smiles"], "ids": item["input_ids"]}
+            for item in report.get("uncovered", []) if item.get("smiles")
+        ]
         context = [group, slot, label, [item["term"] for item in column["values"]]]
         chain = chains[group].get(int(slot[1:])) if slot.startswith("R") else None
         if chain:
@@ -212,28 +214,18 @@ def projection(data, rules, checked, config):
                  text_audit=claims["text_audit"], review=scope.get("review", []))
     output = dict(data, blocks=blocks, manifest=manifest, engine={**draft, **claims}, check=check,
                   generalization=generation["summary"], notes=notes, word_available=word_available(),
-                  agent=can_advise())
+                  agent=can_advise("examples"))
     return output
 
 
-def _saved(db, project, batch, revision):
-    # Inherit only along this exact revision's parent chain. A sibling draft
-    # or a project with identical molecules is not an ancestor.
-    saved = db.execute("""WITH RECURSIVE chain(id, parent_id, depth) AS (
-        SELECT id, parent_id, 0 FROM revisions WHERE id=? AND project_id=? AND batch_id=?
-        UNION ALL
-        SELECT r.id,r.parent_id,c.depth+1 FROM chain c JOIN revisions r ON r.id=c.parent_id
-        WHERE r.project_id=? AND r.batch_id=?
-    ) SELECT m.serial,m.edits,m.revision_id FROM chain c JOIN workspace_manuscripts m ON c.id=m.revision_id
-        WHERE m.project_id=? AND m.batch_id=? ORDER BY c.depth, m.serial DESC LIMIT 1""",
-                       (revision, project, batch, project, batch, project, batch)).fetchone()
-    return (saved["serial"], decode(saved["edits"])) if saved else (0, {})
+# Existing callers may still use the original workspace helper.
+_saved = saved_manuscript
 
 
 def preview_edits(plan, records, decisions, manual, root):
     """Run the same paragraph identity checks as the eventual working draft."""
     rules, checked = plan["rules"], plan["outcome"]
-    data = review_data(records, rules, checked, decisions)
+    data = bound_review(records, rules, checked, decisions)
     predicted = projection(data, rules, checked, load_rule_config(root))
     blocks = {b["key"]: b for b in predicted["blocks"]}
     affected = []
@@ -335,29 +327,29 @@ def advise(column, before_send):
     choices = column["additions"][:32]
     if not choices:
         raise ValueError("这一位暂无规则库支持的扩展示例，可以自行调整范围段落。")
-    if not can_advise():
+    if not can_advise("examples"):
         raise HTTPException(409, "模型服务未接入。可继续使用规则概括。")
     facts = dict(categories=column["categories"], candidates=dict(enumerate(choices)))
     prompt = ("从规则库备选中选择最多三个适合优先人工复核的同类扩展示例。"
               "只返回 JSON 对象 {\"indices\":[0],\"reason\":\"中文简述\"}。"
               "只可引用给出的数字索引。不得声称额外示例已经合成或已获覆盖。"+encode(facts))
-    for attempt in range(2):
-        try:
-            text, _ = workbuddy_sdk.complete(prompt, timeout=45, retries=0, before_send=before_send)
-        except workbuddy_sdk.WorkBuddySDKError:
-            raise HTTPException(503, "未能完成模型调用。原稿和扩展示例已保留。") from None
-        try:
-            response = workbuddy_sdk.parse_json(text)
-        except workbuddy_sdk.WorkBuddySDKError:
-            response = None
+
+    def validate(response):
         indices = response.get("indices") if isinstance(response, dict) else None
         if (isinstance(indices, list) and set(response) == {"indices", "reason"} and 0 < len(indices) <= 3 and
                 all(type(i) is int and 0 <= i < len(choices) for i in indices)
                 and len(set(indices)) == len(indices) and isinstance(response.get("reason"), str)
                 and 0 < len(response["reason"]) <= 400):
             return dict(choices=[choices[i] for i in indices], reason=response["reason"], model=workbuddy_sdk.MODEL)
-        prompt += " 请修正索引和输出格式。"
-    raise HTTPException(503, "未获得可验证的 AI 建议，原稿及规则库候选均已保留。")
+
+    result = request_advice(
+        prompt, before_send, validate, correction=" 请修正索引和输出格式。",
+        unavailable="未能完成模型调用。原稿和扩展示例已保留。",
+        invalid="未获得可验证的 AI 建议，原稿及规则库候选均已保留。", stale="稿件版本已变化，请重新读取。",
+    )
+    if "warning" in result:
+        raise HTTPException(503, result["warning"])
+    return result
 
 
 def install_manuscript(api, edits, current, access, scoped, word_attachment):
@@ -365,27 +357,19 @@ def install_manuscript(api, edits, current, access, scoped, word_attachment):
     base = "/api/projects/{project}/revisions/{revision}/workspace/manuscript"
 
     def current_row(db, project, revision, user):
-        state = access(db, project, user)
-        row = scoped(db, "revisions", project, revision)
-        if row["stage"] != 1 or state["head_id"] != revision or row["batch_id"] != state["batch_id"]:
-            raise HTTPException(409, "稿件版本已变化，请重新读取。")
-        return row
+        return current_base(db, project, revision, user, access, scoped, "稿件版本已变化，请重新读取。")
 
     def read(project, revision, user, body=None):
         with store.connection() as db:
             db.execute("BEGIN")
             row = current_row(db, project, revision, user)
             batch = row["batch_id"]
-            raw = scoped(db, "batches", project, batch)["records"]
-            job = completed_coverage(db, project, revision)
-            checked = edits.assessments.read(db, row, job, raw).result
-            rules = decode(row["data"])
-            checked = checked_with_evidence(db, project, revision, rules, checked)
-            data = review_data(decode(raw), rules, checked, decisions_for(db, revision))
-            serial, saved = _saved(db, project, batch, revision)
+            records, rules, checked, decisions = read_review_basis(db, project, revision, row, edits.assessments, scoped)
+            serial, saved = saved_manuscript(db, project, batch, revision)
             history = db.execute("""SELECT serial,created FROM workspace_manuscripts
                 WHERE project_id=? AND batch_id=? AND revision_id=? ORDER BY serial DESC LIMIT 25""",
                                  (project, batch, revision)).fetchall()
+        data = bound_review(records, rules, checked, decisions)
         view = projection(data, rules, checked, load_rule_config(store.root))
         view.update(history=[dict(item) for item in history], batch=batch, reviewed=bool(row["reviewed_at"]))
         compose(view, revision, serial, saved)
@@ -398,7 +382,7 @@ def install_manuscript(api, edits, current, access, scoped, word_attachment):
         current_version = current_row(db, project, revision, user)
         if writing and current_version["reviewed_at"]:
             raise HTTPException(409, "此稿已审核，请建立新版本后再编辑正文。")
-        if _saved(db, project, view["batch"], revision)[0] != view["serial"]:
+        if saved_manuscript(db, project, view["batch"], revision)[0] != view["serial"]:
             raise HTTPException(409, "另一窗口刚刚保存了正文，请先重新读取。")
         return True
 

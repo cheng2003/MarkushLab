@@ -11,7 +11,8 @@ from .stage1_drawing import (_eligible, _formula, catalog, drawing_context, draw
                              history_for, same_formula, trial_plan)
 from .stage1_mutations import combo_key, term_key
 from .storage import encode, fingerprint
-from .workspace_agent import advise, can_advise, features, guard
+from .workspace_advice import can_advise
+from .workspace_agent import advise, features, guard
 from .workspace_evidence import deferred_for
 from .workspace_review import value_text
 
@@ -115,13 +116,13 @@ def install_assignments(api, edits, current):
     @api.post(path)
     def compare(project: str, revision: str, body: Target, user=Depends(current)):
         *_, trial, family, choices = context(project, revision, body, user)
-        return dict(core=trial["core"], reason=family["reason"], agent=can_advise(),
+        return dict(core=trial["core"], reason=family["reason"], agent=can_advise("assignments"),
                     choices=[dict(id=k, rows=v[1]) for k, v in choices.items()])
 
     @api.post(path+"/advise")
     def suggest(project: str, revision: str, body: Target, user=Depends(current)):
         source, *_, choices = context(project, revision, body, user)
-        return advise(_facts(choices, body.line), guard(edits, project, revision, user, source),
+        return advise(_facts(choices, body.line), guard(edits, project, revision, user, source), feature="assignments",
                       task="比较同一分子的多种变量归属")
 
     @api.post(path+"/preview")

@@ -11,8 +11,8 @@ ROOT = Path(__file__).parents[1] / "markush"
 def test_domain_boundaries():
     violations = []
     for file in ROOT.glob("*.py"):
-        if not file.stem.startswith(("stage1_", "chain_", "drawing_", "cut_", "linked_r_", "scope_",
-                                     "chemistry", "fragment_split", "core_edit", "site_mapping")):
+        if not file.stem.startswith(("stage1_", "chain_", "drawing_", "cut_", "linked_", "scope_",
+                                     "chemistry", "chem_", "claim_coverage", "fragment_split", "core_edit", "site_mapping")):
             continue
         for node in ast.walk(ast.parse(file.read_text("utf8"))):
             if isinstance(node, ast.ImportFrom):

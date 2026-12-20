@@ -1,133 +1,132 @@
+import { reviewLabel } from './status'
 import React, {useCallback, useEffect, useRef, useState} from 'react'
-import {ArrowRight, Check, CirclePlus, Download, FileSpreadsheet, FlaskConical,
-  Hexagon, LogOut, MessageSquare, RotateCw, ShieldCheck, UploadCloud} from 'lucide-react'
+import {ArrowRight, CirclePlus, Download, History,
+  Hexagon, LogOut, ShieldCheck, UploadCloud} from 'lucide-react'
 import {api, issueName} from '../api'
+import template from '../molecules-template.xlsx?url'
 import {Busy, Modal, Mol} from '../common'
 import RevisionActions from './RevisionActions'
 import {useWorkspace} from './useWorkspace'
+import {useSelectedEvidence} from './useSelectedEvidence'
 import {Bench, Review} from './Workbench'
+import {DraftAccess, SystemDraft} from './DraftAccess'
 import {ProjectMenu,ProjectPicker} from './ProjectMenu'
-import {titles} from './ProjectToolNames'
-import FeedbackDialog from '../feedback'
+import StageNavigation,{StageTabs,draftNames,useStageNavigation} from './StageNavigation'
 import './workspace.css'
 import './project.css'
 
 const ProjectTools=React.lazy(()=>import('./ProjectTools'))
 
-// User-initiated teaching material only. It follows the normal CSV parser.
-// The engine gets neither expected outcomes nor any special-case identifiers.
-const sample = ['COc1ccc(F)cc1','CCOc1ccc(F)cc1','CCCOc1ccc(F)cc1','CC(C)Oc1ccc(F)cc1',
-  'C1CC1Oc1ccc(F)cc1','NCCOc1ccc(F)cc1','OCCOc1ccc(F)cc1','FC1=CC=C(OCc2ccccc2)C=C1']
-const single='[*:1]Oc1ccc(F)cc1'
-const examples=[
-  {name:'完整流程',rows:sample,core:single,art:7,title:'从一组示例开始',
-    detail:'从已有通式提取取代基，反查结构来源，再试试分层和 Word 导出。'},
-  {name:'环内变化',rows:['COc1cc(F)ccc1','CCOc1cc(F)ccc1','CCCOc1cc(F)ccc1','CC(C)Oc1cc(F)ccc1',
-    'C1CC1Oc1cc(F)ccc1','COc1nc(F)ccc1','CCOc1nc(F)ccc1','CCCOc1nc(F)ccc1'],
-    core:'[*:1]Oc1cc(F)ccc1',art:7,title:'把环上的 CH 和 N 设为 X',
-    detail:'载入示例通式，先看未匹配的编号。试用补入 X 的建议，再对齐代表分子核对位置。'},
-  {name:'双变量',rows:['COc1ccc(NC)cc1','CCOc1ccc(NCC)cc1','CCCOc1ccc(NCCC)cc1','COc1ccc(NCC)cc1',
-    'CCOc1ccc(NC)cc1','COc1ccc(NCc2ccccc2)cc1','CCOc1ccc(NC2CC2)cc1','CCCOc1ccc(NCCO)cc1'],
-    core:'[*:1]Oc1ccc(N[*:2])cc1',art:5,title:'比较取代基组合',
-    detail:'只查看或导出 R²，预览限制组合前后的正文和范围。取消后原稿保持不变。'},
-  {name:'混合异常',rows:[...['C','CC','CCC','CCCC','CCCCC','CCCCCC'].map(side=>side+'Oc1cc(F)ccc1'),
-    'Fc1cccc(OCCC(C)(C)COc2cccc(F)c2)c1','COc1nc(F)ccc1'],
-    core:'[*:1]Oc1cc(F)ccc1',art:6,title:'先补原子变量，再核对两种切法',
-    detail:'载入示例通式并预览。先处理环上差异，再回矩阵比较剩余编号的两种归属。'},
-  {name:'变长链',rows:Array.from({length:146},(_,i)=>'C'.repeat(1+Math.floor(i/13))+'C(=O)N'+'C'.repeat(1+i%13)+'Oc1ccc(F)cc1'),
-    core:single,art:42,title:'试算 146 条不同结构',
-    detail:'从代表分子开始，请 AI 比较不同连接段和侧链切法，再将建议带入整批核对。'},
-]
-function sampleFile(example){
-  const csv=['ID,SMILES',...example.rows.map((value,i)=>String(i+1).padStart(3,'0')+','+value)].join('\n')
-  return new File([csv],'合成示例-'+example.name+'-'+example.rows.length+'条.csv',{type:'text/csv'})
-}
-
-const steps = [['import','导入化合物'],['design','通式设计'],['check','取代基核对'],
-               ['scope','分层与范围'],['document','正文与导出']]
-
-function StepNav({step,batch,navigate,version}) {
-  const validation=version?.job.result?.validation
-  const reviewed=!!version?.revision.reviewed_at
-  const result=version?.job.result
-  const passed=validation?.status==='verified'&&result?.verified_ids?.length===batch?.records.length&&
-    !validation.issues?.length&&!result.alignment?.review_ids?.length&&!result.alignment?.unassessed_ids?.length&&
-    !result.drawing_summary?.rows?.some(r=>r.review||r.status==='unmatched')&&
-    !batch?.records.some(r=>r.warnings?.length||r.problems.length)
-  const done={import:!!batch,design:!!version,check:passed||version?.revision.stage>1,
-    scope:!!reviewed&&version?.revision.stage>=2&&!!result?.exact}
-  return <nav className="v2-steps" aria-label="工作步骤">
-    {steps.map(([id,title],i)=><button key={id} disabled={!batch&&i>0} onClick={()=>navigate({step:id})}
-      aria-current={step===id?'step':undefined} className={step===id?'here':done[id]?'done':''}>
-      <span>{step!==id&&done[id]?<Check size={15}/>:i+1}</span>{title}
-    </button>)}
-  </nav>
-}
-
 function ImportPanel({onImport,busy,project}) {
   const file = useRef()
-  const [exampleIndex,setExampleIndex]=useState(0)
-  const example=examples[exampleIndex]
   const [over,setOver] = useState(false)
   return <section className="v2-intro">
     <div className="v2-copy">
-      <span className="v2-tag"><FileSpreadsheet size={16}/> 输入清单</span>
       <h1>导入化合物</h1>
-      <p>先检查编号与结构，再决定从哪里开始设计通式。</p>
       <div className={'v2-drop'+(over?' over':'')} onDragOver={e=>{e.preventDefault();setOver(true)}}
         onDragLeave={()=>setOver(false)} onDrop={e=>{
           e.preventDefault(); setOver(false)
           if(!busy && e.dataTransfer.files.length) onImport(e.dataTransfer.files[0])
         }}>
         <UploadCloud size={33} strokeWidth={1.6}/>
-        <strong>拖入 Excel 或 CSV 文件</strong>
+        <strong>拖入 Excel（.xlsx）或 CSV 文件</strong>
         <span>包含编号和 SMILES 两列，文件不超过 5 MB</span>
         <input ref={file} type="file" aria-label="导入清单" hidden accept=".csv,.xlsx" onChange={e=>{
           const picked=e.target.files[0]; e.target.value=''; if(picked) onImport(picked)
         }}/>
         <button className="button primary" disabled={busy} onClick={()=>file.current.click()}>
           {busy?'正在校验…':'选择文件'}<ArrowRight size={16}/></button>
-        <a href="/api/templates/molecules.xlsx"><Download size={15}/>下载导入模板</a>
+        <a href={template} download="markush-molecules-template.xlsx"><Download size={15}/>下载空白 Excel 模板</a>
       </div>
-      <small>{project?'导入后保存在当前项目。':'导入后自动新建项目。'}请只使用可用于开发的模拟数据。</small>
-    </div>
-    <div className="v2-example">
-      <div className="v2-example-label"><span>试用案例 · 合成数据</span><span>{example.rows.length} 条</span></div>
-      <div className="v2-scenarios">
-        {examples.map((item,index)=><button key={item.name} aria-pressed={exampleIndex===index}
-          onClick={()=>setExampleIndex(index)}>{item.name}</button>)}
-      </div>
-      <div className="v2-example-art"><Mol smiles={example.rows[example.art]} alt="合成示例结构"/></div>
-      <div><h2>{example.title}</h2>
-        <p>{example.detail}</p>
-        <button className="button secondary" onClick={()=>onImport(sampleFile(example),example.name)} disabled={busy}>
-          <FlaskConical size={17}/>载入 {example.rows.length} 条合成示例</button>
-      </div>
+      <small>{project?'导入后保存在当前项目。':'导入后自动新建项目。'}请仅导入获授权的数据。</small>
     </div>
   </section>
 }
 
-function Inputs({batch,navigate}) {
+function InputSummary({batch}){
+  return <span className="v2-input-stats">
+    <span>{batch.records.length} 条输入{batch.valid<batch.records.length&&' · 有效 '+batch.valid+' 条'}</span>
+    <span>{batch.unique} 种结构{batch.valid>batch.unique&&' · 重复 '+(batch.valid-batch.unique)+' 条'}
+      {batch.valid<batch.records.length&&' · 异常 '+(batch.records.length-batch.valid)+' 条'}</span>
+  </span>
+}
+
+function Inputs({batch,navigate,header,line}) {
+  const [query,setQuery]=useState(()=>batch.records.find(r=>r.line===line&&r.problems.length)?.id||'')
+  const [filter,setFilter]=useState('all')
+  const seen=new Map()
+  const duplicates=new Map()
+  for(const row of batch.records){
+    if(row.problems.length||!row.key)continue
+    if(seen.has(row.key))duplicates.set(row.line,seen.get(row.key))
+    else seen.set(row.key,row.id)
+  }
+  const checks=[
+    ['error','输入异常',r=>r.problems.length>0],
+    ['warning','构型待核对',r=>r.warnings?.includes('unspecified_stereo')],
+    ['repeat','重复结构',r=>duplicates.has(r.line)],
+  ].map(([key,label,test])=>({key,label,test,count:batch.records.filter(test).length})).filter(c=>c.count)
+  const active=checks.find(c=>c.key===filter)
+  const id=query.trim()
+  const rows=batch.records.filter(r=>(!id||r.id===id)&&(!active||active.test(r)))
+  const controls=batch.records.length>8||checks.length>0
   return <section className="v2-panel v2-inputs">
-    <div className="v2-row"><div><h2>输入清单</h2><p>{batch.filename} · {batch.records.length} 条输入，{batch.valid} 条有效，{batch.unique} 种不同的有效结构</p></div>
+    <div className="v2-row"><div><h2>输入清单</h2><p>{batch.filename} · {batch.records.length} 条输入 · {batch.unique} 种结构</p></div>
       <button className="button primary" onClick={()=>navigate({step:'design'})}>进入通式设计<ArrowRight size={16}/></button></div>
-    <div className="v2-scroll"><table><thead><tr><th>原始行</th><th>编号</th><th>原始结构</th><th>输入检查</th><th>操作</th></tr></thead>
-      <tbody>{batch.records.map(row=><tr key={row.line}><td>{row.line}</td><td>{row.id||'缺少编号'}</td>
+    {controls&&<div className="input-find">
+      <input type="search" aria-label="查找输入编号" placeholder="精确查编号" value={query} onChange={e=>setQuery(e.target.value)}/>
+      {checks.map(c=><button type="button" key={c.key} className="ws-pill" aria-pressed={filter===c.key}
+        onClick={()=>setFilter(filter===c.key?'all':c.key)}>{c.label} {c.count}</button>)}
+      {checks.some(c=>c.key==='error')&&<button type="button" className="button secondary small"
+        disabled={header.locked} onClick={()=>header.adding('retry')}>新建项目重导</button>}
+      {(active||query)&&<><span>显示 {rows.length} / {batch.records.length} 条</span>
+        <button className="text-button" onClick={()=>{setQuery('');setFilter('all')}}>清除筛选</button></>}
+    </div>}
+    <div className="v2-scroll" key={filter+':'+id}><table><thead><tr><th>原始行</th><th>编号</th><th>原始结构</th><th>输入检查</th><th>操作</th></tr></thead>
+      <tbody>{rows.map(row=><tr key={row.line}><td>{row.line}</td><td>{row.id||'缺少编号'}</td>
         <td><Mol compact smiles={row.key} alt={'输入 '+row.id}/></td>
-        <td>{row.problems.concat(row.warnings||[]).map(key=>issueName[key]||key).join('，')||'有效'}</td>
-        <td><button className="text-button" disabled={!!row.problems.length}
-          onClick={()=>navigate({line:row.line,mode:'representative',step:'design'})}>选作代表分子</button></td></tr>)}</tbody>
-    </table></div><small>保留每一条输入及其原始编号。导入另一批化合物时请新建项目。</small>
+        <td>{row.problems.concat(row.warnings||[],duplicates.has(row.line)?['与编号 '+duplicates.get(row.line)+' 结构重复']:[]).map(key=>issueName[key]||key).join('，')||'有效'}</td>
+        <td>{!row.problems.length&&<button className="button secondary small"
+          onClick={()=>navigate({line:row.line,mode:'representative',step:'design'})}>用此分子进入设计</button>}</td></tr>)}</tbody>
+    </table>{!rows.length&&<p className="ws-empty">没有符合条件的编号。</p>}</div>
   </section>
 }
 
-const tasks={rules:'design',assignments:'check',approval:'check',layers:'scope',prior:'scope',draft:'document'}
-const defaults={2:'layers',3:'prior'}
-function Project({id,user,onLogout,onImport,importing,tools,onDelete,feedback}){
-  const workspace=useWorkspace(id,onLogout)
-  const {state,cursor,problem,busy,refresh,navigate}=workspace
-  const [refs,setRefs]=useState([])
-  const [panel,setPanel]=useState(null)
+function WorkspaceHeader({header,user,state,route,open,onDelete,onLogout,manager,refresh,busy,problem,onStage}){
+  const {projects,project,choose,adding,logout,locked}=header
+  const policy=user.local_only?'仅本机计算 · 外部 AI 已关闭':'外部 AI 可用 · 仅用获授权的数据'
+  return <header className="v2-top">
+    <div className="v2-brand"><Hexagon size={26} strokeWidth={2.6}/><span>MarkushLab</span></div>
+    {project&&<ProjectPicker {...{projects,project}} disabled={locked}
+      choose={id=>id===project&&problem?refresh():choose(id)}/>}
+    <button className="v2-plain v2-add" aria-label="新建项目" title="新建项目" disabled={!projects||locked}
+      onClick={adding}><CirclePlus size={17}/><span>新建项目</span></button>
+    <StageTabs stage={route.stage} state={state} onStage={onStage} loading={!projects||!!project&&!state}/>
+    {state&&<>
+      <button className="v2-plain v2-history" title="版本记录" aria-label="版本记录"
+        onClick={()=>open('history')}><History size={16}/><span>版本记录</span></button>
+      <ProjectMenu project={state.project} {...{user,open,onDelete,onLogout,manager,refresh}} refreshing={busy}/>
+    </>}
+    <span className="v2-policy" title={policy} aria-label={policy}><ShieldCheck size={16}/>
+      <span>{user.local_only?'仅本机计算':'外部 AI · 仅限授权数据'}</span></span>
+    <span className="v2-account" title={user.username}>{user.username}</span>
+    {!user.local_preview&&<button className="v2-icon" title="退出登录" aria-label="退出登录" onClick={logout}><LogOut size={16}/></button>}
+  </header>
+}
+
+function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,children}){
+  const workspace=useWorkspace(id,onLogout,user.id)
+  const {state,problem,busy,refresh}=workspace
+  const [refs,setRefs]=useSelectedEvidence(workspace,user.id)
+  const previewCache=useRef(null)
+  const reviewTarget=useRef(null)
+  // Project tools can unmount while evidence is being saved. Keep invalidation
+  // above those tools so a late preview or a restored tab cannot mask an edit.
+  const [evidenceEdits,setEvidenceEdits]=useState({})
+  function onEvidenceSaved(id){
+    setEvidenceEdits(prev=>({...prev,[id]:(prev[id]||0)+1}))
+  }
+  const [draftId,setDraftId]=useState(null)
   const [copy,setCopy]=useState(null)
   const [copying,setCopying]=useState(false)
   const [copyError,setCopyError]=useState('')
@@ -136,35 +135,38 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,feedback}){
   const stage=revision?.stage
   const manager=!!user.admin||state?.project.role==='reviewer'
   const layering=state?.layering_enabled===true
-  const step=cursor?.step||'import'
-  const storageKey='markushlab.panel.'+user.id+'.'+id
-  const [remembered]=useState(()=>{
-    try{return JSON.parse(sessionStorage.getItem(storageKey))}catch{return null}
-  })
-  const preferred=panel??remembered
-  const choice=preferred?.batch===batch?.id&&preferred?.head===revision?.id&&
-    Object.hasOwn(titles,preferred?.tool)?preferred:null
-  // A later draft has its own data contract. Never address it as a basic draft.
-  const later=stage>1
-  const fallback=later?{design:'rules',check:'approval',scope:defaults[stage],document:'draft'}[step]:null
-  const tool=choice?.tool||fallback
-  const selected=choice?.selected||null
-  function open(name='',target=null){
-    const next={tool:name,selected:target,head:revision?.id,batch:batch?.id}
-    setPanel(next)
-    try{
-      if(name)sessionStorage.setItem(storageKey,JSON.stringify(next))
-      else sessionStorage.removeItem(storageKey)
-    }catch{}
-    if(tasks[name]&&tasks[name]!==step&&batch)navigate({step:tasks[name]})
-  }
+  const route=useStageNavigation(workspace,'markushlab.panel.'+user.id+'.'+id)
+  const {tool,selected,step,filter,primary,blocked,close}=route
+  const basic=route.stage===1&&!route.inHistory&&(!stage||stage===1)
+  const visitKey=revision?.id?JSON.stringify(['visited-steps',user.id,id,batch?.id,revision.id]):''
+  const [visitedMap,setVisitedMap]=useState({})
+  const visited=visitKey?(visitedMap[visitKey]||(()=>{try{return JSON.parse(sessionStorage.getItem(visitKey))||{}}catch{return {}}})()):{}
+  useEffect(()=>{
+    if(!visitKey||!basic||tool||!['check','scope','document'].includes(step))return
+    if(visited[step])return
+    const next={...visited,[step]:true}
+    setVisitedMap(prev=>({...prev,[visitKey]:next}))
+    try{sessionStorage.setItem(visitKey,JSON.stringify(next))}catch{}
+  },[visitKey,basic,tool,step])
+  // The saved cursor remembers a design method, not a request to replace the
+  // current formula with a candidate. Redesign is local to this visit and head.
+  const [designVisit,setDesignVisit]=useState(null)
+  const visit=designVisit?.head===revision?.id&&step==='design'&&!tool?designVisit:null
+  useEffect(()=>{
+    if(step!=='design'||tool||designVisit?.head!==revision?.id)setDesignVisit(null)
+  },[step,tool,revision?.id,designVisit])
+  const viewing=basic&&!!draftId&&!tool&&draftId===revision?.id&&!!state?.version?.stage1_draft
+  function open(...args){setDraftId(null);route.open(...args)}
   function changeStep(change){
-    open()
-    navigate(change)
-  }
-  function close(){
-    if(later)changeStep({step:tasks[defaults[stage]]})
-    else open()
+    if(revision&&(change.step||change.mode)){
+      setDesignVisit((change.step||step)==='design'
+        ?{head:revision.id,mode:change.mode,line:change.line}:null)
+    }else if(revision&&step==='design'&&change.line!=null){
+      setDesignVisit({...visit,head:revision.id,line:change.line})
+    }
+    if(change.step)reviewTarget.current=change.step==='check'&&change.line!=null?{revision:revision?.id,line:change.line}:null
+    setDraftId(null)
+    route.changeStep(change)
   }
   function askCopy(){
     setCopyError('');setCopy(revision.id)
@@ -179,49 +181,66 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,feedback}){
     }catch(e){e.status===401?onLogout():setCopyError(e.message)}
     finally{setCopying(false)}
   }
-  const projectWorkspace={...workspace,actor:user.id,modelEnabled:!user.local_only,onLogout,open,navigate:changeStep}
-  if(!state&&!problem)return <Busy>正在读取项目…</Busy>
-  const prohibited=(later&&tool!=='history'&&tool!=='materials'&&step!=='import'||['layers','prior','opinions'].includes(tool))&&!layering
+  const projectWorkspace={...workspace,designVisit:visit,reviewTarget,decision:route.decision,keepDecision:route.keepDecision,actor:user.id,modelEnabled:!user.local_only,
+    mergeAgent:!user.local_only&&user.workspace_agents?.merge===true,onLogout,open,navigate:changeStep}
+  const loading=!header.projects||id&&!state&&!problem
+  const compact=basic&&!tool&&['check','scope','document'].includes(step)
+  const actions=<div className="pj-actions">
+    {basic&&batch&&!tool&&<DraftAccess workspace={projectWorkspace} viewing={viewing} compact={compact}
+      onView={()=>setDraftId(viewing?null:revision.id)}/>}
+    {basic&&tool&&revision&&<span className="v2-meta">{revision.reviewed_at?reviewLabel(revision,state.version.job?.result)+' · ':'当前稿 '}{revision.id.slice(0,8)}</span>}
+    {basic&&stage===1&&!revision.reviewed_at&&<RevisionActions workspace={projectWorkspace} close={()=>open()}/>}
+    {basic&&stage===1&&revision.reviewed_at&&<button className="button secondary small" title="在基础通式阶段另存可编辑的基础稿" onClick={askCopy}>另存可编辑基础稿</button>}
+    {compact&&revision&&<button className="button secondary small" onClick={()=>open('approval')}>稿件审核</button>}
+    {revision&&!basic&&!route.inHistory&&<span className={revision.reviewed_with_differences?'v2-warn':'v2-meta'}>
+      {stage===route.stage?'当前':'来源'}{draftNames[stage]} · {revision.id.slice(0,8)}{revision.reviewed_at?' · '+reviewLabel(revision,state.version.job?.result):''}
+    </span>}
+    {route.stage===3&&tool==='prior'&&!route.inHistory&&<button className="button secondary small"
+      onClick={()=>open('sources')}>选择来源稿</button>}
+    {route.stage>1&&stage===route.stage&&!route.inHistory&&<>
+      {tool!=='rules'&&<button className="button secondary small" onClick={()=>open('rules')}>通式与规则</button>}
+      {tool!=='approval'&&<button className="button secondary small" onClick={()=>open('approval')}>稿件审核</button>}
+    </>}
+    {layering&&route.stage>1&&!route.inHistory&&tool!=='materials'&&
+      <button className="button secondary small" onClick={()=>open('materials')}>项目资料</button>}
+    {layering&&!selected&&['approval','history'].includes(tool)&&
+      <button className="button secondary small" onClick={()=>open('opinions')}>审核意见</button>}
+  </div>
+  const summary=batch&&<button className="text-button v2-summary" aria-label="查看输入清单"
+    onClick={()=>changeStep({step:'import'})}><InputSummary batch={batch}/></button>
   return <>
-    <StepNav step={step} batch={batch} navigate={changeStep} version={state?.version}/>
+    <WorkspaceHeader {...{header,user,state,route,open,onDelete,onLogout,manager,refresh,busy,problem}}
+      onStage={next=>{setDraftId(null);route.switchStage(next)}}/>
+    <main className="v2-main">
+    {!loading&&<StageNavigation {...{state,route,visited}} onStep={changeStep} onOpenApproval={route.openApproval}/>}
+    {children}
+    {loading&&!header.error&&<Busy>正在读取项目…</Busy>}
     {problem&&<div role="alert" className="alert error">{problem} <button className="text-button" onClick={()=>refresh()}>重新读取</button></div>}
+    {!id&&!loading&&<ImportPanel onImport={onImport} busy={importing}/>}
     {state&&<div className="v2-frame">
-      <div className="v2-row v2-project-title">
-        <div><h1 title={state.project.name}>{state.project.name}</h1>
-          {batch&&<span className="v2-meta">{batch.records.length} 条输入 · {batch.unique} 种有效结构</span>}
-          {batch?.valid<batch?.records.length&&<button className="text-button v2-warn" onClick={()=>changeStep({step:'import'})}>{batch.records.length-batch.valid} 条输入异常</button>}</div>
-        <div className="pj-actions">
-          {batch&&<span className="v2-meta">{revision?(revision.reviewed_at?'已审核 ':'当前稿 ')+revision.id.slice(0,8):'尚未采用方案'}</span>}
-          {!selected&&stage===1&&!revision.reviewed_at&&<RevisionActions workspace={projectWorkspace} close={()=>open()}/>}
-        {!selected&&stage===1&&revision.reviewed_at&&<button className="button secondary small" onClick={askCopy}>建立修订稿</button>}
-          {!tool&&step==='design'&&batch&&<button className="button secondary small" title="比较通式方案、逐层合并、调整组合规则或使用 AI 深化" onClick={()=>open('rules')}>高级通式设置</button>}
-          {!tool&&step==='check'&&revision&&<button className="button secondary small" onClick={()=>open('assignments')}>切分与归属</button>}
-          {!tool&&['check','scope','document'].includes(step)&&revision&&<button className="button secondary small" onClick={()=>open('approval')}>核对与审核</button>}
-          {!tool&&step==='scope'&&revision&&layering&&<button className="button secondary small" onClick={()=>open('layers')}>案例与分层撰写</button>}
-
-          <ProjectMenu project={state.project} allowPrior={!!revision?.reviewed_at&&stage<3&&tool!=='prior'&&layering} {...{user,open,onDelete,onLogout,layering,manager,feedback}}/>
-          <button className="v2-icon" aria-label="重新读取项目" disabled={busy} onClick={()=>refresh()}><RotateCw size={16}/></button>
-        </div>
-      </div>
-      {prohibited?<div className="alert warn">此稿已进入后续撰写阶段，当前账号未开放该功能。可从项目管理查看基础历史稿。</div>:
+      {viewing&&<SystemDraft workspace={projectWorkspace} onBack={()=>setDraftId(null)}/>}
+      <div style={{display:viewing?'none':'contents'}}>
+      {blocked?<div className="alert warn" role="status">{blocked}</div>:
         tool?<React.Suspense fallback={<Busy>正在打开项目工具…</Busy>}>
-          <ProjectTools key={[tool,selected,revision?.id].join('/')} workspace={projectWorkspace}
-            primary={later&&tool===fallback&&!selected} {...{tool,selected,tools,manager,open,close,refs,setRefs}}/>
+          <ProjectTools key={[tool,selected,filter,revision?.id].join('/')} workspace={projectWorkspace} group={route.group} phase={step} approvalTarget={route.approvalTarget} previewCache={previewCache} setProgress={route.setProgress}
+            {...{primary,tool,selected,filter,tools,manager,open,close,refs,setRefs,actions,evidenceEdits,onEvidenceSaved}}/>
         </React.Suspense>:
         !batch?<ImportPanel project={id} onImport={onImport} busy={importing}/>:
-        step==='import'?<Inputs batch={batch} navigate={changeStep}/>:
-        step==='design'||step==='check'?<Bench workspace={projectWorkspace} tools={tools}/>:<Review workspace={projectWorkspace}/>}
-      {copy&&<Modal title="从已审核稿建立修订稿" onClose={()=>{if(!copying)setCopy(null)}} pending={copying}>
+        step==='import'?<Inputs line={workspace.cursor?.line} batch={batch} navigate={changeStep} header={header}/>:
+        step==='design'||step==='check'?<Bench key={batch.id} workspace={projectWorkspace} {...{tools,actions,summary}}/>:<Review workspace={projectWorkspace} actions={actions}/>}
+      </div>
+      {copy&&<Modal title="另存可编辑基础稿" onClose={()=>{if(!copying)setCopy(null)}} pending={copying}>
         <div className="dialog-form">
-          <p>将复制版本 {copy.slice(0,8)} 的通式、取值和规则，保留已锁定的归属并重新核算。原稿和审核记录将保留，修订稿需要重新审核。</p>
+          <p>将复制版本 {copy.slice(0,8)} 的通式、取值和规则，保留已锁定的归属并重新核算。新版本仍是基础稿，需要重新审核。原稿和审核记录将保留。</p>
           {copyError&&<p role="alert" className="alert error">{copyError}</p>}
           <div className="modal-footer">
             <button className="button secondary" disabled={copying} onClick={()=>setCopy(null)}>取消</button>
-            <button className="button primary" disabled={copying||copy!==revision?.id} onClick={fork}>确认建立修订稿</button>
+            <button className="button primary" disabled={copying||copy!==revision?.id} onClick={fork}>确认另存基础稿</button>
           </div>
         </div>
       </Modal>}
     </div>}
+    </main>
   </>
 }
 
@@ -229,18 +248,10 @@ export default function DesignWorkspace({user,onLogout,...tools}) {
   const [projects,setProjects]=useState(null)
   const [project,setProject]=useState('')
   const [reload,setReload]=useState(0)
-  const exampleKey='markushlab.examples.'+user.id
-  const [exampleBatches,setExampleBatches]=useState(()=>{
-    try {
-      const stored=JSON.parse(sessionStorage.getItem(exampleKey))||[]
-      return new Map(stored.map(pair=>Array.isArray(pair)?pair:[pair,'完整流程']))
-    } catch {return new Map()}
-  })
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const [notice,setNotice]=useState('')
   const [adding,setAdding]=useState(false)
-  const [feedback,setFeedback]=useState(false)
   const storageKey='markushlab.project.'+user.id
   const choose=useCallback(id=>{
     setProject(id)
@@ -268,9 +279,9 @@ export default function DesignWorkspace({user,onLogout,...tools}) {
     choose(remaining[0]?.id||'')
     setNotice('项目已删除。')
   }
-  async function create(name,description='') {
-    const {id}=await api('/projects',{method:'POST',body:{name,description}})
-    setProjects(list=>[{id,name,description,role:'reviewer',owner:user.username},...list])
+  async function create(name) {
+    const {id}=await api('/projects',{method:'POST',body:{name}})
+    setProjects(list=>[{id,name,role:'reviewer',owner:user.username},...list])
     choose(id)
     return id
   }
@@ -281,7 +292,7 @@ export default function DesignWorkspace({user,onLogout,...tools}) {
     try {await task()} catch(e) {if(e.status===401) onLogout(); else setError(e.message)}
     finally {setBusy(false)}
   }
-  function onImport(file,example=false) {
+  function onImport(file) {
     act(async()=>{
       if(!/\.(csv|xlsx)$/i.test(file.name)||file.size>5*1024*1024) throw new Error('请选择不超过 5 MB 的 .csv 或 .xlsx 文件。')
       const id=project||await create(file.name.replace(/\.[^.]+$/,'').slice(0,120).trim()||'新项目')
@@ -289,47 +300,32 @@ export default function DesignWorkspace({user,onLogout,...tools}) {
       body.append('file',file)
       const result=await api('/projects/'+id+'/imports?start=validate_only',{method:'POST',body})
       if(!result.batch_id||result.job_id!==null) throw new Error('未收到仅导入回执，请刷新项目后核对。')
-      // Only a deliberate sample import offers the optional worked example.
-      if(example) {
-        const ids=[...exampleBatches,[result.batch_id,example]]
-        setExampleBatches(new Map(ids))
-        try {sessionStorage.setItem(exampleKey,JSON.stringify(ids))} catch {}
-      }
       setReload(i=>i+1)
     })
   }
+  const header={projects,project,choose,error,locked:busy,
+    adding:from=>setAdding(from==='retry'?'retry':true),
+    logout:()=>act(async()=>{await api('/logout',{method:'POST'});onLogout()})}
   return <div className="v2">
-    <header className="v2-top">
-      <div className="v2-brand"><Hexagon size={28} strokeWidth={2.6}/> MarkushLab</div>
-      {projects?.length>0&&<ProjectPicker {...{projects,project,choose}} disabled={busy}/>}
-      <button className="v2-plain" disabled={!projects||busy} onClick={()=>setAdding(true)}><CirclePlus size={16}/>新建项目</button>
-      <span className="v2-spacer"/>
-      <span className="v2-policy"><ShieldCheck size={15}/>{user.local_only?'仅本机计算 · 外部 AI 已关闭':'外部 AI 可用 · 仅用获授权的数据'}</span>
-      {!project&&<button className="v2-icon" aria-label="意见反馈" onClick={()=>setFeedback(true)}><MessageSquare size={16}/></button>}
-      {!user.local_preview&&<button className="v2-icon" aria-label="退出登录"
-        onClick={()=>act(async()=>{await api('/logout',{method:'POST'});onLogout()})}><LogOut size={16}/></button>}
-    </header>
-    <main className="v2-main">
+    <Project key={project+':'+reload} id={project} importing={busy} {...{user,onImport,onLogout,onDelete,header,tools}}>
       {notice&&<div className="alert good" role="status"><span>{notice}</span><button className="text-button" onClick={()=>setNotice('')}>关闭</button></div>}
       {error&&!adding&&<div className="alert error" role="alert">{error} <button className="text-button" onClick={()=>{setReload(i=>i+1);load()}}>刷新项目</button></div>}
-      {project?<Project key={project+':'+reload} id={project} importing={busy} feedback={()=>setFeedback(true)} {...{user,onImport,onLogout,onDelete}}
-        tools={{...tools,exampleBatches,exampleFormula:id=>({name:'教学示例',
-          core:examples.find(item=>item.name===exampleBatches.get(id))?.core||single})}}/>:
-        projects?<><StepNav step="import"/><ImportPanel {...{onImport,busy}}/></>:!error&&<Busy>正在加载项目…</Busy>}
-    </main>
-    {feedback&&<FeedbackDialog page="撰写工作台" admin={user.admin} onClose={()=>setFeedback(false)}/>}
+    </Project>
     {adding&&<Modal title="新建项目" onClose={()=>{setAdding(false);setError('')}} pending={busy}>
       <form className="dialog-form" onSubmit={e=>{
         e.preventDefault()
         const values=new FormData(e.currentTarget)
         const name=values.get('name').trim()
         if(!name){setError('请输入项目名称。');return}
-        act(async()=>{await create(name,values.get('description').trim());setAdding(false)})
+        act(async()=>{await create(name);setAdding(false)})
       }}>
-        <label>项目名称 <input name="name" autoFocus required maxLength={120} placeholder="输入项目名称"/></label>
-        <label>项目说明<textarea name="description" maxLength={600} rows={3} placeholder="可选"/></label>
+        {adding==='retry'&&<p>创建后请选择修正的清单。原项目、原批次及稿件都会保留。</p>}
+        <label>项目名称 <input name="name" autoFocus required maxLength={120} onChange={()=>{if(error)setError('')}} disabled={busy} placeholder="输入项目名称"/></label>
         {error&&<p role="alert" className="alert error">{error}</p>}
-        <button className="button primary" disabled={busy}>创建项目</button>
+        <div className="modal-footer">
+          <button className="button secondary" type="button" disabled={busy} onClick={()=>{setAdding(false);setError('')}}>取消</button>
+          <button className="button primary" disabled={busy}>创建项目</button>
+        </div>
       </form>
     </Modal>}
   </div>

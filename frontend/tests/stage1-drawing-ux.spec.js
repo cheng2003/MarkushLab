@@ -1,18 +1,13 @@
+import {openProject,importDraft} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 test.use({viewport:{width:1366,height:768}})
 const button=(owner,name)=>owner.getByRole('button',{name,exact:true})
 
 async function trial(page,title) {
-  await page.goto('/')
-  await page.getByLabel('账号',{exact:true}).fill('browser-test')
-  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await button(page,'登录').click()
-  await button(page,'新建项目').last().click()
   const repeat=test.info().repeatEachIndex
-  await page.getByLabel('项目名称',{exact:true}).fill(title+(repeat?' · 复验 '+repeat:''))
-  await button(page,'创建项目').click()
-  await page.getByLabel('Excel 或 CSV 分子文件').setInputFiles({
+  await openProject(page,title+(repeat?' · 复验 '+repeat:''))
+  await importDraft(page,{
     name:'pairs.csv',mimeType:'text/csv',
     buffer:Buffer.from('编号,SMILES\nA,N#Cc1cc(F)cc(CNC)c1\nB,N#Cc1cc(F)cc(CNO)c1'),
   })

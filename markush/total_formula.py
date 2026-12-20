@@ -736,10 +736,10 @@ def checked_total_candidate(records, group, alignment):
 
 
 def propose_total_formula(records, progress=lambda *args, **kwargs: None, *, time_limit=None,
-                          deep=False, groups=(), limits=False, previous=None):
+                          deep=False, groups=(), limits=False, previous=None, preview=False):
     from .formula_design import design_formulas
     return design_formulas(records, progress, time_limit=time_limit, deep=deep, groups=groups,
-                           limits=limits, previous=previous)
+                           limits=limits, previous=previous, preview=preview)
 
 
 def search_templates(records, progress, *, deadline, deep=False, trace=None, previous=None, collect=None):
@@ -762,6 +762,8 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
     trace["template_cap"] = cap
     progress("按整批共同参考核对结构位置", completed=0, total=3)
     allowance = min(38, 12 + len(ordered) / 16) * (2 if deep else 1)
+    # Preserve a window for template fitting even when every reference match is hard.
+    allowance = min(allowance, trace.get("alignment_seconds", allowance))
     alignment = reference_alignment(ordered, mols, min(deadline, started + allowance),
                                     deep=deep, previous=previous)
     trace["alignment_ms"] = round(1000 * (time.monotonic() - started))
@@ -821,7 +823,10 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
 
         info = {}
         try:
-            hypotheses = shared_scaffolds(mols, deadline, info, deep=deep)
+            network_deadline = deadline
+            if "alignment_seconds" in trace:
+                network_deadline = min(deadline, time.monotonic() + .08 * trace["seconds"])
+            hypotheses = shared_scaffolds(mols, network_deadline, info, deep=deep)
             for text in hypotheses:
                 if text not in templates and text not in bridges:
                     candidates[text, "network"] = molecule(text)

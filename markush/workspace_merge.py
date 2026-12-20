@@ -14,7 +14,8 @@ from .stage1_drawing import _eligible, history_for
 from .stage1_validation import consistent_reference
 from .storage import encode, fingerprint
 from .work import calculate
-from .workspace_agent import advise, can_advise, guard
+from .workspace_advice import can_advise
+from .workspace_agent import advise, guard
 
 
 class Merge(Strict):
@@ -117,7 +118,7 @@ def install_merge(api, edits, current):
             candidates.append(dict(id=key, facts=facts, scopes={"one":len(ids)}))
         advice = None
         if body.use_model and suggestions:
-            advice = advise(candidates, guard(edits, project, revision, user, source),
+            advice = advise(candidates, guard(edits, project, revision, user, source), feature="merge",
                             task="在已核验可合并的骨架方案中选择一个。before、after 是合并前后组数，fixed 是最少保留重原子数，"
                                  "sites 是变量个数，ringsize 是最大环大小，extra 是额外组合数。one 表示仅该方案。"
                                  "兼顾骨架保留和减少分组，不以扩大范围为目标。")
@@ -125,4 +126,4 @@ def install_merge(api, edits, current):
             raise HTTPException(409, "版本已更新，请重新比较。")
         return dict(choices=suggestions, skipped=skipped, rejected=list(dict.fromkeys(rejected)), advice=advice,
                     limited=bool(trace.get("merge_limited") or trace.get("merge_failed") or len(options)>3),
-                    eligible=len(eligible), agent=can_advise())
+                    eligible=len(eligible), agent=can_advise("merge"))

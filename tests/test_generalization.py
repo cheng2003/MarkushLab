@@ -101,6 +101,7 @@ def test_split_variable_signal_triggers_when_top1_under_half_and_mixed_modes():
 
 
 def test_generalize_rules_preserves_substitution_permission_and_word_export(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     monkeypatch.setattr(review, "workbuddy_api_available", lambda *_: True)
     monkeypatch.setattr(review, "request_suggestions", lambda prompt, _: {"suggestions": []})
     app = create_app(tmp_path)
@@ -163,6 +164,7 @@ def test_generalize_rules_preserves_substitution_permission_and_word_export(tmp_
 
 def test_multilevel_recursive_peeling_and_patent_guidance_with_multiple_pdfs(tmp_path, monkeypatch):
     """Verify R1 -> R1a -> R1b -> R1c recursive peeling + multi-PDF patent_guidance + anti-hallucination."""
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     def propose(prompt, _):
         payload = __import__("json").loads(prompt.split("\n", 1)[1])
         case_ids = [page["id"] for page in payload["case_pages"]]
@@ -285,6 +287,7 @@ def test_divalent_ya_naming_and_ring_heteroatom_notes():
 
 
 def test_editable_rules_json_regeneralize_and_split_by_mode_api(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     monkeypatch.setattr(review, "workbuddy_api_available", lambda *_: True)
     monkeypatch.setattr(review, "request_suggestions", lambda prompt, _: {"suggestions": []})
     app = create_app(tmp_path)
@@ -344,12 +347,25 @@ def test_editable_rules_json_regeneralize_and_split_by_mode_api(tmp_path, monkey
         })
         assert bad.status_code == 400
 
+        path = f"{upper}/{opinion_id}/regeneralize"
+        shared = tmp_path / "generalization-rules.json"
+        assert client.put(project + "/layering/rules", json={"rules": custom_cfg}).status_code == 403
+        assert client.post(f"{upper}/missing/regeneralize", json={"rules": custom_cfg, "save_rules": True}).status_code == 404
+        trial = good(client.post(path, json={"rules": custom_cfg}))
+        assert trial["applied"] is False and not trial["published"]
+        assert good(client.get(f"{upper}/{opinion_id}")) == preview
+        assert not shared.exists()
+
         # Valid rules + enable split_by_mode for 式 I:R1
         regen = good(client.post(f"{upper}/{opinion_id}/regeneralize", json={
             "rules": custom_cfg,
             "save_rules": True,
             "split_variables": [r1["split_key"]],
         }))
+        assert regen["applied"] and not shared.exists()
+        stale = {"apply": True, "opinion_token": preview["upper"]["opinion_token"]}
+        assert client.post(path, json=stale).status_code == 409
+        assert good(client.get(f"{upper}/{opinion_id}"))["upper"] == regen["upper"]
         r1_after = regen["upper"]["generalization"]["groups"][0]["variables"][0]
         assert r1_after["coverage_pct"] == 100.0
         assert r1_after["uncovered"] == []
@@ -365,4 +381,43 @@ def test_editable_rules_json_regeneralize_and_split_by_mode_api(tmp_path, monkey
         docx = Document(io.BytesIO(client.get(f"{upper}/{opinion_id}/word").content))
         assert any("当R1经" in p.text for p in docx.paragraphs)
 
+        app.state.store.add_user("outsider", PASSWORD)
+        login(client, "outsider")
+        request = {"apply": True, "rules": rules_data["default_rules"]}
+        assert client.post(path, json=request).status_code == 404
+        login(client, "reviewer")
+        with app.state.store.connection(write=True) as db:
+            db.execute("UPDATE opinions SET status='rejected' WHERE id=?", (opinion_id,))
+        assert client.post(path, json=request).status_code == 409
+        with app.state.store.connection(write=True) as db:
+            db.execute("UPDATE opinions SET status='open' WHERE id=?", (opinion_id,))
+            db.execute("UPDATE projects SET head_id=NULL WHERE id=?", (project.rsplit("/", 1)[-1],))
+        assert client.post(path, json=request).status_code == 409
+        assert not shared.exists()
+        assert good(client.get(f"{upper}/{opinion_id}"))["upper"] == regen["upper"]
 
+
+def test_only_admin_can_publish_current_rules(tmp_path, monkeypatch):
+    monkeypatch.delenv("MARKUSH_ENABLE_LAYERING", raising=False)
+    app = create_app(tmp_path, run_worker=False)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("member", PASSWORD)
+        app.state.store.add_user("admin", PASSWORD, admin=True)
+        login(client, "member")
+        path = "/api/projects/" + good(client.post("/api/projects", json={"name": "规则权限"}))["id"] + "/layering/rules"
+        assert client.get(path).status_code == 403
+        good(client.post("/api/logout"))
+        login(client, "admin")
+        current = good(client.get(path))
+        config = current["rules"]
+        config["l3_rules"][0]["name"] = "测试规则"
+        assert client.put(path, json={"rules": config}).status_code == 409
+        body = {"rules": config, "rules_token": current["rules_token"]}
+        assert client.put(path, json={**body, "rules": {}}).status_code == 400
+        shared = tmp_path / "generalization-rules.json"
+        assert not shared.exists()
+        saved = good(client.put(path, json=body))
+        before = shared.read_bytes()
+        assert client.put(path, json={**body, "reset": True}).status_code == 409
+        assert shared.read_bytes() == before
+        assert good(client.get(path))["rules_token"] == saved["rules_token"]

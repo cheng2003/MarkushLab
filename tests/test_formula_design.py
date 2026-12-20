@@ -164,6 +164,7 @@ def test_queue_slot_rechecks_consent_before_provider(monkeypatch):
     monkeypatch.setattr(workbuddy_sdk, "api_keys", lambda: ["test"])
     monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
     monkeypatch.setattr(workbuddy_sdk, "_stage1_request", lambda *args: pytest.fail("sent stale job"))
+    monkeypatch.delenv("MARKUSH_LOCAL_ONLY", raising=False)  # provider is stubbed above
     with pytest.raises(workbuddy_sdk.WorkBuddySDKError, match="停止发送"):
         workbuddy_sdk.complete("test", profile="standard", before_send=lambda: False)
 
@@ -194,3 +195,47 @@ def test_preview_cache_coalesces_reads_and_discards_errors():
     with pytest.raises(ValueError):
         cache.get("two", lambda: int("bad"))
     assert cache.get("two", lambda: {"draft": [3]}) == {"draft": [3]}
+
+
+def test_revoke_while_formula_request_waits_prevents_send(project_client, monkeypatch):
+    from threading import Event
+
+    client, project = project_client
+    route, _, _ = setup(client, project)
+    pid = project.rsplit("/", 1)[-1]
+    entered, resume = Event(), Event()
+    sent = []
+    monkeypatch.setattr(stage1_assist, "available", lambda: True)
+
+    def paused(records, progress, *, instruction, before_send, context):
+        assert before_send()
+        entered.set()
+        assert resume.wait(15)
+        if before_send():
+            sent.append(True)
+        return {"status": "no_candidate"}
+
+    monkeypatch.setattr(stage1_assist, "refine", paused)
+    body = {"confirmed": True, "instruction": "保留闭环"}
+    job = good(client.post(route+"/assist", json=body))["job_id"]
+    store = client.app.state.store
+    try:
+        assert entered.wait(10)
+        assert good(client.post(route+"/assist", json=body))["job_id"] == job
+        with store.connection(write=True) as db:
+            membership = tuple(db.execute("SELECT * FROM members WHERE project_id=?", (pid,)).fetchone())
+            db.execute("DELETE FROM members WHERE project_id=?", (pid,))
+        resume.set()
+        from time import sleep
+        for _ in range(150):
+            with store.connection() as db:
+                status, result = db.execute("SELECT status,result FROM jobs WHERE id=?", (job,)).fetchone()
+            if status == "done":
+                break
+            sleep(.02)
+        assert status == "done" and json.loads(result)["status"] == "stale" and sent == []
+    finally:
+        resume.set()
+    with store.connection(write=True) as db:
+        db.execute("INSERT INTO members VALUES (?,?,?)", membership)
+    assert good(client.get(project))["project"]["head_id"] == route.split("/")[-2]

@@ -207,7 +207,14 @@ def load_rule_config(data_root=None):
 def save_rule_config(data_root, config):
     validated = validate_rule_config(config)
     target = Path(data_root) / "generalization-rules.json"
-    target.write_text(json.dumps(validated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    from tempfile import NamedTemporaryFile
+    with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+        pending = Path(tmp.name)
+    try:
+        pending.write_text(json.dumps(validated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        pending.replace(target)
+    finally:
+        pending.unlink(missing_ok=True)
     return validated
 
 

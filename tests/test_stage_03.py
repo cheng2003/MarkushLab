@@ -22,7 +22,8 @@ def record_structure(client, project, document, smiles, label):
     }))["id"]
 
 
-def test_prior_workbench_binds_selected_evidence_and_review(tmp_path):
+def test_prior_workbench_binds_selected_evidence_and_review(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     with TestClient(create_app(tmp_path / "data"), headers=HEADERS) as client:
         for user in ("reviewer", "editor"):
             client.app.state.store.add_user(user, PASSWORD)

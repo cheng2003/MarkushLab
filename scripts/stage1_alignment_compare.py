@@ -47,6 +47,7 @@ def main():
         "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
         "baseline_sha256": ablation.sha(args.baseline.read_bytes()),
         "current_sha256": ablation.sha(Path(chemistry.__file__).read_bytes()),
+        "current_modules_sha256": ablation.chemistry_module_hashes(),
         "results": [],
     }
     for batch in batches:

@@ -87,6 +87,9 @@ def test_review_binds_exact_reassessment_and_survives_restart(project_client, mo
     assert not good(client.get(url))["revision"]["reviewed_at"]
     good(client.post(url + "/review", json={"acknowledge_differences": True,
                                             "expected_result_digest": result["result_digest"]}))
+    assert good(client.get(url))["revision"]["reviewed_with_differences"] is True
+    listed = next(v for v in good(client.get(project))["versions"] if v["id"] == revision)
+    assert listed["reviewed_with_differences"] is True
     assert raw_snapshot(store, revision) == original
     with store.connection() as db:
         row, = db.execute("SELECT * FROM stage1_review_assessments WHERE revision_id=?", (revision,)).fetchall()
@@ -115,6 +118,7 @@ def test_clean_reassessment_requires_digest_even_without_differences(project_cli
     assert current["status"] == "verified"
     assert client.post(url+"/review", json={}).status_code == 409
     good(client.post(url+"/review",json={"expected_result_digest": current["result_digest"]}))
+    assert good(client.get(url))["revision"]["reviewed_with_differences"] is False
     assert raw_snapshot(client.app.state.store, revision) == original
 
 

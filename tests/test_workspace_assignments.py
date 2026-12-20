@@ -64,7 +64,7 @@ def test_model_scope_validation_and_no_raw_structures(lab, monkeypatch):
         calls.append(prompt)
         return json.dumps(dict(action="A1", scope="identical" if len(calls)==1 else "family",
                                reason="比较同类取代基")), {}
-    monkeypatch.setattr("markush.workspace_agent.can_advise", lambda: True)
+    monkeypatch.setattr("markush.workspace_agent.can_advise", lambda feature: feature == "assignments")
     monkeypatch.setattr("markush.workspace_agent.workbuddy_sdk.complete", mock)
     url = base+"/workspace/assignments"
     advice = post(client, url+"/advise", json=target)
@@ -91,7 +91,7 @@ def test_multicut_piperidine_carbonyl_recut_and_analogues(lab, monkeypatch):
     target = dict(**request, bond=after["bond"], additional=[before["bond"]], scope="proximal", basis=packet["basis"])
     for update in ({"basis":"stale"}, {"additional":[after["bond"]]}, {"additional":[999]}):
         assert client.post(url+"/preview", json={**target, **update}).status_code >= 400
-    monkeypatch.setattr("markush.workspace_agent.can_advise", lambda: True)
+    monkeypatch.setattr("markush.workspace_agent.can_advise", lambda feature: feature == "assignments")
     def mock(prompt, **kwargs):
         assert "carbonyl" in prompt and "P01" not in prompt and "c2ccc" not in prompt
         return json.dumps(dict(action="A1", scope="one", reason="按羰基的位置核对。")), {}
@@ -229,20 +229,20 @@ def test_confirmed_cut_kept_on_later_propagation(lab):
 
 def test_bounded_advice_drops_invalid_or_stale_reply(monkeypatch):
     from markush import workspace_agent as agent
-    monkeypatch.setattr(agent, "can_advise", lambda: True)
+    monkeypatch.setattr(agent, "can_advise", lambda feature: feature == "assignments")
     options = [dict(id="local", facts=dict(rings=1), scopes=dict(one=1))]
     calls = []
     def bad(*args, **kwargs):
         calls.append(True)
         return '{"action":"A1","scope":"one","reason":"bad","smiles":"C"}', {}
     monkeypatch.setattr(agent.workbuddy_sdk,"complete",bad)
-    assert "warning" in agent.advise(options,lambda:True,task="test")
+    assert "warning" in agent.advise(options,lambda:True,feature="assignments", task="test")
     assert len(calls) == 2
     def ok(*args,**kwargs):
         return '{"action":"A1","scope":"one","reason":"test"}', {}
     monkeypatch.setattr(agent.workbuddy_sdk,"complete",ok)
     checks = iter((True,False))
-    result = agent.advise(options,lambda:next(checks),task="test")
+    result = agent.advise(options,lambda:next(checks),feature="assignments", task="test")
     assert "warning" in result and "action" not in result
 
 

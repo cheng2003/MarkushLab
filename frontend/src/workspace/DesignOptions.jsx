@@ -1,80 +1,172 @@
 import React, {useEffect, useState} from 'react'
-import {ArrowRight, GitCompareArrows, PencilLine, ScanLine, Sparkles} from 'lucide-react'
+import {ArrowRight, GitCompareArrows, PencilLine} from 'lucide-react'
 import {Busy, Modal, Mol} from '../common'
-import {api} from '../api'
+import {formulaStatus,pending,poll,requestFormula,readFormula} from './tasks'
+import {DesignTargets} from './DesignTargets'
+import {compareDesigns} from './designGoals'
+import {DesignTransfer,transferPlan} from './DesignTransfer'
+import {hasVariables} from '../ruleModel'
 import './options.css'
 
-export function useDesignChoice({root,actor,state:{batch,design}}) {
-  const key=JSON.stringify(['option',root,actor,batch.id])
-  const [option,setOption]=useState(()=>{try{return sessionStorage.getItem(key)||''}catch{return ''}})
-  const options=design?.result?.shelf?.options||[]
-  return {options,choice:options.find(item=>item.id===option),
-    choose:id=>{setOption(id);try{sessionStorage.setItem(key,id)}catch{/* only this view */}}}
+// Mirror draft_outline.structure_references. Fixed compounds have their own sequence.
+function seriesRef(groups,index){
+  const formula=hasVariables(groups[index])
+  const n=groups.slice(0,index+1).filter(g=>hasVariables(g)===formula).length
+  return formula?'式（I-'+n+'）':'化合物（F'+n+'）'
 }
 
-export function DesignList({workspace,groups,index,setIndex,choices}) {
+export function useDesignChoice({root,actor,state:{batch,design,slot,designs}}) {
+  const key=JSON.stringify(['design-choice',root,actor,batch.id,slot,design?.id])
+  const [changes,setChanges]=useState({})
+  const shelf=design?.result?.shelf
+  const groups=design?.result?.candidates.flatMap(c=>c.groups)||[]
+  const single=slot==='single'||slot==='extended'
+  // Only a separately checked one-group baseline qualifies as a single formula.
+  // Its empty ID keeps selections saved before the two lists were separated.
+  const initial=single&&groups.length===1&&shelf?.existing?{
+    ...shelf.baseline?.[0],...shelf.existing,id:'',name:'单一通式 · 初始方案',
+    group:{...groups[0],name:'单一通式 · 初始方案'},
+  }:null
+  const options=single?(shelf?.options||[]):[]
+  const candidates=(initial?[initial,...options]:[...options]).sort(compareDesigns)
+  let saved=changes[key]
+  if(!saved)try{
+    saved=JSON.parse(sessionStorage.getItem(key))
+    if(!saved&&slot==='single'&&designs.balanced){
+      const shared=designs.balanced
+      // Keep an explicit choice made during the first pass or in the previous UI.
+      for(const previousGoal of ['single','balanced']){
+        const oldKey=JSON.stringify(['design-choice',root,actor,batch.id,previousGoal,shared.id])
+        const previous=changes[oldKey]||JSON.parse(sessionStorage.getItem(oldKey))
+        if(previous&&(shared.id===design?.id||options.some(item=>item.id===previous.option)||
+          (previous.initial&&initial&&previous.option===''))){
+          saved=previous
+          break
+        }
+      }
+      if(!saved&&!shared.result?.design){
+        const old=sessionStorage.getItem(JSON.stringify(['option',root,actor,batch.id]))
+        if(old)saved={option:old}
+      }
+    }
+  }catch{/* no saved selection */}
+  const index=!single&&Number.isInteger(saved?.index)&&saved.index>=0&&saved.index<groups.length?saved.index:0
+  const savedOption=candidates.find(item=>item.id===saved?.option)
+  // Results are ranked by the engine. Compare the separately evaluated initial
+  // formula as well, without changing a user's explicit preview.
+  const choice=savedOption||candidates[0]
+  const option=choice?.id||''
+  const validOption=single?!!savedOption:saved?.option===''
+  function save(value){
+    setChanges(all=>({...all,[key]:value}))
+    try{sessionStorage.setItem(key,JSON.stringify(value))}catch{/* in-memory choice only */}
+  }
+  const view=validOption&&saved?.filters||{}
+  return {groups,options:candidates,choice,single,index,view,
+    remember:patch=>save({index,option,initial:choice===initial,filters:{...view,...patch}}),
+    choose:id=>save({index,option:id,initial:!!initial&&id===initial.id}),setIndex:value=>save({index:value,option:''})}
+}
+
+function counts(choice){
+  const deferred=[],missing=[]
+  for(const row of choice.unresolved){
+    const target=['search_limited','calculation_failed','ownership_pending'].includes(row.code)?deferred:missing
+    target.push(row)
+  }
+  const automatic=choice.equivalent?.length?'自动确定归属':'唯一还原'
+  return {[automatic]:choice.matched,待确认:choice.ambiguous,未匹配:missing,未算完:deferred}
+}
+
+function Domains({group}){
+  const terms=Object.entries(group?.atom_choices||{})
+  return terms.length?<span className="ds-domains">{terms.map(([key,values])=>key+' 选自 '+values.join(' / ')).join('，')}</span>:null
+}
+
+function SingleCard({item,selected,choose,valid}){
+  const c=counts(item)
+  const includesPending=item.ambiguous.some(id=>item.verified?.includes(id))
+  const ownershipOnly=c.未算完.every(row=>row.code==='ownership_pending')
+  const issues=[item.ambiguous.length&&'待选拆分方式 '+item.ambiguous.length,
+    c.未匹配.length&&'未匹配 '+c.未匹配.length].filter(Boolean)
+  return <button className="ds-option ds-single" aria-pressed={selected} onClick={()=>choose(item.id)}>
+    <b>{item.name}</b>
+    <Mol compact smiles={item.group.core} xSites={item.group.x_sites||Number(!!item.group.x1)} alt={'候选图 '+item.name}/>
+    {item.verified&&item.verified.length!==item.matched.length&&<span>可还原 {item.verified.length} / {valid}{includesPending&&'（含待选拆分）'}</span>}
+    <span>{item.matched.length>0&&<>{item.equivalent?.length?'自动确定归属':'唯一还原'} {item.matched.length} / {valid} · </>}变量 {item.variables}</span>
+    {!!issues.length&&<span>{issues.join(' · ')}</span>}
+    <Domains group={item.group}/>
+    {!!c.未算完.length&&<span>{ownershipOnly?'拆分位置未核完':'未算完'} {c.未算完.length}</span>}
+  </button>
+}
+
+export function DesignList({workspace,groups,index,choices,onInputs}) {
   const {state:{batch,design}}=workspace
-  const {choice,options,choose}=choices
-  const assigned=new Set(groups.flatMap(g=>Object.keys(g.assignments)))
+  const {choice,options,choose,single,setIndex}=choices
+  const remaining=options.filter(item=>item!==choice)
   const shelf=design.result.shelf
   return <aside className="v2-panel v2-side ds-list">
-    <div className="v2-row"><h3><GitCompareArrows size={16}/> 比较方案</h3><small>共 {1+options.length} 套</small></div>
-    <button className="ds-option" aria-pressed={!choice} onClick={()=>choose('')}>
-      <b>整套分组 · {groups.length} 组</b>
-      {groups[index]&&<Mol compact smiles={groups[index].core} xSites={groups[index].x_sites||+!!groups[index].x1} alt="初始分组"/>}
-      <span>已分配 {assigned.size} / {batch.records.length} · 采用后核验</span>
-    </button>
-    {options.map(item=><button key={item.id} className="ds-option" aria-pressed={item===choice}
-      onClick={()=>{setIndex(0);choose(item.id)}}>
-      <b>{item.name}</b>
-      <Mol compact smiles={item.group.core} xSites={item.group.x_sites} alt={'候选图 '+item.name}/>
-      <span>唯一还原 {item.matched.length} / {batch.records.length} · 变量 {item.variables}</span>
-      <span>固定重原子 {item.fixed} · 待确认 {item.ambiguous.length}</span>
-    </button>)}
-    {shelf?.notes.map((note,i)=><small key={i}>{note}</small>)}
-    {shelf?.limited&&<small className="v2-warn">部分搜索尚未完成，当前仅显示已算出的候选。</small>}
-    <small>切换预览不会替换原稿。</small>
+    <div className="v2-row"><h3><GitCompareArrows size={16}/>{single?'单一通式':'系列分组 · '+groups.length}</h3>
+      <button className="text-button" onClick={onInputs}>查看化合物</button></div>
+    {single?<>{choice?<SingleCard item={choice} selected choose={choose} valid={batch.valid}/>:
+      <small>本轮暂无单一通式候选。</small>}
+      {!!remaining.length&&<details className="ds-more">
+        <summary>其他候选（{remaining.length}）</summary>
+        {remaining.map(item=><SingleCard key={item.id} item={item} selected={false} choose={choose} valid={batch.valid}/>)}
+      </details>}
+      {shelf?.notes?.map((note,i)=><small key={i}>{note}</small>)}
+      {shelf?.limited&&<small className="v2-warn">{choice?.verified?.length===batch.valid?
+        '本轮已找到整批通式，其他切分未全部核算。':'部分搜索尚未完成，当前仅显示已算出的候选。'}</small>}
+    </>:<>
+      <div className="ds-groups">{groups.map((group,i)=>
+        <button key={i} className="ds-option ds-group" aria-pressed={i===index} onClick={()=>setIndex(i)}>
+          <b>{seriesRef(groups,i)} · {Object.keys(group.assignments).length} 条</b>
+          <Mol compact smiles={group.core} xSites={group.x_sites||Number(!!group.x1)} alt={'分组图 '+group.name}/>
+          <span>{group.name}</span>
+          <Domains group={group}/>
+        </button>)}</div>
+      {!groups.length&&<small>本轮暂无可用分组。</small>}
+    </>}
   </aside>
 }
 
 function AdvancedSearch({workspace,drawing,locked}) {
   const {root,state:{version}}=workspace
   const id=version.revision.id
+  const multi=version.revision.data.groups.length>1
   const path=root+'/revisions/'+id+'/total-formula'
-  const [job,setJob]=useState(version.total_formula_job)
+  const job=version.total_formula_job
   const [error,setError]=useState('')
   const [waiting,setWaiting]=useState(false)
-  const [result,setResult]=useState(null)
+  const [reply,setReply]=useState(null)
   const [opened,setOpened]=useState(false)
+  const result=job?.status==='done'&&reply?.job_id===job.id?reply:null
+  const eligible=version.job.result?.exact&&version.job.result.generated_count>1
   useEffect(()=>{
-    if(!opened||!job?.id)return
-    let timer
-    const ctl=new AbortController()
-    const poll=async()=>{
-      try {
-        const current=await api(root+'/jobs/'+job.id,{signal:ctl.signal})
-        if(current.status==='failed')throw new Error(current.error||'本次搜索未完成。')
-        if(current.status==='done'){
-          const data=await api(path,{signal:ctl.signal})
-          if(!ctl.signal.aborted)setResult(data)
-        } else if(!ctl.signal.aborted)timer=setTimeout(poll,1200)
-      } catch(e){if(!ctl.signal.aborted)setError(e.message)}
-    }
-    poll()
-    return ()=>{ctl.abort();clearTimeout(timer)}
-  },[job?.id,path,opened])
+    setError('')
+    setReply(null)
+    if(!opened||!job?.id||job.status!=='done')return
+    return poll(async signal=>{
+      const data=await readFormula(path,job.id,signal)
+      if(!signal.aborted)setReply(data)
+    },e=>setError(e.message))
+  },[job?.id,job?.status,path,opened])
   async function search(){
-    setWaiting(true);setError('');setResult(null);setOpened(true)
+    if(waiting||pending(job))return
+    setWaiting(true);setError('');setReply(null);setOpened(false)
     try {
-      const sent=await api(path+'?deep=true',{method:'POST'})
-      setJob({id:sent.job_id})
+      const sent=await requestFormula(path,'deep')
+      workspace.trackFormula(sent.job_id,job?.id)
+      setOpened(true)
     } catch(e){setError(e.message)}
     finally{setWaiting(false)}
   }
   return <div className="ds-deep">
     <h3>整稿单一通式</h3>
-    {job&&!opened&&<button className="text-button" onClick={()=>setOpened(true)}>查看跨组搜索</button>}
-    {opened&&job&&!result&&!error&&<Busy>正在核对跨组方案…</Busy>}
+    {!result&&job?.status!=='done'&&<small role="status">{formulaStatus(version)}</small>}
+    {!eligible&&version.job.status==='done'&&!version.job.result?.exact&&
+      <button className="text-button" onClick={()=>workspace.navigate({step:'check'})}>去核对基础稿</button>}
+    {job?.status==='done'&&!opened&&<button className="text-button" onClick={()=>setOpened(true)}>{multi?'查看跨组搜索':'查看其他切分'}</button>}
+    {opened&&job?.status==='done'&&!result&&!error&&<Busy>正在核对候选通式…</Busy>}
     {error&&<p role="alert">{error}</p>}
     {result&&(result.group?<div>
       <Mol smiles={result.group.core} xSites={result.group.x_sites||+!!result.group.x1} alt="单一通式候选"/>
@@ -82,78 +174,117 @@ function AdvancedSearch({workspace,drawing,locked}) {
       <button className="text-button" disabled={locked||!!result.blocked}
         onClick={()=>drawing.current.openFormula(result.group,true)}>带入单一通式重新匹配</button>
     </div>:<p>{result.message||'本轮未找到可采用的单一通式。'}</p>)}
-    <button className="button secondary" onClick={search} disabled={locked||waiting||!!(job&&opened&&!result&&!error)}>
-      继续深度分析</button>
+    {!version.revision.reviewed_at&&eligible&&<button className="button secondary" onClick={search} disabled={locked||waiting||pending(job)}>
+      {multi?'跨组搜索单一通式':'比较其他切分'}</button>}
   </div>
 }
 
-export function AutoTools({workspace,groups,index,setIndex,drawing,locked,choices,comparison}) {
-  const {busy,compute,adopt,navigate,state:{design,version,batch}}=workspace
-  const [confirm,setConfirm]=useState(false)
-  const ids=new Set(groups.flatMap(item=>Object.keys(item.assignments)))
-  const missing=batch.records.filter(row=>row.problems.length||!ids.has(row.id))
-  const {choice}=choices
-  const view=choice?.group||groups[index]
-  const shelf=design?.result?.shelf
-  const facts=choice||shelf?.baseline[index]
-  const members=choice?.matched||Object.keys(view?.assignments||{})
-  function transfer(){
-    const exceptions=choice?[...choice.ambiguous,...choice.unresolved.map(item=>item.id)]:missing.map(r=>r.id)
-    const locate=key=>batch.records.find(r=>r.id===key&&!r.problems.length)?.line
-    const ordered=[...new Set([members[0],choice?.ambiguous[0],choice?.unresolved[0]?.id,...exceptions,...members].map(locate).filter(Boolean))]
-    const lines=ordered.slice(0,Math.min(10,Math.max(3,comparison.count)))
-    const transferLines=exceptions.map(locate).filter(Boolean)
-    if(!comparison.lock.length&&lines.length)comparison.select(lines,{open:true,transferLines})
-    else if(comparison.lock.length)comparison.update({open:true,transferLines})
-    navigate({mode:'representative',line:(comparison.lock.length?comparison.lines[0]:lines[0])||workspace.cursor.line})
+function ReasonGroups({rows}){
+  const reasons=new Map()
+  for(const row of rows){
+    const key=JSON.stringify([row.code,row.reason])
+    if(!reasons.has(key))reasons.set(key,{reason:row.reason,ids:[]})
+    reasons.get(key).ids.push(row.id)
   }
+  return Array.from(reasons,([key,{reason,ids}])=>ids.length>8?
+    <details key={key}><summary>{reason} · {ids.length} 条</summary><p>{ids.join('、')}</p></details>:
+    <p key={key}><b>{ids.join('、')}</b> · {reason}</p>)
+}
+
+function DrawingCounts({choice,choices}){
+  const {view,remember}=choices
+  const confirmedBatch=choice.verified?.length===choice.matched.length+choice.ambiguous.length&&
+    !choice.unresolved.length&&choice.ambiguous.length>0
+  const filter=view.filter??(confirmedBatch?'待确认':'')
+  const open=view.open??!!(choice.unresolved.length+choice.ambiguous.length)
+  const rows=Object.entries(counts(choice)).filter(([,ids])=>ids.length)
+  if(rows.length===1&&!choice.ambiguous.length&&!choice.unresolved.length)return <details>
+    <summary>已匹配编号（{choice.matched.length}）</summary>
+    <div className="ds-issues">{choice.matched.join('、')}</div>
+  </details>
   return <>
-    <h2>{choice?.name||'全自动生成'}</h2>
-    {!design&&<><p>比较整套分组、单一通式和保留更多母核的方案。确认前不会改动当前稿。</p>
-      <button className="button primary" disabled={busy||!batch.valid} onClick={compute}><Sparkles size={16}/>计算候选通式</button></>}
-    {['queued','running'].includes(design?.status)&&<Busy>{design.progress||'正在计算候选…'}</Busy>}
-    {design?.status==='failed'&&<><p role="alert">{design.error}</p>
-      <button className="button secondary" disabled={busy} onClick={compute}>重新计算</button></>}
+    <div className="ds-counts">
+      {rows.map(([name,ids])=><button className="v2-plain" key={name} title={'点击筛选「'+name+'」编号'} aria-pressed={filter===name&&open}
+        onClick={()=>remember({open:true,filter:filter===name&&open?'':name})}>{name==='待确认'?'待选拆分方式':name} <b>{ids.length}</b></button>)}
+    </div>
+    <details open={open} onToggle={e=>{if(e.currentTarget.open!==open)remember({open:!open,filter:''})}}>
+      <summary>查看编号和未解决原因</summary>
+      <div className="ds-issues">
+        {rows.filter(([name,ids])=>filter?name===filter:ids.length>0).map(([name,ids])=>{
+          const settled=name==='唯一还原'||name==='自动确定归属'
+          if(settled&&!filter&&(choice.unresolved.length||choice.ambiguous.length))return null
+          if(settled||name==='待确认')return <p key={name}>{name==='待确认'?'待选拆分方式':name} · {ids.join('、')||'无'}</p>
+          return <div key={name}><b>{name} {ids.length} 条</b><ReasonGroups rows={ids}/></div>
+        })}
+      </div>
+    </details>
+  </>
+}
+
+export function AutoTools({workspace,showGroupSelect,groups,index,setIndex,drawing,locked,choices,comparison}) {
+  const {busy,switchDesign,adopt,state:{design,version,batch}}=workspace
+  const [confirm,setConfirm]=useState(null)
+  const {choice,single}=choices
+  const view=single?choice?.group:groups[index]
+  const shelf=design?.result?.shelf
+  const facts=choice||shelf?.baseline?.[index]
+  const plan=transferPlan(batch.records,groups,index,choice)
+  const best=single&&choices.options[0]
+  const searching=workspace.state.running&&single
+  const invalid=batch.records.length-batch.valid
+  return <>
+    <h2>全自动生成</h2>
+    <DesignTargets workspace={workspace} choice={choice}/>
+    {pending(design)&&<Busy>{design.progress||'正在计算候选…'}</Busy>}
     {design?.status==='done'&&<>
-      {choice?<><p>{choice.origin}。{choice.reason}</p>
-        {choice.matched.length>0&&choice.outside_max!=null&&<small>唯一还原的分子中，母核外平均 {choice.outside_mean} 个重原子，最多 {choice.outside_max} 个。</small>}
-        <div className="ds-counts">
-          <span>唯一还原 <b>{choice.matched.length}</b></span><span>待确认 <b>{choice.ambiguous.length}</b></span>
-          <span>未解决 <b>{choice.unresolved.length}</b></span>
-        </div>
-        {batch.valid<batch.records.length&&<p>另有 {batch.records.length-batch.valid} 条输入异常。</p>}
-        <details open={!!(choice.unresolved.length+choice.ambiguous.length)}>
-          <summary>查看编号和未解决原因</summary>
-          <div className="ds-issues">
-            {choice.unresolved.map(r=><p key={r.id}><b>{r.id}</b> · {r.reason}</p>)}
-            <p>切分待确认 · {choice.ambiguous.join('、')||'无'}</p>
-            <p>唯一还原 · {choice.matched.join('、')||'无'}</p>
-          </div>
-        </details>
-        <button className="button primary" disabled={locked} onClick={()=>drawing.current.openFormula(view,true)}>试用此方案并匹配整批 <ArrowRight size={15}/></button>
+      {!!invalid&&<small className="v2-warn">另有 {invalid} 条输入异常，未计入有效分子或对照。</small>}
+      {single?<>
+        {(!choice||choice.matched.length<batch.valid)&&<button className="text-button" disabled={busy}
+          onClick={()=>switchDesign('series')}>查看系列分组</button>}
       </>:<>
-        <p>原方案按结构系列保留 {groups.length} 组，未分配 {missing.length} 条。采用后再核验整稿。</p>
-        {missing.length>0&&<details><summary>查看未分配编号</summary><p>{missing.map(r=>r.id||'第 '+r.line+' 行').join('、')}</p></details>}
-        <div className="ds-groups">
-          {groups.map((g,i)=><button className="v2-option" aria-pressed={i===index} key={i} onClick={()=>setIndex(i)}>
-            <span>{g.name}</span><small>{Object.keys(g.assignments).length} 条</small>
-          </button>)}
-        </div>
-        {!version&&view&&<button className="button primary" disabled={busy} onClick={()=>setConfirm(true)}>采用整套分组</button>}
+        <p>整套已分配 {plan.assigned} 条{plan.remaining.length>0&&'，未分配 '+plan.remaining.length+' 条'}</p>
+        {plan.remaining.length>0&&<details><summary>查看未分配编号</summary><p>{plan.remaining.map(r=>r.id).join('、')}</p></details>}
+        {groups.length>1&&showGroupSelect&&<label className="ds-select">当前组
+          <select value={index} onChange={e=>setIndex(Number(e.target.value))}>
+            {groups.map((g,i)=><option key={i} value={i}>{seriesRef(groups,i)} · {g.name} · {Object.keys(g.assignments).length} 条</option>)}
+          </select>
+        </label>}
+        {view&&<details><summary>当前组编号 · {plan.members.length} 条</summary>
+          <div className="ds-issues">{plan.members.map(r=>r.id).join('、')}</div></details>}
+        {!version&&view&&<button className="button primary" disabled={busy} onClick={()=>setConfirm(design.id)}>核对整套分组</button>}
       </>}
+      {best&&best!==choice&&best.matched.length>choice.matched.length&&
+        <button className="text-button" onClick={()=>choices.choose(best.id)}>
+          查看另一方案 · {best.variables} 个变量，匹配 {best.matched.length} 条
+        </button>}
+      {choice&&<DrawingCounts key={choice.id} choice={choice} choices={choices}/>}
+      {!!choice?.equivalent?.length&&<small>其中 {choice.equivalent.length} 条仅涉及等价位置互换，已逐条还原。正文范围另行核对。</small>}
       {view&&<>
-        {facts&&<div className="ds-counts"><span>固定重原子 <b>{facts.fixed}</b></span><span>环 <b>{facts.rings}</b></span><span>变量 <b>{facts.variables}</b></span></div>}
-        <button className="button secondary" disabled={locked} onClick={()=>drawing.current.openCanvas(null,view)}><PencilLine size={16}/>用此图手动调整</button>
-        <button className="button secondary" disabled={busy} onClick={transfer}><ScanLine size={16}/>转到代表分子</button>
-        {comparison.lock.length>0&&<small>将保留此前锁定的基准图和选区。</small>}
-        {version&&<p>当前稿已保留。预览变更后可另存新版本。</p>}
+        {choice&&<button className="button primary" disabled={locked}
+          onClick={()=>{choices.remember({});drawing.current.openFormula(view,true)}}>
+          {searching?'预览当前方案 · '+choice.ambiguous.length+' 条待选':'预览整批拆分'} <ArrowRight size={15}/></button>}
+        <button className="button secondary" disabled={locked} onClick={()=>{if(choice)choices.remember({});drawing.current.openCanvas(null,view)}}>
+          <PencilLine size={16}/>编辑候选通式</button>
+        <DesignTransfer key={choice?.id||index} {...{plan,choice,choices,comparison,workspace}} group={view}/>
+        {facts&&<details className="ws-advanced"><summary>结构分析详情</summary>
+        {choice?.origin&&<small>{choice.origin}。{choice.reason}</small>}
+        <div className="ds-counts"><span>固定重原子 <b>{facts.fixed}</b></span><span>环 <b>{facts.rings}</b></span><span>变量 <b>{facts.variables}</b></span></div>
+        {!!facts?.sites?.length&&<small>核对位置 · {facts.sites.join('、')}</small>}
+        {choice?.matched.length>0&&choice.outside_max!=null&&<small>自动确定归属的分子中，母核外平均 {choice.outside_mean} 个重原子，最多 {choice.outside_max} 个。</small>}
+        </details>}
       </>}
-      {!view&&<p>没有可用候选，可改用已有通式或代表分子。</p>}
+      {!view&&!single&&<p>没有可用候选，可改用已有通式或代表分子。</p>}
     </>}
-    {version&&<AdvancedSearch key={version.revision.id} {...{workspace,drawing,locked}}/>}
-    {confirm&&<Modal title="采用整套分组" onClose={()=>setConfirm(false)} pending={busy}>
-      <div className="dialog-form"><p>以本批计算出的全部 {groups.length} 组结构创建首稿并核算。未分配 {missing.length} 条，仍需核对。</p>
-        <button className="button primary" disabled={busy} onClick={()=>{setConfirm(false);adopt()}}>创建首稿并核算</button></div>
+    {version&&single&&<AdvancedSearch key={version.revision.id} {...{workspace,drawing,locked}}/>}
+    {confirm&&confirm===design?.id&&!version&&!single&&!choice&&<Modal title="核对整套分组" onClose={()=>setConfirm(null)} pending={busy}>
+      <div className="dialog-form"><p>采用全部 {groups.length} 组，共 {plan.assigned} 条。
+        {plan.remaining.length>0&&<strong className="v2-warn">未分配 {plan.remaining.length} 条。</strong>}
+        {invalid>0&&<strong className="v2-warn">输入异常 {invalid} 条。</strong>}</p>
+        <div className="ds-review-groups">{groups.map((g,i)=><details key={g.name}>
+          <summary>{seriesRef(groups,i)} · {Object.keys(g.assignments).length} 条 · {g.name}</summary>
+          <p>{Object.keys(g.assignments).join('、')}</p>
+        </details>)}</div>
+        <button className="button primary" disabled={busy} onClick={()=>{setConfirm(null);adopt(confirm)}}>创建基础稿</button></div>
     </Modal>}
   </>
 }

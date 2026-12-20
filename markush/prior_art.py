@@ -3,7 +3,7 @@ from fastapi import Depends, HTTPException
 from . import contracts as c
 from .chemistry import atom_variable_count, rebuild
 from .export import stage1_draft
-from .routes import access, evidence_rows, scoped
+from .project_access import action_access, evidence_rows, scoped
 from .storage import decode, digest, encode, save_revision
 from .work import calculate, compare_prior, coverage_snapshot, groups_for_claim, range_comparison
 
@@ -118,7 +118,7 @@ def preview_revision(base, records, before, documents, plan):
 
 def install_prior_art(api, store, current):
     def current_base(db, project, plan, user, review=False):
-        head = access(db, project, user, review=review)
+        head = action_access(db, project, user, "prior_save" if review else "prior_preview")
         if head["head_id"] != plan.base_revision_id:
             raise HTTPException(409, "当前版本已更新，请打开最新草稿重新对照。")
         row = scoped(db, "revisions", project, plan.base_revision_id)

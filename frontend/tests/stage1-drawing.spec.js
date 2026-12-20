@@ -1,3 +1,4 @@
+import {openProject,waitJob} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 const headers = {'X-Markush-Request':'1'}
@@ -56,7 +57,7 @@ test('首绘本地算法比较仅预览，填入后保存前检查保存，调�
   await expect(fragments.getByRole('button')).toHaveCount(result.families[0].options.length)
   await fragments.getByLabel('对照编号').selectOption('B')
   await expect(fragments.getByRole('img',{name:'对比分子 B'})).toBeVisible()
-  await expect(button(modal,'保存前检查改动')).toBeDisabled()
+  await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toBeDisabled()
   expect(requests[0]).toMatchObject({use_model:false,include_structures:false})
   expect(await head()).toBeNull()
   const trial = comparison.getByRole('button',{name:/方案 2/})
@@ -97,21 +98,14 @@ test('首绘排除与逐条选择均使旧比较失效', async ({page})=>{
 
 async function batch(page,title,rows,auto=false) {
   if (test.info().repeatEachIndex) title += ' · 复验 '+test.info().repeatEachIndex
-  await page.goto('/')
-  await page.getByLabel('账号',{exact:true}).fill('browser-test')
-  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await button(page,'登录').click()
-  await button(page,'新建项目').last().click()
-  await page.getByLabel('项目名称',{exact:true}).fill(title)
-  await button(page,'创建项目').click()
-  await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible()
-  const project = await page.getByRole('option',{name:title,exact:true}).getAttribute('data-project')
+  const project = await openProject(page,title)
   const root = '/api/projects/'+project
   const uploaded = await page.request.post(root+'/imports?auto_draft='+auto,{headers,multipart:{file:{
     name:'batch-drawing.csv',mimeType:'text/csv',buffer:Buffer.from(['id,SMILES',...rows].join('\n')),
   }}})
   expect(uploaded.ok()).toBeTruthy()
-  const {batch_id} = await uploaded.json()
+  const {batch_id,job_id} = await uploaded.json()
+  if(auto)await waitJob(page,root,job_id)
   const path = root+'/batches/'+batch_id+'/drawing'
   const head = async ()=>(await (await page.request.get(root)).json()).project.head_id
   const modal = page.getByRole('dialog',{name:'自定义通式并批量拆分'})
@@ -120,7 +114,11 @@ async function batch(page,title,rows,auto=false) {
   const input = modal.getByLabel('整批通式 SMILES')
   async function open(core) {
     await page.reload()
-    await button(page,'自定义通式并批量拆分').click()
+    const entry=button(page,'自定义通式并批量拆分')
+    const advanced=button(page,(await head())?'比较通式方案':'指定骨架拆分')
+    await expect(entry.or(advanced)).toBeVisible()
+    if(await advanced.isVisible())await advanced.click()
+    await entry.click()
     await input.fill(core)
   }
   async function post(control,suffix) {
@@ -141,7 +139,7 @@ async function batch(page,title,rows,auto=false) {
   }
   async function preview() {
     const before = await head()
-    const plan = await post(button(modal,'保存前检查改动'),'/preview')
+    const plan = await post(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/}),'/preview')
     await expect(confirm).toBeVisible()
     expect(await head()).toBe(before)
     expect(plan.request.expected_head).toBe(before)
@@ -219,7 +217,7 @@ test('未建稿可从画布预览批量拆分结果，取消保存前检查后�
   expect(request.expected_head).toBeNull()
   expect(result.auto_ids.slice().sort()).toEqual(['A','B','C'])
   expect(result.pending.map(row=>row.id)).toEqual(['D'])
-  await results.getByText(/^自动匹配的编号/).click()
+  await results.getByText(/^(自动匹配的编号|查看匹配结构与排除例外)/).click()
   await results.getByLabel('查看自动匹配结果').selectOption('B')
   await expect(results.getByRole('img',{name:'分子 B'})).toBeVisible()
   await results.getByText(/^逐行排除例外/).click()
@@ -228,7 +226,7 @@ test('未建稿可从画布预览批量拆分结果，取消保存前检查后�
   const first = await preview()
   expect(first.request).toMatchObject({selections:[],excluded_ids:['B'],lock:false})
   await expect(confirm).toContainText('还原一致 0 → 2 / 4')
-  await button(confirm,'返回选择').click()
+  await button(confirm,'返回修改').click()
   expect(await head()).toBeNull()
   await omitted.uncheck()
   const second = await preview()
@@ -249,7 +247,7 @@ test('短链只提示同批参照，排除参照后不勾选歧义分配结果',
   expect(result.families[0].ids).toEqual(['A'])
   const hint = results.getByText('同批参照 1 条，仍需确认')
   await expect(hint).toBeVisible()
-  await results.getByText(/^自动匹配的编号/).click()
+  await results.getByText(/^(自动匹配的编号|查看匹配结构与排除例外)/).click()
   await results.getByText(/^逐行排除例外/).first().click()
   await results.getByRole('checkbox',{name:'排除 B'}).check()
   await expect(hint).toHaveCount(0)
@@ -270,7 +268,7 @@ test('串联变量按类核对，除外编号不随同类锁定，重开仍保�
   expect(result.families).toHaveLength(1)
   const family = result.families[0]
   expect(family.options).toHaveLength(4)
-  await expect(button(modal,'保存前检查改动')).toBeDisabled()
+  await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toBeDisabled()
   await results.getByLabel('查看本类分子').selectOption('B')
   await expect(results.getByRole('img',{name:'分子 B'})).toBeVisible()
   await expect(results.getByRole('img',{name:/取值图/}).first()).toBeVisible()
@@ -345,7 +343,7 @@ test('填写 X 位后请求使用明示元素，修改通式后旧结果不能�
   await button(modal,'修改通式和偏好').click()
   await input.fill('N#Cc1ccc([*:12])cc1')
   await expect(results).toHaveCount(0)
-  await expect(button(modal,'保存前检查改动')).toHaveCount(0)
+  await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toHaveCount(0)
   expect(await head()).toBeNull()
 })
 
@@ -360,7 +358,7 @@ test('同一甲氧基取值存在两种双环定位时可以对照高亮，不�
   const first = await image.getAttribute('src')
   await button(results,'骨架位置示例 2').click()
   await expect(image).not.toHaveAttribute('src',first)
-  await expect(button(modal,'保存前检查改动')).toBeDisabled()
+  await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toBeDisabled()
   expect(await head()).toBeNull()
 })
 
@@ -374,9 +372,9 @@ test('双相连首绘可统一选择位置，跨类切换保留逐类决定、�
   await open(core)
   const {result} = await run()
   expect(result.families).toHaveLength(3)
-  const positions = results.getByLabel('跨类按位置选择')
+  const positions = results.getByLabel('批量设置切分位置')
   await expect(positions).toHaveValue('')
-  await expect(button(modal,'保存前检查改动')).toBeDisabled()
+  await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toBeDisabled()
   await results.getByText('比较整批拆分方式',{exact:true}).click()
   await button(results,'本地算法比较').click()
   await button(results,'查看方案 2 的分配结果').click()
@@ -420,16 +418,18 @@ test('默认导入分开报告手绘和沿用原组，重开后仍能定位去�
   const {open,run,results,preview,apply,confirm} = await batch(page,'手绘与全稿的分母',rows,true)
   await open(base('[*:7][*:9]'))
   await run()
-  const stats = '本图拟采用 1 / 4 · 沿用原组 3 条 · 可还原原分子 4 / 4'
+  const stats = '本图拟采用 1 / 4 · 结构还原 4 / 4 · 沿用原组 3 条'
   await expect(results.getByText(stats)).toBeVisible()
   const plan = await preview()
-  await expect(confirm.getByText(stats)).toBeVisible()
+  await expect(confirm.locator('.drawing-metrics')).toContainText('本图拟采用 1 / 4')
+  await expect(confirm.locator('.drawing-metrics')).toContainText('结构还原 4 / 4')
+  await expect(confirm.locator('.drawing-summary summary')).toContainText('沿用原组 3 条')
   await apply(plan)
   await page.reload()
   const saved = page.getByText('本图采用 1 / 4 · 沿用原组 3 条',{exact:true})
   await saved.click()
   await expect(page.getByText('保存时可还原原分子 4 / 4')).toBeVisible()
-  await expect(page.locator('.drawing-summary')).toContainText('D · 暂未匹配 · 沿用')
+  await expect(page.locator('.drawing-breakdown p').filter({hasText:'暂未匹配 · 沿用'})).toContainText('D')
 })
 
 test('手绘整批先核对偏好，无争议只需确认保存一次',async ({page})=>{
@@ -438,7 +438,7 @@ test('手绘整批先核对偏好，无争议只需确认保存一次',async ({p
   await modal.getByLabel('拆分要求（选填）').fill('R17为亚甲基，R26为单键直连')
   await run()
   await expect(results).toContainText('本图拟采用 2 / 2')
-  await expect(results).toContainText('当前没有待选拆分方式')
+  await expect(results.locator('.drawing-totals')).not.toContainText('待选拆分方式')
   expect(await head()).toBeNull()
   await button(modal,'确认保存拆分结果').click()
   await expect(modal).toHaveCount(0)
@@ -478,6 +478,8 @@ test('后台只按需请求一次翻译，例外调整后迟到结果不填入�
   })
   await open(chain)
   await modal.getByLabel('拆分要求（选填）').fill('靠近母核只留一小段，第二段不占原子')
+  await expect(modal.getByLabel(/本机无法判定时允许/)).not.toBeChecked()
+  await modal.getByLabel(/本机无法判定时允许/).check()
   await run()
   await expect(results).toContainText('正在后台核对')
   await expect.poll(()=>calls).toBe(1)
@@ -491,7 +493,7 @@ test('后台只按需请求一次翻译，例外调整后迟到结果不填入�
   await expect(results).not.toContainText('迟到的模型返回')
   await results.getByRole('checkbox',{name:'排除 B'}).uncheck()
   await expect(results).not.toContainText('迟到的模型返回')
-  await expect(button(modal,'保存前检查改动')).toBeDisabled()
+  await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toBeDisabled()
   await page.reload()
   await button(page,'自定义通式并批量拆分').click()
   await button(modal,'恢复上次通式和候选').click()
@@ -611,14 +613,14 @@ test('明确双键构型的输入只提供改图复算，不替用户修改',asy
   expect(await head()).toBeNull()
 })
 
-test('单独暂不采用在跨类按位置选择和暂存恢复之后仍有效',async ({page})=>{
+test('单独暂不采用在批量设置切分位置和暂存恢复之后仍有效',async ({page})=>{
   const {open,run,results,modal,preview,head}=await batch(page,'手工留空保护',[
     'A,N#Cc1cc(F)cc(CNC)c1','B,N#Cc1cc(F)cc(CNO)c1'])
   await open('N#Cc1cc(F)cc([*:1][*:2])c1')
   const {result}=await run()
   await button(results,'采用拆分方式 1（2 条）').click()
   await results.getByLabel('单独调整 A').selectOption('')
-  await results.getByLabel('跨类按位置选择').selectOption(result.position_choices[0].id)
+  await results.getByLabel('批量设置切分位置').selectOption(result.position_choices[0].id)
   await expect(results).toContainText('已明确暂不采用 1 条')
   await button(modal,'暂存并关闭').click()
   await expect(modal).toHaveCount(0)
@@ -646,6 +648,8 @@ test('手动停止等待后不再展示后台建议',async ({page})=>{
   })
   await open(chain)
   await modal.getByLabel('拆分要求（选填）').fill('只需要留很小一段')
+  await expect(modal.getByLabel(/本机无法判定时允许/)).not.toBeChecked()
+  await modal.getByLabel(/本机无法判定时允许/).check()
   await run()
   try { await button(results,'停止等待').click() }
   finally { release() }
@@ -663,7 +667,7 @@ test('偏好未核实时不把唯一常规切口视作自动采用',async ({page
   expect(result.auto_ids).toHaveLength(0)
   await expect(results).not.toContainText('自动匹配 0 条')
   await expect(results).toContainText('待选拆分方式 2 条')
-  await expect(button(modal,'保存前检查改动')).toBeDisabled()
+  await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toBeDisabled()
   expect(await head()).toBeNull()
 })
 
@@ -674,11 +678,11 @@ test('首绘同时保存前检查已列组合，明确选择后只生成一个�
   await open('Fc1nc([*:12])cc([*:9])c1')
   await run()
   const plan=await preview()
-  const checkbox=confirm.getByRole('checkbox',{name:/仅保留已列组合/})
+  const checkbox=confirm.getByRole('checkbox',{name:/限制变量组合/})
   await expect(checkbox).not.toBeChecked()
-  await expect(confirm).toContainText('6 个额外结构')
+  await expect(confirm).toContainText('清单外结构 6 个')
   await checkbox.check()
-  await button(confirm,'返回选择').click()
+  await button(confirm,'返回修改').click()
   expect(await head()).toBeNull()
   await preview()
   await expect(checkbox).not.toBeChecked()
@@ -753,7 +757,7 @@ test('首绘补位仅本机预览，返回原图后仍可选择补位并核对�
   await picture.scrollIntoViewIfNeeded()
   await expect.poll(()=>picture.evaluate(img=>img.naturalWidth)).toBeGreaterThan(0)
   await hint.screenshot({path:testInfo.outputPath('missing-site.png')})
-  await results.getByText(/^自动匹配的编号/).click()
+  await results.getByText(/^(自动匹配的编号|查看匹配结构与排除例外)/).click()
   await results.getByText(/^逐行排除例外/).click()
   const excluded=results.getByRole('checkbox',{name:'排除 A'})
   await excluded.check()
@@ -796,11 +800,13 @@ test('首绘补位失败可退回，补位成功也不外发或替换原图的�
     await route.abort()
   })
   await open(core)
+  const consent=modal.getByRole('checkbox',{name:/本机无法判定时允许/})
+  await expect(consent).not.toBeChecked()
+  await consent.check()
   await run()
   const probe=button(results,'补入 R1 重新预览')
-  const consent=modal.getByRole('checkbox',{name:/本机无法判定时允许/})
   await button(modal,'修改通式和偏好').click()
-  await expect(consent).toBeChecked()
+  await expect(consent).not.toBeChecked()
   await page.route('**/drawing',route=>route.fulfill({status:503,json:{detail:'未完成补位'}}),{times:1})
   await probe.click()
   await expect(modal.getByRole('alert')).toContainText('未完成补位')
@@ -879,6 +885,8 @@ test('显示逐行复验反馈，确认才填入各类的实际拆分方式',asy
   })
   await open(lessonCore)
   await modal.getByLabel('拆分要求（选填）').fill('R7 请只拿靠母核的一个亚甲基')
+  await expect(modal.getByLabel(/本机无法判定时允许/)).not.toBeChecked()
+  await modal.getByLabel(/本机无法判定时允许/).check()
   const {result} = await run()
   const picks = result.families.map(f=>({family:f.key,option:firstCarbon(f,f.ids[0]),ids:f.ids}))
   release(picks)
@@ -897,7 +905,7 @@ test('显示逐行复验反馈，确认才填入各类的实际拆分方式',asy
   const fragment=sample.getByRole('img',{name:'R4 取值图'})
   await expect(fragment).toBeVisible()
   expect((await fragment.boundingBox()).height).toBeGreaterThanOrEqual(118)
-  await expect(button(modal,'保存前检查改动')).toBeDisabled()
+  await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toBeDisabled()
   await button(results,'确认理解并填入 3 类共 3 条').click()
   const plan = await preview()
   expect(plan.request.selections).toEqual(picks)

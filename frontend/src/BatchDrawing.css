@@ -121,3 +121,90 @@
   .drawing-results { gap: 8px; }
   .drawing-review { padding-block: 9px; }
 }
+
+/* A long batch keeps the same full-batch actions and a single class in view. */
+.drawing-many .drawing-overview:not(.expanded) {grid-template-columns:minmax(170px,23%) minmax(0,1fr)}
+.drawing-many .drawing-overview:not(.expanded) .drawing-core .mol {height:clamp(108px,15vh,160px)}
+.drawing-many .drawing-overview .drawing-review:not(.drawing-model) {
+  display:flex; flex-wrap:wrap; gap:5px 18px; padding:0; border:0; background:none; margin-top:6px; align-items:baseline;
+}
+.drawing-review-line {display:contents}
+.drawing-many .drawing-overview .drawing-review:not(.drawing-model) :is(details,p) {margin:0}
+.drawing-many .drawing-overview .drawing-review:not(.drawing-model) details[open] {flex-basis:100%}
+.drawing-many .drawing-overview .drawing-review:not(.drawing-model) summary {text-decoration:underline; text-underline-offset:3px}
+.drawing-many .drawing-overview .drawing-review .drawing-risk,.drawing-pending {color:#8a501c;font-weight:600}
+.drawing-batch-tools {background:#f2f8f6;border:1px solid #cfe2db;border-radius:7px;padding:8px 12px}
+.drawing-batch-tools>summary {line-height:1.6;color:var(--brand);font-weight:650;cursor:pointer}
+.drawing-position-panel {min-width:0;padding:10px 12px;background:#edf7f3;border:1px solid #acd2c5;border-radius:9px}
+.drawing-position-heading {display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;margin-bottom:8px}
+.drawing-position-heading strong {font-size:15px;color:#115a4c}
+.drawing-position-heading span,.drawing-position-panel p {font-size:13px;color:#45645c}
+.drawing-position-panel p {margin:6px 0 0}
+.drawing-position-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr));gap:8px}
+.drawing-position-options button {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;align-content:start;text-align:left;
+  padding:9px 12px;border-radius:7px;background:white;border:1px solid #86b9a9;color:#124d41;line-height:1.45;
+}
+.drawing-position-options button:is(:hover,:focus-visible,[aria-pressed=true]):not(:disabled) {
+  background:#f4fffa;border-color:var(--brand);box-shadow:inset 0 0 0 1px var(--brand)
+}
+.drawing-position-options button[aria-pressed=true] strong::before {content:"✓ ";color:var(--brand)}
+.drawing-position-options strong {font-size:14px}
+.drawing-position-options span {color:#086552;font-size:13px;font-weight:650}
+.drawing-position-options small {grid-column:1/-1;color:#3d5b54;font-size:13px;overflow-wrap:anywhere}
+.drawing-position-panel>.text-button {margin-top:6px}
+.drawing-batch-tools>summary:hover {text-decoration:underline}
+.drawing-batch-tools[open]>:not(summary) {margin-top:7px;background:white}
+.drawing-pager,.drawing-page-actions,.drawing-no-match {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.drawing-pager {margin:2px 0 8px}
+.drawing-pager>strong {font-size:15px}
+.drawing-page-actions {margin-left:auto}
+.drawing-pager input[type=search],.drawing-pager select {padding:5px 9px;min-height:32px;width:174px;font-size:13px;max-width:100%}
+.drawing-pager select {width:218px}
+.drawing-pager .button {min-height:32px}
+.drawing-browser .drawing-family {padding:10px 12px}
+.drawing-browser .drawing-family-body {grid-template-columns:minmax(185px,23%) minmax(0,1fr);align-items:start;grid-auto-flow:row;gap:7px 14px}
+.drawing-browser .drawing-sample {display:flex;flex-direction:column;align-items:stretch;gap:5px;min-width:0}
+.drawing-browser .drawing-sample p {margin:0;line-height:1.5}
+.drawing-browser .drawing-family-body>:not(.drawing-options) {grid-column:1}
+.drawing-browser .drawing-options {grid-column:2;grid-row:1 / span 5;grid-template-columns:repeat(auto-fit,minmax(min(264px,100%),1fr))}
+.drawing-browser .drawing-option {background:#f7faf9}
+.drawing-browser .drawing-option.selected {background:#eaf8f0}
+.drawing-browser .drawing-option .button[aria-pressed=false] {background:white;color:#00684f;border:1px solid #90b8ab}
+.drawing-browser .drawing-option .button[aria-pressed=false]:hover {background:#e5f6ef}
+.drawing-browser .drawing-option .button[aria-pressed=true] {background:#086850;color:white}
+.drawing-browser .drawing-terms {align-items:center;grid-template-columns:repeat(auto-fit,minmax(min(94px,100%),1fr))}
+.drawing-browser .drawing-term .mol.compact {height:clamp(86px,12vh,128px)}
+@media(max-width:940px) {
+  .drawing-page-actions {margin-left:0}
+  .drawing-browser .drawing-family-body {display:flex;flex-direction:column;align-items:stretch}
+  .drawing-browser .drawing-sample {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}
+@media(max-width:620px) {
+  .drawing-many .drawing-overview:not(.expanded),.drawing-browser .drawing-sample {grid-template-columns:minmax(0,1fr)}
+  .drawing-page-actions {width:100%}
+  .drawing-page-actions select {width:100%;order:-1}
+}
+
+.core-decision.drawing-confirm {width:min(680px,95vw);padding:22px 24px 16px}
+.drawing-confirm .core-options {display:block;margin:14px 0 4px}
+.drawing-confirm .core-options>section {border:0;padding:0;gap:10px}
+.drawing-confirm .drawing-impact {padding:10px 14px;border-left:3px solid var(--pine);line-height:1.65;overflow-wrap:anywhere}
+.drawing-impact strong {color:#153f39}
+.drawing-site-diff {display:block;color:#105b4b;font-size:13px;margin:4px 0}
+.drawing-terms .drawing-difference {background:#f1faf6;box-shadow:inset 0 3px #257965;padding-top:6px;color:#105b4b;min-width:0}
+.drawing-terms .drawing-common {padding-top:6px;min-width:0}
+.drawing-confirm .drawing-metrics {display:flex;flex-wrap:wrap;gap:10px 22px;padding:13px 14px;border-radius:8px;background:#edf7f3}
+.drawing-confirm .drawing-metrics span {display:flex;align-items:baseline;gap:6px}
+.drawing-confirm .drawing-metrics b {white-space:nowrap}
+.drawing-confirm .drawing-summary {margin:0;padding:2px 0;background:none;border:0}
+.drawing-confirm .core-options details.drawing-summary {max-height:none;overflow:visible}
+.drawing-summary .drawing-breakdown {max-height:190px;overflow:auto;overflow-wrap:anywhere}
+.drawing-breakdown strong {display:block}
+.drawing-confirm .drawing-limits {display:grid;gap:7px;padding-top:10px;border-top:1px solid var(--line)}
+.drawing-confirm .drawing-limits details {max-height:clamp(100px,28vh,280px);line-height:1.65}
+.drawing-confirm .drawing-limits details p {margin:8px 0;color:var(--ink)}
+.drawing-confirm .drawing-limits strong {color:var(--brand-dark)}
+.drawing-confirm .drawing-limits label {cursor:pointer}
+.batch-drawing .drawing-confirm .modal-footer {bottom:-16px}
+.drawing-review:empty {display:none}

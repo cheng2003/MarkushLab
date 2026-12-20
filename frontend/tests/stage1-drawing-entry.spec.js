@@ -1,3 +1,4 @@
+import {openProject,importDraft,waitJob} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 test.use({viewport:{width:1366,height:768}})
@@ -7,15 +8,8 @@ const csv=rows=>({name:'series.csv',mimeType:'text/csv',buffer:Buffer.from(
 
 async function workspace(page,title,rows) {
   if (test.info().repeatEachIndex) title+=' · 复验 '+test.info().repeatEachIndex
-  await page.goto('/')
-  await page.getByLabel('账号',{exact:true}).fill('browser-test')
-  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await button(page,'登录').click()
-  await button(page,'新建项目').last().click()
-  await page.getByLabel('项目名称',{exact:true}).fill(title)
-  await button(page,'创建项目').click()
-  const project=await page.getByRole('option',{name:title,exact:true}).getAttribute('data-project')
-  await page.getByLabel('Excel 或 CSV 分子文件').setInputFiles(csv(rows))
+  const project=await openProject(page,title)
+  await importDraft(page,csv(rows))
   await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible()
   const entry=button(page,'自定义通式并批量拆分')
   await expect(entry).toHaveCount(1)
@@ -23,9 +17,11 @@ async function workspace(page,title,rows) {
   const modal=page.getByRole('dialog',{name:'自定义通式并批量拆分'})
   const report=page.locator('.saved-drawing')
   async function save() {
-    await button(modal,'保存前检查改动').click()
+    await modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/}).click()
     await button(page,'确认保存新版本').click()
     await expect(modal).toHaveCount(0)
+    await expect(page.locator('.v2-stats')).toContainText('本图采用')
+    await button(page,'比较通式方案').click()
     await expect(page.getByText(/^本图采用/)).toBeVisible()
   }
   return {entry,modal,report,save,project}
@@ -86,18 +82,24 @@ test('首屏单一手绘入口，成稿通过时保留待选和例外，历史�
     headers:{'X-Markush-Request':'1'},multipart:{file:csv(['Clc1ccccc1','Fc1ccccc1'])},
   })
   expect(next.ok()).toBeTruthy()
+  const {job_id}=await next.json()
+  await waitJob(page,'/api/projects/'+project,job_id)
   await page.reload()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await button(page,'比较通式方案').click()
   await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible()
   await expect(report).toHaveCount(0)
   await expect(page.getByText(reminder)).toHaveCount(0)
   await expect(back).toHaveCount(0)
   await button(page,'版本记录').click()
   await page.locator('.list-link').nth(1).click()
-  await expect(page.getByText(/正在查看历史版本/)).toBeVisible()
+  await expect(page.getByText(/查看历史稿/)).toBeVisible()
   await expect(page.getByText(/^本图采用/)).toBeVisible()
   await expect(entry).toHaveCount(0)
   await expect(back).toHaveCount(0)
-  await button(page,'返回当前版本').click()
+  await button(page,'返回当前稿').click()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await button(page,'比较通式方案').click()
   await entry.click()
   await expect(button(modal,'继续核对 手绘通式 1')).toHaveCount(0)
   await expect(modal.getByLabel('整批通式 SMILES')).toHaveValue('')
@@ -110,7 +112,7 @@ test('X 位范围随手绘通式恢复，未匹配编号与例外分开统计',a
   await modal.getByText('原子变量 X（选填）').click()
   await modal.getByLabel('X 位取值').fill('X1=C/N')
   await button(modal,'预览批量拆分结果').click()
-  await modal.getByText(/^自动匹配的编号/).click()
+  await modal.getByText(/^(自动匹配的编号|查看匹配结构与排除例外)/).click()
   await modal.getByText(/^逐行排除例外/).click()
   await modal.getByRole('checkbox',{name:'排除 B'}).check()
   await save()
@@ -122,7 +124,7 @@ test('X 位范围随手绘通式恢复，未匹配编号与例外分开统计',a
 
   // An exclusion-only save leaves the molecules in their old groups, unrelated to the new input.
   await button(modal,'预览批量拆分结果').click()
-  await modal.getByText(/^自动匹配的编号/).click()
+  await modal.getByText(/^(自动匹配的编号|查看匹配结构与排除例外)/).click()
   await modal.getByText(/^逐行排除例外/).click()
   await expect(modal.getByRole('checkbox',{name:'排除 B'})).toBeChecked()
   await modal.getByRole('checkbox',{name:'排除 A'}).check()
@@ -184,7 +186,7 @@ test('排除或撤回当前代表后不能操作其他分子，整类只剩一�
   await modal.getByRole('checkbox',{name:'撤回 A'}).check()
   await checkReadOnly('已撤回')
   const request=page.waitForRequest(r=>r.url().endsWith('/drawing/preview'))
-  await button(modal,'保存前检查改动').click()
+  await modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/}).click()
   expect((await request).postDataJSON()).toMatchObject({
     selections:[{family:'F1',option:'O1',ids:['B']}],excluded_ids:[],undo_ids:['A'],
   })
@@ -243,7 +245,7 @@ test('逐条选择均为零时仍保护跨类位置选择',async({page})=>{
   await entry.click()
   await modal.getByLabel('整批通式 SMILES').fill('N#Cc1cc(F)cc([*:1][*:2])c1')
   await button(modal,'预览批量拆分结果').click()
-  const position=modal.getByLabel('跨类按位置选择')
+  const position=modal.getByLabel('批量设置切分位置')
   await position.selectOption({index:1})
   const selected=await position.inputValue()
   await expect(modal).toContainText('拟采用 2 条')
@@ -304,7 +306,7 @@ test('手绘归组全数还原，另行显示成文额外范围和手绘例外',
   await fourth.getByText(/^第 4 类/).click()
   await fourth.getByText(/^逐行排除例外/).click()
   await fourth.getByRole('checkbox',{name:'排除 D'}).check()
-  await modal.getByLabel('跨类按位置选择').selectOption('after_unit_1')
+  await modal.getByLabel('批量设置切分位置').selectOption('after_unit_1')
   await save()
   await page.reload()
   await expect(page.locator('.drawing-summary')).toContainText('保存时可还原原分子 5 / 5')
@@ -363,9 +365,9 @@ test('仅改标题后恢复本人的暂存拆分方式，保留原锁定和例�
   await button(families.first(),'采用拆分方式 6（1 条）').click()
   const preview=async()=>{
     const request=page.waitForRequest(r=>r.url().endsWith('/drawing/preview'))
-    await button(modal,'保存前检查改动').click()
+    await modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/}).click()
     const body=(await request).postDataJSON()
-    await button(page,'返回选择').click()
+    await button(page,'返回修改').click()
     return body
   }
   const before=await preview()
@@ -380,6 +382,7 @@ test('仅改标题后恢复本人的暂存拆分方式，保留原锁定和例�
   await button(editor,'另存新版本并核验').click()
   await expect(editor).toHaveCount(0)
   await page.reload()
+  await button(page,'比较通式方案').click()
   await entry.click()
   const recover=button(modal,'恢复暂存的选择')
   await expect(recover).toBeVisible()

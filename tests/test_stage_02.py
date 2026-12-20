@@ -135,7 +135,8 @@ def layered_rule(data, base, case, support):
             "case_evidence_ids": [case], "support_evidence_ids": [support], "reason": "按案例扩展母项，保留已观察组合为优选。"} 
 
 
-def test_stage2_pdf_adoption_and_shared_guidance(tmp_path):
+def test_stage2_pdf_adoption_and_shared_guidance(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     app = create_app(tmp_path / "data")
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("case_owner", PASSWORD)
@@ -231,7 +232,8 @@ def test_stage2_pdf_adoption_and_shared_guidance(tmp_path):
                            json={"note": "核对引用"}).status_code == 404
 
 
-def test_structured_suggestion_save_is_review_only_and_version_bound(tmp_path):
+def test_structured_suggestion_save_is_review_only_and_version_bound(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     app = create_app(tmp_path / "data")
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("reviewer", PASSWORD)
@@ -280,6 +282,7 @@ def test_structured_suggestion_save_is_review_only_and_version_bound(tmp_path):
 
 
 def test_reference_only_can_save_observed_layers_but_blocks_expansion(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     app = create_app(tmp_path / "data")
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("reviewer", PASSWORD)
@@ -320,7 +323,8 @@ def test_reference_only_can_save_observed_layers_but_blocks_expansion(tmp_path, 
         good(client.post(version + "/review", json={}))
 
 
-def test_open_word_identifies_the_checked_structures_and_free_text(tmp_path):
+def test_open_word_identifies_the_checked_structures_and_free_text(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     with TestClient(create_app(tmp_path / "data"), headers=HEADERS) as client:
         client.app.state.store.add_user("reviewer", PASSWORD)
         login(client, "reviewer")
@@ -403,7 +407,8 @@ def test_dependent_claim_reads_as_site_restriction_of_parent():
     assert restriction_sentence(crossed, parent, 1, crossed_fragments) is None
 
 
-def test_layered_word_lists_each_site_for_the_dependent_claim(tmp_path):
+def test_layered_word_lists_each_site_for_the_dependent_claim(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     with TestClient(create_app(tmp_path / "data"), headers=HEADERS) as client:
         client.app.state.store.add_user("reviewer", PASSWORD)
         login(client, "reviewer")
@@ -434,6 +439,7 @@ def test_layered_word_lists_each_site_for_the_dependent_claim(tmp_path):
 
 
 def test_auto_layering_picks_evidence_and_creates_one_draft(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     app = create_app(tmp_path / "data")
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("reviewer", PASSWORD)
@@ -455,7 +461,8 @@ def test_auto_layering_picks_evidence_and_creates_one_draft(tmp_path, monkeypatc
         assert good(client.get(project))["opinions"][0]["source"] in {"workbuddy_api", "program"}
 
 
-def test_case_preview_checks_exact_values_and_visible_documents(tmp_path):
+def test_case_preview_checks_exact_values_and_visible_documents(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     app = create_app(tmp_path / "data")
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("reviewer", PASSWORD)
@@ -492,6 +499,7 @@ def test_case_preview_checks_exact_values_and_visible_documents(tmp_path):
 
 
 def test_auto_layering_builds_a_program_draft_when_the_model_has_no_plan(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     app = create_app(tmp_path / "data")
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("reviewer", PASSWORD)
@@ -575,7 +583,8 @@ def test_same_pdf_in_another_project_reuses_the_stored_file(tmp_path):
             assert db.execute("SELECT count(*) FROM documents").fetchone()[0] == 3
 
 
-def test_layered_word_records_the_generation_model(tmp_path):
+def test_layered_word_records_the_generation_model(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     app = create_app(tmp_path / "data")
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("reviewer", PASSWORD)
@@ -602,6 +611,7 @@ def test_layered_word_records_the_generation_model(tmp_path):
 
 
 def test_auto_layering_falls_back_to_the_sdk_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     app = create_app(tmp_path / "data")
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("reviewer", PASSWORD)
@@ -634,6 +644,7 @@ def test_layering_model_catalog_and_resolution():
 
 
 def test_auto_layering_uses_the_selected_workbuddy_model(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     app = create_app(tmp_path / "data")
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("reviewer", PASSWORD)
@@ -689,6 +700,7 @@ def test_workbuddy_sdk_sends_the_requested_model(monkeypatch):
     monkeypatch.setenv("WORKBUDDY_API_KEY", "test-key")
     monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
     monkeypatch.setattr(workbuddy_sdk.subprocess, "run", fake_run)
+    monkeypatch.delenv("MARKUSH_LOCAL_ONLY", raising=False)  # subprocess is stubbed above
     output, metadata = workbuddy_sdk.complete("prompt", model="glm-5.3")
     assert captured["model"] == "glm-5.3"
     assert metadata["model"] == "glm-5.3"

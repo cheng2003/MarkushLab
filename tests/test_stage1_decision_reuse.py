@@ -142,7 +142,13 @@ def test_switching_old_scheme_cannot_revive_withdrawn_teaching(project_client):
     assert good(client.get(root))["project"]["head_id"] == restored
     recovered = good(restore_revision(client, root + "/revisions/" + taught + "/restore"))
     wait_job(client, root, recovered["job_id"])
-    assert not start(client, root, path, recovered["revision_id"], core)[1]["undoable_ids"]
+    # A confirmed restore creates a new draft from the requested snapshot.
+    # Switching in place must still reject the conflict above.
+    assert recovered["revision_id"] not in {restored, taught}
+    assert start(client, root, path, recovered["revision_id"], core)[1]["undoable_ids"] == ["A"]
+    back = good(restore_revision(client, root + "/revisions/" + restored + "/restore"))
+    wait_job(client, root, back["job_id"])
+    assert not start(client, root, path, back["revision_id"], core)[1]["undoable_ids"]
 
 
 def test_restoring_a_proven_equivalent_old_number_keeps_the_current_lock(project_client):
@@ -248,7 +254,7 @@ def test_one_pending_row_does_not_erase_other_verified_locked_cuts_or_written_li
         rebuild(target, parts) for parts in after["combinations"]]
 
 
-def test_switch_cannot_drop_an_exclusion_but_restoring_old_content_keeps_it(project_client):
+def test_switch_protects_exclusions_and_explicit_restore_recovers_each_snapshot(project_client):
     client, root, path, one, core = batch(project_client)
     first = save(client, path, start(client, root, path, core=one)[0])
     old = save(client, path, start(client, root, path, first, one)[0])
@@ -260,10 +266,14 @@ def test_switch_cannot_drop_an_exclusion_but_restoring_old_content_keeps_it(proj
     restored = good(restore_revision(client, f"{root}/revisions/{old}/restore"))
     wait_job(client, root, restored["job_id"])
     _, trial = start(client, root, path, restored["revision_id"], core)
-    assert trial["excluded_ids"] == ["C"] and trial["undoable_ids"] == []
+    assert trial["excluded_ids"] == [] and trial["undoable_ids"] == []
+    back = good(restore_revision(client, f"{root}/revisions/{head}/restore"))
+    wait_job(client, root, back["job_id"])
+    _, reopened = start(client, root, path, back["revision_id"], core)
+    assert reopened["excluded_ids"] == ["C"] and reopened["undoable_ids"] == ["A"]
 
 
-def test_restoration_uses_last_stage_one_parent_for_all_decisions_not_the_archived_copy(project_client):
+def test_restoration_across_stages_keeps_parent_and_reads_target_teaching(project_client):
     client, root, path, _, core = batch(project_client)
     body, trial = start(client, root, path, core=core)
     chosen = selected(trial, "A", "R56=[H][*:2]")
@@ -279,7 +289,12 @@ def test_restoration_uses_last_stage_one_parent_for_all_decisions_not_the_archiv
     restored = good(client.post(f"{root}/revisions/{original}/restore", params={"expected_head":"intermediate"}))
     wait_job(client, root, restored["job_id"])
     _, reopened = start(client, root, path, restored["revision_id"], core)
-    assert reopened["excluded_ids"] == ["B"] and reopened["undoable_ids"] == ["A"]
+    assert view(client, root, restored["revision_id"])["revision"]["data"]["parent_id"] == "intermediate"
+    assert reopened["excluded_ids"] == [] and reopened["undoable_ids"] == ["A"]
+    back = good(client.post(f"{root}/revisions/{head}/restore", params={"expected_head": restored["revision_id"]}))
+    wait_job(client, root, back["job_id"])
+    _, latest = start(client, root, path, back["revision_id"], core)
+    assert latest["excluded_ids"] == ["B"] and latest["undoable_ids"] == ["A"]
 
 
 def test_switch_cannot_forget_a_lesson_on_the_same_drawing(project_client):

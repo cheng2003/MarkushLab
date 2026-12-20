@@ -8,8 +8,8 @@ from zipfile import ZipFile
 
 from defusedxml import ElementTree
 from docx import Document
-from fastapi import Depends, File, HTTPException, UploadFile
-from pydantic import Field
+from fastapi import Depends, File, Form, HTTPException, UploadFile
+from pydantic import Field, TypeAdapter, ValidationError
 from rdkit.Chem.Draw import rdMolDraw2D
 
 from .chemistry import (CUSTOM_VAR_LABEL, CHAIN_LENGTH_LABEL, atom_variable_count,
@@ -27,6 +27,7 @@ from .work import calculate
 from .stage1_mutations import term_key
 from .storage import audit, decode, encode
 from .workspace_formula import inspect_formula
+from .stage1_api.selection import Choices
 from .workspace_sites import resolve_sites, ResolveFormula
 from .workspace_word_audit import save_checked
 from .workspace_proof import bind_sources, verify_columns
@@ -208,6 +209,8 @@ def _document(selected, pending, draw):
     expected, count = [], 0
     for column in selected:
         heading = doc.add_heading(level=1)
+        if column.get("formula_label"):
+            heading.add_run(column["formula_label"] + "  ·  ")
         add_word_text(heading, column["label"], pattern)
         heading.add_run(f"  ·  {column['group']}  ·  {len(column['values'])} 种")
         if not column["values"]:
@@ -248,6 +251,10 @@ def variable_word(snapshot, body):
     selected = [c for c in snapshot["variables"] if c["key"] in body.variables]
     if not selected or len(selected) != len(body.variables):
         raise HTTPException(422, "请选择当前稿中互不重复的变量。")
+    # Follow the same non-fixed formula numbering as the review matrix.
+    formulas = (g for g in snapshot.get("diagrams", []) if not g["fixed"])
+    labels = {g["name"]: f"式（I-{i}）" for i, g in enumerate(formulas, 1)}
+    selected = [dict(c, formula_label=labels.get(c["group"])) for c in selected]
     pending = sum(r["status"] != "verified" for r in snapshot["rows"])
     figures = sum(not item["text"] for c in selected for item in c["values"])
     if body.editable and figures:
@@ -267,6 +274,31 @@ def variable_word(snapshot, body):
     return data, "images"
 
 
+def current_base(db, project, revision, user, access, scoped, stale):
+    state = access(db, project, user)
+    row = scoped(db, "revisions", project, revision)
+    if row["stage"] != 1 or row["batch_id"] != state["batch_id"] or state["head_id"] != revision:
+        raise HTTPException(409, stale)
+    return row
+
+
+def read_review_basis(db, project, revision, row, assessments, scoped):
+    """Read all evidence from the caller's transaction, never from a later revision."""
+    records = scoped(db, "batches", project, row["batch_id"])["records"]
+    job = completed_coverage(db, project, revision)
+    checked = assessments.read(db, row, job, records).result
+    rules = decode(row["data"])
+    checked = checked_with_evidence(db, project, revision, rules, checked)
+    return decode(records), rules, checked, decisions_for(db, revision)
+
+
+def bound_review(records, rules, checked, decisions):
+    """Build fresh columns per consumer. Proposed edits supply their own unsaved evidence."""
+    data = review_data(records, rules, checked, decisions)
+    bind_sources(data["variables"], checked, rules["groups"])
+    return data
+
+
 def install_review(api, edits, current, access, scoped, word_attachment):
     store = edits.store
 
@@ -275,26 +307,20 @@ def install_review(api, edits, current, access, scoped, word_attachment):
         return resolve_sites(body)
 
     @api.post("/api/workspace/formula")
-    def read_formula(file: UploadFile = File(...), user=Depends(current)):
-        return inspect_formula(file.filename or "", file.file.read(1024 * 1024 + 1))
+    def read_formula(file: UploadFile = File(...), atom_choices: str | None = Form(None, max_length=2048),
+                     user=Depends(current)):
+        try:
+            choices = TypeAdapter(Choices).validate_json(atom_choices) if atom_choices else None
+        except ValidationError as exc:
+            raise ValueError("X 位取值格式无效，请逐一核对原子变量。") from exc
+        return inspect_formula(file.filename or "", file.file.read(1024 * 1024 + 1), choices)
 
     def read(project, revision, user):
         with store.connection() as db:
             db.execute("BEGIN")
-            project_state = access(db, project, user)
-            row = scoped(db, "revisions", project, revision)
-            if (row["stage"] != 1 or row["batch_id"] != project_state["batch_id"]
-                    or project_state["head_id"] != revision):
-                raise HTTPException(409, "当前基础稿已更新，请重新读取。")
-            records = scoped(db, "batches", project, row["batch_id"])["records"]
-            job = completed_coverage(db, project, revision)
-            checked = edits.assessments.read(db, row, job, records).result
-            decisions = decisions_for(db, revision)
-            rules = decode(row["data"])
-            checked = checked_with_evidence(db, project, revision, rules, checked)
-        data = review_data(decode(records), rules, checked, decisions)
-        bind_sources(data["variables"], checked, rules["groups"])
-        return data
+            row = current_base(db, project, revision, user, access, scoped, "当前基础稿已更新，请重新读取。")
+            basis = read_review_basis(db, project, revision, row, edits.assessments, scoped)
+        return bound_review(*basis)
 
     path = "/api/projects/{project}/revisions/{revision}/workspace/variables"
 
@@ -302,10 +328,7 @@ def install_review(api, edits, current, access, scoped, word_attachment):
     def variable_locations(project: str, revision: str, index: int, monochrome: bool = False, user=Depends(current)):
         with store.connection() as db:
             db.execute("BEGIN")
-            state = access(db, project, user)
-            row = scoped(db, "revisions", project, revision)
-            if state["head_id"] != revision or state["batch_id"] != row["batch_id"] or row["stage"] != 1:
-                raise HTTPException(409, "当前版本已变化，请重新载入。")
+            row = current_base(db, project, revision, user, access, scoped, "当前版本已变化，请重新载入。")
             groups = decode(row["data"])["groups"]
         if index < 0 or index >= len(groups):
             raise HTTPException(404, "没有这张通式。")

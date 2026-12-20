@@ -51,7 +51,7 @@ def test_merge_keeps_locked_exception_and_requires_confirmation(lab,monkeypatch)
         assert "group-" not in prompt and "S0" not in prompt and "c1ccc" not in prompt
         calls.append(prompt)
         return json.dumps(dict(action="A1",scope="one",reason="保留共同环系")), {}
-    monkeypatch.setattr("markush.workspace_agent.can_advise",lambda:True)
+    monkeypatch.setattr("markush.workspace_agent.can_advise",lambda feature: feature == "merge")
     monkeypatch.setattr("markush.workspace_agent.workbuddy_sdk.complete",model)
     assert client.post(base+"/workspace/merge",json=dict(use_model="true")).status_code == 422
     assert not calls

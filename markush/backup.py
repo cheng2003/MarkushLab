@@ -7,6 +7,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from .job_consent import revoke_pending
+
 
 def checksum(path):
     with path.open("rb") as handle:
@@ -70,16 +72,7 @@ def restore(target, archive_path):
         # Avoid restoring previously authenticated browser sessions.
         with closing(sqlite3.connect(temp / "lab.sqlite3")) as db, db:
             db.execute("DELETE FROM sessions")
-            # A backup can predate a successful send. Restoring it must not
-            # disclose a batch a second time without a fresh user action.
-            db.execute("""UPDATE jobs SET status='failed',progress='任务中断',
-                          error='恢复备份后请重新确认模型请求。'
-                          WHERE status IN ('running','queued') AND kind IN
-                          ('total_formula_assisted','linked_chain_ai','upper_layering','pdf_ai_ocr')""")
-            # An upload consent is valid only for the original run, never a backup replay.
-            db.execute("""UPDATE jobs SET payload=json_remove(payload,'$.allow_external')
-                          WHERE kind IN ('pdf','pdf_ocr','pdf_ai_ocr','linked_chain_ai')
-                          AND status IN ('running','queued','failed') AND json_valid(payload)""")
+            revoke_pending(db, "恢复备份后请重新确认模型请求。")
             db.execute("UPDATE jobs SET status='queued',progress='备份恢复后重新排队' WHERE status='running'")
         temp.rename(target)
     return target

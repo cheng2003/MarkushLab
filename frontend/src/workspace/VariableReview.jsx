@@ -1,19 +1,20 @@
+import {checkSummary,reviewLabels as statuses} from './status'
 import React,{useEffect,useMemo,useRef,useState} from 'react'
 import {ArrowRight,Download,LockKeyhole,Search,Scissors,PenLine,Layers} from 'lucide-react'
 import {api,issueName} from '../api'
-import {Busy,Mol} from '../common'
+import {Busy,Mol,Modal} from '../common'
 import InputAssignmentTrace from '../InputAssignmentTrace'
-import {applyConfirmedChange,useStage1Save} from '../Stage1Save'
+import {useStage1Save} from '../Stage1Save'
+import {fragmentEdits} from '../fragmentEdits'
 import {simpleFragmentName} from '../FormulaSubstituents'
 import MergeDialog from './MergeDialog'
 import AssignmentDialog from './AssignmentDialog'
 import CutDialog from './CutDialog'
+import {MoreActions} from './DraftAccess'
 import VariableExport from './VariableExport'
 import RenameVariable from './RenameVariable'
 
-const statuses={verified:'还原一致',ambiguous:'多种归属待确认',unconfirmed:'切口待确认',review:'还原后待核对',
-  unassigned:'未匹配',unverified:'还原异常',incomplete:'未核完',excluded:'已排除或撤回',invalid:'输入异常'}
-const modes=[['matrix','按化合物'],['gallery','按变量'],['issues','只看异常']]
+const modes=[['matrix','按化合物'],['gallery','按变量'],['issues','异常与待核对']]
 const valueName=item=>item.text||simpleFragmentName(item.value)
 const ports=item=>[...item.value.matchAll(/\[\*:(\d+)\]/g)].map(m=>Number(m[1]))
 const isLinked=item=>/^R\d+=/.test(item.term)
@@ -28,26 +29,14 @@ function Value({item}) {
 }
 
 function editFragment({item,column,root,revision,openEditor,saveChange,refresh,nested}) {
-  const path=root+'/revisions/'+revision
   const linked=isLinked(item)
-  const group=column.group
   const original=item.value
-  const target={group,original}
   const sites=item.order?.length?item.order:ports(item)
-  const splitBody=(template,display_mode)=>({...target,template,display_mode,format:'molfile'})
-  const splitConfig=!linked&&sites.length===1?{
-    site:sites[0],nested:false,treePath:path+'/fragment-split/tree',treeBody:target,
-    applyTree:async previewId=>{await applyConfirmedChange(root,revision,previewId);await refresh('check')},
-    onPreviewSplit:(template,mode)=>api(path+'/fragment-split/preview',{method:'POST',body:splitBody(template,mode)}),
-    onApplySplit:async(template,mode,check)=>{
-      await saveChange(revision,path+'/fragment-split',splitBody(template,mode),check)
-      await refresh('check')
-    },
-  }:null
+  const edits=fragmentEdits({root,revision,original,group:column.group,saveChange,
+    confirmImpact:true,onSaved:()=>refresh('check')})
+  const splitConfig=!linked&&sites.length===1?edits.split(sites[0]):null
   openEditor(original,async(replacement,check)=>{
-    const request={...target,replacement,format:'molfile'}
-    if(linked) request.linked_site=Number(column.slot.slice(1))
-    await saveChange(revision,path+'/fragment?confirm_impact=true',request,check)
+    await edits.replace(replacement,check,linked?{linked_site:Number(column.slot.slice(1))}:{})
     await refresh('check')
   },{
     title:(nested?'设置下一级取代基':'编辑取代基')+' · '+column.label,
@@ -58,7 +47,7 @@ function editFragment({item,column,root,revision,openEditor,saveChange,refresh,n
   })
 }
 
-function Matrix({columns,rows,byLine,byId,current,active,choose,scale,issues}) {
+function Matrix({columns,rows,byLine,byId,current,active,choose,scale,issues,references}) {
   const scroll=useRef(null)
   useEffect(()=>{
     const panel=scroll.current
@@ -68,10 +57,21 @@ function Matrix({columns,rows,byLine,byId,current,active,choose,scale,issues}) {
     if(top<panel.scrollTop||target.offsetTop+target.offsetHeight>panel.scrollTop+panel.clientHeight)
       panel.scrollTop=top
   },[current.line,rows,scale])
+  useEffect(()=>{
+    const panel=scroll.current
+    const cells=panel.querySelectorAll('thead th')
+    const index=columns.findIndex(c=>c.key===active)
+    if(index<0)return
+    const col=cells[index+3]
+    const fixed=cells[0].offsetWidth+cells[1].offsetWidth
+    if(col.offsetLeft<panel.scrollLeft+fixed)panel.scrollLeft=index?col.offsetLeft-fixed:0
+    else if(col.offsetLeft+col.offsetWidth>panel.scrollLeft+panel.clientWidth)
+      panel.scrollLeft=col.offsetLeft+col.offsetWidth-panel.clientWidth
+  },[active,columns,scale])
   return <div className={'ws-table '+scale} ref={scroll}>
     <table aria-label="取代基结构矩阵">
       <thead><tr><th>编号</th><th>原始结构</th><th>状态</th>
-        {columns.map(c=><th key={c.key}><strong>{c.label}</strong><small>{c.group}</small></th>)}</tr></thead>
+        {columns.map(c=><th key={c.key} className={active===c.key?'ws-active-column':undefined}><strong>{c.label}</strong><small title={c.group}>{references.get(c.group)||c.group}</small></th>)}</tr></thead>
       <tbody>{rows.map(row=>{
         const source=byLine.get(row.line)
         const select=()=>choose(row)
@@ -79,13 +79,13 @@ function Matrix({columns,rows,byLine,byId,current,active,choose,scale,issues}) {
           <td><button onClick={select} title={'原表第 '+row.line+' 行'}>{row.id||'行 '+row.line}{row.locked&&<LockKeyhole size={13}/>}</button></td>
           <td><button aria-label={'核对原图 '+row.line} onClick={select}><Mol compact smiles={source.key?source.raw||source.key:null} alt="原始结构"/></button></td>
           <td><button onClick={select} className={row.status!=='verified'?'v2-warn':''}>{statuses[row.status]}
-            {issues&&<small>{row.reasons[0]||issueName[source.problems[0]]||issueName[source.warnings?.[0]]}</small>}</button></td>
+            {issues&&<small>{(row.reasons[0]&&reviewReason(row.reasons[0],row))||issueName[source.problems[0]]||issueName[source.warnings?.[0]]}</small>}</button></td>
           {columns.map(c=><td key={c.key}>{row.cells[c.key]?.map((cell,i)=>
             <button key={i} aria-label={'核对 '+row.id+' '+c.label+' '+c.group} aria-pressed={current===row&&active===c.key}
               onClick={()=>choose(row,c.key,cell)}><Value item={byId.get(cell.id)}/></button>)||
-              <small>{row.missing.includes(c.key)?'未识别 · 待核对':row.status==='invalid'?'输入异常':
+              <small>{row.missing.includes(c.key)?'未识别 · 待核对':!Object.keys(row.cells).length?'':
                 row.candidate_groups.includes(c.group)?statuses[row.status]:
-                Object.keys(row.cells).some(k=>k.split('/')[0]===c.key.split('/')[0])?'未识别':'—'}</small>}</td>)}
+                Object.keys(row.cells).some(k=>k.split('/')[0]===c.key.split('/')[0])?'未识别':Object.keys(row.cells).length?<span className="ws-other" title="属于其他通式">—</span>:'—'}</small>}</td>)}
         </tr>
       })}</tbody>
     </table>
@@ -98,13 +98,14 @@ function Gallery({column,active,choose,rows,byLine}) {
   const items=column?.values.filter(v=>v.lines.some(line=>included.has(line)))||[]
   return <div className="ws-gallery">
     {items.map(item=>{
-      const matched=item.lines.filter(line=>included.has(line))
+      const matched=[...new Set(item.lines.filter(line=>included.has(line)))]
       return <section key={item.id} className={item.id===active?.id?'selected':''}>
         <button className="ws-tile" onClick={()=>choose(included.get(matched[0]),column.key)}>
-          <Value item={item}/><strong>出现 {item.lines.length} 次 · {new Set(item.lines).size} 条输入</strong>
+          <Value item={item}/><strong>本批 {new Set(item.lines).size} 条{item.lines.length!==new Set(item.lines).size&&' · 出现 '+item.lines.length+' 次'}</strong>
+          {matched.length!==new Set(item.lines).size&&<small>筛选内 {matched.length} 条</small>}
           {!!item.pending.length&&<small className="v2-warn">{item.pending.length} 条待核对</small>}
         </button>
-        <div className="ws-buttons">{matched.map(line=><button key={line} className="ws-pill"
+        <div className="ws-buttons ws-origins">{matched.map(line=><button key={line} className="ws-pill"
           onClick={()=>choose(included.get(line),column.key)}>{byLine.get(line).id}</button>)}</div>
       </section>
     })}
@@ -112,7 +113,18 @@ function Gallery({column,active,choose,rows,byLine}) {
   </div>
 }
 
-function Inspector({workspace,current,row,column,cell,item,onCut,onAssign,onRename,edit,highlight,setHighlight,choose,columns,nextIssue}) {
+const externalBondIssue='结构外接键与已定义 R 位不一致。'
+const checkConnection=r=>r.status==='review'&&r.rebuilt&&r.reasons.includes(externalBondIssue)
+function reviewReason(reason,row,group){
+  if(reason==='有多种可回拼的归属，请确认各位置的取值。')return '多种拆分都能还原，请核对取代基位置。'
+  if(reason===externalBondIssue&&checkConnection(row)){
+    const source=row.groups?.length===1?row.groups[0]:null
+    return group&&source?'已按「'+source+'」还原。本次试拆的外接键与 R 位不一致。':'已还原 · 外接键待核对'
+  }
+  return reason
+}
+
+function Inspector({workspace,current,row,column,cell,item,onCut,onAssign,onRename,edit,highlight,setHighlight,choose,columns,nextIssue,peers}) {
   const {root,state:{version},navigate,refresh}=workspace
   const revision=version.revision.id
   const path=root+'/revisions/'+revision
@@ -125,12 +137,14 @@ function Inspector({workspace,current,row,column,cell,item,onCut,onAssign,onRena
   const groups=version.revision.data.groups
   const sourceGroup=groups.find(g=>g.name===column?.group)
   const reviewIssue=current.status!=='verified'
+  const stereo=current.status==='review'&&row.warnings?.includes('unspecified_stereo')
   const readOnly=!!version.revision.reviewed_at
   const editable=item?.kind==='fragment'&&item.order.length>0&&!readOnly&&!current.locked&&!busy
   const canCut=editable&&current.status==='verified'&&(isLinked(item)||ports(item).length===1)
   const onDecide=async (action,lines)=>{
     setBusy(true)
     try {
+      if(!await workspace.flushNavigation())return
       await api(path+'/assignment-decisions',{method:'POST',body:{action,lines}})
       await refresh('check')
     } finally {setBusy(false)}
@@ -139,11 +153,17 @@ function Inspector({workspace,current,row,column,cell,item,onCut,onAssign,onRena
   useEffect(()=>setMarked(false),[cell])
   return <aside className="ws-inspector v2-panel">
     <div className="v2-row"><h2>取代基与来源</h2><strong>{row.id||'行 '+row.line}</strong>
+      {nextIssue&&<button className="button secondary small" onClick={()=>choose(nextIssue)}>下一条异常</button>}
       {canLock&&!readOnly&&<button className="ws-pill" disabled={busy}
         onClick={()=>{setFailure('');onDecide(activeDecision.action,[current.line]).catch(e=>setFailure(e.message))}}>
         {current.locked?'解除锁定':'锁定当前拆分结果'}</button>}
     </div>
     {failure&&<p role="alert" className="field-error">{failure}</p>}
+    {current.status==='unassigned'&&peers.length>1&&<div className="ws-buttons">
+      <span>对比原图与通式</span>
+      {peers.map(r=><button className="ws-pill" key={r.line} aria-pressed={current===r}
+        onClick={()=>choose(r,column?.key)}>{r.id}</button>)}
+    </div>}
     <div className="ws-source">
       <div className="v2-zoom" style={{width:zoom*100+'%',height:zoom*100+'%'}}>
         <Mol smiles={row.problems.length?row.key:row.raw||row.key} atoms={atoms} alt={'原始分子 '+row.id}/>
@@ -157,24 +177,27 @@ function Inspector({workspace,current,row,column,cell,item,onCut,onAssign,onRena
         {marked?'显示片段':'定位连接端'}</button>}
     </div>
     {item&&<div className="ws-current"><Value item={item}/><div><b>{column.label}</b>
-      <small>{column.group}</small><small>{new Set(item.lines).size} 条输入使用此值</small>
-      {column.slot.startsWith('R')&&!readOnly&&<button className="text-button" disabled={busy}
-        onClick={onRename}>修改变量名称</button>}
+      <small>{column.group}</small><small>本批 {new Set(item.lines).size} 条输入使用此值</small>
+      {column.slot.startsWith('R')&&!readOnly&&!editable&&<button className="text-button" disabled={busy}
+        onClick={onRename}>变量改名</button>}
       {cell?.alignment==='ambiguous'&&<small className="v2-warn">映射不唯一，请展开明细确认。</small>}</div></div>}
     {item?.direction&&<small>{item.direction}</small>}
-    {current.reasons.map(t=><p className="v2-warn" key={t}>{t}</p>)}
+    {current.reasons.map(t=><p className="v2-warn" key={t}>{reviewReason(t,current,sourceGroup)}</p>)}
     {[...row.problems,...(row.warnings||[])].map(t=><p className="v2-warn" key={t}>{issueName[t]||t}</p>)}
     {current.unplaced.map((t,i)=><p className="v2-warn" key={i}>{t.group} · 未定位片段 {t.term}</p>)}
     {!readOnly&&!current.locked&&['ambiguous','unconfirmed'].includes(current.status)&&current.candidate_groups.map(group=>
-      <button className="button primary" key={group} onClick={()=>onAssign(group)}>比较取代基归属
+      <button className="button primary" key={group} onClick={()=>onAssign(group)}>选择拆分方式
         {current.candidates?' · '+current.candidates+' 种':''}{current.candidate_groups.length>1?' · '+group:''}</button>)}
-    {current.locked&&<strong>当前分子的切口与取值已锁定</strong>}
-    {canCut&&<button className="button primary" onClick={onCut}><Scissors size={15}/>
-      {isLinked(item)?'重新调整切口':'点键拆分为相连变量'}</button>}
-    {editable&&<div className="ws-buttons">
+    {current.locked&&<strong>当前分子的切分位置与取值已锁定</strong>}
+    {editable&&<div className="ws-buttons ws-fragment-actions">
+      {canCut&&<button className="button secondary small" onClick={onCut}><Scissors size={14}/>
+        {isLinked(item)?'调整切分位置':'拆分为多个变量'}</button>}
       <button className="button secondary small" onClick={()=>edit(false)}><PenLine size={14}/>编辑取代基</button>
-      {!isLinked(item)&&ports(item).length===1&&<button className="button secondary small" onClick={()=>edit(true)}>
-        <Layers size={14}/>设置下一级取代基</button>}
+      {(column.slot.startsWith('R')||!isLinked(item)&&ports(item).length===1)&&
+        <MoreActions label="更多" side="up">
+          {column.slot.startsWith('R')&&<button onClick={onRename}>变量改名</button>}
+          {!isLinked(item)&&ports(item).length===1&&<button onClick={()=>edit(true)}><Layers size={14}/>设置下一级取代基</button>}
+        </MoreActions>}
     </div>}
     {reviewIssue&&<>
       {current.status!=='invalid'&&sourceGroup&&<details open>
@@ -183,12 +206,13 @@ function Inspector({workspace,current,row,column,cell,item,onCut,onAssign,onRena
       </details>}
       <p>{{invalid:'先核对源文件中的编号与结构，修正后在新项目中导入。',
         unassigned:'对照母核与原图，检查外接位置和可变原子。可在原图上修改后整批试算。',
-        unverified:'检查变量归属和连接端。建议先比较切口，再核对变动编号。',
-        review:'先确认立体标记和各处连接位置，必要时在原图中调整。'}[current.status]}</p>
+        unverified:'检查变量归属和连接端。建议先比较切分位置，再核对变动编号。',
+        review:stereo?'请对照原始资料核实手性或双键构型。':'请核对原分子的连接位置和取值。'}[current.status]}</p>
       <div className="ws-buttons">
-        {current.status!=='invalid'&&<button className="button secondary small"
-          onClick={()=>navigate({step:'design',mode:'provided'})}>返回通式设计并重新匹配</button>}
-        {nextIssue&&<button className="button secondary small" onClick={()=>choose(nextIssue)}>下一条异常</button>}
+        {current.status==='invalid'&&<button className="button secondary small" onClick={()=>navigate({step:'import',line:row.line})}>查看输入清单</button>}
+        {current.status!=='invalid'&&!stereo&&<button className="button secondary small"
+          onClick={()=>navigate({step:'design',line:current.line,mode:workspace.cursor.mode})}>
+          {workspace.cursor.mode==='representative'?'返回调整母核':workspace.cursor.mode==='auto'?'返回自动方案':'返回通式设计'}</button>}
       </div>
     </>}
     <InputAssignmentTrace line={row.line} path={path+'/input-traces/'+row.line} busy={busy}
@@ -196,7 +220,7 @@ function Inspector({workspace,current,row,column,cell,item,onCut,onAssign,onRena
   </aside>
 }
 
-function ReviewBody({workspace,data,path,openEditor}) {
+function ReviewBody({workspace,data,path,openEditor,actions}) {
   const {root,state:{batch,version},cursor,navigate,refresh}=workspace
   const {rows,variables}=data
   const {confirmation,saveChange}=useStage1Save(root)
@@ -208,7 +232,13 @@ function ReviewBody({workspace,data,path,openEditor}) {
   const [mode,setMode]=useState(prior.mode||'matrix')
   const [keyword,setKeyword]=useState(prior.keyword||'')
   const [filter,setFilter]=useState(data.counts[prior.filter]?prior.filter:'')
-  const [valueFilter,setValueFilter]=useState(same?prior.valueFilter||'':'')
+  const [valueFilter,setValueFilter]=useState(()=>{
+    if(same)return prior.valueFilter||''
+    if(!prior.term)return ''
+    const column=variables.find(c=>c.group===prior.group&&c.slot===prior.slot)
+    const found=column?.values.filter(v=>v.term===prior.term)
+    return found?.length===1?String(found[0].id):''
+  })
   const [choice,setChoice]=useState(()=>{
     try {
       const target=JSON.parse(sessionStorage.getItem(JSON.stringify(['writing',workspace.actor,root,batch.id])+'.trace'))
@@ -226,10 +256,33 @@ function ReviewBody({workspace,data,path,openEditor}) {
   const byLine=useMemo(()=>new Map(batch.records.map(r=>[r.line,r])),[batch])
   const byId=useMemo(()=>new Map(variables.flatMap(c=>c.values.map(v=>[v.id,v]))),[variables])
   const origin=choice?.from===version.revision.id&&choice?.line===cursor.line&&
-    ['document','scope'].includes(choice.step)?choice.step:null
-  const editing=origin?{...workspace,refresh:step=>refresh(step==='check'?origin:step)}:workspace
+    ['document','scope','design'].includes(choice.step)?choice.step:null
+  const editing=origin&&origin!=='design'?{...workspace,refresh:step=>refresh(step==='check'?origin:step)}:workspace
   const issues=rows.filter(r=>r.status!=='verified')
-  const current=rows.find(r=>r.line===cursor.line)||rows.find(r=>Object.keys(r.cells).length)||rows[0]
+  const connections=issues.filter(checkConnection).length
+  const stereoChecks=issues.filter(r=>byLine.get(r.line)?.warnings?.includes('unspecified_stereo')).length
+  // A saved position or an explicit source link takes precedence over triage.
+  const [initialIssue,setInitialIssue]=useState(()=>{
+    const requested=workspace.reviewTarget?.current
+    if(prior.digest||origin||version.revision.reviewed_at||
+       (requested?.revision===version.revision.id&&requested.line===cursor.line))return null
+    return issues.find(r=>r.status==='unassigned')||issues.find(r=>r.status==='unverified')||issues[0]||null
+  })
+  useEffect(()=>{
+    if(!initialIssue)return
+    if(initialIssue.line!==cursor.line)navigate({line:initialIssue.line})
+    setInitialIssue(null)
+  },[initialIssue])
+  const current=initialIssue||rows.find(r=>r.line===cursor.line)||rows.find(r=>Object.keys(r.cells).length)||rows[0]
+  const references=useMemo(()=>{
+    const labels=new Map()
+    let number=0
+    for(const diagram of data.diagrams){
+      if(!diagram.fixed&&data.diagrams.length>1)labels.set(diagram.name,'式（I-'+(++number)+'）')
+    }
+    return labels
+  },[data.diagrams])
+  const [focusOnly,setFocusOnly]=useState(()=>!!prior.focusOnly&&references.size>1&&!origin)
   const column=variables.find(c=>c.key===choice?.key)||variables.find(c=>current.cells[c.key])||
     variables.find(c=>current.candidate_groups.includes(c.group))||variables[0]
   const cells=current.cells[column?.key]||[]
@@ -237,14 +290,15 @@ function ReviewBody({workspace,data,path,openEditor}) {
   const item=byId.get(cell?.id)
   useEffect(()=>{
     try{sessionStorage.setItem(prefs,JSON.stringify({digest:data.digest,mode,keyword,filter,valueFilter,scale,
-      line:current.line,group:column?.group,slot:column?.slot,value:cell?.id}))}catch{}
-  },[prefs,data.digest,mode,keyword,filter,valueFilter,scale,current.line,column,cell])
+      line:current.line,group:column?.group,slot:column?.slot,value:cell?.id,focusOnly,
+      term:column?.values.find(v=>String(v.id)===valueFilter)?.term}))}catch{}
+  },[prefs,data.digest,mode,keyword,filter,valueFilter,scale,current.line,column,cell,focusOnly])
   useEffect(()=>{
-    if(origin||choice?.step==='design'){
+    if(origin){
       setMode('matrix');setFilter('');setKeyword('');setValueFilter('')
       try{sessionStorage.removeItem(JSON.stringify(['writing',workspace.actor,root,batch.id])+'.trace')}catch{}
     }
-  },[origin,choice?.step])
+  },[origin])
   const visible=useMemo(()=>rows.filter(r=>(
     (mode!=='issues'||r.status!=='verified')&&(!filter||r.status===filter)&&
     (!keyword.trim()||r.id===keyword.trim())&&(!valueFilter||r.cells[column?.key]?.some(c=>String(c.id)===valueFilter))
@@ -266,61 +320,63 @@ function ReviewBody({workspace,data,path,openEditor}) {
   }
   const edit=nested=>editFragment({item,column,root,revision:version.revision.id,openEditor,saveChange,refresh:editing.refresh,nested})
   const active=mode==='gallery'?column?.key:null
-  const pending=visible.filter(r=>r.status!=='verified')
-  const nextIssue=pending.length>1?pending[(pending.indexOf(current)+1)%pending.length]:null
+  const pending=visible.filter(r=>r.status!=='verified').sort((a,b)=>Number(b.status==='unassigned')-Number(a.status==='unassigned'))
+  const peers=pending.filter(r=>r.status==='unassigned')
+  const displayColumns=useMemo(()=>focusOnly&&column?variables.filter(c=>c.group===column.group):variables,[focusOnly,column,variables])
+  const nextIssue=pending.length&&(!pending.includes(current)||pending.length>1)?pending[(pending.indexOf(current)+1)%pending.length]:null
   useEffect(()=>{
     if((mode==='issues'||filter&&filter!=='verified')&&!origin&&current.status==='verified'&&pending.length){
       choose(pending.find(row=>row.line>current.line)||pending[0])
     }
   },[mode,current.line,current.status,origin,visible])
+  const summary=checkSummary({rows,counts:data.counts,outcome:version.job.result})
   return <>
     <div className="ws-checkbar">
       {origin&&<button className="button secondary small" onClick={()=>navigate({step:origin})}>
-        {origin==='scope'?'返回分层原位置':'返回正文原位置'}</button>}
+        {origin==='design'?'返回通式原位置':origin==='scope'?'返回范围概括原位置':'返回正文原位置'}</button>}
       <div className="v2-modebar">{modes.map(([key,label])=><button key={key} aria-pressed={mode===key}
         onClick={()=>switchMode(key)}>{label}{key==='issues'?' '+issues.length:''}</button>)}</div>
-      <div className="v2-stats">整稿还原 <b>{version.job.result.verified_ids.length} / {rows.length}</b></div>
+      <div className="v2-stats">整稿还原 <b>{summary.restored??'—'} / {summary.inputs}</b></div>
+      {actions}
       {data.diagrams.length>1&&!version.revision.reviewed_at&&<button className="button secondary small"
-        onClick={()=>setDialog('merge')}>比较相似骨架</button>}
-      <button className="button secondary small" disabled={!variables.length} onClick={()=>setDialog('word')}>
-        <Download size={15}/>导出取代基</button>
-      <button className="button primary small" onClick={()=>navigate({step:'document'})}>正文与导出<ArrowRight size={14}/></button>
+        onClick={()=>setDialog('merge')}>合并通式</button>}
+      <button className="button secondary small ws-export-trigger" aria-description={active?column.group:"本批全部变量"} disabled={!variables.length} onClick={()=>setDialog('word')}>
+        <Download size={15}/>{active?'导出 '+[references.get(column.group),column.label].filter(Boolean).join(' · ')+' 核对表':'导出取代基核对表'}</button>
+      <button className={'button small '+(issues.length?'secondary':'primary')} onClick={()=>navigate({step:'scope'})}>范围概括<ArrowRight size={14}/></button>
     </div>
-    <div className="ws-counts">
-      <div className="ws-buttons">
+    {(issues.length>0||!summary.complete)&&<div className="ws-counts">
+      {!!issues.length&&<div className="ws-buttons">
+        <span className="ws-counts-label">按状态筛选</span>
         {['',...Object.keys(statuses)].filter(k=>!k||data.counts[k]).map(k=>
-          <button key={k} className="ws-pill" data-state={k} aria-pressed={filter===k&&!keyword&&!valueFilter}
+          <button key={k} className="ws-pill" data-state={k} title={'点击筛选「'+(k?statuses[k]:'全部输入')+'」'} aria-pressed={filter===k&&!keyword&&!valueFilter&&(mode!=='issues'||!!k)}
             onClick={()=>{
               setKeyword('');setValueFilter('');setMode('matrix');setFilter(k)
               choose(k?rows.find(r=>r.status===k):rows[0])
             }}>{k?statuses[k]:'全部输入'} <b>{k?data.counts[k]:rows.length}</b></button>)}
-        <details><summary>查看各图统计</summary>
-          <div><p>共 {data.diagrams.filter(d=>!d.fixed).length} 张通式、{data.diagrams.filter(d=>d.fixed).length} 个固定结构，
-            有效去重结构 {new Set(batch.records.filter(r=>r.key&&!r.problems.length).map(r=>r.key)).size} 个。</p>
-            {data.diagrams.map(d=><p key={d.name}>{d.name} · 已分配 {d.assigned} · 还原且无待核事项 {d.confirmed}</p>)}
-          </div>
-        </details>
-      </div>
-      <small>各状态互不重复。整稿还原含还原后待核对的编号，尚未选择的归属单独统计。</small>
-    </div>
-    <div className="ws-layout">
+      </div>}
+      {connections>0&&<small>外接键待核对 {connections} 条{stereoChecks>0&&' · 构型待核对 '+stereoChecks+' 条'}</small>}
+      {!summary.complete&&<strong className="v2-warn">组合范围尚未核完</strong>}
+    </div>}
+    <div className={'ws-layout'+(!issues.length&&summary.complete?' ws-clear':'')}>
       <section className="v2-panel ws-main">
         <div className="ws-filters">
           <label className="v2-search"><Search size={15}/><input type="search" placeholder="精确查编号" aria-label="核对编号"
-            value={keyword} onChange={e=>setKeyword(e.target.value)} onKeyDown={e=>{
+            value={keyword} onChange={e=>setKeyword(e.target.value)} onBlur={e=>{
+              if(keyword.trim()&&visible.length===1&&!e.relatedTarget&&current!==visible[0])choose(visible[0])
+            }} onKeyDown={e=>{
               if(e.key==='Enter'&&visible.length===1)choose(visible[0])
             }}/></label>
-          <select aria-label="匹配状态" value={filter} onChange={e=>setFilter(e.target.value)}>
+          {issues.length>0&&(mode!=='matrix'||!!keyword||!!valueFilter)&&<select aria-label="匹配状态" value={filter} onChange={e=>setFilter(e.target.value)}>
             <option value="">全部状态</option>
-            {Object.entries(statuses).filter(([k])=>mode!=='issues'||k!=='verified').map(([k,v])=>
-              <option key={k} value={k}>{v}</option>)}
-          </select>
+            {Object.entries(statuses).filter(([k])=>data.counts[k]&&(mode!=='issues'||k!=='verified')).map(([k,v])=>
+              <option key={k} value={k}>{v}（{data.counts[k]??0}）</option>)}
+          </select>}
           {!!variables.length&&<select aria-label="核对变量" value={column?.key} onChange={e=>switchColumn(e.target.value)}>
-            {variables.map(c=><option key={c.key} value={c.key}>{c.label} · {c.group}</option>)}
+            {variables.map(c=><option key={c.key} value={c.key}>{references.has(c.group)?references.get(c.group)+' · ':''}{c.label} · {c.group}</option>)}
           </select>}
           {column&&<select aria-label="筛选变量取值" value={valueFilter} onChange={e=>setValueFilter(e.target.value)}>
             <option value="">全部取值 ({column.values.length})</option>
-            {column.values.map((v,i)=><option key={v.id} value={String(v.id)}>{i+1} · {valueName(v)||v.value} · {v.ids.length} 条</option>)}
+            {column.values.map((v,i)=><option key={v.id} value={String(v.id)}>{i+1} · {valueName(v)||v.value} · 本批 {new Set(v.lines).size} 条</option>)}
           </select>}
           {mode!=='gallery'&&<select aria-label="结构图大小" value={scale} onChange={e=>setScale(e.target.value)}>
             <option value="normal">标准图</option><option value="large">大图</option><option value="small">小图</option></select>}
@@ -328,14 +384,19 @@ function ReviewBody({workspace,data,path,openEditor}) {
             setValueFilter('');setFilter('');setKeyword('')
           }}>清空筛选</button>}
         </div>
-        {mode==='gallery'?<Gallery {...{column,choose,byLine}} active={item} rows={visible}/>:
-          <Matrix columns={variables} rows={visible} {...{byLine,byId,current,choose,scale}} active={column?.key} issues={mode==='issues'}/>}
+        {!visible.length?<div className="ws-empty">当前筛选没有匹配的编号。 <button className="text-button" onClick={()=>{
+          setValueFilter('');setKeyword('');setFilter('');setMode('matrix')
+        }}>查看全部输入</button></div>:mode==='gallery'?<Gallery {...{column,choose,byLine}} active={item} rows={visible}/>:
+          <Matrix columns={displayColumns} references={references} rows={visible} {...{byLine,byId,current,choose,scale}} active={column?.key} issues={mode==='issues'}/>}
         <div className="ws-table-foot"><span>显示 {visible.length} / {rows.length} 条输入</span>
-          <span>{mode==='gallery'?'按当前稿完整取值统计，点击编号反查原图':'横线表示不属于该通式，点击片段查看原图位置'}</span></div>
+          <button className="text-button" onClick={()=>setDialog('stats')}>查看各图统计</button>
+          {mode!=='gallery'&&references.size>1&&<button className="ws-pill" aria-pressed={focusOnly}
+            onClick={()=>setFocusOnly(!focusOnly)}>{focusOnly?'显示全部通式':'只看当前式的变量'}</button>}
+          {mode!=='gallery'&&references.size>1&&<span>灰色横线表示属于其他通式</span>}</div>
       </section>
       {visible.includes(current)?<Inspector key={current.line} {...{workspace,current,column,cell,item,edit,highlight,setHighlight,choose}}
         columns={variables} row={byLine.get(current.line)} onAssign={setAssignmentGroup} onCut={()=>setDialog('cut')}
-        nextIssue={nextIssue} onRename={()=>setDialog('rename')}/>:
+        peers={peers.length<=8?peers:[]} nextIssue={nextIssue} onRename={()=>setDialog('rename')}/>:
         <aside className="ws-inspector v2-panel">
           <h2>取代基与来源</h2>
           {visible.length?<><p>已选编号不在当前筛选结果中。点击左侧编号或片段继续核对。</p>
@@ -344,15 +405,24 @@ function ReviewBody({workspace,data,path,openEditor}) {
         </aside>}
     </div>
     {assignmentGroup&&<AssignmentDialog workspace={editing} row={current} group={assignmentGroup} onClose={()=>setAssignmentGroup('')}/>}
+    {dialog==='stats'&&<Modal title="各图统计" onClose={()=>setDialog('')}>
+      <div className="ws-export">
+          <div><p>共 {data.diagrams.filter(d=>!d.fixed).length} 张通式、{data.diagrams.filter(d=>d.fixed).length} 个固定结构，
+            有效去重结构 {batch.unique} 个。
+            按输入行统计，{summary.confirmed} 条还原且无待核事项，{summary.pending} 条待核对。</p>
+            {data.diagrams.map(d=><p key={d.name}>{references.has(d.name)&&references.get(d.name)+' · '}{d.name} · 已分配 {d.assigned} · 还原且无待核事项 {d.confirmed}</p>)}
+          </div>
+      </div>
+    </Modal>}
     {dialog==='merge'&&<MergeDialog workspace={workspace} onClose={()=>setDialog('')}/>}
     {dialog==='cut'&&<CutDialog workspace={editing} row={current} column={column} onClose={()=>setDialog('')}/>}
-    {dialog==='word'&&<VariableExport {...{data,path}} initial={active} onClose={()=>setDialog('')}/>}
+    {dialog==='word'&&<VariableExport references={references} revision={version.revision.id} {...{data,path}} initial={active} onClose={()=>setDialog('')}/>}
     {dialog==='rename'&&<RenameVariable workspace={editing} {...{column,path}} onClose={()=>setDialog('')}/>}
     {confirmation}
   </>
 }
 
-export default function VariableReview({workspace,openEditor}) {
+export default function VariableReview({workspace,openEditor,actions}) {
   const path=workspace.root+'/revisions/'+workspace.state.version.revision.id+'/workspace/variables'
   const [data,setData]=useState(null)
   const [error,setError]=useState('')
@@ -367,5 +437,5 @@ export default function VariableReview({workspace,openEditor}) {
   if(error)return <div role="alert" className="alert error">{error} <button className="text-button"
     onClick={()=>{setError('');setRetry(k=>k+1);workspace.refresh()}}>重新读取取代基</button></div>
   if(!data)return <Busy>正在整理取代基和来源…</Busy>
-  return <ReviewBody {...{workspace,openEditor,data,path}}/>
+  return <ReviewBody {...{workspace,openEditor,data,path,actions}}/>
 }

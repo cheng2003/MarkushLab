@@ -124,3 +124,10 @@
 }
 .assignment-decision-rows .text-button { min-width: 0; padding: 3px; }
 .assignment-values { width: 100%; font-family: Consolas, monospace; color: var(--ink); }
+
+.draft-paper-fold {scroll-margin-top:55px;border-top:1px solid var(--line);padding-top:8px}
+.draft-paper-fold>summary {cursor:pointer;color:var(--brand-dark);font-weight:650;padding:6px}
+.draft-paper-fold>summary:hover {text-decoration:underline}
+
+.draft-passed summary,.limit-paragraphs summary {color:var(--brand-dark);font-weight:600;cursor:pointer}
+.draft-passed[open] summary {margin-bottom:8px}

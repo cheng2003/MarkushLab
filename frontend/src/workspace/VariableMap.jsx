@@ -1,8 +1,8 @@
-import React,{useEffect,useState} from 'react'
+import React,{useEffect,useRef,useState} from 'react'
 import {api} from '../api'
 import {Mol} from '../common'
 
-export function VariableMap({workspace,group,active,onChoose,monochrome=false}){
+export function VariableMap({workspace,group,active,onChoose,monochrome=true}){
   const {root,state:{version}}=workspace
   const index=version.revision.data.groups.findIndex(g=>g.name===group.name)
   const path=root+'/revisions/'+version.revision.id+'/workspace/figures/'+index+'?monochrome='+monochrome
@@ -27,40 +27,75 @@ export function VariableMap({workspace,group,active,onChoose,monochrome=false}){
   </svg>
 }
 
-export function useSavedVariables(workspace,group){
+export function useSavedVariables(workspace,group,enabled,locate){
   const [state,setState]=useState(null)
-  const [choice,setChoice]=useState('')
   const {root,actor,state:{version,batch}}=workspace
-  const url=group&&version?.job.status==='done'?root+'/revisions/'+version.revision.id+'/workspace/variables':''
+  const url=enabled&&version?.job.status==='done'?root+'/revisions/'+version.revision.id+'/workspace/variables':''
+  const key=JSON.stringify(['figure-site',actor,root,batch.id,version?.revision.id])
+  const [selection,setSelection]=useState(null)
+  const [retry,setRetry]=useState(0)
   useEffect(()=>{
     if(!url)return
     const controller=new AbortController()
     api(url,{signal:controller.signal}).then(data=>{
-      if(!controller.signal.aborted)setState({url,columns:data.variables})
-    }).catch(()=>{if(!controller.signal.aborted)setState(null)})
+      if(!controller.signal.aborted)setState({url,data})
+    }).catch(e=>{if(!controller.signal.aborted)setState({url,error:e.message})})
     return ()=>controller.abort()
-  },[url])
-  const columns=state?.url===url?state.columns.filter(c=>c.group===group?.name):[]
+  },[url,retry])
+  const response=state?.url===url?state:null
+  const data=response?.data
+  const columns=data?.variables.filter(c=>c.group===group?.name)||[]
+  let choice=selection?.key===key?selection.site:null
+  if(choice===null)try{choice=sessionStorage.getItem(key)}catch{}
   const current=columns.find(c=>c.key===choice)
+  function setChoice(site){
+    setSelection({key,site})
+    try{sessionStorage.setItem(key,site)}catch{}
+  }
   function visit(line){
     try {sessionStorage.setItem(JSON.stringify(['writing',actor,root,batch.id])+'.trace',
-      JSON.stringify({line,key:current.key,from:version.revision.id,step:"design"}))} catch {/* fall back to the row */}
+      JSON.stringify({line,key:current.key,from:version.revision.id,step:'design'}))} catch {/* fall back to the row */}
     workspace.navigate({step:'check',line})
   }
-  return {columns,current,setChoice,visit}
+  return {columns,current,setChoice,visit,data,url,error:response?.error,retry:()=>setRetry(n=>n+1),
+    locate}
 }
 
-export function SavedPanel({control}){
-  const {columns,current,setChoice,visit}=control
+export function SavedPanel({control,row,onRename,onRules,locked}){
+  const {columns,current,setChoice,visit,locate,error,retry}=control
+  const list=useRef(null)
+  useEffect(()=>{
+    const box=list.current
+    const item=box?.querySelector('.vf-current')
+    if(!item)return
+    const bounds=box.getBoundingClientRect()
+    const rect=item.getBoundingClientRect()
+    if(rect.top<bounds.top||rect.bottom>bounds.bottom)box.scrollTop+=rect.top-bounds.top
+  },[row.line,current])
+  if(error)return <p role="alert">{error} <button className="text-button" onClick={retry}>重试读取变量</button></p>
   if(!columns.length)return null
-  return <div className="vf-panel">
+  const actual=current?.values.filter(item=>item.lines.includes(row.line))||[]
+  return <section className="vf-panel" aria-label="变量与来源">
     <div className="v2-row"><h3>图上变量</h3>{current&&<button className="text-button" onClick={()=>setChoice('')}>收起取值</button>}</div>
     <div className="ws-buttons">{columns.map(c=><button key={c.key} aria-pressed={current===c}
       className="ws-pill" onClick={()=>setChoice(c.key)}>{c.label} · {c.values.length} 种</button>)}</div>
-    {current&&<div className="vf-items">{current.values.map((item,i)=><button key={item.id}
-      title={'查看编号 '+item.ids.join('、')} onClick={()=>visit(item.lines[0])}>
-      {item.text||<Mol smiles={item.value} compact substituent alt={current.label+' 取值 '+(i+1)}/>}
-      <small>{item.ids.length} 条来源{item.pending.length?' · 待核对':''}</small>
-    </button>)}</div>}
-  </div>
+    {current&&<>
+      <small>编号 {row.id} · {current.label} {actual.length?'对应下方高亮取值':'暂无已分配取值'}</small>
+      <div className="vf-items" ref={list}>{current.values.map((item,i)=><div key={item.id}>
+        <button className={'vf-value'+(actual.includes(item)?' vf-current':'')} title={'核对编号 '+item.ids.join('、')}
+          onClick={()=>visit(item.lines.includes(row.line)?row.line:item.lines[0])}>
+          {item.text||<Mol smiles={item.value} compact substituent alt={current.label+' 取值 '+(i+1)}/>}
+          <small>核对取值{item.pending.length?' · 待核对':''}</small>
+        </button>
+        <details><summary>{item.ids.length} 条来源</summary>
+          <div className="ws-buttons vf-ids">{item.lines.map((line,j)=><button key={line}
+            aria-label={'定位来源 '+item.ids[j]} aria-pressed={line===row.line} onClick={()=>locate(line)}>{item.ids[j]}</button>)}</div>
+        </details>
+      </div>)}</div>
+    </>}
+    {!locked&&<div className="ws-buttons">
+      {current?.slot.startsWith('R')&&<button className="text-button" onClick={onRename}>变量改名</button>}
+      <button className="text-button" onClick={onRules}>高级变量设置</button>
+    </div>}
+  </section>
 }

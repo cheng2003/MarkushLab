@@ -12,7 +12,7 @@ import httpx
 import pytest
 from docx import Document
 from fastapi.testclient import TestClient
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from PIL import Image, ImageChops
 from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
@@ -126,10 +126,35 @@ def test_molecule_template_xlsx_downloads_and_imports(project_client):
     response = client.get("/api/templates/molecules.xlsx")
     assert response.status_code == 200
     assert "markush-molecules-template.xlsx" in response.headers.get("content-disposition", "")
-    imported = good(client.post(project + "/imports?auto_draft=true", files={"file": (
-        "markush-molecules-template.xlsx", response.content,
+
+    workbook = load_workbook(io.BytesIO(response.content))
+    sheet = workbook["分子清单"]
+    assert [sheet.cell(1, column).value for column in (1, 2)] == ["编号", "SMILES"]
+    assert not any(any(value is not None for value in row) for row in sheet.iter_rows(min_row=2, values_only=True))
+    assert sheet["A2"].number_format == "@"
+    assert sheet.column_dimensions["A"].width == 16
+    assert sheet.column_dimensions["B"].width == 42
+    for row, smiles in enumerate(("Cc1ccnc(F)c1", "CCc1ccnc(F)c1", "Cc1ccnc(Cl)c1"), start=2):
+        sheet.cell(row, 1, f"{row - 1:03d}")
+        sheet.cell(row, 2, smiles)
+    filled_template = io.BytesIO()
+    workbook.save(filled_template)
+    workbook.close()
+
+    files = {"file": (
+        "markush-molecules-template.xlsx", filled_template.getvalue(),
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )}))
+    )}
+    checked = good(client.post(project + "/imports?start=validate_only", files=files))
+    assert checked["job_id"] is None
+    state = good(client.get(project))
+    assert state["project"]["head_id"] is None and not state["jobs"]
+    assert [row["id"] for row in state["batch"]["records"]] == ["001", "002", "003"]
+    assert client.post(project + "/imports?start=validate_only", files=files).status_code == 409
+    assert good(client.get(project))["batch"]["id"] == checked["batch_id"]
+
+    # Retain coverage for clients using the existing opt-in draft endpoint.
+    imported = good(client.post(project + "/imports?auto_draft=true", files=files))
     wait_job(client, project, imported["job_id"])
     state = good(client.get(project))
     assert [row["id"] for row in state["batch"]["records"]] == ["001", "002", "003"]
@@ -1213,8 +1238,9 @@ def test_auto_draft_queues_unique_formula_and_keeps_the_grouped_version(project_
     route = f"{project}/revisions/{version}/total-formula"
     result = wait_job(client, project, unique["id"])
     assert result["status"] == status
+    preview = good(client.get(route))
+    assert preview["job_id"] == unique["id"]
     if status == "verified":
-        preview = good(client.get(route))
         assert preview["equivalent"] and not preview["preferred"]
         assert preview["check"]["validation"]["status"] == "expanded"
         assert client.post(route + "/save?confirm=true").status_code == 409
@@ -1411,8 +1437,10 @@ def test_assisted_formula_can_compare_an_exact_result_with_unresolved_positions(
         return candidate, {"model": stage1_assist.MODEL}
 
     monkeypatch.setattr(stage1_assist, "request_layout", return_same_formula)
-    assisted_job = good(client.post(route+"/assist"))["job_id"]
-    assert good(client.post(route+"/assist")) == {"job_id": assisted_job}
+    assert client.post(route+"/assist").status_code == 409
+    assert requests == []
+    assisted_job = good(client.post(route+"/assist?confirm_full_batch=true"))["job_id"]
+    assert good(client.post(route+"/assist?confirm_full_batch=true")) == {"job_id": assisted_job}
     client.app.state.worker.once(assisted=True)
     result = wait_job(client, project, assisted_job)
     assert requests == [["A", "B", "C"]]
@@ -1465,7 +1493,8 @@ def test_restore_historical_revision_creates_new_head_and_rejects_current(projec
     assert f"恢复至版本 {first_rev[:8]}" in view["revision"]["data"]["reason"]
 
 
-def test_save_total_formula_with_confirm_marks_done_and_reviewed(project_client):
+@pytest.mark.parametrize("manual", [False, True])
+def test_save_total_formula_with_confirm_marks_done_and_reviewed(project_client, manual):
     client, project = project_client
     data = (b"id,SMILES\nA,Fc1ccc(Cc2ccccn2)cc1\nB,Fc1ccc(CCc2ccccn2)cc1\n"
             b"C,Fc1ccc(COCc2ccccn2)cc1\n")
@@ -1478,6 +1507,18 @@ def test_save_total_formula_with_confirm_marks_done_and_reviewed(project_client)
     job = good(client.post(route))["job_id"]
     assert wait_job(client, project, job)["status"] == "verified"
 
+    if manual:
+        with client.app.state.store.connection(write=True) as db:
+            db.execute("""INSERT INTO workspace_manuscripts(project_id,batch_id,revision_id,actor,created,edits)
+                          SELECT project_id,batch_id,id,author,created,? FROM revisions WHERE id=?""",
+                       (json.dumps({"p1": "人工段落"}), version))
+        blocked = client.post(route + "/save?confirm=true")
+        assert blocked.status_code == 409 and "人工正文" in blocked.json()["detail"]
+        assert good(client.get(project))["project"]["head_id"] == version
+        saved = good(client.post(route + "/save"))
+        view = good(client.get(f"{project}/revisions/{saved['revision_id']}"))
+        assert view["manuscript"]["edits"] == 1 and not view["revision"]["reviewed_at"]
+        return
     saved = good(client.post(route + "/save?confirm=true"))
     assert saved["confirmed"] is True
     view = good(client.get(f"{project}/revisions/{saved['revision_id']}"))

@@ -5,25 +5,89 @@ import Fragment from './AssignmentFragment'
 import { ActionStatus, Field, Mol } from './common'
 
 const status = {automatic:'自动匹配',selected:'按选择采用',undecided:'拆分方式待选',protected:'受保护',
-  excluded:'本图排除',undo:'撤回拆分示例',invalid:'导入异常',unmatched:'暂未匹配'}
+  excluded:'本图排除',held:'暂不采用',undo:'撤回拆分示例',invalid:'导入异常',unmatched:'暂未匹配'}
 
-export function DrawingSummary({summary,saved}) {
+// Keep exceptions distinct, including their reasons and original identifiers.
+function MatchBreakdown({rows}) {
+  const groups=new Map()
+  for(const row of rows){
+    const label=[status[row.status]||row.status,row.retained.length?'沿用 '+row.retained.join('、'):'',
+      row.review?'核验有疑点':'',row.reason?.split('、').map(k=>issueName[k]||k).join('、')].filter(Boolean).join(' · ')
+    if(!groups.has(label))groups.set(label,{ids:[],normal:['automatic','selected'].includes(row.status)&&!row.review&&!row.reason})
+    groups.get(label).ids.push(row.id||'第 '+row.line+' 行')
+  }
+  return <div className="drawing-breakdown">
+    {Array.from(groups).sort((a,b)=>Number(a[1].normal)-Number(b[1].normal)).map(([label,{ids,normal}])=>
+      <p key={label}><strong className={normal?'':'drawing-risk'}>{label}（{ids.length}）</strong>{ids.join('、')}</p>)}
+  </div>
+}
+
+export function FormulaImpact({view}){
+  if(!view?.before.count)return null
+  const {before,groups}=view
+  const changed=groups.length!==before.count
+  const statements=[]
+  if(changed)statements.push('保存后由 '+before.count+' 式变为 '+groups.length+' 式')
+  for(const [index,g] of groups.entries()){
+    const prefix=groups.length>1?'第 '+(index+1)+' 式 · ':''
+    const info=[]
+    if(changed)info.push((g.adopted===0?'沿用原式 ':g.adopted===g.count?'本次采用 ':'共 ')+g.count+' 条')
+    if(before.count===1&&g.adopted){
+      const removed=before.labels.filter(k=>!g.labels.includes(k))
+      if(removed.length)info.push('不再使用 '+removed.join('、'))
+      for(const k of g.labels.filter(k=>!before.labels.includes(k))){
+        const actual=g.observed[k]
+        const allowed=g.choices[k]
+        info.push('新增 '+k+(g.hydrogen.includes(k)?'，本式均为 H':actual?.length?
+          '，允许 '+allowed.join('、')+'，本式实际为 '+actual.join('、'):''))
+      }
+    }
+    if(changed&&!g.adopted){
+      const kept=g.labels.filter(k=>groups.some(other=>other.adopted&&!other.labels.includes(k)))
+      if(kept.length)info.push('保留 '+kept.join('、'))
+    }
+    if(info.length)statements.push(prefix+info.join('，'))
+  }
+  if(!statements.length)return null
+  return <div className="drawing-impact" aria-label="通式变化">
+    {statements.map((s,i)=>i?<div key={i}>{s}</div>:<strong key={i}>{s}</strong>)}
+  </div>
+}
+
+export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
   if (!summary) return null
-  const {rows,applied,total,verified,retained} = summary
-  return <details className="drawing-summary">
-    <summary>
-      {saved?'本图采用':'本图拟采用'} {applied} / {total}{retained>0&&' · 沿用原组 '+retained+' 条'}
-      {!saved&&' · 可还原原分子 '+verified+' / '+total}
-    </summary>
-    {saved&&<p>保存时可还原原分子 {verified} / {total}</p>}
-    <p>请另行核对取代基位置和权利要求覆盖范围。</p>
-    <div>{rows.map(row=><p key={row.line}>
-      <b>{row.id||'第 '+row.line+' 行'}</b> · {status[row.status]}
-      {row.retained.length>0&&' · 沿用 '+row.retained.join('、')}
-      {row.review&&' · 核验有疑点'}
-      {row.reason&&' · '+row.reason.split('、').map(k=>issueName[k]||k).join('、')}
-    </p>)}</div>
-  </details>
+  const {applied,total,verified,retained} = summary
+  const held=new Set(heldBack)
+  const rows=held.size?summary.rows.map(row=>row.status==='undecided'&&held.has(row.id)
+    ? {...row,status:'held'}:row):summary.rows
+  const flagged=rows.filter(r=>r.review).length
+  const counts=new Map()
+  const retainedUnmatched=rows.filter(r=>r.status==='unmatched'&&r.retained.length).length
+  const otherRetained=retained-retainedUnmatched
+  if(plan)for(const row of rows){
+    if(!['automatic','selected'].includes(row.status))counts.set(row.status,(counts.get(row.status)||0)+1)
+  }
+  return <>
+    {plan&&<FormulaImpact view={plan.formula_view}/>}
+    {plan&&<div className="drawing-metrics" aria-label="本次核验">
+      <span>本图拟采用 <b>{applied} / {total}</b></span>
+      <span>整稿还原 <b>{verified} / {total}</b></span>
+      <span>系统正文覆盖 <b>{plan.scope_covered??'—'} / {total}</b></span>
+    </div>}
+    {plan&&plan.scope_covered>verified&&<span className="v2-warn">正文覆盖数多出 {plan.scope_covered-verified} 条，仍需验证还原。</span>}
+    <details className="drawing-summary">
+      <summary>
+        {combined?'整稿还原 '+verified+' / '+total+' · 查看明细':plan?'匹配明细':<>{saved?'本图采用':'本图拟采用'} {applied} / {total}{!saved&&<> · 整稿还原 {verified} / {total}</>}</>}
+        {Array.from(counts,([key,n])=><span key={key} className="drawing-risk"> · {status[key]||key} {n} 条
+          {key==='unmatched'&&retainedUnmatched>0&&(retainedUnmatched===n?'，均沿用原式':'，其中 '+retainedUnmatched+' 条沿用原式')}</span>)}
+        {!combined&&!plan&&retainedUnmatched>0&&' · 未匹配中 '+retainedUnmatched+' 条沿用原式'}
+        {otherRetained>0&&' · '+(retainedUnmatched?'另有 ':'')+otherRetained+' 条沿用原式'}
+        {flagged>0&&<strong className="drawing-risk"> · {flagged} 条核验有疑点</strong>}
+      </summary>
+      {saved&&<p>保存时可还原原分子 {verified} / {total}</p>}
+      <MatchBreakdown rows={rows}/>
+    </details>
+  </>
 }
 
 function mostDistinct(ids,options) {
@@ -39,7 +103,7 @@ function mostDistinct(ids,options) {
   return {example,count}
 }
 
-export function PositionChoices({positions,position,onChange,matching,individual,available,preselected}) {
+export function PositionChoices({positions,position,onChange,matching,individual,available,preselected,prominent}) {
   const menu = positions.map(p=>({...p,options:new Map(Object.entries(p.options_by_id)),ids:matching(p)}))
   const examples = [...individual].filter(([id,value])=>value&&available(id))
   for (const item of menu) {
@@ -50,20 +114,41 @@ export function PositionChoices({positions,position,onChange,matching,individual
   const candidate = aligned.length===1&&aligned[0]
   const {example,count} = mostDistinct(aligned[0]?.ids||[],aligned.map(p=>p.options))
   return <>
-    <Field label="跨类按位置选择">
+    {prominent?<section aria-label="批量设置切分位置">
+      <div className="drawing-position-heading">
+        <strong>批量处理 · 选择切分位置</strong>
+        {position?<button type="button" className="text-button" onClick={()=>onChange('')}>取消批量选择</button>
+          :<span>也可在下方逐类核对</span>}
+      </div>
+      <div className="drawing-position-options">
+        {menu.map(p=>{
+          const parts=/^(.+?)（(.+)）$/.exec(p.title)
+          const selected=p.id===position
+          return <button type="button" key={p.id} aria-pressed={selected}
+            disabled={!p.ids.length} onClick={()=>onChange(p.id)}>
+            <strong>{parts?.[1]||p.title}</strong>
+            <span>{selected?'已选 ':''}{p.ids.length} 条</span>
+            {parts&&<small>{parts[2]}</small>}
+            {!!examples.length&&<small>{p.conflicts?p.conflicts+' 条与已选不同':
+              p.unknown?p.unknown+' 条无法对照':'与已选相符'}</small>}
+          </button>
+        })}
+      </div>
+    </section>:<Field label="批量设置切分位置">
       <select value={position} onChange={e=>onChange(e.target.value)}>
         <option value="">不统一选择，逐类核对</option>
         {menu.map(p=><option key={p.id} value={p.id}>{p.title} · {p.ids.length} 条
           {examples.length>0&&(p.conflicts?' · '+p.conflicts+' 条与已选不同'
             :p.unknown?' · '+p.unknown+' 条无法对照':' · 与已选相符')}</option>)}
       </select>
-    </Field>
-    <p>{menu.some(p=>p.ids.length)?'只填入未选编号，保留上次的拆分示例、单独调整和例外。':'没有可统一填入的编号，可逐类调整。'}</p>
+    </Field>}
+    {(!prominent||individual.size>0||!menu.some(p=>p.ids.length))&&
+      <p>{menu.some(p=>p.ids.length)?'只填入未选编号，保留上次的拆分示例、单独调整和例外。':'没有可统一填入的编号，可逐类调整。'}</p>}
     {!preselected&&!!examples.length&&<p>{candidate
       ? '只有“'+candidate.title+'”与已选的 '+examples.length+' 条均相符。请核对是否沿用。'
       : aligned.length?'有 '+aligned.length+' 种位置与已选的 '+examples.length+' 条均相符。'
       :'暂无一种位置能解释全部已选拆分方式。'}</p>}
-    {count>1&&<p>编号 {example} 在{examples.length?'相符的':'这些'}位置方案中有 {count} 种不同拆分方式，可优先对照。</p>}
+    {count>1&&(!prominent||!position)&&<p>编号 {example} 在{examples.length?'相符的':'这些'}位置方案中有 {count} 种不同拆分方式，可优先对照。</p>}
   </>
 }
 
@@ -218,24 +303,32 @@ function ModelAdvice({advice,single,onPick,context,anchor}) {
   </section>
 }
 
-export default function DrawingReview({report,advice,single,anchor,onPick,onScope,context}) {
+export default function DrawingReview({report,advice,single,anchor,onPick,onScope,context,compact}) {
   if (!report) return null
   const {questions,preflight,attempts,comparisons,alternatives} = report
   const skipped = comparisons.reduce((n,c)=>n+c.skipped,0)
-  const reasons = [...new Set(questions.map(q=>q.reason).filter(Boolean))]
+  const reasons = new Map()
+  for(const {reason,family,ids} of questions){
+    const key=reason||'待确认拆分方式'
+    if(!reasons.has(key))reasons.set(key,{families:[],count:0})
+    const entry=reasons.get(key)
+    entry.families.push(family.slice(1))
+    entry.count+=ids.length
+  }
   return <>
   <ModelAdvice context={context} advice={advice} single={single} anchor={anchor} onPick={onPick}/>
   <section className="drawing-review" aria-label="自动检查">
-    <strong>{report.question_count?'本机初筛 · 分配结果需核对':'当前没有待选拆分方式'}
-      {skipped>0&&' · 另有 '+skipped+' 个候选未做整稿预览'}</strong>
-    {reasons.slice(0,2).map(reason=><p key={reason}>{reason}</p>)}
-    {questions.length>1&&<details><summary>查看各类待选原因</summary>
-      {questions.map(q=><p key={q.family}>第 {q.family.slice(1)} 类（{q.ids.length} 条） · {q.reason}</p>)}
-    </details>}
-    {report.drawing_summary&&<p className={preflight.extra_count||!preflight.scope_complete?'drawing-risk':''}>
-      {preflight.scope_complete?'已核算正文范围，发现 '+preflight.extra_count+' 个额外结构'
-        :'正文范围尚未核完，'+(preflight.extra_count?'至少发现 '+preflight.extra_count+' 个额外结构':'暂未发现额外结构')}。
-      {report.preview_id&&'可确认保存，取代基位置和保护范围仍需专业复核。'}
+    {(skipped>0||questions.length>0)&&<div className={compact?'drawing-review-line':undefined}>
+      {skipped>0&&<span className="drawing-risk">{skipped} 个候选未做整稿预览</span>}
+      {[...reasons.keys()].some(r=>r.includes('试算上限'))&&<span className="drawing-risk">已到自动试算上限，请人工核对</span>}
+      {questions.length>0&&<details><summary>{compact?'查看待选原因':'查看各类待选原因'}</summary>
+        {Array.from(reasons,([reason,{families,count}])=>
+          <p key={reason}>第 {families.join('、')} 类（{count} 条） · {reason}</p>)}
+      </details>}
+    </div>}
+    {report.drawing_summary&&(!preflight.scope_complete||preflight.extra_count>0)&&<p className="ws-scope-note">
+      {!preflight.scope_complete&&'组合范围尚未核完'}
+      {preflight.extra_count>0&&(preflight.scope_complete?'清单外结构 ':' · 清单外结构至少 ')+preflight.extra_count+' 个'}
     </p>}
     {preflight.preference_review&&<p className="field-error">偏好待确认 · {preflight.preference_review}</p>}
     {preflight.blocked_reasons?.map((s,i)=><p className="field-error" key={i}>{s}</p>)}
@@ -247,9 +340,9 @@ export default function DrawingReview({report,advice,single,anchor,onPick,onScop
         <p>{a.label} · 还原 {a.verified} 条 · 额外结构{a.scope_complete?' ':'至少 '}{a.extra_count} 个</p>
         <button type="button" className="button secondary small" onClick={()=>onScope(a.key)}>保存前检查{a.label}</button>
       </div>)}
-      <p>请核对是否允许直连、氢或自由组合。保存前检查不会改稿，确认保存后可以撤回拆分方式。</p>
+      <p>请核对是否允许直连、氢或自由组合。</p>
     </div>}
-    {comparisons.length>0&&<details><summary>查看各拆分方式的分子还原情况与覆盖范围</summary>
+    {comparisons.length>0&&<details><summary>{compact?'比较还原与覆盖范围':'查看各拆分方式的分子还原情况与覆盖范围'}</summary>
       {attempts>0&&<p>已比较 {attempts} 个方案</p>}
       {comparisons.map(c=><div key={c.family}>
         <b>第 {c.family.slice(1)} 类</b>

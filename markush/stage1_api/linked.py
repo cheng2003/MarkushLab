@@ -21,8 +21,8 @@ from ..stage1_lineage import trace_sources
 from ..storage import decode, digest, encode
 from ..chain_advisor import compare_chain_plans
 from ..stage1_repair import RepairFeedback, evaluate_repair, preview_repair, repair_group, selected_classes
-from ..work import coverage_snapshot
-from ..routes import scoped
+from ..claim_coverage import coverage_snapshot
+from ..project_access import scoped
 from .previews import preview_user
 from .formulas import editable_stage1_rules
 

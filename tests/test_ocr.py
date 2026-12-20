@@ -187,7 +187,8 @@ def test_hybrid_vision_polishes_ocr_and_supports_on_demand_ai_read(tmp_path, mon
     monkeypatch.setattr(pdf_vision, "enabled", lambda: True)
     vision_calls = []
 
-    def fake_transcribe(path, pages, progress, stop, *, model=None):
+    def fake_transcribe(path, pages, progress, stop, *, model=None, priority=None, before_send=None):
+        assert before_send()
         vision_calls.append(list(pages))
         return {p: f"{1 if p == 1 else 11}. 一种药物组合物，包含权利要求1-10任意一项所述的化合物（第{p}页精读）。"
                 for p in pages}, []

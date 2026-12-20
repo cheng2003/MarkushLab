@@ -2,11 +2,11 @@ import React,{useEffect,useRef,useState} from 'react'
 import {Download, FileInput, History} from 'lucide-react'
 import {api} from '../api'
 import {Busy, Modal, Mol} from '../common'
+import {atomChoices, atomText} from '../drawingInput'
 
 const kinds={atom:'原子标签',length:'数量标签',ring:'环系标签',link:'连接基',multiple:'多端片段',substituent:'取代位'}
 
-function Clipboard({onRead,onChange,busy}) {
-  const [text,setText]=useState('')
+function Clipboard({onRead,onChange,busy,text,setText}) {
   const [notice,setNotice]=useState('')
   async function pasteObject(){
     setNotice('')
@@ -21,10 +21,6 @@ function Clipboard({onRead,onChange,busy}) {
       }
       setNotice('浏览器没有提供结构对象。可直接粘贴结构文本或拖入 CDX 文件。')
     }catch{setNotice('未能读取剪贴板。可粘贴文本或选择结构文件。')}
-  }
-  function read() {
-    const ext=/^\s*<(?:\?xml|CDXML)/i.test(text)?'cdxml':/M  END/.test(text)?'mol':'smi'
-    onRead(new File([text],'clipboard.'+ext))
   }
   function paste(e) {
     if(busy||!e.clipboardData)return
@@ -45,12 +41,11 @@ function Clipboard({onRead,onChange,busy}) {
       aria-label="粘贴通式文本" placeholder="粘贴 ChemDraw SMILES、MOL 或 CDXML 文本" rows={4}/>
     {navigator.clipboard?.read&&<button type="button" className="text-button" disabled={busy} onClick={pasteObject}>从剪贴板读取结构对象</button>}
     {notice&&<small role="status">{notice}</small>}
-    <small>可以粘贴浏览器提供的结构文本或文件。如果只收到图片或原生对象，请用 CDX、CDXML 或 MOL 文件。</small>
-    <button className="button secondary" disabled={busy||!text.trim()} onClick={read}>识别并预览</button>
+    <small>粘贴后只有图片时，请导入 CDX、CDXML 或 MOL 文件。</small>
   </div>
 }
 
-export function FormulaIntake({drawing,locked}) {
+export function FormulaIntake({drawing,locked,secondary=false}) {
   const [open,setOpen]=useState(false)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
@@ -59,7 +54,13 @@ export function FormulaIntake({drawing,locked}) {
   const [siteModes,setSiteModes]=useState({})
   const [resolved,setResolved]=useState(null)
   const [problem,setProblem]=useState('')
+  const [text,setText]=useState('')
+  const [source,setSource]=useState(null)
+  const [atoms,setAtoms]=useState('')
+  const [ignoreMaps,setIgnoreMaps]=useState(false)
+  const [instruction,setInstruction]=useState('')
   const input=useRef()
+  const advanced=useRef()
   const chosen=Object.values(siteModes).filter(s=>s.mode)
   const active=preview?.sites.find(s=>s.index===focus)
   const settings=siteModes[active?.port]||{mode:'',low:0,high:3}
@@ -69,11 +70,25 @@ export function FormulaIntake({drawing,locked}) {
   }
   async function resolve(){
     setBusy(true);setProblem('')
-    try{setResolved(await api('/workspace/formula/resolve',{method:'POST',body:{core:preview.core,sites:chosen}}))}
+    try{setResolved(await api('/workspace/formula/resolve',{method:'POST',body:{
+      core:preview.core,atom_choices:preview.atom_choices,sites:chosen,
+    }}))}
     catch(e){setProblem(e.message)}
     finally{setBusy(false)}
   }
-  function reset() {setSiteModes({});setResolved(null);setProblem('');setPreview(null);setError('');setFocus(null)}
+  function reset() {setSiteModes({});setResolved(null);setProblem('');setPreview(null);setError('');setFocus(null);setIgnoreMaps(false)}
+  function show(value) {
+    reset();setSource(null);setText('');setAtoms('');setInstruction('');setOpen(value)
+  }
+  function loadFile(file) {
+    if(!file||busy)return
+    setSource(file);setText('')
+    read(file)
+  }
+  function inspect() {
+    const ext=/^\s*<(?:\?xml|CDXML)/i.test(text)?'cdxml':/M  END/.test(text)?'mol':'smi'
+    read(source||new File([text],'clipboard.'+ext))
+  }
   async function read(file) {
     if(!file||busy) return
     reset()
@@ -82,36 +97,62 @@ export function FormulaIntake({drawing,locked}) {
       if(file.size>1024*1024) throw new Error('结构文件不能超过 1 MB。')
       const body=new FormData()
       body.append('file',file)
+      const choices=atomChoices(atoms)
+      if(choices)body.append('atom_choices',JSON.stringify(choices))
       const data=await api('/workspace/formula',{method:'POST',body})
+      if(choices&&atomText(choices)!==atomText(data.atom_choices||{}))
+        throw new Error('未能完整读取 X 位取值，请检查通式和服务版本。')
       setPreview(data)
+      if(data.ignored_maps?.length&&advanced.current)advanced.current.open=true
       setFocus(data.sites.find(s=>s.configurable&&['atom','length'].includes(s.kind))?.index??null)
     } catch(e) {setError(e.message)}
     finally {setBusy(false)}
   }
+  const unconfirmed=!!preview?.ignored_maps?.length&&!ignoreMaps
+  const blocked=locked||unconfirmed||!!chosen.length&&!resolved
   function accept(match) {
-    const formula=resolved||{core:preview.core}
-    if(match)drawing.current.openFormula(formula,true)
-    else drawing.current.openCanvas(null,formula)
-    setOpen(false)
-    reset()
+    if(blocked)return
+    const formula={...(resolved||{core:preview.core,x_sites:preview.x_sites,atom_choices:preview.atom_choices}),
+      instruction:instruction.trim()}
+    if(match){
+      drawing.current.openFormula(formula,true)
+      show(false)
+    }else{
+      // Keep the original file, its site decisions and preferences until the
+      // canvas either submits its own structure or returns to this intake.
+      setOpen(false)
+      drawing.current.openCanvas(null,formula,[],()=>setOpen(true))
+    }
   }
   return <>
-    <button className="button primary" disabled={locked} onClick={()=>{reset();setOpen(true)}}>
+    <button className={'button '+(secondary?'secondary':'primary')} disabled={locked} onClick={()=>show(true)}>
       <FileInput size={16}/>导入或粘贴通式</button>
-    {open&&<Modal wide title="载入已有通式" pending={busy} onClose={()=>{if(!busy)setOpen(false)}}>
+    {open&&<Modal wide title="载入已有通式" pending={busy} onClose={()=>{if(!busy)show(false)}}>
       <div className="ws-intake">
         <section><h3>从 ChemDraw 或文件载入</h3>
           <input ref={input} hidden aria-label="选择通式文件" type="file" accept=".cdx,.cdxml,.mol,.smi,.smiles,.txt"
-            onChange={e=>{read(e.target.files[0]);e.target.value=''}}/>
+            onChange={e=>{loadFile(e.target.files[0]);e.target.value=''}}/>
           <button className="ws-file" disabled={busy} onClick={()=>input.current.click()}
             onDragOver={e=>e.preventDefault()} onDrop={e=>{
               e.preventDefault()
               if(e.dataTransfer.files.length!==1){reset();setError('请一次拖入一张通式。');return}
-              read(e.dataTransfer.files[0])
+              loadFile(e.dataTransfer.files[0])
             }}>
-            <FileInput/><strong>选择或拖入一张通式</strong><span>CDX · CDXML · MOL · SMILES，最大 1 MB</span>
+            <FileInput/><strong>{source?.name||'选择或拖入一张通式'}</strong><span>CDX · CDXML · MOL · SMILES，最大 1 MB</span>
           </button>
-          <Clipboard onRead={read} onChange={reset} busy={busy}/>
+          <Clipboard onRead={loadFile} onChange={()=>{setSource(null);reset()}} {...{busy,text,setText}}/>
+          <details className="ws-advanced" ref={advanced}>
+            <summary>高级设置 · X 位取值与拆分要求</summary>
+            <label>X 位取值
+              <input className="mono" disabled={busy} maxLength={250} value={atoms} placeholder="X1=CH/N；X2=O/S"
+                onChange={e=>{setAtoms(e.target.value);reset()}}/>
+            </label>
+            <small>有明确原子映射的通式可在这里定义 X 位。普通映射号不会自动成为变量。</small>
+            <label>拆分要求（选填）
+              <input disabled={busy} value={instruction} maxLength={300} onChange={e=>setInstruction(e.target.value)}/>
+            </label>
+          </details>
+          <button className="button secondary" disabled={busy||(!text.trim()&&!source)} onClick={inspect}>识别并预览</button>
         </section>
         <section className="ws-proof">
           <h3>核对结构和连接端</h3>
@@ -119,6 +160,7 @@ export function FormulaIntake({drawing,locked}) {
             <><div className="ws-site-map"><img src={'data:image/svg+xml;base64,'+preview.diagram} alt="导入的通式预览"/>
                 {preview.sites.map(site=><button key={site.port} type="button" aria-label={'定位变量 '+site.label}
                   aria-pressed={focus===site.index} onClick={()=>setFocus(site.index)} style={{left:site.x+'%',top:site.y+'%'}}/>)}</div>
+              {preview.atom_choices&&<b>已指定 {atomText(preview.atom_choices)}</b>}
               <div className="ws-buttons">{preview.sites.map(site=><button key={site.port} className="ws-pill"
                 aria-pressed={focus===site.index} onClick={()=>setFocus(focus===site.index?null:site.index)}>
                 {site.label} · {kinds[site.kind]} · {site.bonds} 个连接端{site.linked&&!site.configurable?' · 变量相连':''}</button>)}</div>
@@ -128,9 +170,11 @@ export function FormulaIntake({drawing,locked}) {
                   <select aria-label="变量含义" value={settings.mode} onChange={e=>changeSite({mode:e.target.value})}>
                     <option value="">保留原片段标签</option>
                     <option value="rename">修改图中标签</option>
-                    {active.configurable&&(active.ring?<option value="aromatic">芳香环内 CH / N</option>:<>
-                      <option value="hetero">两个单键之间的 O / S</option>
-                      <option value="length">亚甲基重复次数</option>
+                    {active.configurable&&(active.terminal?<option value="terminal">末端双键 O / S</option>:
+                    <>
+                      {active.ring&&<option value="aromatic">芳香环内 CH / N</option>}
+                      {active.two_singles&&<option value="hetero">两个单键之间的 O / S</option>}
+                      {!active.ring&&active.two_singles&&<option value="length">亚甲基重复次数</option>}
                     </>)}
                   </select>
                 </label>
@@ -146,16 +190,18 @@ export function FormulaIntake({drawing,locked}) {
               {problem&&<p className="field-error" role="alert">{problem}</p>}
               {resolved&&<div className="ws-config">
                 <b>匹配时采用下图</b>
-                <p>{resolved.mapped.map(m=>m.original+' → '+m.label+(m.mode==='aromatic'?'（CH / N）':m.mode==='hetero'?'（O / S）':'')).join('，')}</p>
+                <p>{resolved.mapped.map(m=>m.original+' → '+m.label+(m.mode==='aromatic'?'（CH / N）':['hetero','terminal'].includes(m.mode)?'（O / S）':'')).join('，')}</p>
                 <Mol compact smiles={resolved.core} xSites={resolved.x_sites} alt="变量定义后的通式"/>
               </div>}
-              <small>原图共 {preview.sites.length} 个变量标签 · {preview.stereo} 处潜在立体信息 · {preview.unspecified} 处未指定</small>
+              <small>原图共 {preview.sites.length+(preview.x_sites||0)} 个变量标签 · {preview.stereo} 处潜在立体信息 · {preview.unspecified} 处未指定</small>
               {preview.warnings.map(t=><p key={t} className="v2-warn">{t}</p>)}
+              {!!preview.ignored_maps?.length&&<label className="check-inline"><input type="checkbox" checked={ignoreMaps}
+                onChange={e=>setIgnoreMaps(e.target.checked)}/>将映射号 {preview.ignored_maps.join('、')} 仅作为编号，不设置 X 位</label>}
               <div className="ws-buttons">
-                <button className="button secondary" disabled={locked||!!chosen.length&&!resolved} onClick={()=>accept(false)}>先修改通式</button>
-                <button className="button primary" disabled={locked||!!chosen.length&&!resolved} onClick={()=>accept(true)}>确认通式并匹配整批</button>
+                <button className="button secondary" disabled={blocked} onClick={()=>accept(false)}>先修改通式</button>
+                <button className="button primary" disabled={blocked} onClick={()=>accept(true)}>匹配全部化合物</button>
               </div>
-            </>:<p>选择文件或粘贴结构表达式后，在这里检查变量与立体信息。确认前不会启动匹配。</p>}
+            </>:<p>识别后请核对变量与立体构型。</p>}
         </section>
       </div>
     </Modal>}

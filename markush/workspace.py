@@ -4,9 +4,11 @@ from typing import Literal
 from fastapi import Depends, HTTPException
 from pydantic import Field
 
-from .contracts import Revision, Strict
+from .contracts import Strict
 from .stage1_api.selection import Choices, StructurePin
-from .storage import audit, decode, encode, enqueue, now, save_revision, uid
+from .storage import audit, decode, encode, enqueue, now, uid
+from .work import save_first_groups
+from .workspace_runs import DesignRequest, identities, identify, read_runs, slot_for
 
 
 class Cursor(Strict):
@@ -35,6 +37,7 @@ class CanvasDraft(Strict):
 class Adopt(Strict):
     job_id: str = Field(min_length=1, max_length=80)
     confirmed: bool = Field(strict=True)
+    goal: Literal["balanced", "series"] | None = None
 
 
 def initialize(store):
@@ -73,10 +76,6 @@ def _valid(row):
     return bool(row.get("key") and not row.get("problems"))
 
 
-def _key(batch):
-    return "workspace:scaffolds:" + batch
-
-
 def install_workspace(api, store, worker, current, access, scoped, job_view, layering_enabled_for):
     def active(db, project, batch, user):
         state = access(db, project, user)
@@ -97,8 +96,7 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
                 return result
             source = scoped(db, "batches", project, batch)
             records = decode(source["records"])
-            job = db.execute("SELECT * FROM jobs WHERE project_id=? AND request_key=?",
-                             (project, _key(batch))).fetchone()
+            designs = read_runs(db, project, batch, records, job_view)
             coverage = db.execute("""SELECT * FROM jobs WHERE project_id=? AND target=?
                                      AND kind='coverage'""", (project, state["head_id"])).fetchone()
             valid = [row for row in records if _valid(row)]
@@ -106,12 +104,17 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
                 SELECT id,parent_id,0 FROM revisions WHERE project_id=? AND batch_id=? AND id=? AND stage=1
                 UNION ALL SELECT r.id,r.parent_id,n+1 FROM revisions r JOIN trail ON r.id=trail.parent_id
                 WHERE r.project_id=? AND r.batch_id=? AND r.stage=1 AND n<50
-            ) SELECT id FROM trail WHERE n>0 ORDER BY n""", (project,batch,state["head_id"],project,batch))
+            ) SELECT id, EXISTS (
+                SELECT 1 FROM jobs j WHERE j.project_id=? AND j.kind='coverage' AND j.target=trail.id
+                AND j.status='done' AND j.result IS NOT NULL
+            ) AS calculated FROM trail WHERE n>0 ORDER BY n""",
+                (project, batch, state["head_id"], project, batch, project)).fetchall()
             return {**result, "previous": [a["id"] for a in ancestry],
+                    "last_calculated": next((a["id"] for a in ancestry if a["calculated"]), None),
                     "batch": dict(id=batch, records=records, filename=source["filename"],
                                             valid=len(valid), unique=len({r["key"] for r in valid})),
                     "cursor": _cursor(db, project, batch, user["id"]),
-                    "design": job_view(job) if job else None,
+                    "design": designs.pop("balanced", None), "design_runs": designs,
                     "coverage": job_view(coverage, False) if coverage else None}
 
     @api.put("/api/projects/{project}/batches/{batch}/workspace/cursor")
@@ -147,7 +150,8 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
 
     @api.put(canvases)
     def save_canvas(project: str, batch: str, body: CanvasDraft, user=Depends(current)):
-        from .chemistry import atom_variable_positions, draft_formula_molfile_to_smiles, molecule
+        from .chemistry import draft_formula_molfile_to_smiles, molecule
+        from .chem_sites import checked_atom_sites
         from .structure_locks import validate
 
         with store.connection() as db:
@@ -156,9 +160,7 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
         core = draft_formula_molfile_to_smiles(body.molfile)
         count = len(body.choices)
         mol = molecule(core)
-        if {a.GetAtomMapNum() for a in mol.GetAtoms() if a.GetAtomicNum() and a.GetAtomMapNum()} != set(range(1, count+1)):
-            raise ValueError("请补全 X 位及取值。")
-        atom_variable_positions(mol, count, atom_choices=body.choices or None)
+        checked_atom_sites(mol, body.choices or None)
         group = dict(core=core, x_sites=count, atom_choices=body.choices or None)
         pins = [validate(pin.model_dump(), group) for pin in body.pins]
         owner = (project, batch, user["id"])
@@ -227,15 +229,22 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
             return {"id": identifier}
 
     @api.post("/api/projects/{project}/batches/{batch}/design-runs", status_code=202)
-    def preview_designs(project: str, batch: str, user=Depends(current)):
+    def preview_designs(project: str, batch: str, body: DesignRequest | None = None, user=Depends(current)):
+        request = body or DesignRequest()
+        slot = slot_for(request)
         with store.connection(write=True) as db:
-            active(db, project, batch, user)
+            state = active(db, project, batch, user)
+            if "expected_head" in request.model_fields_set and request.expected_head!=state["head_id"]:
+                raise HTTPException(409, "当前稿已变化，请刷新后重新预览。")
             source = scoped(db, "batches", project, batch)
             records = decode(source["records"])
             if not any(map(_valid, records)):
                 raise HTTPException(422, "没有可用于计算的有效输入。")
             # Intentionally omit draft_author. A late result can never adopt itself.
-            job = enqueue(db, project, "scaffolds", batch, {"records": records, "workspace_compare": True}, _key(batch))
+            key, identity = next((key, spec) for key, (name, spec) in identities(batch, records).items()
+                                 if name==slot and spec is not None)
+            job = enqueue(db, project, "scaffolds", batch,
+                          dict(records=records, workspace_compare=True, design=identity), key)
         worker.wake.set()
         return {"job_id": job}
 
@@ -245,17 +254,16 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
         with store.connection(write=True) as db:
             state = active(db, project, batch, user)
             job = scoped(db, "jobs", project, body.job_id)
-            if (not body.confirmed or state["head_id"] is not None or job["target"] != batch
-                    or job["request_key"] != _key(batch) or job["kind"] != "scaffolds"
-                    or job["status"] != "done"):
-                raise HTTPException(409, "只能明确采用本批已完成的首次预览。当前稿已变化时请在原稿上编辑。")
             records = decode(scoped(db, "batches", project, batch)["records"])
-            groups = [group for item in decode(job["result"])["candidates"] for group in item["groups"]]
-            if not groups or records != decode(job["payload"])["records"]:
+            slot = identify(job, batch, records, identities(batch, records))
+            if (not body.confirmed or state["head_id"] is not None or job["status"]!="done"
+                    or slot not in ("balanced","series") or (body.goal and body.goal!=slot)):
+                raise HTTPException(409, "只能明确采用本批已完成的首次预览。当前稿已变化时请在原稿上编辑。")
+            result = save_first_groups(db, project, batch, decode(job["result"]), records,
+                                       author=user["id"], title="自动生成的基础通式",
+                                       action="revision.adopt_first_design")
+            if result is None:
                 raise HTTPException(409, "没有可用的本批候选，请检查输入或手绘通式。")
-            rules = Revision(batch_id=batch, stage=1, title="自动生成的基础通式", groups=groups)
-            result = save_revision(db, project, user["id"], rules.model_dump(), records, [],
-                                   "revision.adopt_first_design", auto_total=True)
             audit(db, project, user["id"], "workspace.adopt_source", body.job_id)
         worker.wake.set()
         return result

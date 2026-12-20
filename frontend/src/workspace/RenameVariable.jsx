@@ -24,7 +24,7 @@ export default function RenameVariable({workspace,column,path,onClose}) {
     } catch(e){setError(e.message)}
     finally{setBusy(false)}
   }
-  return <Modal title="修改变量名称" pending={busy} onClose={()=>{if(!busy)onClose()}}>
+  return <Modal title="变量改名" pending={busy} onClose={()=>{if(!busy)onClose()}}>
     <form className="ws-export" onSubmit={submit}>
       <strong>{column.group} · 当前名称 {column.label}</strong>
       <label>新名称<input type="text" autoFocus maxLength={12} value={label} disabled={busy}

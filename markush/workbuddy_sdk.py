@@ -271,7 +271,7 @@ class TaskSession:
                 self.prepared = warm = False
                 self.runner.initialize(end)
         wait = round(1000*(time.monotonic()-began))
-        if before_send is not None and before_send() is False:
+        if local_only() or (before_send is not None and before_send() is False):
             raise WorkBuddySDKError("任务或访问权限已更新，已停止发送结构。")
         reply = self.runner.exchange(prompt, images, end)
         if (reply.get("model") != MODEL or type(reply.get("turn")) is not int or reply["turn"] != self.turn
@@ -365,7 +365,7 @@ def complete(
         queued = time.monotonic()
         with GATE.slot(priority=priority, on_wait=on_wait if attempt == 0 else None, deadline=deadline):
             queue_seconds += time.monotonic()-queued
-            if before_send is not None and before_send() is False:
+            if local_only() or (before_send is not None and before_send() is False):
                 raise WorkBuddySDKError("任务或访问权限已更新，已停止发送结构。")
             remaining = timeout if deadline is None else min(timeout, deadline-time.monotonic())
             if remaining <= 0:

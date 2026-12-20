@@ -3,7 +3,7 @@ from time import monotonic
 
 from rdkit import Chem, rdBase
 
-from .chemistry import atom_variable_count, core_site_labels, molecule
+from .chemistry import atom_variable_count, core_site_labels, molecule, x1_atom
 from .storage import encode, fingerprint
 from .total_formula import propose_total_formula
 from .workspace_compare import align, recommend, valid_rows, Selection, Experiment
@@ -13,8 +13,9 @@ from .workspace_proposals import experiment, evaluate
 def geometry(group):
     mol = molecule(group["core"])
     atoms = atom_variable_count(group)
+    sites = [f"X{i+1}" for i in range(atoms)]+list(core_site_labels(mol).values())
     return dict(fixed=mol.GetNumHeavyAtoms()-atoms, rings=mol.GetRingInfo().NumRings(),
-                variables=len(core_site_labels(mol))+atoms)
+                variables=len(sites), sites=sites)
 
 
 def signature(formula):
@@ -37,34 +38,99 @@ def _labels(group):
                 or ({f"X{i+1}": ["CH", "N"] for i in range(count)} if count else None))
 
 
-def compare_designs(rows, candidates, progress):
+def _explicit_sites(group):
+    """Only break ties. Do not infer CH for a carbon, or change a supplied domain."""
+    domains = group.get("atom_choices") or {}
+    if not domains:
+        return 0
+    return sum(x1_atom(atom) and "CH" in domains.get(f"X{atom.GetAtomMapNum()}", ())
+               for atom in molecule(group["core"]).GetAtoms() if atom.GetAtomMapNum())
+
+
+def search_budget(rows, groups, *, single, extended):
+    """Soft seconds for cross-series search, excluding the initial decomposition."""
+    mols = [molecule(key) for key in sorted({r["key"] for r in rows})]
+    sizes = [mol.GetNumHeavyAtoms() for mol in mols]
+    rings = [mol.GetRingInfo().NumRings() for mol in mols]
+    sites = max((geometry(g)["variables"] for g in groups), default=0)
+    variation = max(sizes) - min(sizes) + 3 * (max(rings) - min(rings))
+    complexity = sum(sizes) / len(sizes) + 4 * max(rings) + min(20, variation)
+    seconds = min(90, 7 + len(mols) // 5 + max(0, int(complexity) - 12) // 2
+                  + min(12, len(groups) + sites // 2))
+    if extended:
+        return min(240, max(30, 3 * seconds))
+    return seconds if single else min(12, max(3, seconds // 5))
+
+
+def rank_option(item, valid):
+    """All keys sort ascending. Only actual reconstructible IDs count."""
+    n = len(item["verified"])
+    determined = len(item["matched"])
+    incomplete = sum(r["code"] in ("search_limited", "calculation_failed", "ownership_pending")
+                     for r in item["unresolved"])
+    tier = 0 if determined == valid else 1 if n == valid else 2 if n else 3
+    return [tier, -n, -determined, incomplete, -item["rings"], item.get("outside_max", 0),
+            item.get("outside_mean", 0), -item["fixed"], item["variables"],
+            -_explicit_sites(item["group"])]
+
+
+def compare_designs(rows, candidates, progress, *, goal="balanced", extended=False, previous=None):
     valid = valid_rows(rows)
     groups = [g for c in candidates for g in c["groups"]]
     structural = [g for g in groups if geometry(g)["variables"]]
     primary = max(structural or groups, key=lambda g: len(g["assignments"]), default=None)
     start = monotonic()
-    output = dict(options=[], baseline=[geometry(g) for g in groups], limited=False, notes=[])
+    output = dict(options=[], baseline=[geometry(g) for g in groups], limited=False, notes=[],
+                  status="grouped", goal=goal, extended=extended)
     if len({r["key"] for r in valid}) < 2:
+        output["status"] = "unnecessary"
         output["notes"].append("本批有效输入只有一种结构，无需人为增加通式。")
         return output
+    if goal == "series":
+        return output
+    single = goal == "single"
+    allowance = search_budget(valid, groups, single=single, extended=extended)
+    spent = (previous or {}).get("search", {}).get("cumulative_ms", 0)
+    # Reserve a useful final pass even if an indivisible verification overran.
+    seconds = max(min(allowance, 5), allowance - spent // 1000)
     seen, pool = set(), []
     heavy = {r["id"]: molecule(r["key"]).GetNumHeavyAtoms() for r in valid}
     if len(groups) == 1:
         seen.add(signature(groups[0]))
+        if structural:
+            # Having one group is not proof that each input has one assignment.
+            existing, _, _ = evaluate(_labels(groups[0]), valid)
+            existing["rank"] = rank_option({**existing, **geometry(groups[0]), "group": groups[0]}, len(valid))
+            output["existing"] = existing
+            if len(existing["matched"])==len(valid):
+                output["status"] = "equivalent"
+                if single:
+                    return output
 
-    def collect(group, origin, summary=None):
+    def collect(group, origin, summary=None, *, witness=None):
         formula = _labels(group)
         key = signature(formula)
         if key in seen or not geometry(formula)["variables"]:
             return
         seen.add(key)
         if summary is None:
-            summary, _, _ = evaluate(formula, rows)
+            summary, _, _ = evaluate(formula, valid)
         ids = summary["matched"]
-        if not ids and not summary["ambiguous"]:
+        verified = summary.get("verified", ids)
+        if (witness and witness.get("verified") == len(valid) and not witness.get("missing")
+                and not witness.get("extra") and set(group.get("assignments", {})) == set(heavy)):
+            verified = list(heavy)
+        if not verified and not summary["ambiguous"]:
             return
         identifier = fingerprint(encode(formula))[:16]
         option = {k: summary[k] for k in ("matched", "ambiguous", "unresolved")}
+        option.update(verified=verified, equivalent=summary.get("equivalent", []))
+        # The stored forward assignment rebuilt this molecule. A failed inverse
+        # search leaves its position open; it is not a missing molecule.
+        if witness and len(verified) == len(valid) and option["unresolved"]:
+            option["unresolved"] = [
+                dict(row, code="ownership_pending", reason="已按原组合回拼，反向核对未完成。" + row["reason"])
+                for row in option["unresolved"]]
         sizes = [heavy[key] for key in ids if key in heavy]
         backbone = molecule(formula["core"]).GetNumHeavyAtoms()
         # Compare the size of the portion outside the core, not the SMILES string length.
@@ -72,68 +138,109 @@ def compare_designs(rows, candidates, progress):
         pool.append(dict(option, id=identifier, group=formula, origin=origin,
                          outside_max=max(tail,default=0), outside_mean=round(sum(tail)/max(1,len(tail)),1),
                          **geometry(formula)))
+        pool[-1]["rank"] = rank_option(pool[-1], len(valid))
 
     progress("比较不同骨架保留程度和整批归属")
-    if len(groups) > 1:
+    if len(groups) > 1 or single:
         try:
-            total = propose_total_formula(valid, time_limit=4)
+            progress("在原始输入中寻找单一通式" if single else "限时核对跨组共同骨架")
+            total = propose_total_formula(valid, time_limit=seconds, deep=extended, preview=True,
+                                          previous=(previous or {}).get("_search"))
+            trace = total.get("search", {})
+            output["search"] = {k: trace[k] for k in (
+                "seconds", "elapsed_ms", "alignment_ms", "alignment_seconds", "attempted",
+                "reused_rows", "exact_candidates", "limited") if k in trace}
+            # Keep the original finite witness server-side. Never use it to approve a cut.
+            output["_search"] = total
             if total.get("group"):
-                collect(total["group"], "跨组共同骨架")
-            output["limited"] |= bool(total.get("search", {}).get("limited"))
+                collect(total["group"], "跨组共同骨架", witness=total.get("check"))
+            for extra in total.get("designs", []):
+                if monotonic() >= start + .94 * seconds:
+                    output["limited"] = True
+                    break
+                collect(extra["groups"][0], "跨组骨架备选")
+            output["limited"] |= total.get("status") == "search_limited" or bool(trace.get("limited"))
         except (RuntimeError, ValueError):
+            output["limited"] = True
             output["notes"].append("跨组搜索未能完成，原有分组仍可核对。")
         if primary:
             collect(primary, "主要结构系列")
     for candidate in candidates:
-        if len(pool) >= 4 or monotonic()-start > 7:
+        if len(pool) >= 4 or monotonic()-start > seconds:
             output["limited"] = True
             break
         for alternative in candidate.get("alternatives", [])[:2]:
             if len(alternative.get("groups", [])) == 1:
                 collect(alternative["groups"][0], "备选切分位置")
 
-    picks = recommend(rows, 6)
-    body = Selection(lines=[r["line"] for r in picks], expected_head=None)
-    with rdBase.BlockLogs():
-        view, mols, maps = align(rows, body, False)
-        actions = Experiment(**body.model_dump(), basis=view["basis"])
-        trial = experiment(rows, actions, view, mols, maps, lambda: False, budget=8)
-    output["limited"] |= trial["limited"]
-    if view["message"]:
-        output["notes"].append(view["message"])
-    for item in trial["proposals"]:
-        collect(item["group"], item["reason"], item)
+    progress("复核代表分子切口和整批逐条还原")
+    try:
+        picks = recommend(valid, 6)
+        body = Selection(lines=[r["line"] for r in picks], expected_head=None)
+        with rdBase.BlockLogs():
+            view, mols, maps = align(valid, body, False)
+            actions = Experiment(**body.model_dump(), basis=view["basis"])
+            trial = experiment(valid, actions, view, mols, maps, lambda: False,
+                               budget=max(0, min(24 if extended else 12 if single else 8, start+seconds-monotonic())))
+        output["limited"] |= trial["limited"]
+        if view["message"]:
+            output["notes"].append(view["message"])
+        for item in trial["proposals"]:
+            collect(item["group"], item["reason"], item)
+    except (ValueError, RuntimeError, IndexError, OverflowError):
+        output["limited"] = True
+        output["notes"].append("局部试算未完成，保留已核对的方案。")
 
-    def quality(item):
-        return (len(item["matched"]), -len(item["ambiguous"]), item["rings"],
-                -item["outside_max"], -item["outside_mean"], item["fixed"], -item["variables"])
-
-    pool.sort(key=quality, reverse=True)
+    if "search" in output:
+        output["search"].update(cumulative_ms=spent + round((monotonic()-start)*1000),
+                                target_seconds=allowance)
+    # An extension augments the previous verified shortlist even if a new
+    # strategy times out. Its source is checked by workspace_runs.previous_run.
+    for old in (previous or {}).get("options", []):
+        repeated = next((p for p in pool if p["id"] == old["id"]), None)
+        if repeated is None or old["rank"] < repeated["rank"]:
+            if repeated:
+                pool.remove(repeated)
+            pool.append({**old, "group": dict(old["group"])})
+    pool.sort(key=lambda item: (item["rank"], item["id"]))
+    if output["status"] != "equivalent":
+        available = pool + ([output["existing"]] if "existing" in output else [])
+        if available:
+            best = min(available, key=lambda item: item["rank"])
+            output["status"] = ("found", "ambiguous", "partial", "limited")[best["rank"][0]]
+        else:
+            output["status"] = "limited" if output["limited"] else "no_candidate"
     if not pool:
         output["notes"].append("本轮未找到有实质差异的备选，可从代表分子调整切分边界。")
         return output
     selected = [pool[0]]
     # Prefer a genuinely different coverage trade-off to several similar high-scoring cuts.
-    partial = [p for p in pool[1:] if 0 < len(p["matched"]) < len(valid)]
-    if partial:
-        selected.append(max(partial, key=lambda p: (p["fixed"], *quality(p))))
+    partial = [p for p in pool[1:] if 0 < len(p["verified"]) < len(valid)]
+    if partial and len([p for p in pool if p["rank"][0] < 2]) < 3:
+        selected.append(min(partial, key=lambda p: (-p["fixed"], p["rank"])))
     for p in pool:
         if len(selected) >= 3:
             break
         if p not in selected:
             selected.append(p)
+    selected.sort(key=lambda item: item["rank"])
     base = geometry(primary) if primary else None
     for index, item in enumerate(selected):
         diff = item["fixed"]-base["fixed"] if base else 0
         item["delta"] = diff
         if len(item["matched"]) == len(valid):
-            name = "单一通式" if len(groups) > 1 else "调整切分"
+            name = "单一通式" if single or len(groups) > 1 else "调整切分"
+        elif len(item["verified"]) == len(valid):
+            name = "单一通式 · 待核对"
         else:
             name = "保留主系列" if item["matched"] else "先核对归属"
-        item["name"] = f"{name} · {index+1}"
+        item["name"] = (f"单一通式 {index+1} · 待核对" if name == "单一通式 · 待核对"
+                        else f"{name} · {index+1}")
         item["reason"] = (f"相对原方案最大系列，{'多保留' if diff > 0 else '少保留'} {abs(diff)} 个固定重原子。"
                           if diff else "比较变量位置、连接方式与片段归属。")
-        if item["ambiguous"] or item["unresolved"]:
+        if len(item["verified"]) == len(valid) and len(item["matched"]) < len(valid):
+            item["reason"] += "全部输入均有回拼证据，变量归属仍需核对。"
+        elif item["ambiguous"] or item["unresolved"]:
             item["reason"] += "其余结构单列核对，未自动缩减母核。"
         item["group"]["name"] = item["name"]
     output.update(options=selected, examined=len(pool), reference=primary and primary["name"])

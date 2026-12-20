@@ -1,26 +1,23 @@
 """Compile bounded graph actions, check every input and optionally rank those actions."""
 import json
-import os
 from time import monotonic
 
 from rdkit import Chem
 
-from . import structure_locks, workbuddy_sdk
-from .chemistry import (atom_variable_positions, core_site_labels, molecule, validated_formula_smiles,
-                        x1_atom)
+from . import stage1_drawing, structure_locks, workbuddy_sdk
+from .chemistry import atom_variable_positions, core_site_labels, molecule, validated_formula_smiles
+from .workspace_boundaries import boundaries
+from .workspace_series import domain as _domain, continue_series
 from .stage1_api.selection import _candidate, _split
 from .stage1_candidates import solve_rows, suggest_missing_site
 from .stage1_changes import Stage1Conflict
+from .workspace_advice import can_advise, request_advice
 from .storage import encode, fingerprint
-
-
-def can_advise():
-    return os.getenv("MARKUSH_WORKSPACE_AGENT") == "1" and workbuddy_sdk.available()
 
 
 def rank_proposals(options, before_send):
     """Send neither molecule strings nor sample IDs. Never interpret free model text as graph edits."""
-    if not can_advise():
+    if not can_advise("representatives"):
         return {"warning": "外部模型未启用。已保留本机试算。"}
     # The aliases exist for this request only. Resolve them against the
     # immutable trial results, never against a browser-supplied edit.
@@ -44,35 +41,23 @@ def rank_proposals(options, before_send):
               "reason 的内容用 100 字以内的中文说明，避免字段名，不推测未知结构或给出法律结论。")
     if len(prompt) > 20000:
         return {"warning": "试算候选信息过多，请缩小选区。未发送模型请求。"}
-    for attempt in range(2):
-        try:
-            answer, _ = workbuddy_sdk.complete(prompt, timeout=45, retries=0, before_send=before_send)
-        except workbuddy_sdk.WorkBuddySDKError:
-            return {"warning": "未能完成模型调用。整批试算已保留，可以稍后重试。"}
-        try:
-            payload = workbuddy_sdk.parse_json(answer)
-        except workbuddy_sdk.WorkBuddySDKError:
-            payload = None
+
+    def validate(payload):
         if (isinstance(payload, dict) and set(payload) in ({"action", "reason"}, {"action", "reason", "next"})
                 and isinstance(payload["action"], str) and payload["action"] in catalog
                 and ("next" not in payload or any(m["id"] == payload["next"] for m in
                                                    catalog[payload["action"]].get("next_moves", [])))
                 and isinstance(payload["reason"], str) and 0 < len(payload["reason"].strip()) <= 400):
-            if not before_send():
-                return {"warning": "试算依据已变，请刷新后重新比较。"}
             return {"action": catalog[payload["action"]]["id"], "reason": payload["reason"].strip(),
                     "model": workbuddy_sdk.MODEL, "next": payload.get("next")}
-        prompt += " 上次结果无法核验。仅输出上述 JSON 对象，合法编号为 " + "、".join(catalog) + "。"
-    return {"warning": "两次回复的格式或候选编号均未通过核对。已保留整批试算，请自行选择。"}
 
-
-def _domain(atom):
-    if x1_atom(atom):
-        return ["CH", "N"]
-    if (atom.GetAtomicNum() in (8, 16) and atom.GetDegree() == 2 and not atom.GetTotalNumHs()
-            and not atom.GetFormalCharge() and not atom.GetIsotope() and not atom.GetChiralTag()):
-        return ["O", "S"]
-    raise ValueError("该原子尚不能安全地设为 X。可在画布中手动定义取值。")
+    return request_advice(
+        prompt, before_send, validate,
+        correction=" 上次结果无法核验。仅输出上述 JSON 对象，合法编号为 " + "、".join(catalog) + "。",
+        unavailable="未能完成模型调用。整批试算已保留，可以稍后重试。",
+        invalid="两次回复的格式或候选编号均未通过核对。已保留整批试算，请自行选择。",
+        stale="试算依据已变，请刷新后重新比较。",
+    )
 
 
 def _mark(mol, locations):
@@ -244,7 +229,7 @@ def _actions(mol, body, view, mols, maps):
             a, b = body.selected
             for left, right in ((a, b), (b, a)):
                 yield "R", _cut(mol, left, right), set(), None, f"切开 {a+1}—{b+1}，保留原子 {left+1} 所在一侧"
-        elif body.operation == "keep":
+        elif body.operation in ("keep", "extend"):
             yield "R", pick, set(), None, "保留选区，在边界设置取代基"
         elif body.operation == "atom":
             yield "X", whole, pick, None, "在点选位置允许原子类型变化"
@@ -308,12 +293,18 @@ def _actions(mol, body, view, mols, maps):
             yield "R+X", side, changes, None, f"保留 {a+1}—{b+1} 切口，同时处理元素差异"
 
 
-def evaluate(group, rows):
+def evaluate(group, rows, *, unbound=True):
+    from .site_equivalence import collapse
     auto, pending = solve_rows(group, rows)
+    folded = collapse(group, rows, auto, pending) if unbound else []
     ambiguous = [key for key, issue in pending.items() if issue["code"] == "ambiguous_assignment"]
     unresolved = [dict(id=key, code=item["code"], reason=item["reason"]) for key, item in pending.items()
                   if key not in ambiguous]
-    return dict(matched=list(auto), ambiguous=ambiguous, unresolved=unresolved), auto, pending
+    # Ambiguity alone is not evidence: require a concrete verified combination.
+    verified = [r["id"] for r in rows if not r["problems"] and
+                (r["id"] in auto or pending.get(r["id"], {}).get("options"))]
+    return dict(matched=list(auto), ambiguous=ambiguous, unresolved=unresolved,
+                verified=verified, equivalent=folded), auto, pending
 
 
 def _moves(mol, keep, positions, flexible, changes, differing, lock):
@@ -329,10 +320,11 @@ def _moves(mol, keep, positions, flexible, changes, differing, lock):
             yield dict(id=f"R{other+1}-{i+1}", operation="R", bond=[other+1, i+1]), keep-{i}, positions
 
 
-def experiment(rows, body, view, mols, maps, before_send, *, budget=18):
+def experiment(rows, body, view, mols, maps, before_send, *, budget=18, constraints=None):
+    use_model = body.use_model and can_advise("representatives")
     mol = mols[0]
     whole = set(range(mol.GetNumAtoms()))
-    for indices in (body.lock, body.selected, body.flexible, body.bridge):
+    for indices in (body.lock, body.selected, body.flexible, body.bridge, body.omit):
         if not set(indices) <= whole or len(indices) != len(set(indices)):
             raise ValueError("原子序号与基准图不符，请重新选择。")
     if not set(body.bridge) <= set(body.lock) or set(body.bridge) & set(body.flexible):
@@ -341,6 +333,13 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18):
         raise ValueError("只允许在锁定选区内指定可变原子。")
     if any(atom.GetAtomMapNum() for atom in mol.GetAtoms()):
         raise ValueError("输入含有原子映射标记，请在画布中核对后再试算。")
+    constraints = constraints or {}
+    protected = set(constraints.get("protected", []))
+    history = constraints.get("history", {})
+    locks = constraints.get("locks", [])
+    read_only = constraints.get("read_only")
+    invalid = [r["line"] for r in rows if r["problems"]]
+    rows = [r for r in rows if not r["problems"]]
     anchor = view_key(rows, body.lines[0])
     baseline = {r["id"] for r in rows if not r["problems"] and r["key"] == anchor}
     proposals, rejected, seen, paths = [], [], set(), []
@@ -348,9 +347,18 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18):
 
     graph_moves = {}
     candidates = list(_actions(mol, body, view, mols, maps))
+    selection = body.selected or view["common"]
+    boundary = boundaries(mol, selection, body.lock) if selection else None
+    if body.operation=="suggest" and boundary:
+        repairs = [("R",set(option["selected"]),set(),None,option["name"]+"，在已核对的边界设置取代位")
+                   for option in boundary["options"] if option["removed"] or option["added"] or body.selected]
+        candidates = repairs + candidates
     changes = set().union(*(p for _, _, p, _, _ in candidates))
 
-    def add(group, operation, reason, atoms, positions, parent=None, keep=None):
+    def add(group, operation, reason, atoms, positions, parent=None, keep=None, *, moves=None):
+        allowed_path = operation in ("link","length") and keep and whole-keep==set(body.bridge)
+        if keep is not None and body.operation=="suggest" and set(body.selected)-keep and not allowed_path:
+            raise ValueError("将移除本次手选的原子。请核对边界建议后再试算。")
         signature = encode(group)
         if signature in seen:
             return
@@ -358,7 +366,15 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18):
         removed = (whole-keep) if keep is not None else set()
         pins = (_bridge_pin(mol, body, group, removed) if removed & set(body.lock)
                 else _pin(mol, body, positions, group))
-        summary, auto, pending = evaluate(group, rows)
+        summary, auto, pending = evaluate(
+            group, rows, unbound=not (pins or locks or history or protected or constraints.get("previous")))
+        preserved, _ = stage1_drawing.history_protection(dict(group, assignments=auto), history)
+        held = protected | preserved
+        if locks and constraints.get("previous") is not None:
+            applied = {k:v for k,v in auto.items() if k not in held}
+            groups = stage1_drawing._merge(constraints["previous"],group,applied,set(),history)
+            if conflict := structure_locks.conflict(locks, groups):
+                raise Stage1Conflict(conflict)
         previous = set(parent["matched"]) if parent else baseline
         labels = list(group.get("atom_choices") or {}) + list(core_site_labels(group["core"]).values())
         option = dict(summary, group=group, operation=operation, reason=reason, labels=labels, pins=pins,
@@ -366,10 +382,24 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18):
                       id=fingerprint(body.basis+signature)[:16], parent=parent and parent["id"],
                       gained=sorted(auto.keys()-previous), lost=sorted(previous-auto.keys()))
         option["lost_baseline"] = sorted(baseline-auto.keys())
+        option["held"] = sorted(held)
+        option["ready_ids"] = [] if read_only else sorted(auto.keys()-held)
+        option["review_ids"] = [] if read_only else sorted(set(summary["ambiguous"])-held)
+        option["deferred"] = sorted(k for k,v in pending.items()
+                                    if v["code"] in ("calculation_failed","search_limited"))
+        if keep and operation=="R" and not positions:
+            option["seed"] = sorted(keep)
+        if moves is not None:
+            option["seed"] = sorted(keep)
+            option["moves"] = [dict(kind=k, atom=i) for k,i in sorted(moves)]
+            if option["lost"] or option["lost_baseline"] or not option["gained"]:
+                raise ValueError("未在保留原有匹配和基准的同时增加唯一还原编号。")
         option["x_atoms"] = [i+1 for i in sorted(positions)]
         option["boundary"] = [[b.GetBeginAtomIdx()+1, b.GetEndAtomIdx()+1] for b in mol.GetBonds()
                               if keep and (b.GetBeginAtomIdx() in keep) != (b.GetEndAtomIdx() in keep)]
-        if body.use_model and keep and operation in ("R", "X", "R+X", "refine") and pending and body.operation == "suggest":
+        if (use_model and moves is None and keep and operation in ("R", "X", "R+X", "refine")
+                and pending and body.operation == "suggest"
+                and all(label.startswith("R") or label.startswith("X") for label in labels)):
             actions = list(_moves(mol, keep, positions, set(body.flexible), changes, set(view["differences"]), set(body.lock)))[:8]
             option["next_moves"] = [a for a, _, _ in actions]
             for action, kept, xs in actions:
@@ -377,11 +407,12 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18):
         proposals.append(option)
         if auto and pending and not positions and not parent:
             paths.append((option, auto, pending))
+        return option
 
     with_errors = (ValueError, RuntimeError, Stage1Conflict)
     limited = False
     for op, keep, positions, label, reason in candidates:
-        if len(proposals) >= 12 or monotonic()-start > budget:
+        if len(proposals) >= 12 or monotonic()-start >= budget:
             limited = True
             break
         try:
@@ -401,24 +432,26 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18):
             rejected.append(dict(reason=reason, conflict=str(exc) if not isinstance(exc, RuntimeError) else "结构无法安全切分。"))
     if body.operation == "suggest":
         valid = sum(not r["problems"] for r in rows)
-        if max((len(p["matched"]) for p in proposals), default=0) < valid:
+        if monotonic()-start < budget and max((len(p["matched"]) for p in proposals), default=0) < valid:
             try:
-                for core, label, atoms, parent in _second_pass(mol, set(body.lock), rows, proposals):
-                    if monotonic()-start > budget:
+                for core, label, atoms, parent in _second_pass(mol, set(body.lock)|set(body.selected), rows, proposals):
+                    if monotonic()-start >= budget:
                         limited = True
                         break
                     change = dict(core=core, x_sites=0, atom_choices=None)
                     detail = "允许连接段用 L 表示" if label == "L" else f"将连续碳链试设为 {label}"
                     add(change, "refine", detail+"，同时在另一侧单键设置 R 位，保留两端和环系",
-                        atoms, set(), parent)
+                        atoms, set(), parent, whole-atoms)
             except with_errors as exc:
                 rejected.append(dict(reason="继续分析链长与末端取代基", conflict=str(exc)
                                      if not isinstance(exc, RuntimeError) else "未能确认两个切口的对应关系。"))
         for prior, auto, pending in sorted(paths, key=lambda p: -len(p[1]))[:2]:
-            if monotonic()-start > budget:
+            if monotonic()-start >= budget:
                 limited = True
                 break
             # A certified follow-up on the unresolved subset must still preserve the full batch.
+            if body.lock or body.selected or prior.get("held"):
+                continue
             trial = {**prior["group"], "auto": auto, "pending": [dict(item, id=k) for k, item in pending.items()]}
             more = suggest_missing_site(trial, rows)
             if more:
@@ -427,7 +460,10 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18):
                     add(group, "refine", more["reason"], [], set(), prior)
                 except with_errors as exc:
                     rejected.append(dict(reason=more["reason"], conflict=str(exc)))
-    proposals.sort(key=lambda o: (len(o["lost"]), -len(o["matched"]), -o["fixed"], len(o["labels"])))
+    if body.operation in ("suggest","extend"):
+        limited |= continue_series(mol, body, rows, paths, proposals, rejected, add, start+budget)
+    proposals.sort(key=lambda o: (len(o["lost_baseline"]),len(o["lost"]),-len(o["ready_ids"]),
+                                  -len(o["matched"]),-o["fixed"],len(o["labels"])))
     agent = rank_proposals(proposals, before_send) if proposals and body.use_model else None
     trace = []
     for turn in range(body.rounds):
@@ -472,7 +508,8 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18):
         agent = reply
         agent["trace"] = trace
     return dict(proposals=proposals, rejected=rejected, baseline=sorted(baseline), agent=agent,
-                invalid=[r["line"] for r in rows if r["problems"]], limited=limited)
+                boundary=boundary, invalid=invalid, limited=limited, read_only=read_only,
+                locked_ids=sorted({i for lock in locks for i in lock["ids"]}))
 
 
 def view_key(rows, line):

@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
-import { fromAtomsAttrs } from 'ketcher-core'
+import { fromAtomsAttrs, fromOneAtomDeletion, KetSerializer } from 'ketcher-core'
 import { Editor } from 'ketcher-react'
 import { StandaloneStructServiceProvider } from 'ketcher-standalone'
 import { Focus, ImageIcon, ScanLine, Type } from 'lucide-react'
@@ -8,323 +8,19 @@ import { Field, Modal, Mol } from './common'
 import { api, discardTicket } from './api'
 import FragmentTree from './FragmentTree'
 import { prepareAI, usePreviewRequest } from './aiPreview'
-import { DecisionDialog, planBlocked, SaveImpact, usePreviewTicket } from './Stage1Save'
+import { DecisionDialog, planBlocked, usePreviewTicket } from './Stage1Save'
 import { AtomChoices, SelectionTools, selectedSites, selectionKey } from './CanvasSelection'
 import { CHEMDRAW_CANVAS_SETTINGS, installKetcherLocalization, KETCHER_SIMPLIFIED_BUTTONS } from './ketcherConfig'
+import { CUSTOM_VAR_PATTERN, CUSTOM_SITE_AAM_OFFSET, isScaffoldXAtom, showScaffoldXLabels, formatAtomLabels, rGroupNumberFromMask, exportMolfileWithAliases, showFragmentAttachments } from './ketcherCanvas'
+import { CoreDecision } from './CoreDecision'
 
+// Ketcher may deliver the initial change event after the canvas is ready.
+// Save the actual drawing without selection state, independent of change events.
+const drawingBody = ketcher => new KetSerializer().serialize(ketcher.editor.struct())
 const provider = new StandaloneStructServiceProvider()
-const CUSTOM_VAR_PATTERN = /^(?:[A-Za-z][A-Za-z0-9'_-]{0,11}|环[A-Z])$/
-const CUSTOM_SITE_AAM_OFFSET = 1000
 const CORE_PRESETS = ['X', 'Y', 'Z', 'X1', 'X2', 'X3', 'Y1', 'Ra', 'Rb', 'R1a', 'R1b', '环A', '环B']
 const SPLIT_PRESETS = ['Ra', 'Rb', 'R1a', 'R1b', 'Y1', 'Y2', 'Z']
 const CHAIN_PRESETS = [[1, 6], [1, 4], [1, 3], [0, 4], [2, 6]]
-
-function isScaffoldXAtom(atom, count) {
-  if (!atom || !(count > 0)) return false
-  const aam = Number(atom.aam) || 0
-  if (aam < 1 || aam > count) return false
-  if (atom.label === 'R#' || atom.label === '*' || atom.alias || atom.isPseudo?.()) return false
-  return true
-}
-
-function showScaffoldXLabels(render, count) {
-  if (!render) return () => {}
-  const origUpdate = render.update
-
-  function wrapCtab(ctab) {
-    if (!ctab || ctab.__markushXWrapped) return
-    const origShowAtoms = ctab.showAtoms
-    ctab.showAtoms = function (...args) {
-      const saved = []
-      this.atomsChanged.forEach((_value, aid) => {
-        const reAtom = this.atoms.get(aid)
-        const atom = reAtom?.a
-        if (!isScaffoldXAtom(atom, count.current)) return
-        saved.push({ atom, alias: atom.alias, aam: atom.aam })
-        // Render X1/X2 directly at the atom vertex (replacing element symbol & trimming bonds)
-        // while keeping the underlying element and numeric AAM intact in the Ketcher model.
-        atom.alias = `X${atom.aam}`
-        atom.aam = 0
-      })
-      try {
-        return origShowAtoms.apply(this, args)
-      } finally {
-        for (const entry of saved) {
-          entry.atom.alias = entry.alias
-          entry.atom.aam = entry.aam
-        }
-      }
-    }
-    ctab.__markushXWrapped = true
-  }
-
-  render.update = function (...args) {
-    wrapCtab(this.ctab)
-    return origUpdate.apply(this, args)
-  }
-  wrapCtab(render.ctab)
-  return () => {
-    render.update = origUpdate
-  }
-}
-
-function formatAtomLabels(paper, count) {
-  const drawText = paper.text.bind(paper)
-  // Change the drawing label before Ketcher measures it. The atom map stays numeric.
-  paper.text = (x, y, text) => drawText(x, y, typeof text === 'string'
-    ? text.replace(/(^|\n)\.(\d+)\.$/, (match, prefix, number) => {
-      const value = Number(number)
-      if (value > CUSTOM_SITE_AAM_OFFSET) return ''
-      if (value >= 1 && value <= count.current) return `${prefix}X${value}`
-      return match
-    })
-    : text)
-}
-
-function rGroupNumberFromMask(rglabel) {
-  const mask = Number(rglabel)
-  if (!mask) return 0
-  for (let idx = 0; idx < 32; idx++) {
-    if (mask & (1 << idx)) return idx + 1
-  }
-  return 0
-}
-
-async function exportMolfileWithAliases(ketcher, customPorts = null) {
-  const molfile = await ketcher.getMolfile('v3000')
-  const struct = ketcher.editor?.struct?.()
-  if (!molfile || !struct?.atoms) return molfile
-
-  const customAtoms = []
-  let seq = 0
-  struct.atoms.forEach((atom, aid) => {
-    seq += 1
-    const alias = (atom.alias || '').trim()
-    const pseudo = atom.isPseudo?.() ? (atom.label || '').trim() : ''
-    const customLabel = CUSTOM_VAR_PATTERN.test(alias) ? alias : (CUSTOM_VAR_PATTERN.test(pseudo) ? pseudo : '')
-    if (/[^\x00-\x7f]/.test(alias || pseudo) && !CUSTOM_VAR_PATTERN.test(alias || pseudo)) {
-      throw new Error('中文变量名仅支持环A至环Z，请检查画布中的标签。')
-    }
-    if (customLabel) {
-      const savedPort = customPorts?.get(aid) || 0
-      const aam = savedPort ? CUSTOM_SITE_AAM_OFFSET + savedPort : (Number(atom.aam) || 0)
-      customAtoms.push({
-        seq,
-        label: customLabel,
-        aam,
-        x: Number(atom.pp?.x ?? 0),
-        y: -Number(atom.pp?.y ?? 0),
-      })
-    }
-  })
-  if (!customAtoms.length) return molfile
-
-  const lines = molfile.split(/\r?\n/)
-  const atomEntries = []
-  let inAtomBlock = false
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim()
-    if (trimmed === 'M  V30 BEGIN ATOM') { inAtomBlock = true; continue }
-    if (trimmed === 'M  V30 END ATOM') { inAtomBlock = false; continue }
-    if (!inAtomBlock) continue
-    const match = lines[i].match(/^(M  V30 )(\d+) ("[^"]+"|\S+)(\s+)(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(\d+)(.*)$/)
-    if (match) {
-      atomEntries.push({
-        lineIdx: i,
-        prefix: match[1],
-        idx: Number(match[2]),
-        token: match[3],
-        gap: match[4],
-        xStr: match[5],
-        yStr: match[6],
-        zStr: match[7],
-        x: parseFloat(match[5]),
-        y: parseFloat(match[6]),
-        aam: Number(match[8]),
-        tail: match[9] || '',
-      })
-    }
-  }
-
-  const matched = new Set()
-  for (const custom of customAtoms) {
-    let best = null
-    let bestDist = Infinity
-    for (const entry of atomEntries) {
-      if (matched.has(entry.lineIdx)) continue
-      const dist = Math.hypot(entry.x - custom.x, entry.y - custom.y)
-      if (dist < bestDist) {
-        bestDist = dist
-        best = entry
-      }
-    }
-    if (!best || bestDist > 0.25) {
-      best = atomEntries.find(entry => !matched.has(entry.lineIdx) && entry.idx === custom.seq) || best
-    }
-    if (!best) throw new Error('无法确定变量的连接位置，请检查画布。')
-    matched.add(best.lineIdx)
-    const aam = custom.aam || best.aam || 0
-    lines[best.lineIdx] = `${best.prefix}${best.idx} "${custom.label}"${best.gap}${best.xStr} ${best.yStr} ${best.zStr} ${aam}${best.tail}`
-  }
-  return lines.join('\n')
-}
-
-function attachmentWave(start, end) {
-  const dx=end.x-start.x, dy=end.y-start.y
-  const length=Math.hypot(dx,dy)
-  if (!length) return null
-  const ux=dx/length, uy=dy/length
-  const span=Math.min(9,length*.4)
-  const bend=span*.45
-  const point=(across,along=0)=>[
-    start.x+.9*dx-across*uy+along*ux,
-    start.y+.9*dy+across*ux+along*uy,
-  ].join(',')
-  return `M${point(-span)}C${point(-span*2/3,bend)} ${point(-span/3,bend)} ${point(0)}`+
-    `C${point(span/3,-bend)} ${point(span*2/3,-bend)} ${point(span)}`
-}
-
-function showFragmentAttachments(render, attachmentSites) {
-  const update=render.update
-  const allowed=attachmentSites?.length ? new Set(attachmentSites.map(site=>`R${site}`)) : null
-  let attachments=[]
-
-  function clear() {
-    for (const {label,mark} of attachments) {
-      label.style.visibility=''
-      if (!mark.removed) mark.remove()
-    }
-    attachments=[]
-  }
-
-  function repaint() {
-    clear()
-    const {ctab,paper,options}=render
-    const {molecule,visibleAtoms,visibleBonds}=ctab
-    visibleAtoms.forEach(({a,label,color})=>{
-      if (a.label!=='R#'||!/^R\d+$/.test(label?.text)||a.neighbors.length!==1) return
-      if (allowed&&!allowed.has(label.text)) return
-      const terminal=molecule.halfBonds.get(a.neighbors[0])
-      const other=molecule.halfBonds.get(terminal?.contra)
-      if (!terminal?.p||!other?.p||!visibleBonds.has(terminal.bid)) return
-      const neighbor=molecule.atoms.get(terminal.end)
-      if (neighbor?.label==='R#'&&neighbor.neighbors.length>1) return
-      const wave=attachmentWave(other.p,terminal.p)
-      if (!wave||!label.path?.node?.isConnected) return
-
-      // Only change the rendered symbol. Ketcher keeps the numbered R-group atom.
-      const mark=paper.path(wave).attr({stroke:color||'#000000','stroke-width':options.lineWidth,'stroke-linecap':'round'})
-      if (options.offset) mark.translate(options.offset.x,options.offset.y)
-      mark.node.setAttribute('data-fragment-attachment',label.text)
-      mark.node.setAttribute('pointer-events','none')
-      label.path.node.style.visibility='hidden'
-      attachments.push({label:label.path.node,mark})
-    })
-  }
-
-  render.update=function (...args) {
-    update.apply(this,args)
-    repaint()
-  }
-  repaint()
-  return ()=>{
-    render.update=update
-    clear()
-  }
-}
-
-function UnassignedScan({ scan, inclusion, canChoose, include, onInclude, busy }) {
-  if (!scan && !inclusion) return null
-  const ids = inclusion?.include_ids || scan.eligible_ids
-  const reasons = new Map()
-  for (const {id,reason} of scan?.pending || []) {
-    if (!reasons.has(reason)) reasons.set(reason, [])
-    reasons.get(reason).push(id)
-  }
-  return <>
-    {scan?.total>0 && <span>本批有 {scan.total} 条未归组，其他组的分子不会移入本组。</span>}
-    {ids.length>0 && <details>
-      <summary>可补入的编号（{ids.length}）</summary>
-      {ids.join('、')}
-    </details>}
-    {reasons.size>0 && <details>
-      <summary>暂不补入的编号及原因（{scan.pending.length}）</summary>
-      {[...reasons].map(([reason,items])=><div key={reason}>{items.join('、')} · {reason}</div>)}
-    </details>}
-    {scan?.note && <span className="core-loss">{scan.note}</span>}
-    {inclusion && canChoose && <label className="check-inline">
-      <input type="checkbox" disabled={busy} checked={include} onChange={event=>onInclude(event.target.checked)}/>
-      同时补入 {ids.length} 条未归组分子
-    </label>}
-  </>
-}
-
-function CutPositions({options, selected, busy, onChoose}) {
-  return <div role="group" aria-label="预览不同拆分位置">
-    <p>选择切分位置后会重新检查全部分子影响。暂不选择时，多种拆分方式都能还原的分子留待核对。</p>
-    <div className="core-options">
-      {options.map(option=>{
-        const active = option.id===selected
-        return <button type="button" key={option.id} className={'position-strategy-card'+(active?' selected':'')}
-          aria-label={option.title} aria-pressed={active} disabled={busy} onClick={()=>{if (!active) onChoose(option.id)}}>
-          <div className="position-strategy-head">
-            <strong>{option.title}</strong>
-            <span className="chip">{active?'已选择':'可预览'} · 匹配 {option.matching} 条</span>
-          </div>
-          <small className="muted">{option.description}</small>
-          <div className="linked-r-split-preview position-multi-preview">
-            {[['靠近骨架',option.sample_near],['外侧基团',option.sample_far]].map(([label,samples])=>
-              <div key={label}>
-                <small>{label}示例</small>
-                <Mol smiles={samples[0]} compact monochrome substituent alt={label+'示例'}/>
-              </div>)}
-          </div>
-        </button>
-      })}
-    </div>
-    {selected&&<button type="button" className="text-button" disabled={busy} onClick={()=>onChoose(null)}>取消选择，暂不切分</button>}
-  </div>
-}
-
-function CoreDecision({ plan, busy, error, onBack, onApply, onPosition }) {
-  const [includePreview, setIncludePreview] = useState(null)
-  const [authorized,setAuthorized]=useState(null)
-  const include = includePreview===plan.preview_id
-  const inclusion = plan.include_unassigned
-  const current = inclusion && (include || plan.strict.unchanged) ? 'include_unassigned' : 'strict'
-  return <DecisionDialog title="核对母核变化" busy={busy} pending="正在处理母核改动…" onBack={onBack}>
-    <p>{plan.strict.retry ? '重算的是已保存的通式，未使用画布上未保存的修改。' : '当前版本尚未修改。'}
-      保存后会同步更新通式和权利要求草稿。</p>
-    {!!plan.strict.position_choices?.length && plan.replacement &&
-      <CutPositions options={plan.strict.position_choices} selected={plan.strict.selected_position} busy={busy} onChoose={onPosition}/>}
-    <div className="core-options">
-      {[current,'alternative'].map(choice => {
-        const item = plan[choice]
-        if (!item) return null
-        const alt = choice === 'alternative'
-        const label = alt ? '备选 · 补回连接位 R'+item.port : item.retry ? '沿用已保存的图' : '按当前画法'
-        const action = choice === 'include_unassigned' ? `确认补入 ${item.include_ids.length} 条并保存`
-          : alt ? '确认改图并保存备选' : item.retry ? '保存重算结果'
-          : plan.strict.selected_position ? '按此拆分方式保存' : '按画布保存待核对稿'
-        return <section key={alt?'alternative':'strict'}>
-          <strong>{label}</strong>
-          <Mol smiles={item.core} xSites={item.x_sites} monochrome alt={label}/>
-          {!alt && <UnassignedScan scan={plan.strict.unassigned_scan} inclusion={inclusion}
-            canChoose={!plan.strict.unchanged} include={include} busy={busy}
-            onInclude={checked=>setIncludePreview(checked?plan.preview_id:null)}/>}
-          <SaveImpact item={item}/>
-          {alt && <span>将原来连接 {item.removed.map(n=>'R'+n).join('、')} 的部分移入取代基。请确认新增位置。</span>}
-          {item.can_request_chain&&<label><input type="checkbox" checked={authorized===plan.preview_id+choice}
-            onChange={e=>setAuthorized(e.target.checked?plan.preview_id+choice:null)}/> 我已获授权，同意本次保存后将原分子和切分示例发给外部 WorkBuddy 辅助归属。</label>}
-          {!item.unchanged&&<button type="button" className="button secondary" disabled={busy || planBlocked(item)} onClick={()=>onApply(choice,item.can_request_chain&&authorized===plan.preview_id+choice)}>
-            {action}</button>}
-        </section>
-      })}
-    </div>
-    {error && <p role="alert" className="field-error">{error}</p>}
-    <button type="button" className="button primary" autoFocus disabled={busy} onClick={onBack}>返回画布</button>
-  </DecisionDialog>
-}
 
 export default function StructureEditor({ value, previewCore, retrySavedCore, onSave, onClose, title = 'Ketcher 结构编辑',
                                           hint, submitLabel = '使用此结构', direct = false, cdxmlUrl,
@@ -335,17 +31,31 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const instance = useRef(null)
   const shellRef = useRef(null)
   const canvasVersion = useRef(0)
+  const initialDrawing = useRef(null)
   const customPortsRef = useRef(new Map())
   const scaffoldXCleanupRef = useRef(null)
   const isBatch = batchChoices !== undefined
   const [choices, setChoices] = useState(batchChoices)
+  const xHistory=useRef(new WeakMap())
+  const [removedX,setRemovedX]=useState(null)
+  // Ketcher swaps the same AtomAttr data pair on undo/redo. Track only
+  // actions that change the option list, never infer it from atom numbers.
+  function rememberX(action,next){
+    const op=action.operations.find(o=>o.data?.attribute==='aam')
+    if(!op?.data2)return
+    xHistory.current.set(op.data,next)
+    xHistory.current.set(op.data2,choices)
+  }
   const [pins, setPins] = useState(batchPins)
   const [draftStatus,setDraftStatus] = useState('')
   const draftVersion = useRef(0)
+  const savedDraftVersion = useRef(0)
+  const [confirmExit,setConfirmExit] = useState(false)
   const draftSettings = useRef({choices,pins,version:0})
   const formulaXSites = isBatch ? Object.keys(choices).length : initialXSites
   const xCountRef = useRef(formulaXSites || 0)
   const [selection, setSelection] = useState(null)
+  const [siteAction,setSiteAction]=useState({})
   const [restore, setRestore] = useState(null)
   const [selecting, setSelecting] = useState('')
   const [ready, setReady] = useState(false)
@@ -392,10 +102,15 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     })
   const suggestedLabels = splitSite ? [1, 2, 3, 4].filter(n => n !== splitSite).slice(0, 2).map(n => `R${n}`).join('、') : 'R1、R2'
   const backToCanvas = () => { setCorePlan(null); setError('') }
+  const closeDisabled = Boolean(saving || matching || selecting)
   const close = () => {
-    if (saving || matching || selecting) return
+    if (closeDisabled) return
     if (imagePending) imagePending.stop()
     if (tree) { setTree(null); return }
+    if (canvasDraft && draftVersion.current !== savedDraftVersion.current) {
+      setConfirmExit(true)
+      return
+    }
     corePlan ? backToCanvas() : onClose()
   }
 
@@ -425,6 +140,82 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     return () => shell.removeEventListener('wheel', stopWheelChaining)
   }, [])
 
+  // Only expose deletion for a single terminal R connected by one single
+  // bond. Ketcher's native action keeps the operation on its undo stack.
+  function terminalR(struct,id){
+    const atom=struct.atoms.get(id)
+    if(!atom)return null
+    const port=atom.label==='R#'&&atom.rglabel?rGroupNumberFromMask(atom.rglabel):null
+    const label=atom.alias||(port?'R'+port:atom.label)
+    if(!/^R[1-9]\d*$/.test(label))return null
+    const links=[]
+    struct.bonds.forEach(b=>{if(b.begin===id||b.end===id)links.push(b)})
+    if(links.length!==1||links[0].type!==1)return null
+    const neighbor=links[0].begin===id?links[0].end:links[0].begin
+    let degree=0
+    struct.bonds.forEach(b=>{if(b.begin===neighbor||b.end===neighbor)degree++})
+    return degree>1?label:null
+  }
+  function removeTerminalR(){
+    const editor=instance.current?.editor
+    const {atoms=[],bonds=[]}=editor?.selection()||{}
+    if(atoms.length!==1||bonds.length||atoms[0]!==siteAction.id||!siteAction.removable||
+       terminalR(editor.struct(),atoms[0])!==siteAction.removable)return
+    editor.selection(null)
+    editor.update(fromOneAtomDeletion(editor.render.ctab,atoms[0]))
+    setCustomVarNotice('已删除 '+siteAction.removable+' 及连接键，可撤销')
+  }
+
+  // Observe Ketcher's selection pipeline without modifying its event value.
+  useEffect(()=>{
+    const ketcher=instance.current
+    if(!ready||!ketcher||!canChoose)return
+    const editor=ketcher.editor
+    let frame
+    function sync(){
+      const {atoms=[],bonds=[]}=editor.selection()||{}
+      const struct=editor.struct()
+      const one=atoms.length===1&&!bonds.length
+      const atom=one&&struct.atoms.get(atoms[0])
+      const x=isScaffoldXAtom(atom,formulaXSites)?Number(atom.aam):0
+      const occupied=new Set()
+      let last
+      struct.atoms.forEach((a,id)=>{
+        if(isScaffoldXAtom(a,formulaXSites)&&a.aam===formulaXSites)last=a
+        const port=customPortsRef.current.get(id)||(a.label==='R#'&&a.rglabel?rGroupNumberFromMask(a.rglabel):0)
+        if(port)occupied.add(port)
+        if(a.aam>CUSTOM_SITE_AAM_OFFSET)occupied.add(a.aam-CUSTOM_SITE_AAM_OFFSET)
+        const label=/^R(\d+)$/.exec(a.alias||a.label)
+        if(label)occupied.add(Number(label[1]))
+      })
+      let nextR=0
+      if(atom&&!atom.aam&&!atom.alias&&!atom.isPseudo?.()&&atom.label!=='R#'&&!atom.charge&&!atom.isotope){
+        const links=[]
+        struct.bonds.forEach(b=>{if(b.begin===atoms[0]||b.end===atoms[0])links.push(b)})
+        if(links.length===1&&links[0].type===1){
+          nextR=1
+          while(occupied.has(nextR))nextR++
+          if(nextR>32)nextR=0
+        }
+      }
+      const removable=atom&&terminalR(struct,atoms[0])
+      setSiteAction({removable,x,nextR,element:atom?.label,id:one?atoms[0]:null,last:last?.label,empty:!atoms.length&&!bonds.length})
+    }
+    function schedule(value){
+      cancelAnimationFrame(frame)
+      frame=requestAnimationFrame(sync)
+      return value
+    }
+    sync()
+    editor.event.selectionChange.add(schedule)
+    ketcher.changeEvent.add(schedule)
+    return ()=>{
+      cancelAnimationFrame(frame)
+      editor.event.selectionChange.remove(schedule)
+      ketcher.changeEvent.remove(schedule)
+    }
+  },[ready,canChoose,formulaXSites])
+
   useEffect(() => installKetcherLocalization(shellRef.current, setToolHint), [ready])
 
   useEffect(() => {
@@ -445,8 +236,16 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   useEffect(() => {
     const ketcher = instance.current
     if (!ready || !ketcher) return
-    const clearPreview = () => {
+    const clearPreview = action => {
       canvasVersion.current++
+      setRemovedX(null)
+      for(const op of action?.operations||[]){
+        const values=xHistory.current.get(op.data)
+        if(values){
+          xCountRef.current=Object.keys(values).length
+          setChoices(values)
+        }
+      }
       setTree(null)
       setSelection(null)
       setRestore(null)
@@ -474,7 +273,10 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
           if(!molfile||!ketcher.editor.struct().atoms.size)throw new Error('empty')
           await api(canvasDraft.path,{method:'PUT',body:{editor:canvasDraft.editor,sequence,
             expected_head:canvasDraft.head,molfile,choices,pins}})
-          if(fresh())setDraftStatus('已暂存到我的方案 · 尚未试算')
+          if(fresh()){
+            savedDraftVersion.current=sequence
+            setDraftStatus('已暂存到个人备选 · 尚未试算')
+          }
         }catch(e){
           if(fresh())setDraftStatus(e.status===409?'暂存冲突 · 请检查当前稿':'这次修改未暂存 · 请检查结构或连接')
         }
@@ -603,7 +405,9 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
         body.atom_choices = choices || lockChoices || Object.fromEntries(
           Array.from({length:formulaXSites||0},(_,i)=>['X'+(i+1),['CH','N']]))
       }
-      if (representativeId && !version) body.reference = value
+      if (representativeId && initialDrawing.current && drawingBody(instance.current)===initialDrawing.current) {
+        body.reference = value
+      }
       const result = await api('/structure/selection',{method:'POST',body})
       checkCanvas(version)
       if (pin) {
@@ -710,23 +514,36 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       }
     })
     const action = fromAtomsAttrs(ketcher.editor.render.ctab, aid, { aam: number }, false)
-    if (elements) xCountRef.current = number
+    const next=elements&&{...choices,['X'+number]:elements}
+    if (next) {
+      rememberX(action,next)
+      xCountRef.current=number
+    }
     ketcher.editor.update(action)
-    if (elements) setChoices({...choices,['X'+number]:elements})
+    if(next)setChoices(next)
     setCustomVarNotice(`已将选中骨架原子标为 X${number}`)
   }
 
   function removeLastX(number) {
     const editor = instance.current?.editor
     if (!editor || !isBatch || number!==formulaXSites) return
+    const {atoms=[],bonds=[]}=editor.selection()||{}
+    const atom=atoms.length===1?editor.struct().atoms.get(atoms[0]):null
+    if(bonds.length||(atoms.length&&(!isScaffoldXAtom(atom,number)||atom.aam!==number))){
+      setError('请选择 X'+number+' 后再移除。')
+      return
+    }
     setError('')
-    editor.struct().atoms.forEach((atom,aid)=>{
-      if (isScaffoldXAtom(atom,number) && atom.aam===number) {
-        editor.update(fromAtomsAttrs(editor.render.ctab,aid,{aam:0},false))
-      }
-    })
     const next = {...choices}
     delete next['X'+number]
+    editor.struct().atoms.forEach((atom,aid)=>{
+      if (isScaffoldXAtom(atom,number) && atom.aam===number) {
+        const action=fromAtomsAttrs(editor.render.ctab,aid,{aam:0},false)
+        rememberX(action,next)
+        editor.update(action)
+        setRemovedX({version:canvasVersion.current,number,values:choices['X'+number]})
+      }
+    })
     xCountRef.current = number-1
     setChoices(next)
     setCustomVarNotice('已移除 X'+number+' 及其取值')
@@ -1077,6 +894,9 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
           if (value) {
             await setMolecule(value)
             // The opened structure is the starting point for Undo, not an edit.
+            if (representativeId) {
+              initialDrawing.current=drawingBody(ketcher)
+            }
             ketcher.editor.clearHistory()
             ketcher.editor.event.change.dispatch()
           }
@@ -1091,7 +911,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const pending = imagePending || selecting || (!ready&&!error ? '正在载入结构…'
     : matching ? '正在匹配子位点…'
     : saving&&!corePlan ? (previewCore?'正在核对母核变化…':'正在处理画布结构…') : '')
-  return <Modal title={title} pending={pending} onClose={close} wide captureEscape adjustable>
+  return <Modal title={title} pending={pending} onClose={close} closeDisabled={closeDisabled} wide captureEscape adjustable>
     {tree&&<FragmentTree plan={tree} busy={saving} onBack={()=>setTree(null)} onSave={saveTree}/>}
     <div className="drawing-toolbar" role="group" aria-label="结构编辑工具">
       {canSplit&&<div className="chips editor-mode-tabs" role="tablist" aria-label="片段编辑方式">
@@ -1155,7 +975,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
           {hint&&<p>{hint}</p>}
         </aside>}
         {allowCustomVar&&drawingPanel==='variables'&&<section className="drawing-panel" aria-label="变量设置">
-          {canChoose ? <SelectionTools representativeId={representativeId} count={formulaXSites} canMerge={isBatch}
+          {canChoose ? <SelectionTools empty={siteAction.empty} representativeId={representativeId} count={formulaXSites} canMerge={isBatch}
             pins={pins} batch={isBatch}
             onUnpin={isBatch||lockGroup ? index=>setPins(items=>items.filter((_,i)=>i!==index)) : null}
             onSavePins={lockGroup && !canvasVersion.current && ready && !saving && !previewing ? async()=>{
@@ -1167,7 +987,11 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
             onPreview={previewSelection} preview={selection} onApply={loadSelection} onCancel={()=>setSelection(null)}
             onRestore={restore?()=>loadSelection(null):null}/> : <h3>变量设置</h3>}
           {!selection&&<>
-          {isBatch&&<AtomChoices choices={choices} onAdd={applyScaffoldX} onRemove={removeLastX}/>}
+          {isBatch&&<AtomChoices choices={choices} action={siteAction} onDeleteR={removeTerminalR} onAdd={applyScaffoldX} onRemove={removeLastX}
+            removed={removedX} onRestore={()=>{
+              if(removedX?.version===canvasVersion.current)instance.current.editor.undo()
+            }}
+            onSetR={()=>{if(instance.current?.editor.selection()?.atoms?.[0]===siteAction.id)applyCustomVar('R'+siteAction.nextR)}}/>}
           {mode==='split'&&canSplit&&<>
             <p>保留 R{splitSite} 的波浪线端，用左侧 R-Group 工具在切口增加子 R 位，可选 {suggestedLabels} 等。保存后批量拆分同组片段。</p>
             {!splitConfig.nested&&<Field label="多子位点写法">
@@ -1178,7 +1002,8 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
               </select>
             </Field>}
           </>}
-          <p>{canChoose ? '框选连接链或整环，点 L 或环A。选单个原子可直接改名。'
+          <p>{isBatch?'添加 R 位时，先画一根键，再选末端原子。框选连接链或环可设为 L 或环A。':
+            canChoose ? '框选连接链或整环，点 L 或环A。选单个原子可直接改名。'
             : '先在画布选中一个原子，再应用自定义名称或点选常用标签。'}</p>
           <div className="drawing-fields">
             <Field label="自定义变量名"><input className="mono" maxLength={12}
@@ -1269,6 +1094,15 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     </section>}
     {corePlan && <CoreDecision plan={corePlan} busy={saving} error={error} onBack={backToCanvas}
       onApply={approveCore} onPosition={choosePosition}/>}
+    {confirmExit&&<DecisionDialog title="关闭画布？" onBack={()=>setConfirmExit(false)}>
+      <p>{savedDraftVersion.current===draftVersion.current?'画布已暂存，可在「个人备选」继续编辑。':
+        '最新修改尚未成功暂存，立即关闭可能丢失本次修改。'}</p>
+      <p>关闭不会创建或修改项目稿。</p>
+      <div className="modal-footer">
+        <button className="button secondary" data-initial-focus onClick={()=>setConfirmExit(false)}>继续绘制</button>
+        <button className="button primary" onClick={onClose}>关闭画布</button>
+      </div>
+    </DecisionDialog>}
     <div className="modal-footer">
       {error&&<span className="field-error" role="alert">{error}</span>}
       {retrySavedCore&&<button type="button" className="button secondary" disabled={!ready||saving||previewing}

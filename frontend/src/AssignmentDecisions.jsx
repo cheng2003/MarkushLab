@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { shortId } from './api'
 
 const kinds = {
@@ -14,13 +14,13 @@ const kinds = {
   },
 }
 
-function DecisionButton({action, kind, lines, onDecide, busy, batch = false}) {
+function DecisionButton({action, kind, lines, onDecide, busy, position, batch = false}) {
   const [error, setError] = useState('')
   const label = action === 'clear' ? kinds[kind].clear : kinds[kind].apply
   async function submit() {
     if (busy || !lines.length) return
     setError('')
-    try { await onDecide(action, lines) }
+    try { await onDecide(action, lines,position?.()) }
     catch (error) { setError(error.message) }
   }
   return <>
@@ -47,9 +47,15 @@ export function TraceDecision({trace, line, onDecide, busy}) {
   </div>
 }
 
-function DecisionRows({group, groups, onLocate, onDecide, busy}) {
+function DecisionRows({group, groups, onLocate, onDecide, busy, resume}) {
   const [selection, setSelection] = useState(new Set())
-  const [filter, setFilter] = useState('')
+  const [filter, setFilter] = useState(resume?.filter||'')
+  const list=useRef(null)
+  useEffect(()=>{
+    if(!resume||!list.current)return
+    list.current.scrollTop=resume.top
+    list.current.closest('details')?.scrollIntoView({block:'nearest'})
+  },[resume])
   const {kind, action, rows} = group
   const info = kinds[kind]
   const assignmentById = useMemo(()=>{
@@ -75,7 +81,7 @@ function DecisionRows({group, groups, onLocate, onDecide, busy}) {
   }
   return <>
     {canSelect && <span>{action === 'clear' ? info.undo : info.effect}勾选分子后可一次保存为新版本。</span>}
-    {rows.length > 8 && <input type="search" aria-label="筛选分子拆分结果" placeholder="按编号、通式或取值筛选"
+    {(rows.length > 8||!!filter) && <input type="search" aria-label="筛选分子拆分结果" placeholder="按编号、通式或取值筛选"
       value={filter} disabled={busy} onChange={e=>{setFilter(e.target.value);setSelection(new Set())}}/>}
     {canSelect && <label className="check-inline">
       <input type="checkbox" disabled={busy || !selectable.length}
@@ -83,7 +89,7 @@ function DecisionRows({group, groups, onLocate, onDecide, busy}) {
         onChange={e=>setSelection(new Set(e.target.checked ? selectable.map(row=>row.line) : []))}/>
       全选当前列表（{selectable.length} 条）
     </label>}
-    <div className="assignment-decision-rows">
+    <div className="assignment-decision-rows" ref={list}>
       {!visible.length && <span className="muted">没有匹配的分子。</span>}
       {visible.map(row=><div key={row.line}>
         {row.enabled && <input type="checkbox" aria-label={`选择编号 ${row.id} 第 ${row.line} 行`}
@@ -94,13 +100,14 @@ function DecisionRows({group, groups, onLocate, onDecide, busy}) {
         <span className="assignment-values">{assignmentById.get(row.id)}</span>
       </div>)}
     </div>
-    {canSelect && <DecisionButton {...{action, kind, lines, onDecide, busy}} batch/>}
+    {canSelect && <DecisionButton {...{action, kind, lines, onDecide, busy}} position={()=>({filter,kind,top:list.current.scrollTop})} batch/>}
   </>
 }
 
-export function AssignmentDecisions({version, onLocate, onDecide, busy}) {
-  const [opened, setOpened] = useState(false)
-  const [selected, setSelected] = useState(null)
+export function AssignmentDecisions({version, onLocate, onDecide, busy, decision}) {
+  const target=decision?.kind&&(decision.action==='clear'?'':'clear-')+decision.kind
+  const [opened, setOpened] = useState(!!target)
+  const [selected, setSelected] = useState(target)
   const decisions = version.assignment_decisions || []
   const options = onDecide ? version.assignment_decision_options || [] : []
   const clearable = new Set(options.filter(row=>row.action === 'clear').map(row=>row.line))
@@ -113,19 +120,20 @@ export function AssignmentDecisions({version, onLocate, onDecide, busy}) {
     key: kind, kind, action: kind, label: kinds[kind].apply,
     rows: options.filter(row=>row.action === kind).map(row=>({...row, enabled:true})),
   })).filter(group=>group.rows.length)
-  if (!existing.length && !available.some(group=>group.rows.length > 1)) return null
+  if (!existing.length && !available.some(group=>group.rows.length > 1))
+    return decision?.note?<strong role="status">{decision.note}</strong>:null
   const groups = [...existing, ...available]
   const group = groups.find(item=>item.key===selected) || groups[0]
   const summary = existing.map(item=>item.label+' '+item.rows.length+' 条').join(' · ')
-  return <details className="inline-details assignment-decisions" onToggle={e=>setOpened(e.currentTarget.open)}>
-    <summary>{summary || '批量设置分子拆分结果'}</summary>
+  return <details className="inline-details assignment-decisions" open={opened} onToggle={e=>setOpened(e.currentTarget.open)}>
+    <summary>{opened&&decision?.note?<span role="status">{decision.note}</span>:summary||'批量设置分子拆分结果'}</summary>
     {opened && <div className="assignment-decision">
       {groups.length > 1 && <select aria-label="选择分配结果列表" value={group.key} disabled={busy}
         onChange={e=>setSelected(e.target.value)}>
         {groups.map(item=><option key={item.key} value={item.key}>{item.label}（{item.rows.length} 条）</option>)}
       </select>}
       {groups.length===1 && !existing.length && <strong>{group.label}</strong>}
-      <DecisionRows key={group.key} {...{group, onLocate, onDecide, busy}} groups={version.revision.data.groups}/>
+      <DecisionRows key={group.key} resume={group.key===target?decision:null} {...{group, onLocate, onDecide, busy}} groups={version.revision.data.groups}/>
     </div>}
   </details>
 }

@@ -11,7 +11,7 @@ from . import structure_locks, workbuddy_sdk
 from .linked_r_batch import CHAIN_AI_JOB, CHAIN_AI_SETTING
 from .stage1_changes import Stage1Conflict
 from .stage1_decisions import check_plan_constraints, decisions_for
-from .storage import decode, encode, enqueue, fingerprint, now, save_revision, uid
+from .storage import saved_manuscript, decode, encode, enqueue, fingerprint, now, save_revision, uid
 
 PREVIEW_TTL = 900
 PREVIEWS_PER_MEMBER = 8  # one user in one project, across endpoints and revisions
@@ -153,9 +153,9 @@ class Stage1Commits:
             self._purge_obsolete(db)
             decisions = decisions_for(db, revision)
             locks = structure_locks.for_revision(db, revision)
-            from .workspace_manuscript import _saved, preview_edits
+            from .workspace_manuscript import preview_edits
             batch = next(iter(plans.values()))["rules"]["batch_id"]
-            serial, manual = _saved(db, project, batch, revision) if revision else (0, {})
+            serial, manual = saved_manuscript(db, project, batch, revision) if revision else (0, {})
             if manual:
                 records = decode(self.scoped(db, "batches", project, batch)["records"])
             if decisions:
@@ -259,8 +259,7 @@ class Stage1Commits:
             rules = plan["rules"]
             records = self._verify(db, project, revision, user, entry.source, rules)
             if revision:
-                from .workspace_manuscript import _saved
-                if _saved(db, project, rules["batch_id"], revision)[0] != plan["manuscript_serial"]:
+                if saved_manuscript(db, project, rules["batch_id"], revision)[0] != plan["manuscript_serial"]:
                     raise Stage1Conflict("预览后人工正文已有更新，请重新预览受影响的段落。")
             result = save_revision(db, project, actor, rules, records, [], entry.action, outcome=plan["outcome"],
                                    decision_change=plan.get("decision_change"), lock_proof=plan.get("lock_proof"),
@@ -276,7 +275,9 @@ class Stage1Commits:
                 inherit_decision_progress(db, project, revision, target, entry.source.scope_generation)
             if start_chain:
                 result["chain_ai_job_id"] = enqueue(db, project, CHAIN_AI_JOB, target,
-                                                     {"group": plan["summary"]["group"], "allow_external": True}, CHAIN_AI_JOB + ":" + target)
+                                                     {"group": plan["summary"]["group"], "allow_external": True,
+                                                      "actor": actor, "batch_id": rules["batch_id"]},
+                                                     CHAIN_AI_JOB + ":" + target)
             if entry.ai_result is not None:
                 applied = {**entry.ai_result, "revision_id": target}
                 db.execute("UPDATE jobs SET result=? WHERE id=?", (encode(applied), entry.source.ai_job))

@@ -717,8 +717,10 @@ def test_save_automatically_resolves_chain_without_overwriting_newer_draft(tmp_p
     monkeypatch.setattr(workbuddy_sdk, "available", lambda: True)
 
     def complete(prompt, **kwargs):
+        assert kwargs["before_send"]()
         started.set()
         assert resume.wait(10)
+        assert kwargs["before_send"]() is (scenario != "stale")
         assert kwargs["priority"] == workbuddy_sdk.PRIORITY_BACKGROUND
         assert kwargs["timeout"] == 300 and 0 < kwargs["deadline"] - time.monotonic() <= 300
         assert kwargs["profile"] == "standard" and kwargs["retries"] == 0

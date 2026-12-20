@@ -64,3 +64,8 @@ def test_one_structure_has_no_invented_alternative(lab):
     result = wait(client, root+"/jobs/"+job["job_id"])
     assert result["shelf"]["options"] == []
     assert result["shelf"]["notes"] and result["candidates"]
+    saved = post(client, root+"/batches/"+batch+"/design-runs/adopt", json={**job, "confirmed": True})
+    wait(client, root+"/jobs/"+saved["job_id"])
+    path = root+"/revisions/"+saved["revision_id"]
+    assert client.get(path).json()["total_formula_job"] is None
+    assert client.post(path+"/total-formula").status_code == 409

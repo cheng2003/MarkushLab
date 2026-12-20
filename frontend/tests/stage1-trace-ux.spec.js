@@ -1,3 +1,4 @@
+import {openProject,importDraft} from './fixtures/project.js'
 import {test, expect} from '@playwright/test'
 
 const headers = {'X-Markush-Request':'1'}
@@ -12,19 +13,11 @@ test.afterEach(async ({page})=>{
 })
 
 async function project(page,name,rows,auto=false) {
-  await page.goto('/')
-  await page.getByLabel('账号',{exact:true}).fill('browser-test')
-  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await button(page,'登录').click()
-  await button(page,'新建项目').last().click()
-  await page.getByLabel('项目名称',{exact:true}).fill(name)
-  await button(page,'创建项目').click()
-  await expect(page.getByRole('heading',{name,exact:true})).toBeVisible()
-  const id=await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const id=await openProject(page,name)
   const root='/api/projects/'+id
   const file={name:'trace.csv',mimeType:'text/csv',buffer:Buffer.from(['id,SMILES',...rows].join('\n'))}
   if (auto) {
-    await page.locator('input[type=file][accept*=".csv"]').setInputFiles(file)
+    await importDraft(page,file)
     return {root}
   }
   const upload=await page.request.post(root+'/imports',{headers,multipart:{file}})
@@ -77,6 +70,7 @@ test('追溯氯位点与原图共用原子顺序，清除与切行、换版同�
   await chlorine.click()
   await detail.locator('> summary').click()
   await button(detail,'锁定当前拆分结果').click()
+  await button(page,'比较通式方案').click()
   await expect(page.locator('.assignment-decisions')).toContainText('已锁定拆分结果 1 条')
   await expect(chlorine).toHaveAttribute('aria-pressed','false')
   await expect(a).not.toHaveAttribute('src',/highlight=/)
@@ -93,6 +87,8 @@ test('由矩阵及片段定位原图并返回原入口，区分甲基与氟的�
     }}]}})
   expect(saved.ok()).toBe(true)
   await page.reload()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await button(page,'比较通式方案').click()
   await chip(page,'甲基').click()
   await expectAtoms(image(page,'P1'),raw,[6],[5,6])
   await chip(page,'氟').click()
@@ -129,6 +125,8 @@ test('候选骨架的多处对齐沿用规范 SMILES，定位后可回到失败�
   const job=await page.request.post(root+'/batches/'+batch_id+'/decompose',{headers,data:{core:'c1ccccc1'}})
   expect(job.ok()).toBe(true)
   await page.reload()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await button(page,'指定骨架拆分').click()
   await page.getByText('查看失败结构或对齐位置',{exact:true}).click()
   const origin=button(page,'查看对齐 1')
   await origin.click()
@@ -154,6 +152,8 @@ test('复杂取值保留片段图和连接端点，失败行定位后重试仅�
   await page.route('**'+root+'/revisions/'+revision_id+'/input-traces/3',
     route=>route.fulfill({status:503,json:{detail:'临时中断'}}),{times:1})
   await page.reload()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await button(page,'比较通式方案').click()
   const quick=chip(page,'R1')
   const thumb=quick.getByRole('img',{name:'片段结构'})
   await expect(quick).toHaveAttribute('title',fragment)
@@ -204,6 +204,8 @@ test('相连 R 位按原值绘图，等价位置仅允许分别查看', async ({
     groups:[{name:'相连组',core:'c1ccccc1[*:1][*:2]',assignments:{S:['R1='+fragment,'R2=C[*:3]']}}]}})
   expect(saved.ok()).toBe(true)
   await page.reload()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await button(page,'比较通式方案').click()
   const quick=chip(page,'R1')
   await expect(quick).toHaveAttribute('title','R1='+fragment)
   await expect(quick).toBeDisabled()

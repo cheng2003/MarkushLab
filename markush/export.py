@@ -7,7 +7,7 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Inches, Pt, RGBColor
+from docx.shared import Inches, Pt
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
@@ -28,6 +28,10 @@ from .stage1_text import (APPLICABILITY_INTRO, CHOICE_INTRO, COMBINATION_LIMIT_I
                           read_site_terms, read_vacancy_rules, rendered_digest)
 from .upper_layering import option_values
 from .work import groups_for_claim
+# Keep the original import surface for route handlers and readers of older drafts.
+from .draft_outline import allowed_combinations, claim_content, stage1_draft, structure_references
+from .word_styles import (BODY_VARIABLE_TOKEN, CARBON_RANGE_TOKEN, WORD_FONT_SIZE, _add_formatted_runs,
+                          add_word_text, configure_draft_styles, draft_word_variables, word_variable_pattern)
 
 
 SUBSTITUENT_NAMES = {
@@ -177,100 +181,6 @@ def short_divalent_name(smiles):
 
 FRAGMENT_REFERENCE = re.compile(r"片段 A[1-9]\d*(?:[、或]片段 A[1-9]\d*)*")
 FRAGMENT_DRAWING_SIZES = {"medium": (1.42, 155), "large": (1.72, 189), "extra": (2.06, 223)}
-WORD_FONT_SIZE = 12
-
-
-def configure_draft_styles(doc):
-    for name in ("Normal", "Title", "Heading 1", "Heading 2", "Footer"):
-        style = doc.styles[name]
-        style.font.name = "Times New Roman"
-        style.font.size = Pt(WORD_FONT_SIZE)
-        style.font.color.rgb = RGBColor(0, 0, 0)
-        style.paragraph_format.line_spacing = 1.25
-        fonts = style.element.get_or_add_rPr().rFonts
-        for attribute in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme", "csTheme"):
-            fonts.attrib.pop(qn(f"w:{attribute}"), None)
-        fonts.set(qn("w:eastAsia"), "宋体")
-        fonts.set(qn("w:cs"), "Times New Roman")
-        for border in style.element.xpath("./w:pPr/w:pBdr"):
-            border.getparent().remove(border)
-    doc.styles["Normal"].paragraph_format.space_after = Pt(5)
-
-
-def word_variable_pattern(names):
-    labels = sorted({name for name in names if re.search(r"[0-9]", name)}, key=lambda name: (-len(name), name))
-    if not labels:
-        return None
-    alternatives = "|".join(re.escape(label) for label in labels)
-    return re.compile(rf"(?<![A-Za-z0-9_])(?:{alternatives})(?![A-Za-z0-9_])")
-
-
-CARBON_RANGE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])C(\d+)(?:([-–])(C?)(\d+))?(?![A-Za-z0-9_])")
-BODY_VARIABLE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])(?:R[1-9]\d*[a-z]?|X[1-9]\d*)(?![A-Za-z0-9_])")
-
-
-def _add_formatted_runs(paragraph, text, *, bold=None):
-    """Add text with standard chemical subscript formatting for carbon ranges (e.g. C1-C6 -> C₁-C₆)."""
-    start = 0
-    for match in CARBON_RANGE_TOKEN.finditer(text):
-        if match.start() > start:
-            paragraph.add_run(text[start:match.start()]).bold = bold
-        paragraph.add_run("C").bold = bold
-        sub1 = paragraph.add_run(match.group(1))
-        sub1.bold = bold
-        sub1.font.subscript = True
-        if match.group(2) is not None:
-            paragraph.add_run(match.group(2)).bold = bold
-            if match.group(3):
-                paragraph.add_run(match.group(3)).bold = bold
-            sub2 = paragraph.add_run(match.group(4))
-            sub2.bold = bold
-            sub2.font.subscript = True
-        start = match.end()
-    if start < len(text):
-        paragraph.add_run(text[start:]).bold = bold
-
-
-def add_word_text(paragraph, text, variable_pattern=None, *, bold=None):
-    if variable_pattern is None:
-        _add_formatted_runs(paragraph, text, bold=bold)
-        return
-    start = 0
-    for match in variable_pattern.finditer(text):
-        if match.start() > start:
-            _add_formatted_runs(paragraph, text[start:match.start()], bold=bold)
-        token = match[0]
-        parts = re.match(r"^([A-Za-z]+)([0-9]+[a-z]?)$", token)
-        if parts:
-            paragraph.add_run(parts.group(1)).bold = bold
-            sup = paragraph.add_run(parts.group(2))
-            sup.bold = bold
-            sup.font.superscript = True
-        else:
-            for segment in re.split(r"([0-9]+)", token):
-                if segment:
-                    run = paragraph.add_run(segment)
-                    run.bold = bold
-                    if segment.isdigit():
-                        run.font.superscript = True
-        start = match.end()
-    if start < len(text):
-        _add_formatted_runs(paragraph, text[start:], bold=bold)
-
-
-def draft_word_variables(draft, figures, body=()):
-    body_vars = [
-        token
-        for block in body
-        if isinstance(block, dict) and block.get("kind") == "text"
-        for token in BODY_VARIABLE_TOKEN.findall(block.get("text") or "")
-    ]
-    return word_variable_pattern([
-        *(site for reference in draft["structures"].values()
-          for field in ("sites", "display_sites") for site in reference.get(field, ())),
-        *(name for figure in figures for name in figure.get("sub_variables", ())),
-        *body_vars,
-    ])
 
 
 class DraftRenderingError(ValueError):
@@ -298,61 +208,6 @@ def claim_display_parts(text, figures):
     if parts and start < len(text):
         parts.append({"text": text[start:]})
     return parts
-
-
-def structure_references(groups):
-    formula_index = fixed_index = 0
-    references = {}
-    for group in groups:
-        sites = sorted(set(map(int, re.findall(r"\[(?:\d+)?\*:(\d+)\]", group["core"]))))
-        site_names = core_site_labels(group["core"])
-        atom_sites = [f"X{site}" for site in range(1, atom_variable_count(group) + 1)]
-        if sites or atom_sites:
-            formula_index += 1
-            references[group["name"]] = {
-                "label": f"式（I-{formula_index}）", "kind": "formula",
-                "sites": atom_sites + [f"R{site}" for site in sites],
-                "display_sites": atom_sites + [site_names.get(site, f"R{site}") for site in sites],
-                "site_labels": {str(site): site_names.get(site, f"R{site}") for site in sites},
-            }
-        else:
-            fixed_index += 1
-            references[group["name"]] = {"label": f"化合物（F{fixed_index}）", "kind": "fixed"}
-    return references
-
-
-def claim_content(rules, claim):
-    text = f"根据权利要求 {claim['parent']} 所述的化合物" if claim.get("parent") else "一种具有下列通式之一的化合物"
-    groups = groups_for_claim(rules, claim)
-    return {"id": claim["id"], "lead": text, "title": claim.get("title", ""),
-            "groups": [group["name"] for group in groups], "text": claim.get("text", "")}
-
-
-def stage1_draft(rules):
-    structures = structure_references(rules["groups"])
-    numbers = {claim["id"]: number for number, claim in enumerate(rules["claims"], 1)}
-    claims = []
-    for claim in rules["claims"]:
-        number = numbers[claim["id"]]
-        parent = numbers.get(claim.get("parent"))
-        subject = f"根据权利要求{parent}所述的化合物" if parent else "一种化合物"
-        formulas = []
-        fixed = []
-        for group in groups_for_claim(rules, claim):
-            name = group["name"]
-            combos = allowed_combinations(group)
-            if structures[name]["kind"] == "formula" and combos:
-                formulas.append(name)
-            elif structures[name]["kind"] == "fixed" and any(not combo for combo in combos):
-                fixed.append(name)
-        claims.append({"number": number, "subject": subject, "formulas": formulas, "fixed": fixed,
-                       "title": claim.get("title", ""), "text": claim.get("text", ""),
-                       "restricted": bool(claim.get("combinations"))})
-    return {"structures": structures, "claims": claims}
-
-
-def allowed_combinations(group):
-    return group["combinations"] if group["combinations"] is not None else group["assignments"].values()
 
 
 def _draw_structure(drawer, mol, monochrome, x_sites, substituent):

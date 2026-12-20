@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
-import { api, structureUrl } from './api'
+import { structureUrl } from './api'
+import {requestFormula} from './workspace/tasks'
 import './FormulaDesigns.css'
 
 function SearchDetails({result}) {
@@ -49,7 +50,7 @@ export function PositionEvidence({stats,records}) {
     </select></label>
     <p>{item.site} 有 {item.count} 种原子对应关系，以下展示其中 {item.projections.length} 种。高亮部分均能还原该分子，请核对切分边界。</p>
     <div>{item.projections.map(({atoms,anchors},i)=><figure key={i}>
-      <img loading="lazy" src={structureUrl(row.raw||row.key,atoms.length?atoms:anchors)}
+      <img loading="lazy" src={structureUrl(row.raw||row.key,atoms.length?atoms:anchors,true)}
         alt={item.id+' 的位置 '+(i+1)}/><figcaption>位置 {i+1}{!atoms.length&&' · 连接端'}</figcaption>
     </figure>)}</div>
   </details>
@@ -78,7 +79,7 @@ function Summary({stats,records,inlineEvidence=true}) {
     {inlineEvidence&&stats.projection_examples?.length>0&&<PositionEvidence stats={stats} records={records}/>}
     {stats.flagged_ids?.length>0&&<details className="design-ids"><summary>需核对 {stats.flagged_ids.length} 条</summary>
       {stats.flagged_ids.join('、')}</details>}
-    {stats.stereo_warnings>0&&<div className="design-risk">{stats.stereo_warnings} 条按输入保留未指定的立体信息。</div>}
+    {stats.stereo_warnings>0&&<div className="design-risk">{stats.stereo_warnings} 条未标明手性或双键构型，已按原样保留。</div>}
   </>
 }
 
@@ -109,8 +110,7 @@ export default function FormulaDesigns({path,job,result,refresh,disabled,model,m
     setBusy(true)
     setError('')
     try {
-      if (refine) await api(path+'/assist',{method:'POST',body:{confirmed:true,instruction:instruction.trim()}})
-      else await api(path+'?deep=true',{method:'POST'})
+      await requestFormula(path,refine?'assist':'deep',instruction)
       await refresh()
       if (refine) setInstruction('')
     } catch(e) { setError(e.message) }
@@ -126,7 +126,7 @@ export default function FormulaDesigns({path,job,result,refresh,disabled,model,m
       {!waiting&&<button type="button" className="text-button" disabled={locked}
         onClick={()=>post(false)}>{busy?'正在提交…':result?.search?.mode==='deep'?'重新搜索通式':'搜索更多通式'}</button>}
       {model&&!waiting&&['done','failed'].includes(job?.status)&&<details className="design-instruction">
-        <summary>AI 按要求调整通式</summary>
+        <summary>AI 辅助优化</summary>
         <div>
           <label>希望怎样调整通式？
             <textarea maxLength={300} rows={2} value={instruction} disabled={locked||modelBusy}

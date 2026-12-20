@@ -4,6 +4,19 @@
 
 本批按同事需求第 9、12、30、45、469、484 行梳理旧功能。主界面只保留五步，日常操作不要求项目审核或现有技术对照。需要继续做分层的项目仍按原权限和审核规则推进。旧侧栏、第二套阶段导航、经典界面开关、重复的项目查找和多处整稿恢复按钮已删除。已有结构、版本、证据、校验和模型接口继续使用。
 
+## 2026-12-19 更新 · 基础通式的四项模型建议
+
+正式账号服务以 `scripts/start.ps1` 绑定本机 127.0.0.1 的 8765 端口。以下为该启动方式的默认值。每项均可用同名进程环境变量独立设置，1 启用，0 关闭。修改后需重启服务。登录后的 /api/me 返回 workspace_agents，启动日志也记录四项实际可用状态。
+
+| 环境变量 | 默认值 | 主动触发方式 | 发送至 WorkBuddy 的数据 |
+|---|---|---|---|
+| MARKUSH_WORKSPACE_AGENT_REPRESENTATIVES | 1 | 从代表分子开始 → 比较代表分子 → 请 AI 比较候选 | 受限候选动作、原子和键序号、还原和待确认数量等摘要 |
+| MARKUSH_WORKSPACE_AGENT_ASSIGNMENTS | 1 | 取代基核对 → 比较取代基归属或单切口 → 请 Agent 比较归属 | 位置、片段特征、预设偏好、候选范围与数量 |
+| MARKUSH_WORKSPACE_AGENT_MERGE | 0 | 合并通式时勾选模型评议 | 分组、骨架保留、变量和额外组合统计 |
+| MARKUSH_WORKSPACE_AGENT_EXAMPLES | 0 | 正文中的请 AI 筛选扩展示例 | 类别统计及规则库候选名称 |
+
+仅向获授权的外部模型提交可分享的数据。四项均需主动请求，建议不自动存稿。关闭选项仍可使用本机试算、手动归属、合并和规则库示例。缺少可用的 WorkBuddy SDK 或启用 MARKUSH_LOCAL_ONLY 时四项全部不可用。原 MARKUSH_WORKSPACE_AGENT 不再授权任何功能。直接运行 Python 时默认全关。以下为早期开发环境说明，测试端口和数据目录与正式服务分开。
+
 ## 试用入口
 
 打开[账号工作台](http://127.0.0.1:28747/)。这个开发实例是独立空库，使用小写公司邮箱注册测试账号，密码自行设置。原项目、账号和登录状态不迁移。启动后只监听本机，不能作为正式内网服务。试用请选合成示例。
@@ -50,7 +63,10 @@ Pop-Location
 
 ```powershell
 $env:MARKUSH_LOCAL_ONLY='1'
-$env:MARKUSH_WORKSPACE_AGENT='0'
+$env:MARKUSH_WORKSPACE_AGENT_REPRESENTATIVES='0'
+$env:MARKUSH_WORKSPACE_AGENT_ASSIGNMENTS='0'
+$env:MARKUSH_WORKSPACE_AGENT_MERGE='0'
+$env:MARKUSH_WORKSPACE_AGENT_EXAMPLES='0'
 $env:MARKUSH_ENABLE_LAYERING='1'
 $env:MARKUSH_BROWSER_PORT='28827'
 Remove-Item Env:MARKUSH_BROWSER_DATA -ErrorAction SilentlyContinue

@@ -74,7 +74,7 @@ def test_second_model_turn_uses_only_verified_parent(lab,monkeypatch):
         "COc1ccc(F)cc1","CCOc1ccc(F)cc1","COc1cnc(F)cc1","CSc1ccc(F)cc1",
         "CCOc1cnc(F)cc1","CSc1cnc(F)cc1","CCSc1cnc(F)cc1","CCSc1ccc(F)cc1"]))
     client,root,url,body,_=comparison(lab,data,4)
-    monkeypatch.setattr(actions,"can_advise",lambda:True)
+    monkeypatch.setattr(actions,"can_advise",lambda feature: feature == "representatives")
     calls=[]
     def complete(prompt,**options):
         assert options["before_send"]() and "sample" not in prompt and "Oc1" not in prompt

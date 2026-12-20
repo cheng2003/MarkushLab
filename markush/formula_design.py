@@ -108,6 +108,7 @@ def check_ownership(records, group, alignment):
     """A fixed reference orientation must not hide a second valid row assignment."""
     from .assignment_trace import input_assignment_trace
     from .stage1_candidates import solve_rows
+    from .site_equivalence import collapse
     from .stage1_mutations import combo_key
 
     provisional = set(alignment.get("provisional_ids", ()))
@@ -122,6 +123,7 @@ def check_ownership(records, group, alignment):
     for offset in range(0, len(records), 32):
         batch = records[offset:offset+32]
         solved, pending = solve_rows({**group, "assignments": {}}, batch)
+        collapse(group, batch, solved, pending, preferred=group["assignments"])
         for record in batch:
             key = record["id"]
             if key in solved:
@@ -387,12 +389,17 @@ def _merge_budget(groups):
     return min(30, 3 + len(groups)*.27)
 
 
-def design_formulas(records, progress, *, time_limit, deep, groups, limits, previous):
+def design_formulas(records, progress, *, time_limit, deep, groups, limits, previous, preview=False):
     start = monotonic()
     budget = _limits(records, deep) if time_limit is None else time_limit
     deadline = start + budget
     trace = {"mode": "deep" if deep else "quick", "seconds": budget}
-    if time_limit is not None or len(records) < 2 or any(r["problems"] for r in records) or len(
+    if preview:
+        # Preview uses the same topology, direct-template and rescue searches. Leave
+        # time to verify the finite combinations separately from site ownership.
+        trace["alignment_seconds"] = round(budget * .28, 3)
+        deadline = start + budget * .76
+    if (time_limit is not None and not preview) or len(records) < 2 or any(r["problems"] for r in records) or len(
             {r["key"] for r in records}) == 1:
         # Small bounded searches also run inside grouped decomposition. Never recurse from there.
         result = search_templates(records, progress, deadline=deadline, trace=trace, deep=deep)
@@ -423,7 +430,7 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
             collect(old["kind"], checked_total_candidate(records, old["groups"][0], old["alignment"]))
     progress("核对完整环系、连接原子和链长", completed=0, total=3)
     topology = trace["topology"] = {}
-    top_deadline = min(deadline, start + budget * .36)
+    top_deadline = min(deadline, start + budget * (.12 if preview else .36))
     for kind, group, alignment in discover_topologies(records, deadline=top_deadline, deep=deep, trace=topology):
         collect(kind, checked_total_candidate(records, group, alignment))
     trace["topology_ms"] = round(1000 * (monotonic() - start))
@@ -453,6 +460,20 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
             trace["rescue"] = diagnostics
     trace["comparison_window"] = 22 if challenge else None
     cache = {"fingerprint": fingerprint, **trace.pop("_cache", {})}
+    if preview:
+        # Keep the original direct winner, including its per-row assignments.
+        # A later scope audit must still use the real revision and its rules.
+        ordered = sorted(pool.values(), key=lambda pair: shape(pair[1]), reverse=True)
+        if direct.get("group"):
+            ordered.sort(key=lambda pair: pair[1]["group"]["core"] != direct["group"]["core"])
+        choices = [{"kind": kind, **item} for kind, item in ordered[:4]]
+        trace.update(exact_candidates=len(pool), elapsed_ms=round((monotonic()-start)*1000))
+        trace["limited"] = _limited(trace) or bool(trace.get("calculation_failed"))
+        best = choices[0] if choices else direct
+        others = [dict(kind=c["kind"], groups=[c["group"]], alignment=c["alignment"])
+                  for c in choices[1:]]
+        return {**best, "designs": others, "search": trace, "_resume": cache,
+                "algorithm_version": ALIGNMENT_VERSION}
     partial, levels = [], []
     if len(groups) > 1 and (len(groups) >= 3 or deep or not any(
             consistent_reference(c["alignment"]) for _, c in pool.values())):

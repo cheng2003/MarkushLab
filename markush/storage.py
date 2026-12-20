@@ -268,9 +268,21 @@ def enqueue(db, project, kind, target, payload, key):
     return identifier
 
 
-def save_revision(db, project, actor, rules, records, prior, action="revision.save", outcome=None, *,
-                  auto_total=False, alignment=None, decision_change=None, lock_proof=None, teaching=None,
-                  structure_add=None, structure_release=None, disposition_source=None):
+def saved_manuscript(db, project, batch, revision):
+    # Inherit only along this exact revision's parent chain. A sibling draft
+    # or a project with identical molecules is not an ancestor.
+    saved = db.execute("""WITH RECURSIVE chain(id, parent_id, depth) AS (
+        SELECT id, parent_id, 0 FROM revisions WHERE id=? AND project_id=? AND batch_id=?
+        UNION ALL
+        SELECT r.id,r.parent_id,c.depth+1 FROM chain c JOIN revisions r ON r.id=c.parent_id
+        WHERE r.project_id=? AND r.batch_id=?
+    ) SELECT m.serial,m.edits,m.revision_id FROM chain c JOIN workspace_manuscripts m ON c.id=m.revision_id
+        WHERE m.project_id=? AND m.batch_id=? ORDER BY c.depth, m.serial DESC LIMIT 1""",
+                       (revision, project, batch, project, batch, project, batch)).fetchone()
+    return (saved["serial"], decode(saved["edits"])) if saved else (0, {})
+
+
+def _prepare_rules(rules):
     if rules["stage"] == 1:
         from .stage1_names import naming_issues
         if conflicts := naming_issues(rules):
@@ -278,10 +290,13 @@ def save_revision(db, project, actor, rules, records, prior, action="revision.sa
     if any(group.get("partial_evidence") for group in rules["groups"]):
         from .partial_evidence import clear_stale_partial_evidence
         rules = {**rules, "groups": [clear_stale_partial_evidence(group) for group in rules["groups"]]}
-    identifier = uid()
-    db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?,NULL,NULL)", (
-        identifier, project, rules["batch_id"], rules["parent_id"], rules["stage"], encode(rules), actor, now(),
-    ))
+    return rules
+
+
+def _inherit_revision(db, project, identifier, rules, records, action, outcome, *, decision_change,
+                      lock_proof, teaching, structure_add, structure_release, disposition_source):
+    # Locks and decisions always follow the parent. Restored teaching may come
+    # from a different revision of the same batch, including a blank snapshot.
     if rules["stage"] == 1 and (rules["parent_id"] or decision_change or teaching or structure_add or structure_release):
         from .stage1_decisions import inherit_decisions
         from .stage1_drawing import inherit_teaching
@@ -298,7 +313,9 @@ def save_revision(db, project, actor, rules, records, prior, action="revision.sa
         inherit_teaching(db, identifier, rules, teaching, parent=lesson_source)
         structure_locks.inherit(db, identifier, parent["id"] if parent else None, rules["groups"],
                                 add=structure_add, release=structure_release)
-    db.execute("UPDATE projects SET head_id=? WHERE id=?", (identifier, project))
+
+
+def _coverage_payload(db, project, rules, records, prior, outcome, auto_total, alignment, disposition_source):
     payload = {"records": records, "rules": rules, "prior": prior, "auto_total": auto_total}
     if rules["stage"] == 1:
         # Keep the reason a row was deferred separate from the chemistry verdict.
@@ -308,6 +325,23 @@ def save_revision(db, project, actor, rules, records, prior, action="revision.sa
             payload["deferred"] = deferred
     if alignment is not None:
         payload["alignment"] = alignment
+    return payload
+
+
+def save_revision(db, project, actor, rules, records, prior, action="revision.save", outcome=None, *,
+                  auto_total=False, alignment=None, decision_change=None, lock_proof=None, teaching=None,
+                  structure_add=None, structure_release=None, disposition_source=None):
+    """One caller-owned transaction for the draft, inherited state, job, head and audit."""
+    rules = _prepare_rules(rules)
+    identifier = uid()
+    db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?,NULL,NULL)", (
+        identifier, project, rules["batch_id"], rules["parent_id"], rules["stage"], encode(rules), actor, now(),
+    ))
+    _inherit_revision(db, project, identifier, rules, records, action, outcome, decision_change=decision_change,
+                      lock_proof=lock_proof, teaching=teaching, structure_add=structure_add,
+                      structure_release=structure_release, disposition_source=disposition_source)
+    db.execute("UPDATE projects SET head_id=? WHERE id=?", (identifier, project))
+    payload = _coverage_payload(db, project, rules, records, prior, outcome, auto_total, alignment, disposition_source)
     job = enqueue(db, project, "coverage", identifier, payload, "coverage:" + identifier)
     if outcome is not None:
         db.execute("UPDATE jobs SET status='done',progress='已完成',result=? WHERE id=?", (encode(outcome), job))

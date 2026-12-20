@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { ChevronDown, ZoomIn } from 'lucide-react'
 import { Field, Modal, Mol } from './common'
-import { linkedRValue } from './LinkedRChoices'
+import { linkedRValue } from './LinkedRSites'
 
 const sitePattern = /\[(?:\d+)?\*:(\d+)\]/g
 const simpleFragments = new Map([

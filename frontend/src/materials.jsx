@@ -123,7 +123,7 @@ export function MaterialUpload({project,categories,onUploaded,label='上传 PDF'
   </div>
 }
 
-export default function Materials({ project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable,layering=false,automaticCase=false,priorOnly=false,showUpload=true,focusedDoc=null }) {
+export default function Materials({ project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable,layering=false,automaticCase=false,priorOnly=false,showUpload=true,focusedDoc=null,selection=null,onEvidenceSaved }) {
   const root='/projects/'+project
   const [dialog,setDialog]=useState(null)
   const [rows,setRows]=useState([])
@@ -208,25 +208,30 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
   }
   return <div className="materials-grid">
     <section className="panel"><div className="panel-head"><div><h2>{priorOnly?'现有技术材料':layering?'专利案例':'申请材料'}</h2>
-      <p>{priorOnly?'上传原件并核对公开号与公开日。':automaticCase?'点击文件查看已提取的权利要求与正文。':
-        layering?'上传参考案例并勾选要参考的条款。':'参考案例、现有技术与本案支持依据。'}</p></div>
+      {priorOnly&&<p>请核对公开号与公开日。</p>}</div>
       {showUpload&&<MaterialUpload {...{project,categories}} primary onUploaded={async document=>{
         switchDocument(document);await refresh()
       }}/>}</div>
-      {!documents.length?<Empty title="暂无申请材料" Icon={BookOpen}><p>上传 PDF 后系统将自动提取文字与权利要求。</p></Empty>:
+      {!documents.length?<Empty title="暂无申请材料" Icon={BookOpen}/>:
         <div className="material-list">
           <button className={'list-link '+(!docId?'list-selected':'')} onClick={()=>switchDocument(null)}>
             <div><strong>全部材料</strong><small>跨文件检索已解析条款</small></div>
           </button>
           {documents.map((doc,index)=>{
             const info=documentStatus(doc)
-            return <button key={doc.id} className={'list-link '+(docId===doc.id?'list-selected':'')} onClick={()=>switchDocument(doc.id)}>
+            const entry=<button key={doc.id} className={'list-link '+(docId===doc.id?(selection?'st-previewing':'list-selected'):'')} onClick={()=>switchDocument(doc.id)}>
               <div className="material-item-main">
-                <span className="material-title-row"><span className="doc-index">{index+1}.</span><strong>{doc.title}</strong></span>
-                <small>{kindName[doc.kind]}{doc.shared?' · 部门共享':''}{info.detail?` · ${info.detail}`:''}</small>
+                <span className="material-title-row"><span className="doc-index">{index+1}.</span><strong>{doc.title}</strong>{selection&&docId===doc.id&&<small>预览中</small>}</span>
+                <small>{kindName[doc.kind]}{selection&&[doc.publication,doc.published].filter(Boolean).map(item=>' · '+item)}{doc.shared?' · 部门共享':''}{info.detail&&info.detail!==doc.pages+' 页'?` · ${info.detail}`:''}</small>
               </div>
               <Badge tone={info.tone}>{info.state==='ready'&&doc.pages?`${doc.pages} 页`:info.badge}</Badge>
             </button>
+            if(!selection)return entry
+            return <div key={doc.id} className="st-choice">
+              <input type="checkbox" aria-label={'纳入对照 '+doc.title} checked={selection.ids.includes(doc.id)}
+                disabled={selection.busy||doc.status!=='ready'} onChange={e=>selection.toggle(doc.id,e.target.checked)}/>
+              {entry}
+            </div>
           })}
         </div>}
     </section>
@@ -234,9 +239,9 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
       <p>{current?(isDocProcessing?currentStatus.detail:
         current.status==='failed'?'该文件解析失败，请检查 PDF 原件。':
         `共提取 ${contentRows.length} 条可读内容${sectionCounts.claim?`（含 ${sectionCounts.claim} 条权利要求）`:''}`):
-        priorOnly?'由 IP 在原件对应页录入具体结构。':automaticCase?'选择左侧某份专利，或直接搜索关键词。':
+        priorOnly?'由 IP 在原件对应页录入具体结构。':automaticCase?'选择专利或搜索条款。':
         '选中证据后，可关联到草稿或准备 AI 审核资料。'}</p></div>
-      {!priorOnly&&(!automaticCase||selectedRefs.length>0)&&<Badge tone="good">已选 {selectedRefs.length}</Badge>}</div>
+      {!priorOnly&&selectedRefs.length>0&&<Badge tone="good">已选 {selectedRefs.length}</Badge>}</div>
       {current?<>
         {!showProcessingPlaceholder&&<div className="panel-padding material-tools">
           <a className="button secondary small" target="_blank" rel="noreferrer" href={fileUrl(project,current.id)}><ExternalLink size={15}/>打开原件</a>
@@ -291,7 +296,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
         <button className="button secondary small">检索</button>
       </form>}
       {error&&<div className="alert error">{error}</div>}
-      {!priorOnly&&selectedRefs.length>0&&<div className="panel-padding chips selection-strip">{selectedRefs.map(row=><button key={row.id} className="chip selected" onClick={()=>select(row)}>{row.label} ×</button>)}</div>}
+      {!priorOnly&&selectedRefs.length>0&&<div className="panel-padding chips selection-strip">{selectedRefs.map(row=><button key={row.id} className="chip selected" title={row.title} onClick={()=>select(row)}>{row.title||kindName[row.kind]} · {row.label} ×</button>)}</div>}
       {!showProcessingPlaceholder&&current&&contentRows.length>0&&<div className="material-section-tabs" role="tablist" aria-label="按章节筛选">
         <button type="button" className={'chip '+(sectionFilter==='all'?'selected':'')} onClick={()=>setSectionFilter('all')}>全部 ({contentRows.length})</button>
         {sectionCounts.claim>0&&<button type="button" className={'chip '+(sectionFilter==='claim'?'selected':'')} onClick={()=>setSectionFilter('claim')}>权利要求 ({sectionCounts.claim})</button>}
@@ -319,6 +324,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
       event.preventDefault();const values=Object.fromEntries(new FormData(event.currentTarget))
       const body={...values,page:Number(values.page),smiles:smiles.trim()||null}
       submit(async()=>{await api(root+'/documents/'+docId+'/evidence',{method:'POST',body})
+        onEvidenceSaved?.(docId)
         setDialog(null);await getRows(docId)})
     }}>
       <div className="two-col"><Field label="原件页码"><input type="number" name="page" min="1" max={current.pages} defaultValue={evidencePage} required/></Field>

@@ -1,15 +1,10 @@
+import {openProject,importDraft} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 const button=(root,name)=>root.getByRole('button',{name,exact:true})
 async function start(page,title,csv) {
-  await page.goto('/')
-  await page.getByLabel('账号',{exact:true}).fill('browser-test')
-  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await button(page,'登录').click()
-  await button(page,'新建项目').last().click()
-  await page.getByLabel('项目名称',{exact:true}).fill(title)
-  await button(page,'创建项目').click()
-  await page.getByLabel('Excel 或 CSV 分子文件').setInputFiles({
+  await openProject(page,title)
+  await importDraft(page,{
     name:'sample.csv',mimeType:'text/csv',buffer:Buffer.from('编号,SMILES\n'+csv+'\n'),
   })
   await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible({timeout:30000})
@@ -67,7 +62,7 @@ test('操作等待提示区分本机与模型，失败后可重试，导出后�
     await expect(local).toBeDisabled()
     await expect(status).toContainText(/正在请求 WorkBuddy AI 多轮分析…已用 \d+ 秒/)
     await expect(modal).not.toContainText('请先选择拆分方式')
-    await expect(button(modal,'保存前检查改动')).toBeDisabled()
+    await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toBeDisabled()
     await modal.evaluate(el=>{el.scrollTop=el.scrollHeight})
     await expect(status).toBeInViewport()
     await page.screenshot({path:info.outputPath('model-wait.png')})
@@ -129,6 +124,8 @@ test('三种办公视口的双图、编号切换及权利要求覆盖范围快�
   await page.keyboard.press('Escape')
   await button(overview,'查看权利要求草稿').click()
   await expect(page.getByRole('link',{name:'导出待核对稿 Word'})).toBeInViewport()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/取代基核对/}).click()
+  await button(page,'稿件审核').click()
   await button(page,'带差异确认').click()
   await expect(dialog).toContainText('发现 1 个额外结构')
   await expect(dialog).toContainText('不能直接续算')

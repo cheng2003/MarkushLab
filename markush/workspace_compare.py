@@ -12,6 +12,7 @@ from rdkit.Chem.Scaffolds import MurckoScaffold
 
 from .contracts import Strict
 from .storage import decode, encode, fingerprint
+from .workspace_boundaries import boundaries
 
 Line = Annotated[int, Field(strict=True, ge=1)]
 Atom = Annotated[int, Field(strict=True, ge=0, lt=1000)]
@@ -31,7 +32,8 @@ class Experiment(Selection):
     bridge: list[Atom] = Field(default_factory=list, max_length=20)
     flexible: list[Atom] = Field(default_factory=list, max_length=12)
     selected: list[Atom] = Field(default_factory=list, max_length=1000)
-    operation: Literal["suggest", "keep", "link", "length", "ring", "atom", "cut"] = "suggest"
+    operation: Literal["suggest", "keep", "link", "length", "ring", "atom", "cut", "extend"] = "suggest"
+    omit: list[Atom] = Field(default_factory=list, max_length=1000)
     use_model: bool = Field(False, strict=True)
     rounds: int = Field(1, ge=1, le=3, strict=True)
 
@@ -41,8 +43,11 @@ def valid_rows(rows):
 
 
 def recommend(rows, count):
+    from collections import Counter
+    from rdkit.Chem import rdMolDescriptors
     unique = {}
-    for row in valid_rows(rows):
+    valid = valid_rows(rows)
+    for row in valid:
         unique.setdefault(row["key"], row)
     items = list(unique.values())
     if not items:
@@ -51,6 +56,21 @@ def recommend(rows, count):
     mols = [Chem.MolFromSmiles(r["key"]) for r in items]
     fps = [gen.GetFingerprint(m) for m in mols]
     shapes = [MurckoScaffold.MurckoScaffoldSmiles(mol=m) for m in mols]
+    frequency = Counter(shapes)
+    copies = Counter(r["key"] for r in valid)
+    def features(mol):
+        tags = set()
+        if rdMolDescriptors.CalcNumBridgeheadAtoms(mol):
+            tags.add("桥头连接")
+        if rdMolDescriptors.CalcNumSpiroAtoms(mol):
+            tags.add("螺环连接")
+        if any(len(r)>=12 for r in mol.GetRingInfo().AtomRings()):
+            tags.add("大环")
+        if any(a.GetAtomicNum()==16 and a.GetDegree()==1 and
+               a.GetBonds()[0].GetBondType()==Chem.BondType.DOUBLE for a in mol.GetAtoms()):
+            tags.add("末端双键硫")
+        return tags
+    tags, covered = [features(m) for m in mols], set()
     # For large imports bound the centre calculation, but consider every row for admission.
     sample = fps[::max(1, (len(fps)+511)//512)]
     central = [sum(DataStructs.BulkTanimotoSimilarity(fp, sample))/len(sample) for fp in fps]
@@ -60,16 +80,23 @@ def recommend(rows, count):
         def score(i):
             if not result:
                 return central[i], -i
-            return .48*(1-nearest[i]) + .36*central[i] + .16*(shapes[i] not in taken), -i
+            new_series = shapes[i] not in taken
+            support = frequency[shapes[i]] / len(items)
+            return (.44*(1-nearest[i]) + .36*central[i] + .16*new_series + .16*support*new_series
+                    + .15*bool(tags[i]-covered)), -i
 
         idx = max(remaining, key=score)
-        why = ("接近整批结构中心" if not result else "补充不同的环系或骨架" if shapes[idx] not in taken
-               else "补充差异较大的侧链或连接" if nearest[idx] < .6 else "补充同系列取代位置")
-        result.append(dict(line=items[idx]["line"], reason=why, centrality=round(central[idx], 3)))
+        extra = sorted(tags[idx]-covered)
+        why = ("接近整批结构中心" if not result else "补充"+extra[0] if extra else
+               "补充不同的环系或骨架" if shapes[idx] not in taken else "补充同系列差异")
+        result.append(dict(line=items[idx]["line"], reason=why, centrality=round(central[idx], 3),
+                           same_scaffold=frequency[shapes[idx]] if shapes[idx] else None,
+                           copies=copies[items[idx]["key"]], features=sorted(tags[idx])))
+        covered.update(tags[idx])
         taken.add(shapes[idx])
         remaining.remove(idx)
         nearby = DataStructs.BulkTanimotoSimilarity(fps[idx], fps)
-        nearest = [max(a, b) for a, b in zip(nearby, nearby)]
+        nearest = [max(a, b) for a, b in zip(nearest, nearby)]
     return result
 
 
@@ -154,6 +181,26 @@ def _picture(mol, mapping, anchor, palette):
                             single=b.GetBondType() == Chem.BondType.SINGLE) for b in mol.GetBonds()])
 
 
+def _description(mols, maps, n):
+    if n == 0:
+        return ["基准图，以下位置按本图编号"]
+    if not maps[0]:
+        return ["对应未定，请换基准或单图核对"]
+    notes = []
+    for i,j in zip(maps[0], maps[n]):
+        a,b = mols[0].GetAtomWithIdx(i), mols[n].GetAtomWithIdx(j)
+        if a.GetAtomicNum()!=b.GetAtomicNum():
+            notes.append(f"{'环内' if a.IsInRing() else ''}位置 {i+1} · {a.GetSymbol()} → {b.GetSymbol()}")
+        if a.GetDegree()!=b.GetDegree():
+            notes.append(f"位置 {i+1} · 连接数 {a.GetDegree()} → {b.GetDegree()}")
+    if mols[n].GetNumHeavyAtoms()!=mols[0].GetNumHeavyAtoms():
+        notes.append(f"重原子数相差 {mols[n].GetNumHeavyAtoms()-mols[0].GetNumHeavyAtoms():+d}")
+    if not notes:
+        notes.append("与基准结构相同" if Chem.MolToSmiles(mols[0])==Chem.MolToSmiles(mols[n])
+                     else "当前对应不足以定位全部差异，请核对外围或立体信息")
+    return notes
+
+
 def align(rows, body, pictures=True):
     table = {r["line"]: r for r in valid_rows(rows)}
     if len(set(body.lines)) != len(body.lines) or not set(body.lines) <= table.keys():
@@ -176,6 +223,7 @@ def align(rows, body, pictures=True):
     basis = fingerprint(encode([body.expected_head, [[r["line"], r["key"]] for r in selected], maps]))
     if pictures:
         for n, (mol, mapping, view, palette) in enumerate(zip(mols, maps, views, painted)):
+            view["description"] = _description(mols, maps, n)
             if n and mapping:
                 try:
                     rdDepictor.GenerateDepictionMatching2DStructure(mol, mols[0], list(zip(maps[0], mapping)))
@@ -185,20 +233,45 @@ def align(rows, body, pictures=True):
             else:
                 rdDepictor.Compute2DCoords(mol)
             view.update(_picture(mol, mapping, maps[0], palette))
-    return dict(basis=basis, views=views, common=list(maps[0]), message=message,
-                differences=differences), mols, maps
+    result = dict(basis=basis, views=views, common=list(maps[0]), message=message, differences=differences)
+    if pictures and maps[0]:
+        result["boundary"] = boundaries(mols[0], maps[0])
+    return result, mols, maps
 
 
 def install_compare(api, store, current, access, scoped):
-    from .workspace_proposals import experiment, can_advise
+    from .workspace_advice import can_advise
+    from .workspace_proposals import experiment
     base = "/api/projects/{project}/batches/{batch}/representatives"
 
-    def source(project, batch, user, body=None):
+    def source(project, batch, user, body=None, *, constraints=None):
         with store.connection() as db:
             db.execute("BEGIN")
             state = access(db, project, user)
             if state["batch_id"] != batch or (body and body.expected_head != state["head_id"]):
                 raise HTTPException(409, "批次或当前版本已更新，请重新对齐。")
+            if constraints is not None and body.expected_head:
+                from . import stage1_drawing, structure_locks
+                from .stage1_changes import Stage1Conflict
+                from .stage1_decisions import decisions_for
+                revision = scoped(db, "revisions", project, body.expected_head)
+                if revision["batch_id"]!=batch:
+                    raise HTTPException(409, "当前稿与输入批次不一致，请重新对齐。")
+                history = stage1_drawing.history_for(db, body.expected_head)
+                decisions = decisions_for(db, body.expected_head)
+                constraints.update(protected=[d["id"] for d in decisions], history=history,
+                                   locks=structure_locks.for_revision(db,body.expected_head))
+                # Comparing the original inputs remains available even when the draft cannot be regrouped.
+                if revision["stage"]!=1:
+                    constraints["read_only"] = "当前稿已进入后续阶段，只能对照原始输入。"
+                else:
+                    rules = decode(revision["data"])
+                    if revision["reviewed_at"]:
+                        constraints["read_only"] = "当前稿已审核。如需采用，请先建立修订稿。"
+                    try:
+                        constraints.update(stage1_drawing.drawing_context(rules, decisions, history), previous=rules)
+                    except Stage1Conflict as exc:
+                        constraints["read_only"] = str(exc)
             return decode(scoped(db, "batches", project, batch)["records"])
 
     @api.get(base)
@@ -206,7 +279,7 @@ def install_compare(api, store, current, access, scoped):
         if not 1 <= count <= 10:
             raise ValueError("推荐数量为 1 到 10。")
         rows = source(project, batch, user)
-        return {"points": recommend(rows, count), "agent": can_advise()}
+        return {"points": recommend(rows, count), "agent": can_advise("representatives")}
 
     @api.post(base+"/align")
     def compare(project: str, batch: str, body: Selection, user=Depends(current)):
@@ -216,9 +289,13 @@ def install_compare(api, store, current, access, scoped):
 
     @api.post(base+"/try")
     def preview(project: str, batch: str, body: Experiment, user=Depends(current)):
-        rows = source(project, batch, user, body)
+        constraints = {}
+        rows = source(project, batch, user, body, constraints=constraints)
         with rdBase.BlockLogs():
             view, mols, maps = align(rows, body, False)
             if body.basis != view["basis"]:
                 raise HTTPException(409, "选区依据已改变，请重新对齐后再试算。")
-            return experiment(rows, body, view, mols, maps, lambda: bool(source(project, batch, user, body)))
+            result = experiment(rows, body, view, mols, maps, lambda: bool(source(project, batch, user, body)),
+                                constraints=constraints)
+            source(project, batch, user, body)
+            return result

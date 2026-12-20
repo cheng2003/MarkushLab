@@ -10,7 +10,8 @@ from fastapi import HTTPException
 from rdkit import Chem, rdBase
 from rdkit.Chem.Draw import rdMolDraw2D
 
-from .workspace_sites import site_type
+from .workspace_sites import site_type, terminal_double_bond
+from .chem_sites import checked_atom_sites
 from .chemistry import (_svg_ring_labels, ring_labels, draw_variable_labels, core_site_labels, custom_variable_label, draft_smiles_molecule,
                         linked_r_layout, molecule, read_molfile_with_custom_labels,
                         validated_formula_smiles)
@@ -56,7 +57,7 @@ def _chemdraw(data, binary):
     return mol, labels
 
 
-def inspect_formula(filename, data):
+def inspect_formula(filename, data, atom_choices=None):
     if not data or len(data) > 1024 * 1024:
         raise HTTPException(413, "请选择非空、大小不超过 1 MB 的结构文件。")
     ext = Path(filename).suffix.lower()
@@ -87,21 +88,26 @@ def inspect_formula(filename, data):
         raise ValueError("无法完整读取通式，请检查结构与变量。单张图最多 500 个原子。")
     if mol.GetStereoGroups() or Chem.GetMolSubstanceGroups(mol):
         raise ValueError("含增强立体组或结构括号，暂不能无损解析，请在画布中核对。")
-    if len(Chem.GetMolFrags(mol)) != 1 or any(b.HasQuery() for b in mol.GetBonds()):
-        raise ValueError("暂不支持分离的母核或查询键，请在画布中明确连接关系。")
+    if any(b.HasQuery() for b in mol.GetBonds()):
+        raise ValueError("暂不支持查询键，请在画布中明确连接关系。")
+    if len(Chem.GetMolFrags(mol)) != 1:
+        if ext not in (".smi", ".txt", ".smiles"):
+            raise ValueError("请只选择一张完整通式。分段骨架请用带连接端的单行 SMILES 输入。")
+        # validated_formula_smiles enforces the existing two-component R-port rule.
+        notes.append("这是分段骨架。请核对两部分是否通过同组片段连接，不能将两张独立通式合并匹配。")
     used = {a.GetAtomMapNum() for a in mol.GetAtoms() if not a.GetAtomicNum() and a.GetAtomMapNum()}
     # Reserve displayed R numbers before assigning unnamed ports, even when Ra precedes R1.
     used.update(int(m[1]) for a in mol.GetAtoms() if not a.GetAtomicNum() and a.HasProp("atomLabel")
                 and (m := re.fullmatch(r"R([1-9]\d{0,8})", a.GetProp("atomLabel").translate(SUPERSCRIPTS))))
     free = (i for i in range(1, 1000) if i not in used)
-    mapped = 0
+    ignored = {}
     for atom in mol.GetAtoms():
         if atom.GetAtomicNum():
             if atom.HasQuery() or any(atom.HasProp(key) for key in ("molFileAlias", "atomLabel")):
                 raise ValueError("检测到无法确认为普通原子的标签，请在画布上指定变量。")
-            if atom.GetAtomMapNum():
+            if atom.GetAtomMapNum() and not atom_choices:
+                ignored[atom.GetIdx()] = atom.GetAtomMapNum()
                 atom.SetAtomMapNum(0)
-                mapped += 1
             continue
         if atom.HasProp("atomLabel"):
             label = atom.GetProp("atomLabel").translate(SUPERSCRIPTS)
@@ -122,12 +128,16 @@ def inspect_formula(filename, data):
             atom.ClearProp("atomLabel")
         elif re.fullmatch(r"R\d+", label):
             raise ValueError("R 标签与连接端编号冲突，请检查原图。")
-    if mapped:
-        notes.append(f"忽略了 {mapped} 个普通原子的映射号。需要可变原子时请在画布上显式设置。")
-    core = validated_formula_smiles(mol)
+    if ignored:
+        notes.append(f"检测到 {len(ignored)} 个普通原子映射号，尚未设为 X 位。若这些位置可变，请填写 X 位取值后重新识别。")
+    checked_atom_sites(mol, atom_choices)
+    count = len(atom_choices or {})
+    core = validated_formula_smiles(mol, count)
     parsed = molecule(core)
     names = core_site_labels(parsed)
-    if not names:
+    if not names and not count:
+        if ignored:
+            raise ValueError("只有普通原子映射号。若这些位置为 X，请在高级设置中填写取值后重新识别。")
         raise ValueError("未识别出取代位。请检查原图中的标签，或在画布上添加 R 位。")
     if names != core_site_labels(mol) or (labels and Counter(labels) != Counter(names.values())):
         raise ValueError("转换前后变量标签不一致，请核对原图后重试。")
@@ -136,12 +146,19 @@ def inspect_formula(filename, data):
     linked = linked_r_layout(parsed)
     drawer = rdMolDraw2D.MolDraw2DSVG(680, 350)
     drawer.drawOptions().padding = .14
-    draw_variable_labels(parsed, drawer.drawOptions())
-    drawer.DrawMolecule(parsed)
+    # On the confirmation diagram only, label the source atoms before any
+    # canonical reordering. These notes never enter the matching structure.
+    diagram = Chem.Mol(mol) if ignored else parsed
+    draw_variable_labels(diagram, drawer.drawOptions(), x_sites=count)
+    for index, number in ignored.items():
+        atom = diagram.GetAtomWithIdx(index)
+        note = atom.GetProp("atomNote") + " " if atom.HasProp("atomNote") else ""
+        atom.SetProp("atomNote", note + f":{number}")
+    drawer.DrawMolecule(diagram)
     drawer.FinishDrawing()
-    svg = _svg_ring_labels(drawer.GetDrawingText(), ring_labels(parsed))
+    svg = _svg_ring_labels(drawer.GetDrawingText(), ring_labels(diagram))
     sites = []
-    for atom in parsed.GetAtoms():
+    for atom in diagram.GetAtoms():
         if atom.GetAtomicNum():
             continue
         port = atom.GetAtomMapNum()
@@ -149,13 +166,16 @@ def inspect_formula(filename, data):
         neighbors = [names[a.GetAtomMapNum()] for a in atom.GetNeighbors() if not a.GetAtomicNum()]
         sites.append(dict(x=round(pos.x/6.8,2), y=round(pos.y/3.5,2), neighbors=neighbors, label=names[port], port=port, index=atom.GetIdx(), bonds=atom.GetDegree(),
                           linked=f"R{port}" in linked, kind=site_type(names[port],atom),
-                          ring=atom.IsInRing(), configurable=atom.GetDegree()==2 and
-                          all(a.GetAtomicNum() for a in atom.GetNeighbors())))
+                          ring=atom.IsInRing(), terminal=terminal_double_bond(atom),
+                          two_singles=atom.GetDegree()==2 and all(b.GetBondType()==Chem.BondType.SINGLE for b in atom.GetBonds()),
+                          configurable=terminal_double_bond(atom) or (atom.GetDegree()==2 and
+                          all(a.GetAtomicNum() for a in atom.GetNeighbors()))))
     if any(not re.fullmatch(r"R\d+", site["label"]) for site in sites):
         notes.append("未指定含义的自定义标签保留为片段。请核对原子类型、环系和重复次数。")
     stereo = Chem.FindPotentialStereo(parsed)
     unspecified = sum(item.specified == Chem.StereoSpecified.Unspecified for item in stereo)
     if unspecified:
         notes.append(f"有 {unspecified} 处立体信息未指定，请对照原图。")
-    return dict(core=core, sites=sites, warnings=notes, stereo=len(stereo), unspecified=unspecified,
+    return dict(core=core, sites=sites, x_sites=count, atom_choices=atom_choices or None,
+                ignored_maps=list(ignored.values()), warnings=notes, stereo=len(stereo), unspecified=unspecified,
                 diagram=b64encode(svg.encode()).decode("ascii"))

@@ -1,3 +1,4 @@
+import {openProject,downloadWord} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 const headers = {'X-Markush-Request':'1'}
@@ -11,16 +12,14 @@ const csv = [
   'C,ICCOC(=O)NC', 'D,ICCOC(=O)NCC',
 ].join('\n')
 
+async function reopen(page) {
+  await page.reload()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await page.getByRole('button',{name:'比较通式方案',exact:true}).click()
+}
+
 async function openDraft(page, name, children, {write_combination_limits}={}) {
-  await page.goto('/')
-  await page.getByLabel('账号', {exact:true}).fill('browser-test')
-  await page.getByLabel('密码', {exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await page.getByRole('button', {name:'登录',exact:true}).click()
-  await page.getByRole('button', {name:'新建项目',exact:true}).last().click()
-  await page.getByLabel('项目名称', {exact:true}).fill(name)
-  await page.getByRole('button', {name:'创建项目',exact:true}).click()
-  await expect(page.getByRole('heading', {name,exact:true})).toBeVisible()
-  const project = await page.getByRole('option', {name,exact:true}).getAttribute('data-project')
+  const project = await openProject(page,name)
   const root = '/api/projects/'+project
   const upload = await page.request.post(root+'/imports', {headers,multipart:{file:{
     name:'pairs.csv',mimeType:'text/csv',buffer:Buffer.from(csv),
@@ -36,7 +35,7 @@ async function openDraft(page, name, children, {write_combination_limits}={}) {
   }})
   expect(saved.status()).toBe(202)
   const {revision_id} = await saved.json()
-  await page.reload()
+  await reopen(page)
   const draft = page.getByRole('region', {name:'基础权利要求草稿'})
   await expect(draft.locator('.draft-paper .draft-formula:visible')).toHaveCount(claims.length)
   return {draft,lines:draft.locator('.draft-paper .draft-line:visible'),path:root+'/revisions/'+revision_id}
@@ -84,10 +83,11 @@ test('取消可选限定时预览提示仍保留从属项的配对，保存后�
   for (const pair of crossed) await expect(dialog).toContainText(pair)
   await dialog.getByRole('button',{name:'取消限定并生成新版本'}).click()
   await expect(dialog).toBeHidden()
+  await page.getByRole('button',{name:'比较通式方案',exact:true}).click()
   await expect(lines).toHaveText([...independent, dependent(2), r1, r2, pairing, ...crossed])
 })
 
-test('仅审核依据与当前核验结果一致的已保存版本显示已确认稿', async ({page})=>{
+test('仅审核依据与当前核验结果一致的已保存版本显示已确认稿', async ({page},info)=>{
   const {draft,path} = await openDraft(page,'合成案例 · 审核依据', [])
   const pending = draft.getByRole('link',{name:'导出待核对稿 Word'})
   await expect(pending).toBeVisible()
@@ -98,8 +98,19 @@ test('仅审核依据与当前核验结果一致的已保存版本显示已确�
     expected_result_digest:stage1_assessment.current.result_digest,
   }})
   expect(review.ok()).toBe(true)
-  await page.reload()
-  await expect(draft.getByRole('link',{name:'导出已确认稿 Word'})).toBeVisible()
+  await reopen(page)
+  const confirmed=draft.getByRole('link',{name:'导出已确认稿 Word'})
+  await expect(confirmed).toBeVisible()
+  const [response,doc]=await Promise.all([
+    page.waitForResponse(r=>r.url().includes(path+'/word?')),downloadWord(page,confirmed),
+  ])
+  const query=new URL(response.url()).searchParams
+  for(const flag of ['system_only','chemdraw','image_fallback'])expect(query.get(flag)).toBe('true')
+  const format=response.headers()['x-markush-word-format']
+  expect(['images','chemdraw']).toContain(format)
+  await expect(draft.getByRole('status')).toHaveText(
+    (format==='images'?'已导出图片版 Word':'已导出含 ChemDraw 对象的 Word')+' · 已确认稿')
+  await doc.saveAs(info.outputPath('confirmed.docx'))
 
   // Simulate historical snapshots and a derived preview only in the browser.
   for (const [label,change] of [
@@ -114,13 +125,19 @@ test('仅审核依据与当前核验结果一致的已保存版本显示已确�
     }],
     ['自动分组预览', data=>{data.automatic_grouping=true}],
   ]) {
-    await page.route('**'+path, async route=>{
+    // The workspace and advanced view each load the same revision.
+    const snapshot=async route=>{
       const response = await route.fetch()
       const data = await response.json()
       change(data)
       await route.fulfill({response,json:data})
-    },{times:1})
-    await page.reload()
-    await expect(pending,label).toBeVisible()
+    }
+    await page.route('**'+path,snapshot)
+    try {
+      await reopen(page)
+      await expect(pending,label).toBeVisible()
+    } finally {
+      await page.unroute('**'+path,snapshot)
+    }
   }
 })

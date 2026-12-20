@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import {createProject as create} from './fixtures/project.js'
 import { confirmChange } from './stage1-actions.js'
 
 const headers = { 'X-Markush-Request':'1' }
@@ -14,17 +15,13 @@ async function login(page) {
 }
 
 async function createProject(page, name) {
-  await button(page,'新建项目').last().click()
-  await page.getByLabel('项目名称',{exact:true}).fill(name)
-  await button(page,'创建项目').click()
-  await expect(page.getByRole('heading',{name,exact:true})).toBeVisible()
-  return '/api/projects/'+await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  return '/api/projects/'+await create(page,name)
 }
 
 async function sample(page, name, {history=false, incomplete=false, named=false}={}) {
   await login(page)
   const root = await createProject(page,name)
-  const imported = await page.request.post(root+'/imports',{headers,multipart:{file:{
+  const imported = await page.request.post(root+'/imports?start=validate_only',{headers,multipart:{file:{
     name:'version.csv', mimeType:'text/csv',
     buffer:Buffer.from('id,SMILES\nA,N#Cc1ccc(F)cc1\nB,N#Cc1ccc(Cl)cc1\n'+(incomplete?'C,\n':'')),
   }}})
@@ -47,6 +44,8 @@ async function sample(page, name, {history=false, incomplete=false, named=false}
   const first = await save('历史样本')
   const current = history ? await save('标题修订后',first.id) : first
   await page.reload()
+  await button(page,'版本记录').click()
+  await page.locator('.list-link').filter({hasText:current.short}).click()
   await expect(page.locator('.revision-identity, .revision-review')).toHaveCount(0)
   await expect(draftOf(page).getByRole('link',{name:/^导出.*Word$/})).toHaveAttribute('href',new RegExp(current.id+'/word'))
   return {root,current,first}
@@ -56,23 +55,24 @@ test('项目列表与项目详情失败时可重试，点击相同项目同样�
   await page.route('**/api/projects',fail,{times:1})
   await login(page)
   const error = page.getByRole('alert')
-  await expect(error).toContainText('项目列表加载失败')
+  await expect(error).toContainText('测试服务暂不可用。')
   await expect(page.getByText('工作台在线')).toHaveCount(0)
-  await button(error,'重试').click()
+  await button(error,'刷新项目').click()
   const name = '重试同项目'
   const root = await createProject(page,name)
-  await page.route('**'+root,fail,{times:1})
+  await page.route('**'+root+'/workspace',fail,{times:1})
   await page.reload()
-  await expect(error).toContainText('项目加载失败')
+  await expect(error).toContainText('测试服务暂不可用。')
   await expect(page.getByText('正在加载项目…')).toHaveCount(0)
   await expect(page.getByText('工作台在线')).toHaveCount(0)
   await page.screenshot({path:info.outputPath('project-retry.png')})
-  await page.getByRole('option',{name,exact:true}).click()
-  await expect(button(page,'导入分子')).toBeVisible()
+  await button(page,'切换项目').click()
+  await page.getByRole('dialog',{name:'切换项目'}).getByText(name,{exact:true}).click()
+  await expect(button(page,'选择文件')).toBeVisible()
   await expect(error).toHaveCount(0)
   await expect(page.locator('.stage-track')).toHaveCount(0)
   await button(page,'项目管理').click()
-  await expect(button(page,'项目成员')).toBeVisible()
+  await expect(button(page,'成员权限')).toHaveCount(0)
   await expect(button(page,'删除项目')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(button(page,'删除项目')).toHaveCount(0)
@@ -103,25 +103,25 @@ test('历史版本读取中和失败后不能编辑、复核或导出前一版�
   await unavailable()
   await page.screenshot({path:info.outputPath('history-error.png')})
   await button(error,'重试').click()
-  await expect(page.getByText('正在查看历史版本 '+first.short)).toBeVisible()
+  await expect(page.getByText('查看历史稿 '+first.short)).toBeVisible()
   const link=draft.getByRole('link',{name:/导出.*Word/})
   await expect(link).toHaveAttribute('href',new RegExp(first.id+'/word'))
   await page.route('**'+current.path,fail,{times:1})
-  await button(page,'返回当前版本').click()
+  await button(page,'返回当前稿').click()
   await expect(error).toContainText(current.short+' 加载失败')
   await unavailable()
   await button(error,'返回已载入版本 '+first.short).click()
-  await expect(page.getByText('正在查看历史版本 '+first.short)).toBeVisible()
+  await expect(page.getByText('查看历史稿 '+first.short)).toBeVisible()
   await expect(link).toHaveAttribute('href',new RegExp(first.id+'/word'))
-  await button(page,'返回当前版本').click()
-  await expect(page.getByText('正在查看历史版本 '+first.short)).toHaveCount(0)
+  await button(page,'返回当前稿').click()
+  await expect(page.getByText('查看历史稿 '+first.short)).toHaveCount(0)
   await expect(link).toHaveAttribute('href',new RegExp(current.id+'/word'))
 })
 
 test('未分配的输入与原始结构缺失导致未评估分开计数，不能显示为全批分配结果通过',async({page},info)=>{
   await sample(page,'未分配分配结果',{incomplete:true})
   const draft=draftOf(page)
-  await draft.getByRole('button',{name:/核验详情.*未分配 1 条/}).click()
+  await expect(draft.getByRole('button',{name:/核验详情.*未分配 1 条/})).toBeVisible()
   const checks=draft.getByRole('region',{name:'核验详情'})
   await expect(checks).toContainText('变量分配 · 未分配 1 条，位置未评估 1 条')
   await expect(checks).not.toContainText('变量分配 · 通过')
@@ -135,7 +135,7 @@ test('恢复历史版已保存但读取项目失败时，显示回执并避免�
   await page.getByRole('button',{name:/历史样本/}).click()
   await button(page,'恢复为此版本').click()
   const before=await (await page.request.get(root)).json()
-  await page.route('**'+root,fail,{times:1})
+  await page.route('**'+root+'/workspace',fail,{times:1})
   const [response]=await Promise.all([
     page.waitForResponse(r=>r.url().includes(first.path+'/restore?')),
     button(page,'确认恢复').click(),
@@ -145,7 +145,9 @@ test('恢复历史版已保存但读取项目失败时，显示回执并避免�
   const notice=page.getByRole('alert')
   await expect(notice).toContainText(revision_id.slice(0,8)+' 已保存，无需重复保存')
   await expect(draftOf(page)).toHaveCount(0)
+  await expect(button(page,'确认恢复')).toHaveCount(0)
   await button(notice,'重试').click()
+  await button(page,'稿件审核').click()
   await expect(page.locator('.revision-identity, .revision-review')).toHaveCount(0)
   await expect(draftOf(page).getByRole('link',{name:/^导出.*Word$/})).toHaveAttribute('href',new RegExp(revision_id+'/word'))
   const after=await (await page.request.get(root)).json()

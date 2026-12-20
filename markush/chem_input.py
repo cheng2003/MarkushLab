@@ -1,0 +1,82 @@
+"""Read molecule batches and preserve identifiers, duplicates and input errors."""
+import csv
+import io
+from collections import Counter
+from rdkit import Chem, rdBase
+
+
+MAX_ROWS = 1000
+MOLECULE_ID_HEADERS = ("no.", "id", "编号", "no", "分子编号")
+
+
+def molecule(smiles):
+    params = Chem.SmilesParserParams()
+    params.parseName = False
+    with rdBase.BlockLogs():
+        return Chem.MolFromSmiles(smiles, params) if smiles else None
+
+
+def identity(mol):
+    mol = Chem.Mol(mol)
+    for atom in mol.GetAtoms():
+        atom.SetAtomMapNum(0)
+    mol = Chem.RemoveHs(mol)
+    Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+    return Chem.MolToSmiles(mol, canonical=True, isomericSmiles=True)
+
+
+def import_csv(data, *, retain_unspecified=False):
+    try:
+        reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")), strict=True)
+        headers = {key.strip().casefold(): key for key in (reader.fieldnames or [])}
+        id_key = next((headers[x] for x in MOLECULE_ID_HEADERS if x in headers), None)
+        if id_key is None or "smiles" not in headers:
+            raise ValueError("CSV 表头需包含 no.（或 id / 编号）和 SMILES。")
+        def rows():
+            for row in reader:
+                if None in row:
+                    raise ValueError(f"第 {reader.line_num} 行存在多余列，请检查引号和分隔符。")
+                yield reader.line_num, row.get(id_key) or "", row.get(headers["smiles"]) or ""
+
+        return validate_molecule_rows(rows(), source="CSV", retain_unspecified=retain_unspecified)
+    except (UnicodeDecodeError, csv.Error) as exc:
+        raise ValueError("请使用 UTF-8 编码的标准 CSV。") from exc
+
+
+def validate_molecule_rows(rows, *, source, retain_unspecified):
+    records = []
+    for line, number, raw in rows:
+        if len(records) >= MAX_ROWS:
+            raise ValueError(f"单批最多 {MAX_ROWS} 行。")
+        number, raw = number.strip(), raw.strip()
+        if len(number) > 100 or len(raw) > 4000:
+            raise ValueError(f"第 {line} 行编号或结构超长。")
+        mol = molecule(raw)
+        problems = []
+        if not number:
+            problems.append("missing_id")
+        if not raw:
+            problems.append("blank_smiles")
+        elif not mol or not mol.GetNumAtoms():
+            problems.append("invalid_smiles")
+        else:
+            if len(Chem.GetMolFrags(mol)) > 1:
+                problems.append("multiple_components")
+            if any(a.GetAtomicNum() == 0 for a in mol.GetAtoms()):
+                problems.append("query_atom_in_input")
+            if mol.GetStereoGroups():
+                problems.append("enhanced_stereo")
+            if any(s.specified == Chem.StereoSpecified.Unspecified for s in Chem.FindPotentialStereo(mol)):
+                problems.append("unspecified_stereo")
+        records.append({"id": number, "line": line, "raw": raw,
+                        "key": identity(mol) if mol else None, "problems": problems})
+    if not records:
+        raise ValueError(f"{source} 中没有分子。")
+    counts = Counter(row["id"] for row in records)
+    for row in records:
+        if counts[row["id"]] > 1:
+            row["problems"].append("duplicate_id")
+        if retain_unspecified and "unspecified_stereo" in row["problems"]:
+            row["problems"].remove("unspecified_stereo")
+            row["warnings"] = ["unspecified_stereo"]
+    return records

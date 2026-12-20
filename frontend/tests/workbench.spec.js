@@ -1,3 +1,4 @@
+import {openProject,importDraft} from './fixtures/project.js'
 import { test, expect } from '@playwright/test'
 import { coreEdit } from './stage1-actions.js'
 import { randomUUID } from 'node:crypto'
@@ -13,65 +14,55 @@ async function confirmImpact(page, text) {
   await expect(dialog).toBeHidden()
 }
 
-async function openProject(page, name) {
-  await page.goto('/')
-  await page.getByLabel('账号', {exact:true}).fill('browser-test')
-  await page.getByLabel('密码', {exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await page.getByRole('button', {name:'登录',exact:true}).click()
-  await page.getByRole('button', {name:'新建项目',exact:true}).last().click()
-  await page.getByLabel('项目名称', {exact:true}).fill(name)
-  await page.getByRole('button', {name:'创建项目',exact:true}).click()
-}
-
 const fixturePath = filename => fileURLToPath(new URL('../../tests/fixtures/stage1/' + filename, import.meta.url))
 const coverageStat = page => page.locator('.stat').filter({hasText:'可还原原分子'})
 const coverageCount = page => coverageStat(page).locator('strong')
 
-async function adoptScheme(page, card, label) {
+async function adoptScheme(page, card, label, {slowRefresh=false}={}) {
   await card.getByRole('button', { name: `预览${label}草稿`, exact: true }).click()
   const modal = page.getByRole('dialog', { name: `${label}预览`, exact: true })
   await expect(modal).toBeVisible()
-  await modal.getByRole('button', { name: '采用为当前草稿', exact: true }).click()
+  const adopt = modal.getByRole('button', { name: '采用为当前草稿', exact: true })
+  if (slowRefresh) {
+    let release
+    const held = new Promise(resolve => { release=resolve })
+    const refresh = page.waitForRequest('**/workspace', {timeout:10000})
+    await page.route('**/workspace', async route => {
+      await held
+      await route.continue()
+    }, {times:1})
+    try {
+      await adopt.click()
+      await refresh
+      // Until the new head is read back, navigating would send the previous head.
+      await expect(modal.getByRole('button',{name:'正在采用…',exact:true})).toBeDisabled({timeout:2000})
+    } finally { release() }
+  } else await adopt.click()
   await expect(modal).toHaveCount(0)
+  await compareSavedSchemes(page)
 }
 
 async function openFullRules(page) {
   const button = page.getByRole('button', {name:'编辑通式与组合规则', exact:true})
-  if (!await button.isVisible()) await page.getByText('更多操作', {exact:true}).click()
   await button.click()
 }
 
-test('意见反馈读取失败后可以重试并看到已提交的反馈', async ({page}) => {
+test('工作台不展示意见反馈，也不请求反馈列表', async ({page}) => {
+  const requests=[]
+  page.on('request',request=>{if(request.url().includes('/api/feedback'))requests.push(request.url())})
   await page.goto('/')
   await page.getByLabel('账号', {exact:true}).fill('browser-admin')
   await page.getByLabel('密码', {exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
   await page.getByRole('button', {name:'登录',exact:true}).click()
-  const feedback = page.getByRole('button', {name:'意见反馈',exact:true})
-  const showFeedback = async () => {
-    await expect(page.getByRole('button',{name:'新建项目',exact:true})).toBeEnabled()
-    const menu=page.getByRole('button',{name:'项目管理',exact:true})
-    if (await page.getByRole('button',{name:'切换项目',exact:true}).count()) await menu.click()
-    await feedback.click()
-  }
-  await showFeedback()
-  const dialog = page.getByRole('dialog', {name:'意见反馈'})
-  const text = '合成验证：反馈列表重试后应保留本条意见'
-  await dialog.locator('textarea').fill(text)
-  await dialog.getByRole('button', {name:'提交',exact:true}).click()
-  await expect(dialog.getByText(text, {exact:true})).toBeVisible()
-  await page.keyboard.press('Escape')
-
-  const path = '**/api/feedback'
-  const onFailure = route => route.fulfill({status:503})
-  await page.route(path, onFailure)
-  await showFeedback()
-  await expect(dialog.getByRole('alert')).toContainText('暂时无法读取反馈。')
-  await expect(dialog.getByText('还没有反馈。')).toHaveCount(0)
-  await page.unroute(path, onFailure)
-  await dialog.getByRole('button', {name:'重试',exact:true}).click()
-  await expect(dialog.getByText(text, {exact:true})).toBeVisible()
-  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'新建项目',exact:true})).toBeEnabled()
+  await expect(page.getByRole('button',{name:'意见反馈'})).toHaveCount(0)
+  expect(requests).toEqual([])
 })
+
+async function openApproval(page){
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/取代基核对/}).click()
+  await page.getByRole('button',{name:'稿件审核',exact:true}).click()
+}
 
 async function uploadCsv(page, file) {
   const picker = page.waitForEvent('filechooser')
@@ -121,17 +112,18 @@ test('可在原项目加载时新建项目，并可确认删除已有草稿的�
   await importer.setInputFiles(fixturePath('01_correlated_sites.csv'))
   const action = name => page.getByRole('button',{name,exact:true})
   await action('全自动生成').click()
-  await action('计算候选通式').click()
-  await action('采用整套分组').click()
-  await action('创建首稿并核算').click()
+  await page.getByRole('radio',{name:'优先按系列分组',exact:true}).check()
+  await action('生成候选通式').click()
+  await action('核对整套分组').click()
+  await action('创建基础稿').click()
   await expect(page.getByRole('table',{name:'取代基结构矩阵'})).toBeVisible()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await action('高级通式设置').click()
+  await action('比较通式方案').click()
   await expect(coverageCount(page)).toHaveText('3 / 3')
   await expect(importer).toHaveCount(0)
   await expect(page.getByRole('button',{name:'导入新批次',exact:true})).toHaveCount(0)
   await page.getByRole('button',{name:'项目管理',exact:true}).click()
-  await expect(page.getByRole('button',{name:'项目成员',exact:true})).toBeVisible()
+  await expect(page.getByRole('button',{name:'成员权限',exact:true})).toHaveCount(0)
   const remove = page.getByRole('button',{name:'删除项目',exact:true})
   const deletion = page.getByRole('dialog',{name:'删除项目'})
   await remove.click()
@@ -157,15 +149,19 @@ test('浏览器中编辑结构、核算并导出草稿', async ({ page }, testIn
   await openProject(page, '合成案例 · 吡啶系列')
   await expect(page.getByRole('heading',{name:'合成案例 · 吡啶系列',exact:true})).toBeVisible()
   const nav = page.getByRole('navigation',{name:'项目工作台'})
-  await expect(nav.getByRole('button')).toHaveText(['基础通式','分层撰写','版本记录'])
+  await expect(nav.getByRole('button')).toHaveCount(3)
+  for(const name of ['基础通式','分层撰写','现有技术对照'])await expect(nav.getByRole('button',{name,exact:true})).toBeVisible()
   await expect(page.getByRole('combobox',{name:'候选比较模型'})).toHaveCount(0)
   await expect(page.getByRole('button',{name:'加载合成样例',exact:true})).toHaveCount(0)
-  await uploadCsv(page, {name:'synthetic-pyridines.csv',mimeType:'text/csv',
+  await importDraft(page, {name:'synthetic-pyridines.csv',mimeType:'text/csv',
     buffer:Buffer.from('no.,SMILES\n1,Fc1nccc(C)c1\n2,Fc1nccc(CC)c1\n3,Clc1nccc(C)c1\n')})
   await expect(coverageCount(page)).toHaveText('3 / 3', {timeout:18000})
   await expect(page.getByRole('heading',{name:'候选骨架',exact:true})).toHaveCount(0)
   await expect(page.locator('.stats-grid')).not.toContainText('固定结构')
+  await openApproval(page)
   await expect(page.getByRole('button',{name:'带差异确认',exact:true})).toBeEnabled()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await page.getByRole('button',{name:'比较通式方案',exact:true}).click()
   await openFullRules(page)
   const draft = page.getByRole('dialog', {name:'编辑基础 Markush规则',exact:true})
   await draft.getByText('比较候选通式',{exact:true}).click()
@@ -180,6 +176,7 @@ test('浏览器中编辑结构、核算并导出草稿', async ({ page }, testIn
   await expect(impact).toContainText('请确认归组')
   await impact.getByRole('button',{name:'确认并保存待核对稿'}).click()
   await expect(draft).toBeHidden()
+  await openApproval(page)
   await expect(coverageCount(page)).toHaveText('3 / 3')
   const coreDetails = page.locator('.structure-smiles').filter({hasText:'骨架 SMILES'})
   await expect(coreDetails.locator('code')).toBeHidden()
@@ -209,18 +206,19 @@ test('浏览器中编辑结构、核算并导出草稿', async ({ page }, testIn
   await page.getByRole('button', {name:'带差异确认',exact:true}).click()
   await page.getByRole('checkbox',{name:/已知悉以上差异/}).check()
   await page.getByRole('dialog').getByRole('button', {name:'确认并进入分层撰写',exact:true}).click()
-  await expect(page.getByRole('heading', {name:'分层撰写',exact:true})).toBeVisible({timeout:12000})
+  await expect(page.getByRole('heading',{name:'参考专利与本案依据',exact:true})).toBeVisible({timeout:12000})
   await page.reload()
   await expect(page.getByRole('heading', {name:'合成案例 · 吡啶系列',exact:true})).toBeVisible()
-  await expect(page.getByRole('heading', {name:'分层撰写',exact:true})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'参考专利与本案依据',exact:true})).toBeVisible()
   await nav.getByRole('button',{name:'基础通式',exact:true}).click()
+  await openApproval(page)
   await expect(page.getByText('已审核 · 差异待核对', {exact:true})).toBeVisible({timeout:12000})
   const download = page.waitForEvent('download')
   await page.getByRole('link', {name:/^导出.*Word$/}).click()
   expect((await download).suggestedFilename()).toMatch(/markush-.*\.docx$/)
   await page.screenshot({path:testInfo.outputPath('workbench.png'),fullPage:true})
-  await nav.getByRole('button',{name:'版本记录',exact:true}).click()
-  await expect(page.locator('.list-link').filter({hasText:'已审核 · 差异待核对'})).toHaveCount(1)
+  await page.getByRole('button',{name:'版本记录',exact:true}).click()
+  await expect(page.locator('.list-link').filter({hasText:'已审核 · 请核对差异'})).toHaveCount(1)
   await page.getByRole('button',{name:'审核意见',exact:true}).click()
   await expect(page.getByRole('heading',{name:'审核意见库',exact:true})).toBeVisible()
   await page.getByRole('button', {name:'生成证据包',exact:true}).click()
@@ -235,7 +233,8 @@ test('浏览器中编辑结构、核算并导出草稿', async ({ page }, testIn
   await page.getByRole('button',{name:'新建项目',exact:true}).last().click()
   await page.getByLabel('项目名称',{exact:true}).fill('合成案例 · 对齐核查')
   await page.getByRole('button',{name:'创建项目',exact:true}).click()
-  await uploadCsv(page, fixturePath('06_alignment_ambiguity.csv'))
+  await expect(page.getByText('导入后保存在当前项目。',{exact:false})).toBeVisible()
+  await importDraft(page, fixturePath('06_alignment_ambiguity.csv'))
   await expect(coverageCount(page)).toHaveText('2 / 2')
   await openFullRules(page)
   await draft.getByText('为选中分子另设通式',{exact:true}).click()
@@ -280,8 +279,7 @@ test('上传 120 条合成结构并核算完整覆盖', async ({ page }) => {
 
 test('自动展示通过还原的完整分组，未归组输入只在基础草稿中保留', async ({page}) => {
   const name = '合成案例 · 自动归组'
-  await openProject(page,name)
-  const project = await page.getByRole('option',{name,exact:true}).getAttribute('data-project')
+  const project = await openProject(page,name)
   const root = '/api/projects/'+project
   const headers = {'X-Markush-Request':'1'}
   const csv = Buffer.from('id,SMILES\nA,Cc1ccc(F)c(-c2ccccn2)c1\nB,CCc1ccc(F)c(-c2ccccn2)c1\nC,Cc1ccc(Br)c(-c2ccccn2)c1\nD,Cc1ccc(Cl)c(-c2ccccn2)c1\nE,CCc1ccc(Cl)c(-c2ccccn2)c1\n')
@@ -295,6 +293,7 @@ test('自动展示通过还原的完整分组，未归组输入只在基础草�
   expect(response.ok()).toBe(true)
   const {revision_id:before} = await response.json()
   await page.reload()
+  await compareSavedSchemes(page)
   await expect(page.getByRole('button',{name:'收起通式方案',exact:true})).toHaveAttribute('aria-expanded','true')
   const comparison = page.getByRole('region',{name:'基础通式方案'})
   const grouped = comparison.getByRole('article',{name:'分组通式',exact:true})
@@ -307,11 +306,13 @@ test('自动展示通过还原的完整分组，未归组输入只在基础草�
   await expect(comparison.locator('.design-primary')).toContainText('1 种输入以外的结构')
   await adoptScheme(page, primary, '单一通式')
   await expect(primary).toContainText('当前编辑')
+  await openApproval(page)
   await page.getByRole('button',{name:'带差异确认',exact:true}).click()
   await page.getByRole('checkbox',{name:/已知悉以上差异/}).check()
   await page.getByRole('dialog').getByRole('button',{name:'确认并进入分层撰写'}).click()
-  await expect(page.getByRole('heading',{name:'分层撰写',exact:true})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'参考专利与本案依据',exact:true})).toBeVisible()
   await page.getByRole('navigation',{name:'项目工作台'}).getByRole('button',{name:'基础通式',exact:true}).click()
+  await compareSavedSchemes(page)
   await expect(page.getByRole('button',{name:'收起通式方案',exact:true})).toHaveAttribute('aria-expanded','true')
   await expect(grouped).toContainText('2 套带变量通式')
   await expect(grouped).toContainText('还原一致 5 / 5')
@@ -319,7 +320,7 @@ test('自动展示通过还原的完整分组，未归组输入只在基础草�
   const draft = page.getByRole('region',{name:'基础权利要求草稿'})
   await expect(draft.locator('.draft-formula')).toHaveCount(2)
   await expect(draft.getByRole('link',{name:/^导出.*Word$/})).toHaveAttribute('href',
-    root+'/revisions/'+before+'/word?chemdraw=true&image_fallback=true')
+    root+'/revisions/'+before+'/word?system_only=true&chemdraw=true&image_fallback=true')
   const source = await (await page.request.get(root+'/revisions/'+before)).json()
   expect(source.revision.data.groups).toHaveLength(3)
 })
@@ -821,9 +822,7 @@ test('总通式显示元素变化与不存在的连接位并保存', async ({pag
 })
 
 test('单一通式与分组通式切换预览，导出和采用跟随当前方案', async ({ page }, testInfo) => {
-  await openProject(page, '合成案例 · 两套通式方案')
-  const list = page.getByRole('option',{name:'合成案例 · 两套通式方案',exact:true})
-  const project = await list.getAttribute('data-project')
+  const project = await openProject(page, '合成案例 · 两套通式方案')
   const root = '/api/projects/'+project
   const headers = {'X-Markush-Request':'1'}
   const data = 'id,SMILES\nA,Fc1ccc(Cc2ccccn2)cc1\nB,Fc1ccc(CCc2ccccn2)cc1\nC,Fc1ccc(COCc2ccccn2)cc1\n'
@@ -838,6 +837,7 @@ test('单一通式与分组通式切换预览，导出和采用跟随当前方�
   expect(saved.ok()).toBe(true)
   const {revision_id:original} = await saved.json()
   await page.reload()
+  await compareSavedSchemes(page)
 
   await expect(coverageCount(page)).toHaveText('3 / 3', {timeout:15000})
   await expect(page.getByRole('button',{name:'收起通式方案',exact:true})).toHaveAttribute('aria-expanded','true')
@@ -857,7 +857,8 @@ test('单一通式与分组通式切换预览，导出和采用跟随当前方�
   await page.route('**/total-formula', async route => {
     if (route.request().method()==='GET'&&!limitedResultShown) {
       limitedResultShown = true
-      await route.fulfill({status:200,json:{status:'search_limited',message:'合成验证：本次搜索达到时间上限。'}})
+      const {job_id}=await (await route.fetch()).json()
+      await route.fulfill({status:200,json:{job_id,status:'search_limited',message:'合成验证：本次搜索达到时间上限。'}})
     } else await route.continue()
   })
   await primary.getByRole('button',{name:'尝试生成单一通式',exact:true}).click()
@@ -887,13 +888,15 @@ test('单一通式与分组通式切换预览，导出和采用跟随当前方�
   }
   await expect(primary.getByRole('button',{name:'预览单一通式草稿'})).toBeVisible()
   // Preview unique scheme card and explicitly adopt -> materializes independent unique formal draft.
-  await adoptScheme(page, primary, '单一通式')
+  await adoptScheme(page, primary, '单一通式', {slowRefresh:true})
   await expect(primary).toContainText('当前编辑')
   await expect(draft.locator('.draft-document-head .version-meta')).toHaveCount(0)
   await expect(draft.locator('.draft-formula')).toHaveCount(1)
   await expect(draft.getByText('1. 一种式（I-1）所示的化合物。',{exact:true})).toBeVisible()
   await expect(page.getByRole('button',{name:'编辑通式与组合规则',exact:true})).toBeVisible()
+  await openApproval(page)
   await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeEnabled()
+  await compareSavedSchemes(page)
   const uniqueState = await (await page.request.get(root)).json()
   const uniqueHead = uniqueState.project.head_id
   expect(uniqueHead).not.toBe(original)
@@ -904,9 +907,11 @@ test('单一通式与分组通式切换预览，导出和采用跟随当前方�
   const groupedDraft = page.getByRole('region',{name:'基础权利要求草稿'})
   await expect(groupedDraft.locator('.draft-formula')).toHaveCount(2)
   await expect(groupedDraft.getByRole('link',{name:/^导出.*Word$/})).toHaveAttribute('href',
-    root+'/revisions/'+original+'/word?chemdraw=true&image_fallback=true')
+    root+'/revisions/'+original+'/word?system_only=true&chemdraw=true&image_fallback=true')
   await expect(page.getByRole('button',{name:'编辑通式与组合规则',exact:true})).toBeVisible()
+  await openApproval(page)
   await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeEnabled()
+  await compareSavedSchemes(page)
 
   // Click unique thumbnail -> opens original formula modal read-only without switching scheme.
   await uniquePicture.click()
@@ -930,10 +935,12 @@ test('单一通式与分组通式切换预览，导出和采用跟随当前方�
   expect((await download).suggestedFilename()).toMatch(/\.docx$/)
 
   // Confirm unique draft via normal review dialog and enter layering.
+  await openApproval(page)
   await page.getByRole('button',{name:'确认本版本',exact:true}).click()
   await page.getByRole('dialog').getByRole('button',{name:/确认/}).click()
-  await expect(page.getByRole('heading',{name:'分层撰写',exact:true})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'参考专利与本案依据',exact:true})).toBeVisible()
   await page.getByRole('navigation',{name:'项目工作台'}).getByRole('button',{name:'基础通式',exact:true}).click()
+  await compareSavedSchemes(page)
   await expect(page.getByRole('button',{name:'收起通式方案',exact:true})).toHaveAttribute('aria-expanded','true')
   await expect(primary).toContainText('当前编辑')
   await expect(draft.getByRole('heading',{name:'单一通式 · 基础权利要求草稿'})).toBeVisible()
@@ -952,7 +959,7 @@ test('单一通式与分组通式切换预览，导出和采用跟随当前方�
   await expect(primary).toContainText('还原一致 3 / 3')
   await expect(grouped).toContainText('还原一致 3 / 3')
   await expect(draft.getByRole('link',{name:/^导出.*Word$/})).toHaveAttribute('href',
-    root+'/revisions/'+after.project.head_id+'/word?chemdraw=true&image_fallback=true')
+    root+'/revisions/'+after.project.head_id+'/word?system_only=true&chemdraw=true&image_fallback=true')
   await expect(comparison).not.toContainText('尚未预览批量拆分结果总通式')
   const secondGroup = grouped.getByRole('button',{name:'查看结构原图 式（I-2）',exact:true})
   await secondGroup.click()
@@ -963,7 +970,7 @@ test('单一通式与分组通式切换预览，导出和采用跟随当前方�
   await expect(grouped).toContainText('当前编辑')
   await expect(groupedDraft.locator('.draft-formula')).toHaveCount(2)
   await expect(groupedDraft.getByRole('link',{name:/^导出.*Word$/})).toHaveAttribute('href',
-    root+'/revisions/'+original+'/word?chemdraw=true&image_fallback=true')
+    root+'/revisions/'+original+'/word?system_only=true&chemdraw=true&image_fallback=true')
   await expect(page.getByText('更多操作',{exact:true})).toHaveCount(0)
   await adoptScheme(page, primary, '单一通式')
   await expect(draft.locator('.draft-formula')).toHaveCount(1)
@@ -1117,18 +1124,23 @@ test('基础稿从部分核算重算后可以确认', async ({ page }) => {
   await expect(page.getByRole('dialog',{name:'记录人工复核'})).toBeVisible()
 })
 
-test('导入默认保留未指定立体信息并直接核算、确认和导出', async ({ page }) => {
-  await page.route(/\/api\/projects\/[^/]+$/, async route => {
+test('未开放分层时保留立体信息，主动建稿后核算、确认和导出', async ({ page }) => {
+  await page.route(/\/api\/projects\/[^/]+(?:\/workspace)?$/, async route => {
     if (route.request().method() !== 'GET') return route.continue()
     const response = await route.fetch()
     await route.fulfill({response,json:{...await response.json(),layering_enabled:false}})
   })
   await openProject(page, '合成案例 · 立体信息核算')
   const nav = page.getByRole('navigation',{name:'项目工作台'})
-  await expect(nav.getByRole('button',{name:/分层撰写.*开发中/})).toBeDisabled()
+  for(const name of ['分层撰写','现有技术对照']){
+    await nav.getByRole('button',{name,exact:true}).click()
+    await expect(page.getByRole('status')).toContainText('当前账号未开放')
+    await expect(page.locator('.layer-workspace')).toHaveCount(0)
+  }
   await expect(page.locator('.stage-track')).toHaveCount(0)
-  await uploadCsv(page, {name:'stereo-as-provided.csv', mimeType:'text/csv',
+  await importDraft(page, {name:'stereo-as-provided.csv', mimeType:'text/csv',
     buffer:Buffer.from('id,SMILES\nV-01,COc1ccncc1\nV-02,CC(F)O\n')})
+  await openApproval(page)
   await expect(page.getByText('固定结构 2',{exact:true})).toBeVisible()
   await expect(page.getByRole('button',{name:'按 CSV 原样核算',exact:true})).toHaveCount(0)
   await expect(page.getByRole('dialog',{name:'确认按 CSV 原样核算'})).toHaveCount(0)
@@ -1145,12 +1157,12 @@ test('导入默认保留未指定立体信息并直接核算、确认和导出',
   await review.getByRole('button',{name:'确认版本',exact:true}).click()
   await expect(page.getByText('IP 已确认',{exact:true})).toBeVisible()
   await expect(page.getByRole('button',{name:'进入分层撰写',exact:true})).toBeDisabled()
-  await expect(page.getByText('分层撰写功能开发中。',{exact:true})).toBeVisible()
+  await expect(page.getByText('当前账号未开放案例分层。',{exact:true})).toBeVisible()
   const download = page.waitForEvent('download')
   await page.getByRole('link',{name:/^导出.*Word$/}).click()
   expect((await download).suggestedFilename()).toMatch(/\.docx$/)
-  await nav.getByRole('button',{name:'版本记录',exact:true}).click()
-  await expect(page.getByRole('heading',{name:'草稿版本',exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'版本记录',exact:true}).click()
+  await expect(page.getByRole('heading',{name:'项目版本',exact:true})).toBeVisible()
   await expect(page.getByRole('button',{name:'审核意见',exact:true})).toHaveCount(0)
   await expect(page.getByRole('heading',{name:'审核意见库',exact:true})).toHaveCount(0)
   await expect(page.getByRole('heading',{name:'后台任务',exact:true})).toHaveCount(0)
@@ -1199,8 +1211,13 @@ test('生成进度区分排队、实际阶段、预计时间及超时后继续�
 })
 
 test('结构编辑弹窗支持拖动、缩放、最大化，且支持从历史版本一键恢复', async ({ page }, testInfo) => {
+  // Expose the image tab in this browser only. No image or recognition request is sent.
+  await page.route('**/api/login',async route=>{
+    const response=await route.fetch()
+    await route.fulfill({response,json:{...await response.json(),local_only:false}})
+  })
   await openProject(page, '合成案例 · 恢复与弹窗调整')
-  await uploadCsv(page, fixturePath('01_correlated_sites.csv'))
+  await importDraft(page, fixturePath('01_correlated_sites.csv'))
   const wordExport = page.getByRole('link',{name:/^导出.*Word$/})
   await expect(coverageStat(page)).toHaveAttribute('title','逐个分子还原一致')
   const initialWordUrl = await wordExport.getAttribute('href')
@@ -1295,20 +1312,41 @@ test('结构编辑弹窗支持拖动、缩放、最大化，且支持从历史�
   const editor = page.getByRole('dialog', {name:'编辑基础 Markush规则', exact:true})
   await editor.getByLabel('核算口径').selectOption('open')
   await editor.getByRole('button', {name:'另存新版本并核验'}).click()
-  await confirmImpact(page,'只能部分核算')
+  let resumeRead,startedRead
+  const held=new Promise(resolve=>{resumeRead=resolve})
+  const reading=new Promise(resolve=>{startedRead=resolve})
+  await page.route('**/workspace',async route=>{
+    startedRead()
+    await held
+    await route.continue()
+  },{times:1})
+  try {
+    await confirmImpact(page,'只能部分核算')
+    await reading
+    await expect(editor).toBeVisible()
+    await expect(editor.locator('form .modal-footer button.primary').filter({hasText:'保存中'})).toBeDisabled()
+  } finally {resumeRead()}
+  await expect(editor).toBeHidden()
+  await openApproval(page)
   await expect(wordExport).not.toHaveAttribute('href',initialWordUrl)
   await expect(page.getByRole('button', {name:'按已列组合重算', exact:true})).toBeVisible()
 
-  await page.getByRole('navigation', {name:'项目工作台'}).getByRole('button', {name:'版本记录', exact:true}).click()
+  await page.getByRole('button', {name:'版本记录', exact:true}).click()
   const firstEntry = page.locator('.list-link').filter({hasText: initialId})
   await expect(firstEntry).toHaveCount(1)
   await firstEntry.click()
-  await expect(page.getByText(`正在查看历史版本 ${initialId}`)).toBeVisible()
+  await expect(page.getByText(`查看历史稿 ${initialId}`)).toBeVisible()
   await page.getByRole('button', {name:'恢复为此版本', exact:true}).click()
   const confirmDialog = page.getByRole('dialog', {name:'恢复历史版本', exact:true})
+  const restored=page.waitForResponse(r=>r.url().includes('/restore?')&&r.request().method()==='POST')
   await confirmDialog.getByRole('button', {name:'确认恢复', exact:true}).click()
-
-  await expect(page.getByText(`已将历史版本 ${initialId} 恢复为当前版本。`)).toBeVisible()
+  const receipt=await restored
+  expect(receipt.ok()).toBeTruthy()
+  const {revision_id}=await receipt.json()
+  expect(revision_id.slice(0,8)).not.toBe(initialId)
+  await expect(page.getByRole('table',{name:'取代基结构矩阵'})).toBeVisible()
+  await openApproval(page)
+  await expect(wordExport).toHaveAttribute('href',new RegExp(revision_id+'/word'))
   await expect(coverageStat(page)).toHaveAttribute('title','逐个分子还原一致')
   await expect(page.getByRole('button', {name:'带差异确认', exact:true})).toBeEnabled()
 })
@@ -1466,15 +1504,18 @@ test('子 R 位取值可继续嵌套拆分并在成文中追溯', async ({page})
   await expect(trace).toContainText('R2b')
 })
 
-test('侧边栏清晰展示多个项目并支持搜索切换，且新分组通式兼容多种 Markush SMILES', async ({ page }) => {
+test('左侧抽屉清晰展示多个项目并支持搜索切换，且新分组通式兼容多种 Markush SMILES', async ({ page }) => {
   const prefix = '侧栏搜索 ' + randomUUID().slice(0, 8)
   const target = prefix + ' A · 历史项目'
   await openProject(page, target)
-  await uploadCsv(page, {name: 'smiles-compat.csv', mimeType: 'text/csv',
+  await importDraft(page, {name: 'smiles-compat.csv', mimeType: 'text/csv',
     buffer: Buffer.from('id,SMILES\nM1,Fc1nccc(C)c1\nM2,Clc1nccc(CC)c1\n')})
   await expect(coverageCount(page)).toHaveText('2 / 2', {timeout:15000})
-  const list = page.getByRole('listbox', {name: '选择项目'})
-  const initialCount = await list.getByRole('option').count()
+  const picker=page.getByRole('button',{name:'切换项目',exact:true})
+  await picker.click()
+  const list = page.locator('.pj-drawer .pj-directory')
+  await expect(list.getByRole('button').filter({hasText:prefix})).toHaveCount(1)
+  await page.keyboard.press('Escape')
   for (const letter of ['B', 'C', 'D']) {
     const title = prefix + ' ' + letter
     await page.getByRole('button', {name: '新建项目', exact:true}).first().click()
@@ -1484,20 +1525,28 @@ test('侧边栏清晰展示多个项目并支持搜索切换，且新分组通�
     await expect(page.getByRole('heading', {name: title, exact:true})).toBeVisible()
   }
 
-  // Count badge & search box appear for 4+ projects; older project is easy to find & switch back to
+  // Reopen the drawer after a reload and locate an older project by name.
+  const reloaded = page.waitForResponse(r=>r.request().method()==='GET' && r.url().endsWith('/api/projects'))
   await page.reload()
-  await expect(page.getByLabel(`共 ${initialCount + 3} 个项目`)).toBeVisible()
+  const projects = await (await reloaded).json()
+  expect(projects.filter(p=>p.name.startsWith(prefix))).toHaveLength(4)
+  await picker.click()
+  await expect(page.getByLabel(`共 ${projects.length} 个项目`)).toBeVisible()
   const search = page.getByLabel('搜索项目', {exact:true})
   await expect(search).toBeVisible()
   await search.fill(prefix + ' A')
-  await expect(list.getByRole('option')).toHaveCount(1)
-  await list.getByRole('option', {name: target, exact:true}).click()
+  await expect(list.getByRole('button')).toHaveCount(1)
+  await list.getByRole('button').filter({hasText:target}).click()
   await expect(page.getByRole('heading', {name: target, exact:true})).toBeVisible()
-  await search.fill('')
-  await expect(list.getByRole('option')).toHaveCount(initialCount + 3)
+  await expect(list).toBeHidden()
+  await picker.click()
+  await expect(search).toHaveValue('')
+  await expect(list.getByRole('button')).toHaveCount(projects.length)
 
   await page.reload()
-  await expect(list.getByRole('option',{name:target,exact:true})).toHaveAttribute('aria-selected','true')
+  await picker.click()
+  await expect(list.getByRole('button').filter({hasText:target})).toHaveAttribute('aria-pressed','true')
+  await page.keyboard.press('Escape')
   await expect(page.getByRole('heading',{name:target,exact:true})).toBeVisible()
   await expect(coverageCount(page)).toHaveText('2 / 2', {timeout:15000})
   await expect(page.getByRole('button', {name:'编辑通式与组合规则', exact:true})).toBeVisible()
@@ -2716,3 +2765,8 @@ test('按原片段自动归纳三层，返回不改稿，确认一次另存并�
   await trace.getByText('查看子变量取值',{exact:true}).click()
   await expect(trace).toContainText('R2c')
 })
+
+async function compareSavedSchemes(page) {
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await page.getByRole('button',{name:'比较通式方案',exact:true}).click()
+}

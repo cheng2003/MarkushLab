@@ -23,11 +23,11 @@ from ..shared_layout import absorb_fixed_structures
 from ..stage1_validation import clean_stage1, consistent_reference, stage1_preview
 from ..storage import audit, decode, encode, enqueue, now, save_revision, uid
 from ..total_formula import ALIGNMENT_VERSION
-from ..work import calculate, enqueue_total_formula
-from ..routes import (
-    access, scoped, validation_summary, revision_scheme, stage1_scheme_tracks, checked_draft_docx,
-    word_attachment,
-)
+from ..claim_coverage import calculate
+from ..job_structures import enqueue_total_formula
+from ..project_access import action_access, access, scoped
+from ..revision_queries import check_review_text, validation_summary, revision_scheme, stage1_scheme_tracks
+from ..word_delivery import word_attachment
 
 
 def editable_stage1_rules(db, project, revision, user):
@@ -288,7 +288,31 @@ def _check_preview(base, records, candidate):
             "validation": validation_summary(checked), "clean": clean_stage1(checked)}
 
 
-def formula_router(store, worker, current, assessments):
+def _calculate_candidate(records, alternative, alignment, *, assisted, confirm=False):
+    outcome = calculate(records, alternative, [], lambda _: None, alignment=alignment)
+    if assisted and not clean_stage1(outcome):
+        raise HTTPException(409, "模型候选仍需核对，请先保留原稿。")
+    if confirm and not clean_stage1(outcome):
+        raise HTTPException(409, "单一通式的变量分配或权利要求覆盖范围有差异，请先保存为待核对草稿。")
+    return outcome
+
+
+def _recheck_candidate(db, project, source_id, assisted, job):
+    # The source of the job need not be the parent when switching schemes.
+    latest = total_formula_job(db, project, source_id, assisted)
+    if (not job or not latest or latest["id"] != job["id"] or latest["status"] != "done"
+            or latest["result"] != job["result"]):
+        raise HTTPException(409, "候选通式已更新，请重新预览。")
+
+
+def _save_candidate(db, project, user, alternative, records, outcome):
+    return save_revision(db, project, user["id"], alternative, records, [], "revision.total_formula",
+                         outcome=outcome)
+
+
+def formula_router(store, worker, current, assessments, checked_draft_docx=None):
+    if checked_draft_docx is None:
+        from ..word_delivery import system_word as checked_draft_docx
     api = APIRouter()
     previews = _FormulaPreviews()
 
@@ -317,11 +341,12 @@ def formula_router(store, worker, current, assessments):
 
     @api.post("/api/projects/{project}/revisions/{revision}/total-formula/assist", status_code=202)
     def start_assisted_total_formula(project: str, revision: str, body: c.FormulaRefinement | None = None,
+                                     confirm_full_batch: bool = False,
                                      user=Depends(current)):
         with store.connection(write=True) as db:
             rules, records, local = assisted_total_input(db, project, revision, user)
             existing = total_formula_job(db, project, revision, assisted=True)
-            request = {"actor": user["id"]}
+            request = {"actor": user["id"], "allow_external": True}
             key = f"{stage1_assist.JOB_KIND}:{revision}"
             if body is not None:
                 if not body.confirmed:
@@ -340,9 +365,13 @@ def formula_router(store, worker, current, assessments):
                     raise HTTPException(409, "当前版本正在生成 AI 候选，请完成后再调整。")
                 key += ":" + uid()
             else:
-                if existing:
-                    return {"job_id": existing["id"]}
                 require_model_available(revision, rules, records, local)
+                if not confirm_full_batch:
+                    raise HTTPException(409, "请先明确确认本次发送整批结构。")
+                if existing and existing["status"] != "failed":
+                    return {"job_id": existing["id"]}
+                if existing:
+                    key += ":" + uid()
             existing_formulas = list(rules["groups"]) if len(rules["groups"]) == 1 else []
             if local.get("status") == "verified":
                 existing_formulas.append(local["group"])
@@ -374,6 +403,9 @@ def formula_router(store, worker, current, assessments):
             if not candidate:
                 raise HTTPException(409, "单一通式尚未生成。")
             if candidate["status"] != "verified":
+                # A non-match is a final result too. Bind it to the exact search
+                # so an older response cannot replace a new search on this draft.
+                candidate = {**candidate, "job_id": job["id"]}
                 if assisted and candidate.get("message") == "模型给出的骨架或连接位无法通过本地核对。":
                     return {**candidate, "message": "模型已返回骨架，但该次本地核对抛出异常。旧版未保留具体原因。"}
                 layout = candidate.get("candidate_layout") if assisted else None
@@ -483,17 +515,12 @@ def formula_router(store, worker, current, assessments):
                     wdb.execute("UPDATE projects SET head_id=? WHERE id=?", (switch_existing, project))
                     audit(wdb, project, user["id"], "project.switch_scheme", switch_existing)
             return {"revision_id": switch_existing, "scheme": body.scheme, "created": False}
-        outcome = calculate(records, alternative, [], lambda _: None, alignment=alignment)
-        if body.assisted and not clean_stage1(outcome):
-            raise HTTPException(409, "模型候选仍需核对，请先保留原稿。")
+        outcome = _calculate_candidate(records, alternative, alignment, assisted=body.assisted)
         with store.connection(write=True) as db:
             latest_project = access(db, project, user)
             if latest_project["batch_id"] != batch_id or latest_project["head_id"] != head_id:
                 raise HTTPException(409, "批次或当前版本已更新，请刷新后重试。")
-            latest_job = total_formula_job(db, project, source_id, body.assisted)
-            if (not latest_job or latest_job["id"] != job["id"] or latest_job["status"] != "done"
-                    or latest_job["result"] != job["result"]):
-                raise HTTPException(409, "候选通式已更新，请重新预览。")
+            _recheck_candidate(db, project, source_id, body.assisted, job)
             latest_head = scoped(db, "revisions", project, latest_project["head_id"])
             if latest_head["stage"] != 1:
                 raise HTTPException(409, "项目已进入后续阶段，不能直接切换第一阶段通式方案。")
@@ -504,8 +531,7 @@ def formula_router(store, worker, current, assessments):
             latest_tracks = stage1_scheme_tracks(db, project, batch_id, latest_head)
             if latest_tracks.get("unique") and not body.recreate:
                 raise HTTPException(409, "已有新草稿，请重新预览。")
-            saved = save_revision(db, project, user["id"], alternative, records, [], "revision.total_formula",
-                                  outcome=outcome)
+            saved = _save_candidate(db, project, user, alternative, records, outcome)
         return {"revision_id": saved["revision_id"], "scheme": "unique", "created": True}
 
     @api.post("/api/projects/{project}/revisions/{revision}/total-formula/save", status_code=202)
@@ -514,26 +540,24 @@ def formula_router(store, worker, current, assessments):
                            user=Depends(current)):
         with store.connection() as db:
             if confirm:
-                access(db, project, user, review=True)
+                action_access(db, project, user, "review")
+                check_review_text(db, project, scoped(db, "revisions", project, revision))
             rules, records = editable_stage1_rules(db, project, revision, user)
             job = total_formula_job(db, project, revision, assisted)
             expected_job = total_job or (job["id"] if job else None)
             alternative, alignment = total_formula_for_save(
                 db, project, revision, rules, records, expected_job, assisted=assisted)
-        outcome = calculate(records, alternative, [], lambda _: None, alignment=alignment)
-        if assisted and not clean_stage1(outcome):
-            raise HTTPException(409, "模型候选仍需核对，请先保留原稿。")
-        if confirm and not clean_stage1(outcome):
-            raise HTTPException(409, "单一通式的变量分配或权利要求覆盖范围有差异，请先保存为待核对草稿。")
+        outcome = _calculate_candidate(records, alternative, alignment, assisted=assisted, confirm=confirm)
         with store.connection(write=True) as db:
             if confirm:
-                access(db, project, user, review=True)
+                action_access(db, project, user, "review")
+                check_review_text(db, project, scoped(db, "revisions", project, revision))
             rules, records = editable_stage1_rules(db, project, revision, user)
+            _recheck_candidate(db, project, revision, assisted, job)
             latest = total_formula_for_save(db, project, revision, rules, records, expected_job, assisted=assisted)
             if latest != (alternative, alignment):
                 raise HTTPException(409, "候选通式已更新，请重新预览。")
-            saved = save_revision(db, project, user["id"], alternative, records, [], "revision.total_formula",
-                                  outcome=outcome)
+            saved = _save_candidate(db, project, user, alternative, records, outcome)
             if confirm:
                 reviewed = scoped(db, "revisions", project, saved["revision_id"])
                 job = scoped(db, "jobs", project, saved["job_id"])

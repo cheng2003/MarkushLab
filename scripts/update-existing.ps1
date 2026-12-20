@@ -22,6 +22,20 @@ foreach ($path in @($python, $database, (Join-Path $installed 'markush\app.py'),
         (Join-Path $ocrRuntime 'tessdata\chi_sim.traineddata'), (Join-Path $ocrRuntime 'tessdata\configs\tsv'))) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required file not found: $path" }
 }
+# Check both file-to-package and package-to-file collisions before any writes.
+$modules = Get-ChildItem -LiteralPath (Join-Path $payload 'markush') -Recurse -File -Filter '*.py'
+foreach ($module in $modules) {
+    $relative = $module.FullName.Substring($payload.Length + 1)
+    $dest = Join-Path $installed $relative
+    if ($module.Name -eq '__init__.py') {
+        $conflict = (Split-Path -Parent $dest) + '.py'
+    } else {
+        $conflict = Join-Path ($dest.Substring(0, $dest.Length - 3)) '__init__.py'
+    }
+    if (Test-Path -LiteralPath $conflict -PathType Leaf) {
+        throw "Conflicting Python module: $conflict. Check the old installation before updating."
+    }
+}
 $ocrLanguages = & (Join-Path $ocrRuntime 'tesseract.exe') --tessdata-dir (Join-Path $ocrRuntime 'tessdata') --list-langs
 if ($LASTEXITCODE -ne 0 -or 'eng' -notin $ocrLanguages -or 'chi_sim' -notin $ocrLanguages) {
     throw 'Bundled OCR runtime could not load both languages. No program files were modified.'

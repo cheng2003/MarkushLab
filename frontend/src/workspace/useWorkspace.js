@@ -1,12 +1,36 @@
 import {useCallback, useEffect, useRef, useState} from 'react'
 import {api} from '../api'
+import {pending,poll,readJob} from './tasks'
+import {activeGoal,designView,needsSingleSearch} from './designGoals'
 
-const pending = job => ['queued','running'].includes(job?.status)
+// A reload can interrupt the last queued cursor write. Keep only navigation
+// fields in this tab, and never replay them over a different draft or position.
+const samePosition=(a,b)=>a&&b&&a.line===b.line&&a.mode===b.mode&&a.step===b.step
+function savePosition(key,next,generation,sent){
+  try{
+    if(next)sessionStorage.setItem(key,JSON.stringify({next,generation,sent}))
+    else sessionStorage.removeItem(key)
+  }catch{/* The server cursor still works when storage is unavailable. */}
+}
+function recoverPosition(key,server,batch){
+  let pending
+  try{pending=JSON.parse(sessionStorage.getItem(key))}catch{return}
+  if(!pending)return
+  savePosition(key,null)
+  const {next,generation,sent}=pending
+  if(!server||next?.batch!==server.batch||next.expected_head!==server.expected_head||samePosition(next,server))return
+  if(generation!==server.generation&&!(generation+1===server.generation&&samePosition(sent,server)))return
+  const {mode,step,line}=next
+  if(!['provided','representative','auto'].includes(mode)||!['import','design','check','scope','document'].includes(step))return
+  if(line!==null&&!batch.records.some(row=>row.line===line))return
+  return {mode,step,line}
+}
 
-// Project components are keyed by project. Only opaque IDs are kept in the tab.
+// Project components are keyed by project.
 // A position is per actor and batch. It cannot select a different shared revision.
-export function useWorkspace(id, onLogout) {
+export function useWorkspace(id, onLogout, actor) {
   const root = '/projects/'+id
+  const slotKey=batch=>JSON.stringify(['design-target',actor,id,batch])
   const [state, setState] = useState(null)
   const [cursor, setCursor] = useState(null)
   const [problem, setProblem] = useState('')
@@ -15,7 +39,23 @@ export function useWorkspace(id, onLogout) {
   const generation = useRef(0)
   const request = useRef(0)
   const current = useRef(null)
+  const sending = useRef(null)
+  const positionKey=JSON.stringify(['pending-cursor',actor,id])
   const conflicted = useRef(false)
+  const continueSearch=useRef(null)
+  // Only retain the latest manuscript for this mounted project. A workspace
+  // refresh changes readSerial even when a decision leaves the head unchanged.
+  const manuscript=useRef(null)
+  useEffect(()=>{
+    const invalidate=()=>{manuscript.current=null}
+    document.addEventListener('visibilitychange',invalidate)
+    window.addEventListener('pageshow',invalidate)
+    return ()=>{
+      document.removeEventListener('visibilitychange',invalidate)
+      window.removeEventListener('pageshow',invalidate)
+      invalidate()
+    }
+  },[root,actor])
 
   const report = useCallback(error => {
     if (error.status===401) onLogout()
@@ -27,24 +67,45 @@ export function useWorkspace(id, onLogout) {
     const next = {...current.current,...change}
     current.current = next
     setCursor(next)
+    savePosition(positionKey,next,generation.current,sending.current)
     // Serialize fast row changes, including a page change immediately after a click.
     writes.current = writes.current.then(async()=>{
       if (conflicted.current) return
       const {batch, ...body} = next
-      const result = await api(root+'/batches/'+batch+'/workspace/cursor',{
-        method:'PUT', body:{...body, generation:generation.current}
-      })
-      generation.current = result.generation
+      const base=generation.current
+      sending.current=next
+      savePosition(positionKey,current.current,base,next)
+      try{
+        const result=await api(root+'/batches/'+batch+'/workspace/cursor',{
+          method:'PUT',body:{...body,generation:base}
+        })
+        generation.current=result.generation
+      }catch(error){
+        if(error.status!==409)throw error
+        // The original request may have finished just after a reload read.
+        // Accept an identical write only. Never retry over another tab's choice.
+        const latest=await api(root+'/workspace')
+        if(latest.batch?.id!==batch||latest.project.head_id!==next.expected_head||
+          latest.cursor?.generation!==base+1||!samePosition(latest.cursor,next))throw error
+        generation.current=latest.cursor.generation
+      }finally{
+        sending.current=null
+      }
+      if(current.current===next)savePosition(positionKey,null)
     }).catch(error=>{
       conflicted.current = true
+      // A browser may reject the fetch while unloading this page, even
+      // before the new document reads the pending selection.
+      if(error.status)savePosition(positionKey,null)
       report(error)
     })
-  },[root,report])
+  },[root,positionKey,report])
 
-  const refresh = useCallback(async (step=null) => {
+  const refresh = useCallback(async (step=null,onFailure) => {
     const serial = ++request.current
+    const pendingWrites = writes.current
     try {
-      await writes.current
+      await pendingWrites
       const data = await api(root+'/workspace')
       if (serial!==request.current) return
       const head = data.project.head_id
@@ -58,79 +119,161 @@ export function useWorkspace(id, onLogout) {
       // Pick a landing step only at load. A first visit can still navigate before
       // the server has acknowledged the user's first saved position.
       if (next?.generation===0 && version?.revision.stage>1) next.step='scope'
-      generation.current = next?.generation || 0
-      current.current = next
-      conflicted.current = false
-      setCursor(next)
-      setState({...data,version})
+      // A refresh can finish after a newer step has already been saved.
+      // Keep that cursor and its generation together, only for the same draft.
+      const moved = pendingWrites!==writes.current && current.current &&
+        current.current.batch===data.batch?.id && current.current.expected_head===head
+      const recovered=!current.current&&!step&&recoverPosition(positionKey,next,data.batch)
+      if(!moved&&conflicted.current)savePosition(positionKey,null)
+      if (!moved) {
+        generation.current = next?.generation || 0
+        current.current = next
+        conflicted.current = false
+        setCursor(next)
+      }
+      let slot='single'
+      try {slot=activeGoal(sessionStorage.getItem(slotKey(data.batch?.id)))}
+      catch{/* The default stays available without browser storage. */}
+      const {design,design_runs,...rest}=data
+      setState({...rest,version,readSerial:serial,slot,designs:{balanced:design,...design_runs}})
       setProblem('')
-      if (step) navigate({step})
+      if (recovered) navigate(recovered)
+      else if (step&&!moved) navigate({step})
+      return true
     } catch(error) {
-      if (serial===request.current) report(error)
+      if (serial!==request.current)return
+      if(error.status!==401&&onFailure)onFailure(error)
+      else report(error)
     }
-  },[root,id,navigate,report])
+  },[root,id,actor,positionKey,navigate,report])
 
   useEffect(()=>{
+    if(!id)return
     refresh()
     return () => { request.current++ }
-  },[refresh])
+  },[id,refresh])
 
   // Poll just the jobs, not the whole project. Do not replace an open drawing
   // or rewind the current position when a background candidate arrives.
-  const designId = pending(state?.design) ? state.design.id : null
+  const slot=state?.slot
+  const view=state&&designView(slot,state.designs)
+  const {design,source,running}=view||{}
+  const designId=running?state.designs[running].id:null
   const coverageId = pending(state?.version?.job) ? state.version.job.id : null
+  const totalId=pending(state?.version?.total_formula_job)?state.version.total_formula_job.id:null
+  const batchId=state?.batch?.id
+  const head=state?.project.head_id
   useEffect(()=>{
-    if (!designId && !coverageId) return
-    let timer
-    const controller = new AbortController()
-    async function tick() {
-      const {signal} = controller
-      try {
-        for (const jobId of [designId,coverageId].filter(Boolean)) {
-          const job = await api(root+'/jobs/'+jobId,{signal})
-          if (signal.aborted) return
-          if (jobId===designId) {
-            setState(prev=>prev?.design?.id===job.id ? {...prev,design:job} : prev)
-          } else if (!pending(job)) {
-            const version = await api(root+'/revisions/'+job.target,{signal})
-            if (!signal.aborted) setState(prev=>prev?.version?.job.id===job.id ? {...prev,version} : prev)
-          }
+    if (!designId&&!coverageId&&!totalId) return
+    const matches=prev=>prev?.batch?.id===batchId&&prev?.project.head_id===head
+    return poll(async signal=>{
+      const jobs=[[designId,'scaffolds',batchId],[coverageId,'coverage',head],[totalId,'total_formula',head]]
+      for(const [id,kind,target] of jobs){
+        if(!id)continue
+        const job=await readJob(root,id,kind,target,signal)
+        if(signal.aborted)return
+        if(kind==='scaffolds'){
+          setState(prev=>matches(prev)&&prev.designs[running]?.id===id?
+            {...prev,designs:{...prev.designs,[running]:job}}:prev)
+        }else if(kind==='coverage'&&pending(job)){
+          setState(prev=>matches(prev)&&prev.version?.job?.id===id&&prev.version.job.progress!==job.progress
+            ?{...prev,version:{...prev.version,job:{...prev.version.job,progress:job.progress}}}:prev)
+        }else if(!pending(job)){
+          const version=await api(root+'/revisions/'+head,{signal})
+          if(signal.aborted)return
+          if(version.revision.id!==head||version.revision.batch_id!==batchId||
+             version.revision.project_id!==state?.project.id)throw new Error('项目版本已更新，请重新读取。')
+          const field=kind==='coverage'?'job':'total_formula_job'
+          setState(prev=>matches(prev)&&prev.version?.[field]?.id===id?{...prev,version}:prev)
+          return false
         }
-        if (!signal.aborted) timer=setTimeout(tick,850)
-      } catch(error) {
-        if (!signal.aborted) report(error)
       }
-    }
-    timer=setTimeout(tick,350)
-    return ()=>{controller.abort(); clearTimeout(timer)}
-  },[root,designId,coverageId,report])
+      return true
+    },report,{delay:350})
+  },[root,slot,running,designId,coverageId,totalId,batchId,head,state?.project.id,state?.readSerial,report])
+
+  // Writes that create a revision must not overtake a pending row selection.
+  // The old head would then be rejected and refresh would return to another row.
+  async function flushNavigation() {
+    await writes.current
+    return !conflicted.current
+  }
 
   async function run(task) {
     if (busy || conflicted.current) return
     setBusy(true)
     setProblem('')
     try {
-      await writes.current
-      if (!conflicted.current) await task()
+      if (await flushNavigation()) await task()
     } catch(error) {report(error)}
     finally {setBusy(false)}
   }
 
+  const noteManuscript=useCallback(view=>{
+    const edits=view.blocks.filter(b=>b.manual||b.conflict).length+view.orphans.length
+    setState(prev=>{
+      const version=prev?.version
+      if(version?.revision.id!==view.revision||version.manuscript?.serial>view.serial||
+        version.manuscript?.serial===view.serial&&version.manuscript.edits===edits)return prev
+      return {...prev,version:{...version,manuscript:{serial:view.serial,edits}}}
+    })
+  },[])
   const base = root+'/batches/'+state?.batch?.id
-  function compute() {
+  function retryCoverage() {
+    const job=state.version?.job
+    if(job?.status!=='failed'||job.kind!=='coverage'||job.target!==head)return
     return run(async()=>{
-      const job=state.design
-      const path=job?.status==='failed' ? root+'/jobs/'+job.id+'/retry' : base+'/design-runs'
-      const result=await api(path,{method:'POST'})
-      const design=await api(root+'/jobs/'+(result.job_id||job.id))
-      setState(prev=>({...prev,design}))
+      await api(root+'/jobs/'+job.id+'/retry',{method:'POST'})
+      await refresh()
     })
   }
-  function adopt() {
+  function switchDesign(next){
+    continueSearch.current=null
+    try{sessionStorage.setItem(slotKey(batchId),next)}catch{/* tab only */}
+    setState(prev=>prev?.batch?.id===batchId?{...prev,slot:next}:prev)
+  }
+  function compute(target='balanced') {
+    const job=state.designs[target]?.legacy?null:state.designs[target]
+    if(target==='extended'&&slot!==target)switchDesign(target)
+    if(job&&job.status!=='failed')return
     return run(async()=>{
-      await api(base+'/design-runs/adopt',{method:'POST',body:{job_id:state.design.id,confirmed:true}})
+      const extended=target==='extended'
+      const body={goal:extended?'single':target,intensity:extended?'extended':'standard',expected_head:head}
+      const result=job?await api(root+'/jobs/'+job.id+'/retry',{method:'POST'}):
+        await api(base+'/design-runs',{method:'POST',body})
+      const next=await readJob(root,result.job_id,'scaffolds',batchId)
+      // Only a user-initiated single-formula run can request a second pass.
+      // A refresh, old result or a change of goal never starts a calculation.
+      if(target==='balanced'&&slot==='single'&&(!state.designs.single||state.designs.single.legacy))
+        continueSearch.current={id:next.id,batchId,head,serial:state.readSerial}
+      setState(prev=>prev?.batch?.id===batchId&&prev.project.head_id===head&&prev.readSerial===state.readSerial?
+        {...prev,designs:{...prev.designs,[target]:next}}:prev)
+    })
+  }
+  useEffect(()=>{
+    const intent=continueSearch.current
+    const first=state?.designs.balanced
+    if(!intent||busy||pending(first))return
+    continueSearch.current=null
+    if(slot==='single'&&intent.id===first?.id&&intent.head===head&&intent.batchId===batchId&&
+        intent.serial===state.readSerial&&(!state.designs.single||state.designs.single.legacy)&&needsSingleSearch(first))compute('single')
+  },[state?.designs,slot,busy,head,batchId,state?.readSerial])
+
+  // A deep search changes one job, never the editor position or project cursor.
+  function trackFormula(id,previous){
+    setState(prev=>{
+      if(prev?.project.head_id!==head||prev?.batch?.id!==batchId||
+         prev.version?.total_formula_job?.id!==previous)return prev
+      const task={id,kind:'total_formula',target:head,status:'queued'}
+      return {...prev,version:{...prev.version,total_formula_job:task}}
+    })
+  }
+  function adopt(jobId) {
+    if(!jobId||design?.id!==jobId||design.status!=='done'||slot!=='series'||!['balanced','series'].includes(source))return
+    return run(async()=>{
+      await api(base+'/design-runs/adopt',{method:'POST',body:{job_id:jobId,goal:source,confirmed:true}})
       await refresh('check')
     })
   }
-  return {root,state,cursor,problem,busy,navigate,refresh,adopt,compute}
+  return {root,manuscript,state:state&&{...state,...view},cursor,problem,busy,navigate,flushNavigation,refresh,noteManuscript,adopt,compute,switchDesign,trackFormula,retryCoverage}
 }

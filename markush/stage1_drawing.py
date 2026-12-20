@@ -315,6 +315,9 @@ def catalog_version(formula):
     choices = formula.get("atom_choices") or {}
     version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
     core = molecule(formula.get("core"))
+    from .site_equivalence import free_permutations
+    if core and free_permutations(formula):
+        version = f"{version}.ports1"
     if core and atom_variable_count(formula) and multi_anchor_ports(core):
         version = f"{version}.anchor1"
     if core and len(linked_r_chain(core)) > 1:
@@ -332,6 +335,10 @@ def catalog(payload):
     # substitute a newly inferred cut for a previous deliberate choice.
     active = [r for r in rows if r["id"] not in protected and not r["problems"]]
     auto, undecided = solve_rows(group, active)
+    from .site_equivalence import collapse
+    # Preserve old choices on an existing draft, protected rows and all user pins.
+    if not (payload.get("pins") or payload.get("expected_head") or protected or payload["history"]):
+        collapse(group, active, auto, undecided)
     reopened = None
     if history and auto:
         from .drawing_alternatives import reopen_scope_family

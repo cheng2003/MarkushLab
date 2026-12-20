@@ -70,7 +70,9 @@ def test_legacy_ai_read_requires_explicit_allow_external(tmp_path, monkeypatch):
         assert permitted.status_code == 202
         with app.state.store.connection() as db:
             row = db.execute("SELECT payload FROM jobs WHERE request_key=?", ("pdf-ai-ocr:" + upload["document_id"],)).fetchone()
-            assert decode(row["payload"]) == {"pages": [1], "allow_external": True}
+            payload = decode(row["payload"])
+            assert payload.pop("actor")
+            assert payload == {"pages": [1], "allow_external": True}
 
 
 def test_upload_flag_defaults_to_false_even_for_inline_figure_pages(tmp_path, monkeypatch):

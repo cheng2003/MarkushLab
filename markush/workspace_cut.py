@@ -11,8 +11,10 @@ from rdkit.Chem.Draw import rdMolDraw2D
 from .chemistry import (atom_variable_count, core_site_labels, linked_r_layout, molecule,
                         rebuild, validated_formula_smiles)
 from .contracts import Revision, Strict
-from .linked_r_batch import _cut_bond_pair, split_connection, chain_sites, split_fragments
-from .workspace_agent import advise, can_advise, features, guard
+from .linked_topology import cut_bond_pair
+from .linked_r_batch import split_connection, chain_sites, split_fragments
+from .workspace_advice import can_advise
+from .workspace_agent import advise, features, guard
 from .workspace_chain import extend, partition, segments, rooted_edges, propagate_tree
 from .storage import encode, fingerprint
 from .stage1_changes import edit_alignment, normalize_evidence, summarize_change
@@ -122,7 +124,7 @@ def _options(fragment, edge):
         if (bond.IsInRing() or bond.GetBondType() != Chem.BondType.SINGLE
                 or min(bond.GetBeginAtom().GetAtomicNum(), bond.GetEndAtom().GetAtomicNum()) <= 1):
             continue
-        pair = _cut_bond_pair(fragment, bond.GetIdx(), edge)
+        pair = cut_bond_pair(fragment, bond.GetIdx(), edge)
         if pair:
             yield bond, pair
 
@@ -155,7 +157,7 @@ def _catalog(fragment, edge, labels, linked):
     lines = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in fragment.GetBonds()]
     drawer.FinishDrawing()
     return dict(image=b64encode(drawer.GetDrawingText()).decode(), choices=choices, linked=bool(linked),
-                points=points, lines=lines, minimum=len(linked or ()) or 1, agent=can_advise(), goals=GOALS,
+                points=points, lines=lines, minimum=len(linked or ()) or 1, agent=can_advise("assignments"), goals=GOALS,
                 near=labels[edge.anchor], far=labels[int(edge.far_site[1:])])
 
 
@@ -329,8 +331,9 @@ def install_cuts(api, edits, current):
             if scopes:
                 candidates.append(dict(id=bond.GetIdx(), scopes=scopes,
                                        facts=dict(near=near, far=far)))
-        reply = advise(candidates, guard(edits, project, revision, user, source), task=("选择取代基切口及套用范围。用户要求" + GOALS[body.goal] +
-                             "。候选已经按用户要求筛选，只有一个满足时可优先建议核对该项"))
+        task = ("选择取代基切口及套用范围。用户要求" + GOALS[body.goal] +
+                "。候选已经按用户要求筛选，只有一个满足时可优先建议核对该项")
+        reply = advise(candidates, guard(edits, project, revision, user, source), feature="assignments", task=task)
         return dict(**reply, basis=_basis(fragment, body, revision))
 
     @api.post(path+"/preview")

@@ -21,15 +21,15 @@ foreach ($item in @((Join-Path $root 'instance'),$directory)) {
         throw 'The V2 instance must be inside this checkout.'
     }
 }
+$agentKeys = @('MARKUSH_WORKSPACE_AGENT_REPRESENTATIVES','MARKUSH_WORKSPACE_AGENT_ASSIGNMENTS')
 $previous = @{}
-foreach ($key in @('MARKUSH_LOCAL_ONLY','MARKUSH_ENABLE_LAYERING','MARKUSH_WORKSPACE_AGENT','WORKBUDDY_API_KEY')) {
+foreach ($key in @('MARKUSH_LOCAL_ONLY','MARKUSH_ENABLE_LAYERING','WORKBUDDY_API_KEY') + $agentKeys) {
     $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
 }
 Push-Location -LiteralPath $root
 try {
     $env:MARKUSH_LOCAL_ONLY = '1'
     $env:MARKUSH_ENABLE_LAYERING = '1'
-    $env:MARKUSH_WORKSPACE_AGENT = '0'
     if (!$Offline) {
         if (!$env:WORKBUDDY_API_KEY -and !$env:WORKBUDDY_API_KEYS) {
             $path = Join-Path $env:LOCALAPPDATA 'MarkushLab\workbuddy-api.clixml'
@@ -40,12 +40,15 @@ try {
                 }
             }
         }
-        $env:MARKUSH_WORKSPACE_AGENT = '1'
+        foreach ($name in $agentKeys) {
+            if ($null -eq $previous[$name]) {
+                [Environment]::SetEnvironmentVariable($name, '1', 'Process')
+            }
+        }
         $env:MARKUSH_LOCAL_ONLY = '0'
         & $python -B -c 'from markush.workbuddy_sdk import available; raise SystemExit(0 if available() else 1)'
         if ($LASTEXITCODE -ne 0) {
             Write-Warning 'WorkBuddy is unavailable. Starting with chemical checks and manual editing.'
-            $env:MARKUSH_WORKSPACE_AGENT = '0'
             $env:MARKUSH_LOCAL_ONLY = '1'
         }
     }

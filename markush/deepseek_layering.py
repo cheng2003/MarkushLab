@@ -86,12 +86,14 @@ class ProposedHierarchy(Strict):
     expansion_gap: str = Field(min_length=1, max_length=1200)
 
 
-def ask_deepseek(prompt, max_tokens=1000):
+def ask_deepseek(prompt, max_tokens=1000, *, before_send=None):
     key = deepseek_key()
     if not key:
         raise HTTPException(400, "未启用 DeepSeek。")
     try:
         with httpx.Client(headers={"Authorization": "Bearer " + key}, trust_env=False) as client:
+            if not deepseek_key() or (before_send and not before_send()):
+                raise HTTPException(409, "模型发送授权已失效。")
             response = client.post("https://api.deepseek.com/chat/completions", json={
                 "model": FLASH, "thinking": {"type": "disabled"}, "temperature": 0, "max_tokens": max_tokens,
                 "messages": [

@@ -6,6 +6,7 @@ import pytest
 from markush.stage1_changes import Stage1Conflict
 from markush.stage1_commit import Source, Stage1Commits
 from markush.storage import Store
+from markush.workspace import initialize as initialize_workspace
 from test_stage_01 import project_client
 from test_stage1_change_guard import approve, base
 from test_workflow import PASSWORD, good, login
@@ -15,6 +16,7 @@ from test_workflow import PASSWORD, good, login
 def service(tmp_path):
     store = Store(tmp_path / "preview-test")
     store.initialize()
+    initialize_workspace(store)
     return Stage1Commits(store, None, lambda *_: None, None, None, None, None, lambda: 0)
 
 
@@ -23,7 +25,7 @@ def identity(project="P", actor="A", revision="r", endpoint="changes", job=None)
 
 
 def issue(service, owner):
-    plan = {"rules": {"stage": 1, "groups": []}, "outcome": {},
+    plan = {"rules": {"stage": 1, "groups": [], "batch_id": "b"}, "outcome": {},
             "summary": {"requires_confirmation": True}}
     return service.put(owner, Source("p", None, "r", "c"), "edit", {"strict": plan})["preview_id"]
 

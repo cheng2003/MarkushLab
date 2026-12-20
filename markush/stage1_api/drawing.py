@@ -2,13 +2,15 @@
 from dataclasses import replace
 from time import monotonic, perf_counter
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 
 from .. import contracts as c
 from .. import ai_preview, stage1_drawing, structure_locks
+from ..formula_display import drawing_caption
 from .. import workbuddy_sdk
-from ..chemistry import atom_variable_positions, molecule, normalize_markush_smiles
+from ..chemistry import molecule, normalize_markush_smiles
+from ..chem_sites import checked_atom_sites
 from ..linked_r_batch import CHAIN_AI_SETTING
 from ..stage1_commit import Source, fingerprint
 from ..stage1_decisions import decisions_for
@@ -16,7 +18,7 @@ from ..storage import decode, digest, encode, enqueue
 from ..chain_advisor import compare_tools
 from ..drawing_advisor import DrawingTools
 from ..drawing_scratch import job_key, job_payload
-from ..routes import access, scoped
+from ..project_access import access, scoped
 from .previews import preview_user
 from .selection import StructurePin
 
@@ -66,9 +68,7 @@ def drawing_router(edits, worker, current, local_trials):
         core = normalize_markush_smiles(body.core)
         count = len(body.atom_choices or {})
         mol = molecule(core)
-        if {a.GetAtomMapNum() for a in mol.GetAtoms() if a.GetAtomicNum() and a.GetAtomMapNum()} != set(range(1,count+1)):
-            raise HTTPException(400, "请为每个标记的骨架原子设置对应的 X 取值。")
-        atom_variable_positions(mol,count,atom_choices=body.atom_choices)
+        checked_atom_sites(mol, body.atom_choices)
         formula = dict(core=core,x_sites=count or None,atom_choices=body.atom_choices)
         source, previous, records, _, history, decisions = drawing_source(project,batch,body.expected_head,user)
         context = stage1_drawing.drawing_context(previous,decisions,history)
@@ -127,13 +127,23 @@ def drawing_router(edits, worker, current, local_trials):
         return source, previous, records, prior, history, decisions, decode(job["result"])
 
     @api.get("/api/projects/{project}/batches/{batch}/drawing/draft")
-    def read_drawing_draft(project: str, batch: str, user=Depends(current)):
+    def read_drawing_draft(project: str, batch: str, candidate: str | None = Query(None, max_length=64),
+                           user=Depends(current)):
         from ..drawing_scratch import read
         with store.connection() as db:
             proj = access(db,project,user)
             if proj["batch_id"] != batch:
                 raise HTTPException(409, "已切换批次，请重新加载。")
-            return read(db,project,user["id"],batch,proj["head_id"])
+            saved = read(db, project, user["id"], batch, proj["head_id"])
+            if candidate:
+                # Return metadata only. Resume still validates the full job and its source.
+                row = db.execute("""SELECT id,created,status FROM jobs
+                    WHERE id=? AND project_id=? AND target=? AND kind='stage1_draw'
+                    AND json_extract(payload,'$.expected_head') IS ?
+                    AND (status IN ('queued','running') OR (status='done' AND result IS NOT NULL))""",
+                    (candidate, project, batch, proj["head_id"])).fetchone()
+                saved["candidate"] = dict(row) if row else None
+            return saved
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/draft")
     def save_drawing_draft(project: str, batch: str, body: c.DrawingScratch, user=Depends(current)):
@@ -215,7 +225,11 @@ def drawing_router(edits, worker, current, local_trials):
         for plan in plans.values():
             pin_trial(plan, trial)
         owner = draw_owner(project, batch, body.expected_head, user)
-        return commits.put(owner,source,"revision.batch_drawing",plans)
+        captions = {key: drawing_caption(previous, plan) for key, plan in plans.items()}
+        response = commits.put(owner,source,"revision.batch_drawing",plans)
+        # Keep presentation metadata outside the saved plan and the commit token.
+        return {**response, **{key: {**response[key], "formula_view": caption}
+                               for key, caption in captions.items()}}
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/apply",status_code=202)
     def apply_drawing(project: str, batch: str, body: c.DrawingApply, user=Depends(current)):

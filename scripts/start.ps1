@@ -31,6 +31,15 @@ foreach ($address in $AdminEmail) { $LaunchArgs += @('--admin-email', $address) 
 $OriginalDeepSeekKey = $env:DEEPSEEK_API_KEY
 $OriginalWorkBuddyKey = $env:WORKBUDDY_API_KEY
 $OriginalLayering = $env:MARKUSH_ENABLE_LAYERING
+# Preserve explicit overrides. Only the local account service opts in by default.
+$WorkspaceDefaults = @{
+    MARKUSH_WORKSPACE_AGENT_REPRESENTATIVES = '1'
+    MARKUSH_WORKSPACE_AGENT_ASSIGNMENTS = '1'
+    MARKUSH_WORKSPACE_AGENT_MERGE = '0'
+    MARKUSH_WORKSPACE_AGENT_EXAMPLES = '0'
+}
+$Defaulted = @()
+$LocalAccounts = $ListenAddress -eq '127.0.0.1' -and $Port -eq 8765 -and !$LocalPreview -and !$LocalTlsProxy -and !$MailboxLogin -and !$Certificate -and !$SkipModelKeys
 Push-Location -LiteralPath $AppRoot
 try {
     if (!$OriginalLayering) {
@@ -62,9 +71,20 @@ try {
             }
         }
     }
+    if ($LocalAccounts) {
+        foreach ($name in $WorkspaceDefaults.Keys) {
+            if ($null -eq [Environment]::GetEnvironmentVariable($name, 'Process')) {
+                [Environment]::SetEnvironmentVariable($name, $WorkspaceDefaults[$name], 'Process')
+                $Defaulted += $name
+            }
+        }
+    }
     & $Runtime @LaunchArgs
     exit $LASTEXITCODE
 } finally {
+    foreach ($name in $Defaulted) {
+        [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+    }
     $env:DEEPSEEK_API_KEY = $OriginalDeepSeekKey
     $env:WORKBUDDY_API_KEY = $OriginalWorkBuddyKey
     $env:MARKUSH_ENABLE_LAYERING = $OriginalLayering

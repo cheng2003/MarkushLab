@@ -1,7 +1,8 @@
 import React,{useState} from 'react'
 import {api} from '../api'
 import {Busy,Modal,Mol} from '../common'
-import {applyConfirmedChange,SaveImpact,usePreviewTicket} from '../Stage1Save'
+import {SaveImpact,usePreviewTicket} from '../Stage1Save'
+import {useReviewChange} from './useReviewChange'
 
 function Candidate({item,active,choose,index,recommended}){
   usePreviewTicket(item.preview_id)
@@ -11,42 +12,34 @@ function Candidate({item,active,choose,index,recommended}){
 }
 
 export default function MergeDialog({workspace,onClose}){
-  const {root,state:{version},refresh}=workspace
+  const {root,state:{version}}=workspace
   const revision=version.revision.id
   const [result,setResult]=useState(null)
   const [picked,setPicked]=useState(null)
-  const [busy,setBusy]=useState('')
-  const [error,setError]=useState('')
   const [agent,setAgent]=useState(false)
   const choice=result?.choices.find(c=>c.id===picked)
   const advice=result?.advice
-  async function calculate(){
-    setBusy('正在比较骨架与环系，核对原始编号和变量位置…');setError('')
-    try{
-      const data=await api(root+'/revisions/'+revision+'/workspace/merge',{method:'POST',body:{use_model:agent}})
-      setResult(data)
-      setPicked(data.advice?.action||data.choices[0]?.id)
-    }catch(e){setError(e.message)}finally{setBusy('')}
+  const {busy,error,preview,save:commit,cancel}=useReviewChange(workspace,onClose)
+  function calculate(){
+    return preview('正在比较骨架与环系，核对原始编号和变量位置…',
+      ()=>api(root+'/revisions/'+revision+'/workspace/merge',{method:'POST',body:{use_model:!!workspace.mergeAgent&&agent}}),
+      data=>{
+        setResult(data)
+        setPicked(data.advice?.action||data.choices[0]?.id)
+      })
   }
-  async function save(){
-    setBusy('正在另存新版本…');setError('')
-    try{
-      await applyConfirmedChange(root,revision,choice.preview_id)
-      onClose()
-      await refresh('check')
-    }catch(e){setError(e.message)}finally{setBusy('')}
-  }
+  const save=()=>commit(choice.preview_id,'正在另存新版本…',()=>setResult(null))
   const groups=version.revision.data.groups
-  return <Modal wide title="比较相似骨架" pending={!!busy} onClose={()=>{if(!busy)onClose()}}>
+  return <Modal wide title="合并通式" pending={!!busy} onClose={cancel}>
     <div className="ws-cut">
       {!result?<section>
         <h3>现有 {groups.length} 组通式和固定结构</h3>
-        <p>程序先比较共同骨架、环系和连接位置。保留已有人工示教及锁定，逐个编号回拼后最多显示三个合并方案。</p>
-        {workspace.modelEnabled&&<label><input type="checkbox" checked={agent} disabled={!!busy}
+        <p>保留人工示教和锁定，最多列出 3 个方案。</p>
+        {workspace.mergeAgent&&<label><input type="checkbox" checked={agent} disabled={!!busy}
           onChange={e=>setAgent(e.target.checked)}/>请 Agent 比较通过核验的方案</label>}
         {agent&&<p>向 WorkBuddy 发送分组数量、保留的重原子数、环大小、变量数、额外组合数和影响条数。不会发送原图、结构串或编号。</p>}
       </section>:<section>
-        <p>参与比较 {result.eligible} 组 · 原样保留 {result.skipped.length} 组</p>
+        <p>参与比较 {result.eligible} 组{result.skipped.length>0&&' · 原样保留 '+result.skipped.length+' 组'}</p>
         {result.skipped.length>0&&<details><summary>查看保留原因和编号</summary>
           {result.skipped.map(s=><p key={s.name}>{s.name} · {s.reason} · {s.ids.join('、')}</p>)}</details>}
         {result.limited&&<p className="v2-warn">搜索达到限制或未全部完成，仅显示已核对的结果。</p>}
@@ -70,7 +63,7 @@ export default function MergeDialog({workspace,onClose}){
       </section>}
       {error&&<p className="field-error" role="alert">{error}</p>}
       <div className="modal-footer">{busy&&<Busy>{busy}</Busy>}
-        <button className="button secondary" disabled={!!busy} onClick={onClose}>取消</button>
+        <button className="button secondary" disabled={!!busy} onClick={cancel}>取消</button>
         {!result&&<button className="button primary" disabled={!!busy} onClick={calculate}>试算合并影响</button>}
         {choice&&<button className="button primary" disabled={!!busy} onClick={save}>确认合并并保存新版本</button>}
       </div>

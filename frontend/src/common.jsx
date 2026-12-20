@@ -51,16 +51,17 @@ function clampBox(box, bounds = viewportBounds()) {
   }
 }
 
-export function Modal({ title, onClose, children, wide, captureEscape = false, adjustable = false, pending }) {
+export function Modal({ title, onClose, children, wide, captureEscape = false, adjustable = false, pending, suspended = false, closeDisabled = false }) {
   const modalRef = useRef(null)
   const dragRef = useRef(null)
   const [box, setBox] = useState(null)
   const [maximized, setMaximized] = useState(false)
   const [dragging, setDragging] = useState(false)
 
-  useEffect(() => lockBackgroundScroll(), [])
+  useEffect(() => suspended ? undefined : lockBackgroundScroll(), [suspended])
 
   useEffect(() => {
+    if (suspended) return
     const close = event => {
       if (event.key !== 'Escape') return
       // Let the native decision dialog handle Escape without closing the editor below it.
@@ -74,7 +75,7 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
     }
     window.addEventListener('keydown', close, captureEscape)
     return () => window.removeEventListener('keydown', close, captureEscape)
-  }, [onClose, captureEscape])
+  }, [onClose, captureEscape, suspended])
 
   useEffect(() => {
     if (!adjustable) return
@@ -155,9 +156,9 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
     dragging ? 'modal-dragging' : '',
   ].filter(Boolean).join(' ')
 
-  return <div className={'overlay' + (adjustable ? ' overlay-adjustable' : '')}
+  return <div className={'overlay' + (adjustable ? ' overlay-adjustable' : '')} style={suspended?{display:'none'}:undefined}
     onMouseDown={event => event.target === event.currentTarget && onClose()}>
-    <section ref={modalRef} className={modalClass} style={style} role="dialog" aria-modal="true" aria-label={title}
+    <section ref={modalRef} className={modalClass} style={style} role={suspended?undefined:'dialog'} aria-modal={!suspended||undefined} aria-label={title}
       onPointerMove={adjustable ? moveDrag : undefined}
       onPointerUp={adjustable ? endDrag : undefined}
       onPointerCancel={adjustable ? endDrag : undefined}
@@ -176,7 +177,7 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
             onClick={() => setMaximized(v => !v)}>
             {maximized ? <Minimize2 size={18}/> : <Maximize2 size={18}/>}
           </button>}
-          <button type="button" className="icon-button" aria-label="关闭" title={pending?.stop?'停止等待并关闭':undefined}
+          <button type="button" className="icon-button" aria-label="关闭" disabled={closeDisabled} title={pending?.stop?'停止等待并关闭':undefined}
             onClick={onClose}><X size={20}/></button>
         </div>
       </header>
@@ -197,7 +198,7 @@ export function Empty({ title, children, Icon = Box }) {
     <h3>{title}</h3>{children}</div>
 }
 
-export function Mol({ smiles, atoms, compact = false, monochrome = false, xSites = 0, substituent = false, alt,
+export function Mol({ smiles, atoms, compact = false, monochrome = true, xSites = 0, substituent = false, alt,
                       onEdit, editLabel }) {
   if (!smiles) return <div className="mol empty-mol">结构待确认</div>
   const Tag = onEdit ? 'button' : 'div'

@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { ClipboardCopy, ExternalLink, FileJson, MessageSquare, SearchCheck, Sparkles } from 'lucide-react'
-import { api, fileUrl, kindName, shortId, stageName } from './api'
+import { api, fileUrl, shortId, stageName } from './api'
 import { Badge, Empty, Field, Modal } from './common'
 
 const TASKS={scaffold:'骨架与 R 位建议',layering:'案例分层建议',prior_art:'现有技术修订建议'}
@@ -41,7 +41,7 @@ function PacketForm({project,data,version,selectedRefs,run,refresh,onMaterials})
               evidence_ids:selected.map(item=>item.id),question}})
             setPacket(null);setResponse('');await refresh()
           })}><Sparkles size={17}/>用 WorkBuddy 自动生成建议</button>
-          <p className="muted">仅发送上方当前任务和已选证据；返回结果仍需人工复核。</p>
+          <p className="muted">本次会发送问题、有效分子编号、证据摘录及相关指导。{task==='scaffold'?'还会发送最多 60 条结构和 24 个骨架候选。':'还会发送条款、取代基和组合示例。分层未选证据时将自动选择参考案例。'}返回结果需人工复核。</p>
         </>}
         {packet&&<>
           <div className="form-strip"><Badge>证据包 {shortId(packet.packet_id)}</Badge>
@@ -75,7 +75,7 @@ export default function Reviews({project,data,version,selectedRefs,reviewable,ru
   const [guidance,setGuidance]=useState(null)
   return <div className="two-col review-grid">
     <PacketForm {...{project,data,version,selectedRefs,run,refresh,onMaterials}}/>
-    <section className="panel"><div className="panel-head"><div><h2>审核意见库</h2><p>保留证据、处理原因和应用后的草稿版本。</p></div><SearchCheck size={19}/></div>
+    <section className="panel"><div className="panel-head"><div><h2>审核意见库</h2></div><SearchCheck size={19}/></div>
       {!data.opinions.length?<Empty title="尚无审核意见" Icon={MessageSquare}/>:<div className="opinion-list">
         {data.opinions.map(row=><article key={row.id} className="opinion">
           <div className="form-strip"><Badge tone={row.body.severity==='major'?'warn':''}>{({info:'提示',warning:'需核查',major:'重要'})[row.body.severity]}</Badge>

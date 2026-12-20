@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react'
-import { Download, ExternalLink, SearchCheck } from 'lucide-react'
+import React, { useEffect, useRef, useState } from 'react'
+import { Download, ExternalLink, ArrowRight } from 'lucide-react'
 import { api, revisionWordUrl, fileUrl, shortId } from './api'
 import { Badge, Busy, Field, Modal, Mol } from './common'
 import { Comparison } from './layering'
@@ -11,13 +11,40 @@ function EvidenceLink({project, documentId, hit}) {
   </a>
 }
 
+function HitStructure({smiles}){
+  return <div className="prior-structure">
+    <Mol compact monochrome smiles={smiles} alt="对照结构"/>
+    <details><summary>SMILES</summary><code>{smiles}</code></details>
+  </div>
+}
+
 function PriorFindings({project, before, after, number, title}) {
   const current = new Map((after||[]).map(row=>[row.claim_id+':'+row.document_id,row]))
   const rows = before?.length ? before : after || []
+  const [claim,setClaim]=useState('')
+  const [onlyHits,setOnlyHits]=useState(false)
+  const claims=[...new Set(rows.map(row=>row.claim_id))]
+  const filterable=rows.length>6
+  const selected=filterable&&claims.includes(claim)?claim:''
+  const hitsRow=row=>row.matches.length||current.get(row.claim_id+':'+row.document_id)?.matches.length
+  const visible=rows.filter(row=>!filterable||(!selected||row.claim_id===selected)&&(!onlyHits||hitsRow(row)))
+  const needsCheck=row=>[row,current.get(row.claim_id+':'+row.document_id)].some(r=>r?.review_reasons?.length||r?.stereo_review?.length)
   return <section className="stack">
     <h3>{title}</h3>
     <p className="muted">明确命中指已录入的具体结构表示一致。文字、通式和新颖性由 IP 核查。</p>
-    {rows.map(row=>{
+    {filterable&&<div className="input-find prior-filters">
+      {claims.length>1&&<select aria-label="筛选对照权利要求" value={selected} onChange={e=>setClaim(e.target.value)}>
+        <option value="">全部权利要求</option>
+        {claims.map(id=><option key={id} value={id}>权利要求 {number(id)}</option>)}
+      </select>}
+      <label className="check-inline"><input type="checkbox" checked={onlyHits}
+        onChange={e=>setOnlyHits(e.target.checked)}/>仅看明确命中</label>
+      <span>显示 {visible.length} / {rows.length} 项</span>
+      {(selected||onlyHits)&&rows.some(needsCheck)&&<strong className="v2-warn">全部结果中 {rows.filter(needsCheck).length} 项需人工核查</strong>}
+      {(selected||onlyHits)&&<button className="text-button" onClick={()=>{setClaim('');setOnlyHits(false)}}>清除筛选</button>}
+    </div>}
+    {!visible.length&&filterable&&<p>没有符合当前筛选条件的记录。</p>}
+    {visible.map(row=>{
       const revised=current.get(row.claim_id+':'+row.document_id)
       const hits=[...new Map([...row.matches,...(revised?.matches||[])].map(hit=>[hit.evidence_id,hit])).values()]
       const stereo=[...new Map([...(row.stereo_review||[]),...(revised?.stereo_review||[])].map(hit=>[hit.evidence_id,hit])).values()]
@@ -34,66 +61,106 @@ function PriorFindings({project, before, after, number, title}) {
           {!before?.length&&!revised&&<Badge>明确命中 {row.matches.length} 条</Badge>}
           {reasons.length>0&&<Badge tone="warn">待人工核查</Badge>}
         </div>
+        {!!stereo.length&&<strong className="v2-warn">{stereo.length} 条构型需核对</strong>}
+        {(hits.length>0||stereo.length>0)&&<div className="prior-evidence">
         {hits.map(hit=><div key={hit.evidence_id} className="prior-hit">
           <span>{before?.length&&row.matches.some(item=>item.evidence_id===hit.evidence_id)?'改前命中 ':''}
             {revised?.matches.some(item=>item.evidence_id===hit.evidence_id)?'本版命中 ':''}</span>
           <EvidenceLink project={project} documentId={row.document_id} hit={hit}/>
-          <code>{hit.smiles}</code>
+          <HitStructure smiles={hit.smiles}/>
         </div>)}
         {stereo.map(hit=><div key={hit.evidence_id} className="prior-hit">
           <span>构型需核对</span><EvidenceLink project={project} documentId={row.document_id} hit={hit}/>
-          <code>{hit.smiles}</code>
+          <HitStructure smiles={hit.smiles}/>
         </div>)}
+        </div>}
         {reasons.length>0&&<ul className="layer-findings">{reasons.map(reason=><li key={reason}>{reason}</li>)}</ul>}
       </article>
     })}
   </section>
 }
 
-export default function PriorArt({project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLayering,onStructure}) {
+export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,version,phase,go,actor,previewCache,setProgress,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLayering,onStructure}) {
   const root='/projects/'+project
   const revision=version?.revision
   const result=version?.job.result
   const current=revision?.id===data.project.head_id
   const saved=revision?.stage===3
   const editing=current&&(saved||(revision?.stage===1||revision?.stage===2)&&revision.reviewed_at)
-  const [documents,setDocuments]=useState(revision?.data.prior_document_ids||[])
-  const [excluded,setExcluded]=useState([])
-  const [dependent,setDependent]=useState({})
-  const [preview,setPreview]=useState(null)
-  const [composing,setComposing]=useState(false)
+  const position=JSON.stringify(['prior-selection',actor,project,revision?.id])
+  // Store only document IDs in the tab. Molecules, trial results and save tokens
+  // stay in memory for this project and revision until the page is reloaded.
+  const cached=editing&&previewCache.current?.position===position?previewCache.current:null
+  const materialRows=data.documents.filter(row=>row.kind==='prior')
+  const [documents,setDocuments]=useState(()=>{
+    if(cached)return cached.documents
+    if(editing)try{
+      const ids=JSON.parse(sessionStorage.getItem(position))
+      if(Array.isArray(ids))return materialRows.filter(r=>r.status==='ready'&&ids.includes(r.id)).map(r=>r.id)
+    }catch{}
+    return revision?.data.prior_document_ids||[]
+  })
+  const [excluded,setExcluded]=useState(cached?.excluded||[])
+  const [dependent,setDependent]=useState(cached?.dependent||{})
+  const [preview,setPreview]=useState(cached?.preview||null)
+  const [composing,setComposing]=useState(cached?.composing||false)
+  useEffect(()=>{
+    if(!editing)return
+    previewCache.current={position,documents,excluded,dependent,preview,composing}
+    try{sessionStorage.setItem(position,JSON.stringify(documents))}catch{}
+  },[editing,position,documents,excluded,dependent,preview,composing,previewCache])
   const [dialog,setDialog]=useState('')
   const [error,setError]=useState('')
   const [formError,setFormError]=useState('')
   const [busy,setBusy]=useState(false)
-  const results=useRef(null)
-  const materials=useRef(null)
+  const activePhase=useRef(phase)
+  useEffect(()=>{
+    activePhase.current=phase
+    return ()=>{activePhase.current=null}
+  },[phase])
   const number = id => {
     const index=version?.claims.findIndex(claim=>claim.id===id) ?? -1
     return index<0 ? id : index+1
   }
-  const materialRows=data.documents.filter(row=>row.kind==='prior')
   const plan={base_revision_id:revision?.id, document_ids:documents, excluded_structures:excluded, dependent_structures:dependent}
   const key=JSON.stringify(plan)
-  const tested=preview?.result
-  const stale=Boolean(tested&&key!==preview.key)
+  const evidenceKey=JSON.stringify(documents.map(id=>[id,evidenceEdits[id]||0]))
+  const changedEvidence=!!preview&&preview.evidenceKey!==evidenceKey
+  const tested=changedEvidence?null:preview?.result
+  const stale=Boolean(tested&&(key!==preview.key||preview.invalid))
   const scopeBlocked=!result||result.issues.length||result.pending.length||result.unassigned_ids.length||
     result.claim_blockers?.length||result.scope==='finite'&&(!result.complete||result.claim_issues.length)
-  const editable=editing&&(!saved||composing)
+  const composingView=editing&&(!saved||composing)
+  const materialView=editing&&phase==='reference'
+  const canCalculate=documents.length>0&&documents.every(id=>materialRows.some(d=>d.id===id&&d.status==='ready'))
+  const analysis=phase==='analysis'
+  const hasResult=!!tested||saved&&!composingView&&!changedEvidence
+  useEffect(()=>{
+    if(editing)setProgress({stage:3,head:revision.id,reference:canCalculate,analysis:hasResult&&!stale})
+  },[editing,revision?.id,canCalculate,hasResult,stale,setProgress])
+  useEffect(()=>{
+    if(changedEvidence)setDialog(active=>active==='save'?'':active)
+  },[changedEvidence])
   const candidates=new Map((tested?.before||[]).flatMap(row=>row.matches.map(hit=>[hit.smiles,hit])))
 
-  async function calculate() {
+  async function calculate(next) {
+    if(!canCalculate||busy)return
     setError('');setBusy(true)
     try {
       const value=await api(root+'/prior-art/preview',{method:'POST',body:plan})
-      setPreview({key,result:value})
-      requestAnimationFrame(()=>results.current?.scrollIntoView({block:'start'}))
+      if(!activePhase.current)return
+      setPreview({key,evidenceKey,result:value})
+      setComposing(true)
+      if(next&&activePhase.current===phase)go(next)
     } catch(error) {setError(error.message)}
     finally {setBusy(false)}
   }
+  function clearTrial(){
+    setExcluded([]);setDependent({});setPreview(null);setError('')
+  }
   function selectDocument(id, checked) {
     setDocuments(items=>checked?[...items,id]:items.filter(item=>item!==id))
-    setExcluded([]);setDependent({});setPreview(null);setError('')
+    clearTrial()
   }
   function toggleExclusion(key, checked) {
     setExcluded(items=>checked?[...items,key]:items.filter(item=>item!==key))
@@ -102,6 +169,7 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
     ))
   }
   async function save(note) {
+    if(dialog==='save'&&(!tested||stale||tested.blocked||!canCalculate))return
     setBusy(true);setFormError('')
     try {
       if (dialog==='confirm') {
@@ -110,7 +178,12 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
         await api(root+'/prior-art/revisions',{method:'POST',body:{plan,preview_token:tested.preview_token,reason:note}})
       }
       setDialog('');await refresh();window.scrollTo(0,0)
-    } catch(error) {setFormError(error.message)}
+    } catch(error) {
+      if(dialog==='save'&&error.status===409){
+        setPreview(prev=>prev&&{...prev,invalid:true})
+        setDialog('');setError(error.message.replace('请重新试算','请重新核对范围'))
+      }else setFormError(error.message)
+    }
     finally {setBusy(false)}
   }
 
@@ -119,11 +192,28 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
     <button className="button secondary small" onClick={onLayering}>查看草稿</button>
   </div></section>
 
-  return <div className="layer-workspace prior-workspace">
+  const count=tested?.before.filter(r=>r.matches.length).length||0
+  const pending=tested?.before.filter(r=>r.review_reasons?.length||r.stereo_review?.length).length||0
+  const start=<button className="button primary small" disabled={!canCalculate||busy} onClick={()=>calculate('analysis')}>
+    {busy?'正在对照…':changedEvidence?'重新对照':'开始对照'}</button>
+  const returnToSaved=()=>{setComposing(false);clearTrial();setDocuments(revision.data.prior_document_ids||[]);go('scope')}
+  return <div className="layer-workspace prior-workspace st-stage">
+    {materialView?<section className="st-references">
+      <div className="st-bar">
+        <strong>已选 {documents.length} / {materialRows.length} 份</strong>
+        {changedEvidence?<strong role="status" className="v2-warn">结构证据已更新，请重新对照。</strong>:
+          <span>{documents.length?'':'勾选本次对照的原件'}</span>}
+        {saved&&<button className="text-button" disabled={busy} onClick={returnToSaved}>返回已存修订稿</button>}
+        {start}
+      </div>
+      {error&&<p role="alert" className="alert error">{error}</p>}
+      <Materials {...{onEvidenceSaved,project,data,selectedRefs,setSelectedRefs,reviewable,run,openEditor}} priorOnly
+        refresh={async()=>{clearTrial();await refresh()}} selection={{ids:documents,toggle:selectDocument,busy}}/>
+    </section>:saved&&!composingView?<>
+
     <section className="panel">
-      <div className="panel-head"><div><h2>现有技术对照与修订</h2>
-        <p>{saved?'修订版本':revision.stage===1?'已确认基础稿':'已确认分层稿'} {shortId(revision.id)}
-          {saved&&' · 改前版本 '+shortId(revision.parent_id)}</p></div>
+      <div className="panel-head"><div><h2>{revision.title}</h2>
+        <p>修订稿 {shortId(revision.id)} · 改前版本 {shortId(revision.parent_id)} · 已用原件 {revision.data.prior_document_ids.length} 份</p></div>
         <div className="toolbar">
           {saved&&result&&<a className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出 Word</a>}
           {revision.reviewed_at?<Badge tone="good">{revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge>:
@@ -136,49 +226,43 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
         {result?<><PriorFindings {...{project,number}} before={revision.data.prior_review?.before} after={result.prior_comparison} title="已保存的对照结果"/>
           {version.delta&&<p>相对改前保留 {version.delta.retained_ids.length} 个输入编号。
             {version.delta.excluded_ids.length>0&&' 排除编号 '+version.delta.excluded_ids.join('、')+'。'}</p>}
-          <Comparison comparison={version.prior_comparison} result={result} draft={version.layering_draft}/>
+          {analysis?<button className="button secondary small" onClick={()=>go('scope')}>核对修订范围</button>:
+            <Comparison comparison={version.prior_comparison} result={result} draft={version.layering_draft}/>}
         </>:version.job.status==='failed'?<div className="alert error">{version.job.error}</div>:<Busy>正在核算修订稿…</Busy>}
         {current&&<div className="toolbar">
           {!revision.reviewed_at&&reviewable&&<button className="button primary small" disabled={Boolean(scopeBlocked)}
             onClick={()=>{setFormError('');setDialog('confirm')}}>确认本版本</button>}
-          {result&&!composing&&<button className="button secondary small" onClick={()=>setComposing(true)}>重新对照与修订</button>}
+          {result&&!composing&&<button className="button secondary small" onClick={()=>{setComposing(true);go('reference')}}>重新对照与修订</button>}
         </div>}
       </div>}
     </section>
-    {editable&&<>
-      <details className="panel layer-details" ref={materials} open={materialRows.length===0||undefined}>
-        <summary>准备现有技术材料 <span>{materialRows.length} 份</span></summary>
-        <Materials {...{project,data,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor}} priorOnly/>
-      </details>
-      <section className="panel">
-        <div className="panel-head"><div><h2>指定本次对比材料</h2>
-          <p>仅使用本次勾选的原件。上传后由 IP 从对应页录入可明确识别的具体结构。</p></div><SearchCheck size={18}/></div>
-        <div className="panel-padding stack">
-          {materialRows.length===0&&<button className="button secondary small" onClick={()=>{
-            materials.current.open=true;materials.current.scrollIntoView({block:'start'})
-          }}>上传现有技术 PDF</button>}
-          {materialRows.map(row=><label className="check-inline prior-material" key={row.id}>
-            <input type="checkbox" checked={documents.includes(row.id)} disabled={busy||row.status!=='ready'}
-              onChange={event=>selectDocument(row.id,event.target.checked)}/>
-            <strong>{row.title}</strong>
-            <span className="muted">{row.status==='ready'?[row.publication,row.published].filter(Boolean).join(' · '):
-              row.status==='failed'?'解析失败，请回材料区更换原件':'等待 PDF 解析'}</span>
-          </label>)}
-          {!tested&&<button className="button primary small" disabled={!documents.length||busy} onClick={calculate}>
-            {busy?'正在对照…':'开始对照'}</button>}
-          {!tested&&error&&<div role="alert" className="alert error">{error}</div>}
-        </div>
-      </section>
-      {tested&&<section className="panel panel-padding stack" ref={results}>
-        <PriorFindings {...{project,number}} before={tested.before} after={tested.after} title="材料对照结果"/>
+    {current&&<button className="text-button st-inline" onClick={onStructure}>查看结构与编辑规则</button>}
+    </>:!tested?<section className="panel panel-padding stack st-empty">
+      <h3>{changedEvidence?'结构证据已更新，请重新对照':analysis?'先对照原件，再逐项核对差异':'先完成对照，再选择修订范围'}</h3>
+      <p>{changedEvidence?'旧结果已失效，重新对照后再核对修订范围。':documents.length?'已保留本次勾选的 '+documents.length+' 份原件。请重新对照以读取最新证据。':'请先选择已解析的现有技术原件。'}</p>
+      <div className="toolbar"><button className="button secondary small" onClick={()=>go('reference')}>选择对照材料</button>{canCalculate&&start}</div>
+      {error&&<p role="alert" className="alert error">{error}</p>}
+    </section>:analysis?<section className="panel panel-padding stack">
+      <div className="st-bar">
+        <strong>本次 {documents.length} 份原件</strong>
+        <span>按条款和原件统计 · 改前明确命中 {count} 项 · 待人工核查 {pending} 项</span>
+        <button className="button primary small" onClick={()=>go('scope')}>查看修订建议 <ArrowRight size={15}/></button>
+      </div>
+      {stale&&<p className="alert warn">下方为上一次试算结果。请在修订建议中重新核对范围。</p>}
+      <PriorFindings {...{project,number}} before={tested.before} after={tested.after} title="材料对照结果"/>
+    </section>:<div className="st-split">
+      <aside className="panel st-setup">
         <section className="stack prior-actions">
           <h3>拟调整的结构</h3>
+          <p>选择要排除的结构或收窄的从属项。</p>
+          <button className="text-button" onClick={()=>go('analysis')}>回查命中与原件</button>
           {candidates.size>0?<fieldset className="checks prior-choices"><legend>排除明确命中的结构</legend>
-            {[...candidates.values()].map(hit=><label key={hit.smiles}>
-              <input type="checkbox" disabled={busy} checked={excluded.includes(hit.smiles)}
+            {[...candidates.values()].map(hit=><div className="prior-choice" key={hit.smiles}>
+              <label><input type="checkbox" aria-label={'排除 '+hit.smiles} disabled={busy} checked={excluded.includes(hit.smiles)}
                 onChange={event=>toggleExclusion(hit.smiles,event.target.checked)}/>
-              排除 {hit.smiles}
-            </label>)}</fieldset>:<p className="muted">暂无明确命中的具体结构。可记录本次对照结果并继续人工复核。</p>}
+                排除 {hit.label} · 第 {hit.page} 页</label>
+              <HitStructure smiles={hit.smiles}/>
+            </div>)}</fieldset>:<p className="muted">无明确命中，仍需人工复核。</p>}
           {tested.before_ranges.filter(row=>row.parent).map(row=>{
             const available=row.structures.filter(smiles=>!excluded.includes(smiles))
             const chosen=dependent[row.claim_id]??available
@@ -186,36 +270,39 @@ export default function PriorArt({project,data,version,selectedRefs,setSelectedR
             return <details key={row.claim_id} className="inline-details">
               <summary>进一步限定从属项 {number(row.claim_id)}</summary>
               <fieldset className="checks prior-choices"><legend>选择该从属项保留的结构</legend>
-                {available.map(smiles=><label key={smiles}><input type="checkbox" disabled={busy}
+                {available.map(smiles=><div key={smiles} className="prior-choice"><label><input type="checkbox" disabled={busy}
                   checked={chosen.includes(smiles)} onChange={event=>setDependent({...dependent,[row.claim_id]:
                     event.target.checked?[...chosen,smiles]:chosen.filter(item=>item!==smiles)})}/>
-                  {labels[smiles]?.length?'保留输入编号 '+labels[smiles].join('、'):'保留 '+smiles}
-                  {labels[smiles]?.length&&<small className="muted">　{smiles}</small>}
-                </label>)}
+                  {labels[smiles]?.length?'保留输入编号 '+labels[smiles].join('、'):'保留此结构'}
+                </label><HitStructure smiles={smiles}/></div>)}
                 {!available.length&&<span>所有结构均被排除，请调整选择。</span>}
               </fieldset>
             </details>
           })}
-          <button className="button primary small" disabled={busy} onClick={calculate}>{busy?'正在试算…':'试算修订范围'}</button>
+          <button className={'button small '+(stale||tested.blocked?'primary':'secondary')} disabled={busy||!canCalculate} onClick={()=>calculate()}>{busy?'正在试算…':'重新核对范围'}</button>
+          {saved&&<button className="text-button" disabled={busy} onClick={returnToSaved}>取消本次修订</button>}
         </section>
+      </aside>
+      <section className="panel panel-padding stack">
+        <div className="st-bar"><strong>范围变化</strong>
+          <span>新增 {tested.comparison.added.length} 个 · 移除 {tested.comparison.removed.length} 个结构</span>
+          {reviewable?<button className={'button small prior-save '+(stale||tested.blocked||!canCalculate?'secondary':'primary')} disabled={busy||stale||tested.blocked||!canCalculate}
+            onClick={()=>{setFormError('');setDialog('save')}}>填写理由并另存</button>:<small>由项目审核人保存修订稿</small>}
+        </div>
         {error&&<div role="alert" className="alert error">{error}</div>}
-        {stale&&<p className="alert warn" role="status">结构选择已更改，请重新试算后保存。</p>}
+        {stale&&<p className="alert warn" role="status">结构选择已更改，请重新核对范围后保存。</p>}
         {!!tested.findings.length&&<div className="alert warn"><div><strong>条款范围待处理</strong>
           <ul className="layer-findings">{tested.findings.map((item,index)=><li key={index}>
             {item.claim_id?'权利要求 '+number(item.claim_id)+' · ':''}{item.reason}</li>)}</ul></div></div>}
         {tested.excluded_input_ids.length>0&&<p className="alert warn">修订后将排除输入编号 {tested.excluded_input_ids.join('、')}。</p>}
         <Comparison comparison={tested.comparison} result={{scope:tested.scope,claim_ranges:tested.ranges}} draft={tested.draft}/>
-        {reviewable&&<button className="button primary small prior-save" disabled={busy||stale||tested.blocked}
-          onClick={()=>{setFormError('');setDialog('save')}}>保存修订稿</button>}
-      </section>}
-    </>}
-    <div className="toolbar">
-      {saved&&<button className="text-button" onClick={onStructure}>查看结构与编辑规则</button>}
-    </div>
-    {dialog&&<Modal title={dialog==='save'?'保存现有技术修订稿':'记录人工复核'} onClose={()=>{if(!busy)setDialog('')}}>
+      </section>
+    </div>}
+    {dialog&&!(dialog==='save'&&changedEvidence)&&<Modal title={dialog==='save'?'保存现有技术修订稿':'记录人工复核'} onClose={()=>{if(!busy)setDialog('')}}>
       <form className="dialog-form" onSubmit={event=>{
         event.preventDefault();save(new FormData(event.currentTarget).get('note'))
       }}>
+        {dialog==='save'&&<p>依据版本 {shortId(revision.id)} 和 {documents.length} 份原件另存新稿，保留改前版本。{tested.excluded_input_ids.length?'将排除输入编号 '+tested.excluded_input_ids.join('、')+'。':''}</p>}
         <p>{dialog==='save'?'记录所依据的原件位置、处理理由和保留或排除的范围。':
           '记录 IP 对明确命中、文字和通式及其对本案影响的复核结论。'}</p>
         <Field label={dialog==='save'?'修订理由':'IP 复核依据'}><textarea name="note" rows={4} required maxLength={1600}/></Field>

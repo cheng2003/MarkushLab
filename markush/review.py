@@ -14,7 +14,7 @@ from .export import claim_content, fragment_sites
 from .generalization import generalize_rules, load_rule_config
 from .layering import program_layering
 from .pdf_quality import ocr_needs_vision_review
-from .routes import access, evidence_rows, require_layering_access, scoped
+from .project_access import access, action_access, evidence_rows, require_layering_access, scoped
 from .storage import audit, decode, encode, enqueue, now, uid
 from .upper_layering import (MAX_DEFINITIONS, case_claim_links, case_image_pages, case_images,
                              complete_definitions, option_values, select_definitions, upper_candidates, upper_case_ids)
@@ -236,9 +236,12 @@ def validate_patent_guidance(raw_guidance, generalization, usable_case_ids):
     return {"style_notes": style_notes, "site_plans": site_plans}
 
 
-def upper_model_response(provider, prompt, store, model, images, *, on_wait=None):
+def upper_model_response(provider, prompt, store, model, images, *, on_wait=None, before_send=None):
+    if before_send and not before_send():
+        raise HTTPException(409, "本次分层授权已失效。")
+    guard = {"before_send": before_send} if before_send else {}
     if provider == "workbuddy_api":
-        response = request_suggestions(prompt, store.root)
+        response = request_suggestions(prompt, store.root, **guard)
     elif provider == "workbuddy_sdk":
         arguments = {"images": images} if images else {}
         candidates = layering_models.fallback_chain(model, vision=bool(images))
@@ -248,7 +251,7 @@ def upper_model_response(provider, prompt, store, model, images, *, on_wait=None
             try:
                 output, _ = workbuddy_sdk.complete(
                     prompt, model=candidate, timeout=None,
-                    priority=workbuddy_sdk.PRIORITY_INTERACTIVE, on_wait=on_wait, **arguments,
+                    priority=workbuddy_sdk.PRIORITY_INTERACTIVE, on_wait=on_wait, **guard, **arguments,
                 )
                 response = workbuddy_sdk.parse_json(output)
                 break
@@ -258,7 +261,7 @@ def upper_model_response(provider, prompt, store, model, images, *, on_wait=None
         if response is None and last_error is not None:
             raise last_error
     else:
-        response = ask_deepseek(prompt, max_tokens=2400)
+        response = ask_deepseek(prompt, max_tokens=2400, **guard)
     choices = []
     items = response.get("suggestions") if isinstance(response, dict) else None
     if isinstance(items, list):
@@ -345,7 +348,7 @@ def _validate_upper_request(store, project, revision_id, user, requested_model=N
     return provider, dict(base), rules, partial_base, approved, approved_hash
 
 
-def execute_upper_layering(store, project, revision_id, user, *, model=None, progress=None):
+def execute_upper_layering(store, project, revision_id, user, *, model=None, progress=None, before_send=None):
     report = progress or (lambda *args, **kwargs: None)
     report("正在校验基础稿与参考案例", completed=0, total=4)
     provider, base, rules, partial_base, approved, approved_hash = _validate_upper_request(
@@ -406,7 +409,7 @@ def execute_upper_layering(store, project, revision_id, user, *, model=None, pro
             usable_case_ids = usable_ids
             if usable_ids:
                 choices, raw_guidance = upper_model_response(
-                    provider, prompt, store, chosen_model, images, on_wait=on_wait,
+                    provider, prompt, store, chosen_model, images, on_wait=on_wait, before_send=before_send,
                 )
                 if candidates:
                     definitions = select_definitions(candidates, choices, usable_ids, support_ids,
@@ -426,7 +429,7 @@ def execute_upper_layering(store, project, revision_id, user, *, model=None, pro
             if usable_ids:
                 try:
                     choices, raw_guidance = upper_model_response(
-                        provider, prompt, store, chosen_model, images, on_wait=on_wait,
+                        provider, prompt, store, chosen_model, images, on_wait=on_wait, before_send=before_send,
                     )
                     if candidates:
                         definitions = select_definitions(candidates, choices, usable_ids, support_ids,
@@ -475,6 +478,8 @@ def execute_upper_layering(store, project, revision_id, user, *, model=None, pro
                    image["case_id"] for image in images]}}
     identifier, packet_id = uid(), uid()
     report("正在保存上位分层草稿", completed=4, total=4)
+    if before_send and not before_send():
+        raise HTTPException(409, "分层授权已失效，请重新确认。")
     with store.connection(write=True) as db:
         head = access(db, project, user)
         if head["head_id"] != base["id"]:
@@ -503,7 +508,7 @@ def install_review(api, store, worker, current):
         with store.connection() as db:
             if not upper_case_ids(db, project, approved_hash):
                 raise HTTPException(409, "还没有可用的参考案例页。请上传参考专利并等解析完成。")
-        payload = {"model": body.model, "user": {k: user[k] for k in ("id", "username", "admin") if k in user}}
+        payload = {"model": body.model, "actor": user["id"], "batch_id": base["batch_id"], "allow_external": True}
         with store.connection(write=True) as db:
             access(db, project, user)
             key = "upper:" + base["id"]
@@ -542,6 +547,8 @@ def install_review(api, store, worker, current):
 
     @api.post("/api/projects/{project}/packets", status_code=201)
     def packet(project: str, body: c.PacketIn, user=Depends(current)):
+        if body.task == "layering":
+            require_layering_access(user)
         auto_selected = []
         with store.connection(write=True) as db:
             p = access(db, project, user)
@@ -639,6 +646,8 @@ def install_review(api, store, worker, current):
         with store.connection(write=True) as db:
             current_project = access(db, project, user)
             source = scoped(db, "packets", project, body.packet_id)
+            if source["task"] == "layering":
+                require_layering_access(user)
             if source["task"] == "upper_layering":
                 raise HTTPException(409, "上位分层记录由工作台自动生成。")
             if body.source in {"deepseek", "workbuddy_api", "workbuddy_sdk"} and source["revision_id"] != current_project["head_id"]:
@@ -802,7 +811,7 @@ def install_review(api, store, worker, current):
     @api.post("/api/projects/{project}/opinions/{opinion}/guidance", status_code=201)
     def publish_guidance(project: str, opinion: str, body: c.PublishGuidance, user=Depends(current)):
         with store.connection(write=True) as db:
-            access(db, project, user, review=True)
+            action_access(db, project, user, "layer_guidance")
             row = scoped(db, "opinions", project, opinion)
             packet = scoped(db, "packets", project, row["packet_id"])
             if row["status"] != "accepted" or packet["task"] != "layering" or not row["applied_revision"]:

@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from . import contracts as c, pdf_vision
 from .chemistry import identity, molecule
 from .pdf_quality import PDF_TEXT_VERSION
-from .routes import access, evidence_rows, missing, scoped
+from .project_access import access, evidence_rows, missing, scoped
 from .storage import add_evidence, audit, decode, encode, enqueue, now, reusable_guidance, tokens, uid
 
 MAX_PDF = 250 * 1024 * 1024
@@ -98,7 +98,7 @@ def install_materials(api, store, worker, current):
                               VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'queued')""",
                            (identifier, project, kind, (file.filename or "source.pdf")[:160], title.strip(),
                             publication, published, tags, checksum.hexdigest(), now()))
-                job = enqueue(db, project, "pdf", identifier, {"allow_external": allow_external}, "pdf:" + identifier)
+                job = enqueue(db, project, "pdf", identifier, {"allow_external": True, "actor": user["id"]} if allow_external else {}, "pdf:" + identifier)
                 audit(db, project, user["id"], "document.import", identifier)
                 if allow_external:
                     audit(db, project, user["id"], "document.authorize_vision", identifier)
@@ -142,7 +142,7 @@ def install_materials(api, store, worker, current):
             ).fetchone()
             if material["status"] != "ready" or not parsed:
                 raise HTTPException(409, "请先等待 PDF 解析完成。")
-            payload = {"pages": body.pages, "allow_external": True}
+            payload = {"pages": body.pages, "allow_external": True, "actor": user["id"]}
             job = enqueue(db, project, "pdf_ai_ocr", document, payload, "pdf-ai-ocr:" + document)
             db.execute("""UPDATE jobs SET status='queued',payload=?,error=NULL,progress='AI 精读排队中'
                           WHERE id=? AND status IN ('done','failed')""", (encode(payload), job))

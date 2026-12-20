@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { ArrowRight, Download, ExternalLink } from 'lucide-react'
 import { api, revisionWordUrl, fileUrl, kindName, structureUrl } from './api'
 import { Badge, Busy, Field, Modal, Mol, formatPatentText } from './common'
 import GenerationProgress from './GenerationProgress'
 import Materials, { MaterialUpload, documentStatus } from './materials'
-import { RuleEditor } from './structures'
+import { RuleEditor } from './RuleEditor'
+import LayerSetup,{ActualValues} from './workspace/LayerSetup'
 
 const relation = {independent:'独立项',subset:'母项的真子集',equal:'与母项范围相同',
   outside_parent:'超出母项',empty:'空范围',partial:'范围关系待人工核对'}
@@ -124,7 +125,7 @@ function RulesEditorModal({root, identifier, onClose, onApplied}) {
       let parsed
       try {parsed=JSON.parse(text)} catch {throw new Error('规则库 JSON 格式有误，请检查括号与逗号。')}
       const updated=await api(root+'/layering/upper/'+identifier+'/regeneralize',{
-        method:'POST',body:{rules:parsed,save_rules:true},
+        method:'POST',body:{rules:parsed,apply:true},
       })
       onApplied(updated)
       onClose()
@@ -137,7 +138,7 @@ function RulesEditorModal({root, identifier, onClose, onApplied}) {
 
   return <Modal title="编辑上位概括规则库（rules.json）" onClose={()=>{if(!saving)onClose()}}>
     <form className="dialog-form" onSubmit={saveAndRun}>
-      <p className="muted">可直接调整 <code>l3_rules</code> 中的碳数/元数约束，或在 <code>custom_rules</code> 中新增 SMARTS 规则，保存后立即重新概括，无需重跑大模型。</p>
+      <p className="muted">可直接调整 <code>l3_rules</code> 中的碳数/元数约束，或在 <code>custom_rules</code> 中新增 SMARTS 规则，仅对当前建议生效，不修改全局规则，无需重跑大模型。</p>
       {loading?<Busy>正在读取规则库…</Busy>:<>
         <Field label="规则库 JSON">
           <textarea className="code-area" rows={16} value={text} onChange={e=>setText(e.target.value)} spellCheck={false}/>
@@ -296,7 +297,7 @@ function UpperDraft({project,root,identifier,value,onUpdated,readOnly=false}) {
       if (current.has(splitKey)) current.delete(splitKey)
       else current.add(splitKey)
       const next=await api(root+'/layering/upper/'+identifier+'/regeneralize',{
-        method:'POST',body:{split_variables:[...current]},
+        method:'POST',body:{split_variables:[...current],apply:true,opinion_token:upper.opinion_token},
       })
       onUpdated?.(next)
     } catch(err) {
@@ -315,6 +316,7 @@ function UpperDraft({project,root,identifier,value,onUpdated,readOnly=false}) {
     </div>
     {upper.notice&&<p className="alert warn" role="status">{upper.notice}</p>}
     {regenError&&<p className="alert error" role="alert">{regenError}</p>}
+    <p className="muted">本页导出上位实施方案。采纳权利要求分层建议或手动另存后，才能进入分层稿正文。</p>
     <DraftDetails draft={draft} upper/>
     <PatentGuidancePanel project={project} draft={draft} guidance={guidance} refs={refs}/>
     {upper.definitions.length>0&&<details className="layer-draft-details gen-panel">
@@ -377,7 +379,7 @@ export function Comparison({comparison,result,draft,project,layerNotes=[],refs=[
     {!comparison.complete&&<p className="alert warn">{result.scope==='open'?
       '部分核算。以下只比较列明的通式及整组取代基组合。自由文字限定及其对保护范围的影响待 IP 复核。':
       '核算尚不完整。以下差异只涉及已回拼的结构，请核对范围提示。'}</p>}
-    {!project&&<p className="muted">结构按身份比较。已有条款对照改前版本，新增从属项对照其直接母项。</p>}
+    {!project&&<p className="muted">已有条款与原稿比较，新增从属项与直接母项比较。</p>}
     {comparison.claims.map(row=>{
       const current=ranges.get(row.claim_id)
       const label=draft?.claims[current.number-1]
@@ -416,7 +418,7 @@ export function Comparison({comparison,result,draft,project,layerNotes=[],refs=[
   </div>
 }
 
-export default function Layering({project,data,version,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onStructure}) {
+export default function Layering({project,data,version,phase,go,modelEnabled,setProgress,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onStructure}) {
   const root='/projects/'+project
   const [preview,setPreview]=useState(null)
   const [previewError,setPreviewError]=useState('')
@@ -425,7 +427,6 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const [focusDoc,setFocusDoc]=useState(null)
-  const materials=useRef(null)
   const revision=version?.revision
   const result=version?.job.result
   const current=revision?.id===data.project.head_id
@@ -435,17 +436,23 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const latestUpper=openOpinions.find(row=>row.task==='upper_layering')
   const latestCombo=openOpinions.find(row=>row.task==='layering')
   const [opinionTab,setOpinionTab]=useState(null)
+  const [preferences,setPreferences]=useState({kind:'upper',model:'',question:''})
   const selected=(opinionTab==='upper_layering'&&latestUpper)||(opinionTab==='layering'&&latestCombo)||openOpinions[0]
   const isUpper=selected?.task==='upper_layering'
   const historyUpper=Boolean(!current&&revision?.stage===1&&selected)
   const application=revision?.data.layering_application
   const selectedCase=selectedRefs.filter(ref=>ref.kind==='case')
   const selectedSupport=selectedRefs.filter(ref=>ref.kind==='support')
-  const generateAvailable=(data.layering_auto||data.deepseek_layering)&&revision?.stage===1
+  const generateAvailable=modelEnabled&&(data.layering_auto||data.deepseek_layering)&&revision?.stage===1
   const referenceDocuments=data.documents.filter(doc=>doc.kind==='case')
   const hasReadyCase=referenceDocuments.some(doc=>doc.status==='ready'&&!documentStatus(doc).busy)
   const hasPendingCase=referenceDocuments.some(doc=>documentStatus(doc).busy)
   const hasCase=hasReadyCase
+  const canWrite=!!(selectedCase.length||revision?.data.case_evidence_ids?.length)
+  const canProceed=revision?.stage===2||canWrite||generateAvailable&&hasCase
+  useEffect(()=>{
+    if(active)setProgress({stage:2,head:revision.id,reference:canProceed})
+  },[active,revision?.id,canProceed,setProgress])
   const upperJob=data.jobs?.find(item=>item.kind==='upper_layering'&&item.target===revision?.id)
   const upperPending=upperJob?.status==='queued'||upperJob?.status==='running'
   const models=data.layering_models||[]
@@ -454,18 +461,15 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   useEffect(()=>{
     let alive=true
     setPreview(null);setPreviewError('')
-    if ((active||historyUpper)&&selected) api(root+(isUpper?'/layering/upper/'+selected.id:'/layering/'+selected.id+'/preview'))
+    if (phase!=='reference'&&(active||historyUpper)&&selected) api(root+(isUpper?'/layering/upper/'+selected.id:'/layering/'+selected.id+'/preview'))
       .then(value=>{if(alive)setPreview({id:selected.id,value})})
       .catch(error=>{if(alive)setPreviewError(error.message)})
     return()=>{alive=false}
-  },[root,active,historyUpper,selected?.id,isUpper,retry])
+  },[root,active,historyUpper,selected?.id,isUpper,retry,phase])
 
-  function showMaterials(targetId=null) {
-    const id=typeof targetId==='string'?targetId:(referenceDocuments[0]?.id||null)
-    if (id) setFocusDoc(prev=>({id,seq:(prev?.seq||0)+1}))
-    if (!materials.current) return
-    materials.current.open=true
-    materials.current.scrollIntoView({block:'start',behavior:'smooth'})
+  async function uploaded(id){
+    setFocusDoc(prev=>({id,seq:(prev?.seq||0)+1}))
+    await refresh()
   }
   function openDialog(type) {
     setError('');setDialog(type)
@@ -478,9 +482,13 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
     finally {setBusy(false)}
   }
 
-  function generateDraft() {
+  function generateDraft({kind,model,question,ids}){
+    if(!generateAvailable||busy||upperPending||!active||!hasCase)return
+    const upper=kind==='upper'
     return submit(async()=>{
-      await api(root+'/layering/upper?background=true',{method:'POST',body:{revision_id:revision.id}})
+      await api(root+(upper?'/layering/upper?background=true':'/layering/auto'),{method:'POST',
+        body:{revision_id:revision.id,model,...(upper?{}:{task:'layering',question,evidence_ids:ids})}})
+      setOpinionTab(upper?'upper_layering':'layering')
     })
   }
 
@@ -509,78 +517,64 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
   const uniqueFindings=[...new Map(findings.map(item=>[JSON.stringify([item.claim_id,item.id,item.reason]),item])).values()]
   const reviewBlocked=!result||result.issues.length||result.pending.length||result.unassigned_ids.length||result.missing_ids.length||
     result.claim_blockers?.length||result.scope==='finite'&&(!result.complete||result.claim_issues.length)
-  return <div className="layer-workspace">
-    <section className="panel">
-      <div className="panel-head"><div><h2>分层撰写</h2></div>
-        <div className="toolbar">
-          {isLayered&&current&&<button type="button" className="button secondary small" disabled={busy}
-            onClick={editRules}>编辑分层稿</button>}
-          {isLayered&&result&&<a className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出 Word</a>}
-          {confirmed&&<Badge tone="good">{revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge>}
-          {isLayered&&!confirmed&&<Badge tone="warn">待 IP 确认</Badge>}
-        </div>
+  const refs=[...selectedCase,...selectedSupport]
+  const reference=active&&phase==='reference'
+  const readyCount=referenceDocuments.filter(doc=>doc.status==='ready'&&!documentStatus(doc).busy).length
+  return <div className="layer-workspace st-stage">
+    {reference?<section className="st-references">
+      <div className="st-bar">
+        <MaterialUpload project={project} categories={referenceCategories} label="上传参考专利" disabled={busy} onUploaded={uploaded}/>
+        <MaterialUpload project={project} categories={[[ 'support',kindName.support ]]} label="上传本案依据" disabled={busy} onUploaded={uploaded}/>
+        <span>{canProceed?'已选参考条款 '+selectedCase.length+' 条 · 本案依据 '+selectedSupport.length+' 条':
+          readyCount?'勾选参考条款后可手动撰写':hasPendingCase?'参考专利解析中':'请先上传参考专利'}</span>
+        {canProceed&&<button className="button primary small" onClick={()=>go('scope')}>前往分层撰写 <ArrowRight size={15}/></button>}
       </div>
-      <div className="panel-padding stack">
+      <Materials {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}
+        layering automaticCase showUpload={false} focusedDoc={focusDoc}/>
+    </section>:<div className={active&&!isLayered?'st-split':'st-saved'}>
+      {active&&!isLayered&&<LayerSetup {...{data,version,go,refs,canWrite,editRules,hasCase,selected,preferences,setPreferences}}
+        failed={upperJob?.status==='failed'}
+        available={generateAvailable} busy={busy||upperPending} onGenerate={generateDraft}/>}
+      <section className="panel">
+        {isLayered&&<div className="panel-head">
+          <div><h2>{revision.title}</h2><p>{revision.parent_id&&'改前版本 '+revision.parent_id.slice(0,8)+' · '}分层稿 {revision.id.slice(0,8)}</p></div>
+          <div className="toolbar">
+            {current&&<button type="button" className="button secondary small" disabled={busy}
+              onClick={editRules}>{confirmed?'另存分层稿':'编辑分层稿'}</button>}
+            {result&&<a className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出 Word</a>}
+            {confirmed?<Badge tone="good">{revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge>:<Badge tone="warn">待 IP 确认</Badge>}
+          </div>
+        </div>}
+        <div className="panel-padding stack">
         {isLayered&&<>
           {result?<>
+            {uniqueFindings.length>0&&<ul className="layer-findings" role="status">{uniqueFindings.map((item,index)=><li key={index}>
+              {item.claim_id||item.id||item.group} {item.reason}</li>)}</ul>}
             <DraftDetails draft={version.layering_draft}/>
             <LayerResults key={revision.id} comparison={version.layering_comparison} result={result} draft={version.layering_draft}
               project={project} layerNotes={application?.layers} refs={version.references}/>
           </>:
             version.job.status==='failed'?<div className="alert error">
-              {version.job.error}<button className="text-button" onClick={()=>run(async()=>{
+              {version.job.error}{current&&<button className="text-button" onClick={()=>run(async()=>{
                 await api(root+'/jobs/'+version.job.id+'/retry',{method:'POST'});await refresh()
-              })}>重试核算</button>
+              })}>重试核算</button>}
             </div>:<Busy>正在核算分层草稿…</Busy>}
           {!!result?.missing_ids.length&&<p className="alert warn">独立项漏覆盖基础编号 {result.missing_ids.join('、')}。</p>}
-          {uniqueFindings.length>0&&<ul className="layer-findings">{uniqueFindings.map((item,index)=><li key={index}>
-            {item.claim_id||item.id||item.group} {item.reason}</li>)}</ul>}
           {current&&reviewable&&!confirmed&&<div className="toolbar">
             <button className="button primary small" disabled={Boolean(reviewBlocked)} onClick={()=>openDialog('review')}>确认本版本</button>
           </div>}
         </>}
         {((active&&(!isLayered||selected))||historyUpper)&&<section className="layer-advice">
-          {active&&!isLayered&&<div className="layer-setup">
-            <div className="toolbar layer-reference-tools">
-              <MaterialUpload project={project} categories={referenceCategories} label="上传参考专利" disabled={busy} onUploaded={refresh}/>
-              {referenceDocuments.length>0&&<button type="button" className="text-button" onClick={()=>showMaterials()}>查看原件与条款</button>}
-            </div>
-            {referenceDocuments.length>0&&(()=>{
-              const readyCount=referenceDocuments.filter(doc=>!documentStatus(doc).busy&&doc.status==='ready').length
-              const pendingCount=referenceDocuments.filter(doc=>documentStatus(doc).busy).length
-              return <div className="layer-doc-box">
-                <div className="layer-doc-summary">
-                  <span>参考专利（共 {referenceDocuments.length} 份）</span>
-                  <small className="muted">{pendingCount>0
-                    ?`已就绪 ${readyCount} / ${referenceDocuments.length} 份，其余 ${pendingCount} 份正按顺序后台识别`
-                    :'已全部就绪 · 点击文件名查看提取的正文'}</small>
-                </div>
-                <ul className="layer-document-status" aria-label="参考专利解析状态">
-                  {referenceDocuments.map((doc,index)=>{
-                    const info=documentStatus(doc)
-                    return <li key={doc.id}>
-                      <button type="button" className="layer-doc-row" onClick={()=>showMaterials(doc.id)}>
-                        <span className="layer-doc-name"><em className="doc-index">{index+1}.</em> {doc.title||doc.filename}</span>
-                        <Badge tone={info.tone}>{info.badge}</Badge>
-                      </button>
-                    </li>
-                  })}
-                </ul>
-              </div>
-            })()}
-            <div className="toolbar layer-generate">
-              <button className="button primary small" disabled={!generateAvailable||busy||upperPending||!hasCase} onClick={generateDraft}>
-                {busy||upperPending?'AI 正在生成分层稿…':selected?'AI 重新生成分层稿':'AI 生成分层稿'} <ArrowRight size={15}/></button>
-            </div>
-          </div>}
-          {busy&&!upperPending&&<div className="form-strip" role="status"><Busy>正在提交分层生成任务…</Busy></div>}
-          {(upperPending||(!upperPending&&upperJob?.status==='failed'&&!error))&&
-            <GenerationProgress job={upperJob} queueInfo={data.ai_queue}
-              onRetry={generateAvailable&&hasCase&&!busy?generateDraft:undefined}/>}
-          {active&&!isLayered&&!generateAvailable&&<p className="alert warn" role="status">分层模型当前不可用。请联系工作台管理员检查 WorkBuddy 配置。</p>}
-          {active&&generateAvailable&&!hasCase&&<p className="muted">{hasPendingCase?'参考专利正在后台识别中，完成后即可生成分层稿。':'上传参考专利并等解析完成后即可生成。'}</p>}
-          {active&&generateAvailable&&hasCase&&hasPendingCase&&<p className="muted">尚有参考专利在后台识别，可先用已就绪专利生成，或等待全部就绪后再生成。</p>}
-          {active&&error&&generateAvailable&&!dialog&&<p className="alert error" role="alert">{error}</p>}
+          {active&&!isLayered&&<>
+            <ActualValues {...{root,revision}} expanded={!selected}/>
+            {busy&&!upperPending&&<Busy>正在处理撰写请求…</Busy>}
+            {(upperPending||upperJob?.status==='failed')&&<GenerationProgress job={upperJob} queueInfo={data.ai_queue}/>}
+            {hasPendingCase&&<p role="status" className="muted">参考专利正在后台识别。已就绪的材料可以先用。</p>}
+            {error&&!dialog&&<p className="alert error" role="alert">{error}</p>}
+            {!selected&&!upperPending&&<div className="st-explain">
+              <p>上位概括需核对本案依据，从属项需逐层收窄。</p>
+            </div>}
+          </>}
           {latestUpper&&latestCombo&&<div className="chips" role="tablist" aria-label="切换分层草稿类型">
             <button type="button" className={'chip '+(isUpper?'selected':'')} aria-pressed={isUpper}
               onClick={()=>setOpinionTab('upper_layering')}>上位取代基草稿</button>
@@ -605,20 +599,14 @@ export default function Layering({project,data,version,selectedRefs,setSelectedR
                   project={project} layerNotes={tested.layer_notes} refs={tested.references}/>
                 {current&&reviewable&&<button className="button primary small" disabled={tested.gaps.length>0}
                   onClick={()=>openDialog('apply')}>采纳并保存分层稿</button>}
+                {current&&!reviewable&&<p className="muted">由项目审核人采纳并保存分层稿。</p>}
               </>}
           </>}
         </section>}
       </div>
-    </section>
-    {active&&<details ref={materials} className="panel layer-details">
-        <summary>原件与条款
-          {selectedRefs.length>0&&<span>{selectedCase.length} 条案例引用
-            {selectedSupport.length>0&&` · 本案依据 ${selectedSupport.length} 条`}</span>}
-        </summary>
-        <Materials {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}
-          layering automaticCase showUpload={isLayered} focusedDoc={focusDoc}/>
-      </details>}
-    {dialog?.rules&&<RuleEditor initial={dialog.rules} stage={2} firstDraft={false} batchId={revision.batch_id}
+      </section>
+    </div>}
+    {dialog?.rules&&<RuleEditor title={isLayered?'编辑并另存分层稿':'手动撰写分层稿'} initial={dialog.rules} stage={2} firstDraft={false} batchId={revision.batch_id}
       records={data.batch.records} existingRefs={version.references} candidates={[]} {...{data,root,selectedRefs,openEditor,refresh}}
       onClose={()=>setDialog(null)} onSubmit={async rules=>{
         await api(root+'/revisions',{method:'POST',body:{...rules,stage:2,batch_id:revision.batch_id,parent_id:revision.id}})

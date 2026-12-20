@@ -244,7 +244,7 @@ def _parse_suggestions(text):
     return result
 
 
-def request_suggestions(prompt, data_root=None):
+def request_suggestions(prompt, data_root=None, *, before_send=None):
     settings = _checked_settings(data_root)
     messages = queue.Queue()
     try:
@@ -278,6 +278,8 @@ def request_suggestions(prompt, data_root=None):
                 request = {"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {
                     "sessionId": session_id, "prompt": [{"type": "text", "text": prompt}],
                 }}
+                if local_only() or (before_send and not before_send()):
+                    raise WorkBuddyAPIError("模型发送授权已失效。")
                 _rpc_post(client, endpoint, token, connection_id, request, messages)
                 result = _await_response(messages, 3, deadline, chunks)
                 stop_reason = result.get("stopReason") if isinstance(result, dict) else None

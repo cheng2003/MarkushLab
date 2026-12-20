@@ -132,6 +132,7 @@ def test_delete_project_with_documents_and_pending_jobs(tmp_path, monkeypatch):
 
 
 def test_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     app = create_app(tmp_path / "instance")
     with TestClient(app, headers=HEADERS) as client:
         app.state.store.add_user("reviewer", PASSWORD)
@@ -192,6 +193,10 @@ def test_end_to_end(tmp_path, monkeypatch):
             "status": "accepted", "reason": "采纳", "applied_revision_id": second_id}))
         good(client.post(project + f"/revisions/{second_id}/review", json={"note": "人工核对本案支持"}))
         data3 = {**data2, "parent_id": second_id, "stage": 3, "title": "现有技术对照", "prior_document_ids": [prior]}
+        login(client, "chemist")
+        assert client.post(project + "/revisions", json=data3).status_code == 403
+        assert good(client.get(project))["project"]["head_id"] == second_id
+        login(client, "reviewer")
         third = good(client.post(project + "/revisions", json=data3))
         compared = wait_job(client, project, third["job_id"])
         assert compared["prior_comparison"][0]["matches"][0]["evidence_id"] == direct

@@ -13,11 +13,6 @@ from .chemistry import MOLECULE_ID_HEADERS, validate_molecule_rows
 
 
 MAX_EXPANDED_BYTES = 64 * 1024 * 1024
-TEMPLATE_ROWS = (
-    ("001", "Cc1ccnc(F)c1"),
-    ("002", "CCc1ccnc(F)c1"),
-    ("003", "Cc1ccnc(Cl)c1"),
-)
 
 
 def molecule_template_xlsx():
@@ -31,8 +26,6 @@ def molecule_template_xlsx():
     for cell in ws[1]:
         cell.font = header_font
         cell.fill = header_fill
-    for identifier, smiles in TEMPLATE_ROWS:
-        ws.append([identifier, smiles])
     for row_index in range(2, 501):
         ws.cell(row=row_index, column=1).number_format = "@"
     ws.column_dimensions["A"].width = 16

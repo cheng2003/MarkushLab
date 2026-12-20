@@ -110,7 +110,7 @@ def select_vision_pages(
     return sorted(ordered)
 
 
-def transcribe_page_image(page, encoded_png, *, model=None, priority=workbuddy_sdk.PRIORITY_BACKGROUND):
+def transcribe_page_image(page, encoded_png, *, model=None, priority=workbuddy_sdk.PRIORITY_BACKGROUND, before_send=None):
     """Transcribe one rendered patent page image using WorkBuddy multimodal completion."""
     chosen = model or configured_model()
     images = [{"label": f"专利原件第 {page} 页", "data": encoded_png}]
@@ -127,7 +127,7 @@ def transcribe_page_image(page, encoded_png, *, model=None, priority=workbuddy_s
                 model=candidate,
                 images=images,
                 thinking="disabled",
-                priority=priority,
+                priority=priority, before_send=before_send,
             )
             payload = workbuddy_sdk.parse_json(raw)
             if not isinstance(payload, dict):
@@ -148,7 +148,7 @@ def transcribe_page_image(page, encoded_png, *, model=None, priority=workbuddy_s
     return "", "figure_only"
 
 
-def transcribe_pages(path, pages, progress, stop, *, model=None, priority=workbuddy_sdk.PRIORITY_BACKGROUND):
+def transcribe_pages(path, pages, progress, stop, *, model=None, priority=workbuddy_sdk.PRIORITY_BACKGROUND, before_send=None):
     """Render and transcribe a bounded list of patent pages with Vision LLM."""
     selected = sorted(dict.fromkeys(int(p) for p in pages if int(p) >= 1))
     if not selected or not enabled():
@@ -169,10 +169,10 @@ def transcribe_pages(path, pages, progress, stop, *, model=None, priority=workbu
 
         def run_one(item):
             page, png = item
-            if stop.is_set():
+            if stop.is_set() or (before_send and not before_send()):
                 return page, None, True
             try:
-                text, _ = transcribe_page_image(page, png, model=model, priority=priority)
+                text, _ = transcribe_page_image(page, png, model=model, priority=priority, before_send=before_send)
                 return page, text, False
             except workbuddy_sdk.WorkBuddySDKError:
                 return page, None, True

@@ -94,7 +94,7 @@ def test_atom_only_and_cut_on_single_reference(lab):
 def test_reject_out_of_catalog_model_output_and_keep_draft(lab, monkeypatch):
     client, root, url, body, scene = comparison(lab)
     calls = []
-    monkeypatch.setattr(tools, "can_advise", lambda: True)
+    monkeypatch.setattr(tools, "can_advise", lambda feature: feature == "representatives")
 
     def invalid(prompt, **kwargs):
         assert "COc1" not in prompt and "bad_smiles" not in prompt
@@ -109,7 +109,7 @@ def test_reject_out_of_catalog_model_output_and_keep_draft(lab, monkeypatch):
 
 
 def test_model_repairs_unparseable_reply_and_resolves_only_current_trial(monkeypatch):
-    monkeypatch.setattr(tools, "can_advise", lambda: True)
+    monkeypatch.setattr(tools, "can_advise", lambda feature: feature == "representatives")
     answers = iter(["not JSON", '{"action":"A2","reason":"保留更长的骨架"}'])
     seen = []
 
@@ -137,7 +137,7 @@ def test_internal_linker(op, lab):
 def test_agent_can_select_a_bound_second_move_never_a_raw_graph(lab, monkeypatch):
     import json
     client, root, url, body, scene = comparison(lab)
-    monkeypatch.setattr(tools, "can_advise", lambda: True)
+    monkeypatch.setattr(tools, "can_advise", lambda feature: feature == "representatives")
     sent = []
     def answer(prompt, **kwargs):
         assert kwargs["before_send"]()
@@ -158,3 +158,24 @@ def test_agent_can_select_a_bound_second_move_never_a_raw_graph(lab, monkeypatch
     proposal = next(o for o in result["proposals"] if o["id"] == agent["action"])
     assert proposal["boundary"] and proposal["x_atoms"] and not proposal["lost_baseline"]
     assert not client.get(root+"/workspace").json()["project"]["head_id"]
+
+
+def test_recommend_tracks_similarity_to_all_prior_picks():
+    from markush.chemistry import import_csv
+    from markush.workspace_compare import recommend
+    # Four molecules with the same benzene Murcko scaffold: three close alkyl-ether
+    # analogs plus two distinct substitution patterns (nitro-ester and sulfonamide).
+    # Picking a 3rd representative must avoid the already-covered first cluster.
+    text = (
+        "ID,SMILES\n"
+        "A1,CCCCCCCCOc1ccccc1\n"
+        "A2,CCCCCCCCCOc1ccccc1\n"
+        "A3,CCCCCCCCCCOc1ccccc1\n"
+        "B1,O=[N+]([O-])c1ccc(C(=O)OC)cc1\n"
+        "C1,NS(=O)(=O)c1ccc(Cl)c(F)c1\n"
+    )
+    rows = import_csv(text.encode())
+    picks = [next(r["id"] for r in rows if r["line"] == p["line"]) for p in recommend(rows, 3)]
+    assert len(picks) == 3
+    assert sum(p.startswith("A") for p in picks) == 1
+    assert {"B1", "C1"} <= set(picks)

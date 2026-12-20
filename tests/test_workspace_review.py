@@ -158,6 +158,35 @@ def test_rename_is_a_preview_and_keeps_slot_and_link(lab):
     assert [r["cells"] for r in original["rows"]] == [r["cells"] for r in after["rows"]]
 
 
+def test_coverage_retry_keeps_head_and_last_successful_ancestor(lab):
+    client, root, _ = lab
+    base = save_first(client, root)
+    assert client.get(root+"/workspace").json()["last_calculated"] is None
+    preview = post(client, base+"/workspace/variables/rename",
+                   json=dict(group="手绘通式 1", slot="R1", label="Ra"))
+    head = apply(client, base, preview)
+    current = root+"/revisions/"+head
+    batch = client.get(root).json()["project"]["batch_id"]
+    old = next(j for j in client.get(root).json()["jobs"] if j["kind"] == "stage1_draw")
+    url = root+"/batches/"+batch+"/drawing/draft"
+    assert client.get(url, params={"candidate": old["id"]}).json()["candidate"] is None
+    job = client.get(current).json()["job"]
+    assert job["target"] == head and job["kind"] == "coverage"
+    wait(client, root+"/jobs/"+job["id"])
+    with client.app.state.store.connection(write=True) as db:
+        db.execute("UPDATE jobs SET status='failed',result=NULL,error='interrupted' WHERE id=?", (job["id"],))
+    state = client.get(root+"/workspace").json()
+    assert state["last_calculated"] == base.rsplit("/", 1)[1]
+    assert state["coverage"]["status"] == "failed"
+    assert client.get(base).json()["stage1_draft"]
+    retry = post(client, root+"/jobs/"+job["id"]+"/retry")
+    assert retry["job_id"] == job["id"]
+    wait(client, root+"/jobs/"+job["id"])
+    view = client.get(root).json()
+    assert view["project"]["head_id"] == head and len(view["versions"]) == 2
+    assert client.get(current).json()["stage1_draft"]
+
+
 def test_fragment_editor_lists_lost_ids_and_respects_locks(lab):
     client, root, _ = lab
     base = save_first(client, root)

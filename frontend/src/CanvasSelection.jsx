@@ -36,7 +36,7 @@ export function selectedSites(editor, molfile, cutBond) {
   return {molfile,atom_count:coords.length,...(edge ? {bond:chosen} : {atoms:chosen})}
 }
 
-export function SelectionTools({representativeId, onPreview, preview, onApply, onCancel, onRestore, count, canMerge,
+export function SelectionTools({empty,representativeId, onPreview, preview, onApply, onCancel, onRestore, count, canMerge,
                                 pins, onUnpin, onSavePins, batch}) {
   if (preview) return <div className="canvas-selection-preview" role="group" aria-label="选区预览">
     <strong>选择要载入画布的结构</strong>
@@ -56,7 +56,7 @@ export function SelectionTools({representativeId, onPreview, preview, onApply, o
     <strong>{representativeId ? '代表分子 '+representativeId : '指定保留结构'}</strong>
     <span>用框选或套索选择母核，系统在边界单键补 R 位。也可点击一条键选择保留哪侧。</span>
     <div className="chips">
-      <button type="button" className="chip" onClick={()=>onPreview()}>将选中结构设为母核</button>
+      <button type="button" className="chip" disabled={empty} onClick={()=>onPreview()}>将选中结构设为母核</button>
       <button type="button" className="chip" onClick={()=>onPreview({cutBond:true})}>从选中的化学键断开</button>
       {onUnpin&&(batch||onSavePins)&&<button type="button" className="chip" onClick={()=>onPreview({pin:true})}
         title="只固定选中的原子和内部连接，允许继续修改外围">固定选中骨架</button>}
@@ -78,20 +78,34 @@ export function SelectionTools({representativeId, onPreview, preview, onApply, o
   </div>
 }
 
-export function AtomChoices({choices,onAdd,onRemove}) {
-  const [options,setOptions] = useState('CH/N')
+const xOptions=['CH/N','C/N','O/S','N/O','C/O','C/N/O/S']
+export function AtomChoices({choices,action,onSetR,onDeleteR,onAdd,onRemove,removed,onRestore}) {
+  const [preferred,setOptions] = useState('')
+  const available=xOptions.filter(value=>!action.element||
+    value.split('/').some(v=>(v==='CH'?'C':v)===action.element))
+  const options=available.includes(preferred)?preferred:available[0]
   const count = Object.keys(choices).length
   return <div className="canvas-selection-tools">
-    <strong>点选一个原子设为 X 位</strong>
-    {count<12&&<div className="chips">
+    {action.removable&&<button type="button" className="button secondary small" onClick={onDeleteR}>
+      删除 {action.removable} 及连接键</button>}
+    {!!action.nextR&&<button type="button" className="button primary small" onClick={onSetR}>设为 R{action.nextR}</button>}
+    <strong>{action.x?'已选 X'+action.x:'点选一个原子设为 X 位'}</strong>
+    {removed&&<button type="button" className="button secondary small" onClick={onRestore}>
+      恢复 X{removed.number}（{removed.values.join('/')}）
+    </button>}
+    {!action.x&&count<12&&!!options&&<div className="chips">
       <select aria-label="新增 X 位取值" value={options} onChange={e=>setOptions(e.target.value)}>
-        {['CH/N','C/N','O/S','N/O','C/O','C/N/O/S'].map(value=><option key={value}>{value}</option>)}
+        {available.map(value=><option key={value}>{value}</option>)}
       </select>
-      <button type="button" className="chip" onClick={()=>onAdd(count+1,options.split('/'))}>设为 X{count+1}</button>
+      <button type="button" className="chip" disabled={action.id==null||!!action.removable} onClick={()=>onAdd(count+1,options.split('/'))}>设为 X{count+1}</button>
     </div>}
     {count>0&&<>
       <span>{Object.entries(choices).map(([k,v])=>k+'='+v.join('/')).join('，')}</span>
-      <button type="button" className="text-button" onClick={()=>onRemove(count)}>移除 X{count} 及其取值</button>
+      {action.x>0&&action.x!==count&&<small>请从末位 X{count} 开始移除，以保持编号连续。</small>}
+      {(action.x===count||action.empty)&&<div className="chips">
+        <button type="button" className="text-button" onClick={()=>onRemove(count)}>移除 X{count} 及其取值</button>
+        {action.last&&<small>恢复为 {action.last}</small>}
+      </div>}
     </>}
   </div>
 }

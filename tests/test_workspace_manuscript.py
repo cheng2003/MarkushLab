@@ -134,7 +134,7 @@ def test_nested_picture_and_text_use_the_same_child_and_word_objects(lab):
 
 def test_advice_repairs_malformed_json_without_changing_observations(monkeypatch):
     from markush import workspace_manuscript as module
-    monkeypatch.setattr(module, "can_advise", lambda: True)
+    monkeypatch.setattr(module, "can_advise", lambda feature: feature == "examples")
     replies = iter(["invalid", '{"indices":[1],"reason":"先核对支链"}'])
     monkeypatch.setattr(module.workbuddy_sdk, "complete", lambda *a, **kw: (next(replies), {}))
     column = dict(categories=[], additions=["正丙基", "异丙基"], values=[{"display": "甲基"}])
@@ -173,3 +173,48 @@ def test_package_checks_wrong_order_and_text():
         verify_package(buf.getvalue(), ["0/R1#1"], [])
     with pytest.raises(ValueError):
         verify_package(buf.getvalue(), [], [(0, "不同段落")])
+
+
+def test_review_and_manuscript_keep_identical_sources_after_edit_and_rename(lab, monkeypatch):
+    from markush import workspace_review
+
+    client, root, _ = lab
+    url, first = manuscript(client, root, pairs=True)
+    base = url.removesuffix("/workspace/manuscript")
+    bindings = []
+    original = workspace_review.bind_sources
+
+    def record(columns, checked, groups):
+        original(columns, checked, groups)
+        bindings.append([c["source_digest"] for c in columns])
+
+    monkeypatch.setattr(workspace_review, "bind_sources", record)
+
+    def compare(path):
+        bindings.clear()
+        matrix = client.get(path+"/workspace/variables").json()
+        desk = client.get(path+"/workspace/manuscript").json()
+        assert len(bindings) == 2 and bindings[0] == bindings[1]
+        # Final text assessment and formatted labels only exist at the writing desk.
+        for row in desk["rows"]:
+            assert row.pop("wording")
+        for column in desk["variables"]:
+            for value in column["values"]:
+                value.pop("display")
+        assert matrix["rows"] == desk["rows"]
+        assert matrix["counts"] == desk["counts"]
+        keys = ("key", "group", "slot", "label", "source_digest", "values")
+        for actual, written in zip(matrix["variables"], desk["variables"], strict=True):
+            assert {k: actual[k] for k in keys} == {k: written[k] for k in keys}
+        return matrix
+
+    start = compare(base)
+    claim = first["blocks"][0]
+    write(client, url, first, claim, text="合成验证"+claim["text"])
+    assert compare(base) == start
+    target = start["variables"][0]
+    preview = post(client, base+"/workspace/variables/rename",
+                   json=dict(group=target["group"], slot=target["slot"], label="Ra"))
+    updated = root+"/revisions/"+apply(client, base, preview)
+    assert client.get(url).status_code == client.get(base+"/workspace/variables").status_code == 409
+    assert compare(updated)["variables"][0]["label"] == "Ra"

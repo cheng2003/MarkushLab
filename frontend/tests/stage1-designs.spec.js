@@ -1,21 +1,15 @@
+import {openProject,importDraft} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 const button = (root,name)=>root.getByRole('button',{name,exact:true})
 async function upload(page, outlier=false, custom=null) {
   const title='候选设计 '+Date.now()
-  await page.goto('/')
-  await page.getByLabel('账号',{exact:true}).fill('browser-test')
-  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await button(page,'登录').click()
-  await button(page,'新建项目').last().click()
-  await page.getByLabel('项目名称',{exact:true}).fill(title)
-  await button(page,'创建项目').click()
-  const id=await page.getByRole('option',{name:title,exact:true}).getAttribute('data-project')
+  const id=await openProject(page,title)
   const root='/api/projects/'+id
   const rows=custom||['N','O'].flatMap(y=>['F','Cl','Br'].map(x=>x+'c1ccc(C(=O)N2CCCC'+y+'CCCCCC2)cc1'))
   if(outlier) rows.push('CCO')
   const csv=['编号,SMILES',...rows.map((m,i)=>'S'+i+','+m)].join('\n')
-  await page.getByLabel('Excel 或 CSV 分子文件').setInputFiles({
+  await importDraft(page,{
     name:'macro.csv',mimeType:'text/csv',buffer:Buffer.from(csv)
   })
   if (!custom) await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible()
@@ -99,7 +93,7 @@ test('调整要求仅在明确确认后提交，已成功的本地通式也可�
   })
   const {head}=await upload(page)
   const before=await head()
-  await page.getByText('AI 按要求调整通式',{exact:true}).click()
+  await page.getByText('AI 辅助优化',{exact:true}).click()
   const send=button(page,'发送给 WorkBuddy 并生成候选')
   await expect(send).toBeDisabled()
   await page.getByLabel('希望怎样调整通式？').fill('保留大环')

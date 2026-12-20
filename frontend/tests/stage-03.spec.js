@@ -1,3 +1,4 @@
+import {login,waitJob,downloadWord} from './fixtures/project.js'
 import { test, expect } from '@playwright/test'
 import { join } from 'node:path'
 import { pdf } from './fixtures/pdf.js'
@@ -13,10 +14,6 @@ async function post(page,path,data) {
   return response.json()
 }
 
-async function waitJob(page,root,id) {
-  await expect.poll(async()=> (await (await page.request.get(root+'/jobs/'+id)).json()).status).toBe('done')
-}
-
 async function seedDocument(page,root,kind,title,body) {
   const response=await page.request.post(root+'/documents',{
     headers,multipart:{kind,title,file:{name:'synthetic.pdf',mimeType:'application/pdf',buffer:pdf([body])}},
@@ -29,11 +26,7 @@ async function seedDocument(page,root,kind,title,body) {
 }
 
 async function layeredProject(page) {
-  await page.goto('/')
-  await page.getByLabel('账号',{exact:true}).fill('browser-test')
-  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await page.getByRole('button',{name:'登录',exact:true}).click()
-  await expect(page.getByRole('button',{name:'新建项目',exact:true}).first()).toBeVisible()
+  await login(page)
   const {id}=await post(page,'/api/projects',{name:'合成吡啶现有技术验收'})
   const root='/api/projects/'+id
   const {batch_id}=await post(page,root+'/demo')
@@ -62,15 +55,23 @@ async function layeredProject(page) {
   await page.getByRole('button',{name:'切换项目',exact:true}).click()
   await page.getByRole('dialog',{name:'切换项目'}).getByRole('button',{name:/合成吡啶现有技术验收/}).click()
   await expect(page.getByRole('heading',{name:'合成吡啶现有技术验收'})).toBeVisible()
-  await page.getByRole('button',{name:'项目管理',exact:true}).click()
   await page.getByRole('button',{name:'现有技术对照',exact:true}).click()
+  await expect(page.locator('.prior-workspace')).toBeVisible()
+  const stages=page.getByRole('navigation',{name:'项目工作台'})
+  await stages.getByRole('button',{name:'分层撰写',exact:true}).click()
+  await expect(page.locator('.layer-draft-paper')).toBeVisible()
+  await stages.getByRole('button',{name:'现有技术对照',exact:true}).click()
+  await expect(page.locator('.prior-workspace')).toBeVisible()
+  expect((await (await page.request.get(root)).json()).project.head_id).toBe(layered.revision_id)
+  return {root,base:base.revision_id,layered:layered.revision_id}
 }
 
 test('Stage 3 · 指定原件、命中回查、试算修订和导出',async({page},testInfo)=>{
   const errors=[]
   page.on('pageerror',error=>errors.push(error.message))
-  await layeredProject(page)
-  await page.getByText('准备现有技术材料',{exact:false}).click()
+  const {root,base,layered}=await layeredProject(page)
+  const step=name=>page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:new RegExp(name)})
+  await expect(step('对照材料')).toHaveAttribute('aria-current','step')
   await page.getByRole('button',{name:'上传 PDF',exact:true}).click()
   const upload=page.getByRole('dialog',{name:'上传现有技术 PDF'})
   await expect(upload.getByLabel('材料标题',{exact:true})).toHaveCount(0)
@@ -98,7 +99,12 @@ test('Stage 3 · 指定原件、命中回查、试算修订和导出',async({pag
 
   await page.getByRole('checkbox',{name:/合成对比原件/}).check()
   await page.getByRole('checkbox',{name:/合成文字通式材料/}).check()
+  await page.screenshot({path:testInfo.outputPath('prior-materials.png')})
+  await page.reload()
+  await expect(page.getByRole('checkbox',{name:/合成对比原件/})).toBeChecked()
+  await expect(page.getByRole('checkbox',{name:/合成文字通式材料/})).toBeChecked()
   await page.getByRole('button',{name:'开始对照',exact:true}).click()
+  await expect(step('差异分析')).toHaveAttribute('aria-current','step')
   const results=page.locator('.prior-result')
   await expect(results).toHaveCount(4)
   await expect(results.filter({hasText:'合成对比原件'}).first()).toContainText('改前明确命中 1 条')
@@ -121,11 +127,18 @@ test('Stage 3 · 指定原件、命中回查、试算修订和导出',async({pag
     await originalTab.close()
   }
 
+  await page.screenshot({path:testInfo.outputPath('prior-analysis.png')})
+  await page.getByRole('button',{name:'查看修订建议',exact:true}).click()
+  await expect(step('修订建议')).toHaveAttribute('aria-current','step')
   await page.getByRole('checkbox',{name:'排除 '+disclosed,exact:true}).check()
-  const preview=page.getByRole('button',{name:'试算修订范围',exact:true})
+  await expect(page.getByRole('button',{name:'填写理由并另存',exact:true})).toBeDisabled()
+  await step('差异分析').click()
+  await step('修订建议').click()
+  await expect(page.getByRole('checkbox',{name:'排除 '+disclosed,exact:true})).toBeChecked()
+  const preview=page.getByRole('button',{name:'重新核对范围',exact:true})
   await preview.click()
   await expect(page.getByText('3 个结构 · 与母项范围相同',{exact:true})).toBeVisible()
-  await expect(page.getByRole('button',{name:'保存修订稿',exact:true})).toBeDisabled()
+  await expect(page.getByRole('button',{name:'填写理由并另存',exact:true})).toBeDisabled()
   await page.getByText('进一步限定从属项 2',{exact:true}).click()
   await page.getByRole('checkbox',{name:/保留输入编号 3/}).uncheck()
   const [response]=await Promise.all([page.waitForResponse(item=>item.url().endsWith('/prior-art/preview')&&item.ok()),preview.click()])
@@ -136,7 +149,8 @@ test('Stage 3 · 指定原件、命中回查、试算修订和导出',async({pag
   expect(revised.comparison.added).toEqual([])
   await expect(page.getByText('2 个结构 · 母项的真子集',{exact:true})).toBeVisible()
 
-  await page.getByRole('button',{name:'保存修订稿',exact:true}).click()
+  await page.screenshot({path:testInfo.outputPath('prior-preview.png')})
+  await page.getByRole('button',{name:'填写理由并另存',exact:true}).click()
   await page.getByLabel('修订理由',{exact:true}).fill('依据合成对比原件第 2 页移除命中结构，从属项仅保留两个氟代组合。')
   await page.getByRole('button',{name:'保存版本',exact:true}).click()
   await expect(page.getByRole('heading',{name:'已保存的对照结果'})).toBeVisible()
@@ -146,7 +160,7 @@ test('Stage 3 · 指定原件、命中回查、试算修订和导出',async({pag
   await page.getByRole('button',{name:'确认版本',exact:true}).click()
   await expect(page.getByText('IP 已确认',{exact:true})).toBeVisible()
   const filename='合成吡啶现有技术修订草稿.docx'
-  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:'导出 Word'}).click()])
+  const download=await downloadWord(page,page.getByRole('link',{name:'导出 Word'}))
   await download.saveAs(testInfo.outputPath(filename))
   if (process.env.MARKUSH_STAGE3_OUTPUT) await download.saveAs(join(process.env.MARKUSH_STAGE3_OUTPUT,filename))
   await page.screenshot({path:testInfo.outputPath('stage-03.png'),fullPage:true})
@@ -155,9 +169,49 @@ test('Stage 3 · 指定原件、命中回查、试算修订和导出',async({pag
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/正文与导出/}).click()
   await expect(page.locator('.layer-draft-paper')).toBeVisible()
   await expect(page.getByRole('link',{name:'导出 Word'})).toHaveAttribute('href',wordPath)
-  await page.getByRole('button',{name:'项目管理',exact:true}).click()
-  await page.getByRole('button',{name:'全部版本记录',exact:true}).click()
+  await page.getByRole('button',{name:'版本记录',exact:true}).click()
   await page.getByRole('button',{name:/现有技术对照修订稿/}).click()
   await expect(page.getByRole('heading',{name:'已保存的对照结果'})).toBeVisible()
+  const snapshot=async()=>{
+    const {project,versions}=await (await page.request.get(root)).json()
+    return [project.head_id,versions.length]
+  }
+  const saved=await snapshot()
+  const tab=name=>page.getByRole('navigation',{name:'项目工作台'}).getByRole('button',{name,exact:true})
+  await tab('分层撰写').click()
+  await expect(page.getByRole('heading',{name:'分层稿历史版本'})).toBeVisible()
+  await expect(page.locator('.pj-tool .list-link')).toHaveCount(1)
+  await page.locator('.pj-tool .list-link').filter({hasText:layered.slice(0,8)}).click()
+  await expect(page.locator('.layer-draft-paper')).toBeVisible()
+  await expect(page.getByRole('button',{name:'编辑分层稿'})).toHaveCount(0)
+  await tab('基础通式').click()
+  await expect(page.getByRole('heading',{name:'基础稿历史版本'})).toBeVisible()
+  await expect(page.locator('.pj-tool .list-link')).toHaveCount(1)
+  await page.locator('.pj-tool .list-link').filter({hasText:base.slice(0,8)}).click()
+  await page.reload()
+  await expect(tab('基础通式')).toHaveAttribute('aria-current','page')
+  await expect(page.getByText('查看历史稿 '+base.slice(0,8)+' · 只读')).toBeVisible()
+  await expect(page.getByRole('link',{name:/导出.*Word/})).toHaveAttribute('href',new RegExp(base+'/word'))
+  await expect(page.getByRole('button',{name:'建立修订稿'})).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'确认本版本'})).toHaveCount(0)
+  await page.getByRole('button',{name:'返回当前稿'}).click()
+  await expect(tab('现有技术对照')).toHaveAttribute('aria-current','page')
+  await expect(page.getByRole('heading',{name:'已保存的对照结果'})).toBeVisible()
+  expect(await snapshot()).toEqual(saved)
+  // A project may already have a later draft when access to layering is closed.
+  for(const path of [root,root+'/workspace'])await page.route('**'+path,async route=>{
+    const response=await route.fetch()
+    await route.fulfill({response,json:{...await response.json(),layering_enabled:false}})
+  })
+  await page.reload()
+  await expect(page.getByRole('status')).toContainText('当前账号未开放')
+  await expect(page.locator('.prior-workspace')).toHaveCount(0)
+  await page.getByRole('button',{name:'版本记录',exact:true}).click()
+  await expect(page.locator('.list-link').filter({hasText:layered.slice(0,8)})).toBeDisabled()
+  await expect(page.getByRole('button',{name:'审核意见',exact:true})).toHaveCount(0)
+  await tab('基础通式').click()
+  await page.locator('.pj-tool .list-link').filter({hasText:base.slice(0,8)}).click()
+  await expect(page.getByRole('link',{name:/导出.*Word/})).toHaveAttribute('href',new RegExp(base+'/word'))
+  expect(await snapshot()).toEqual(saved)
   expect(errors).toEqual([])
 })

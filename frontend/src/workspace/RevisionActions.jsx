@@ -1,6 +1,6 @@
 import React,{useState} from 'react'
 import {Redo2,Undo2} from 'lucide-react'
-import {api} from '../api'
+import {restoreRevision} from './tasks'
 import {Modal} from '../common'
 
 // Retain logical redo through structure restores, which append real revisions.
@@ -25,7 +25,7 @@ export default function RevisionActions({workspace,close}){
     setBusy(true)
     try{
       const {target,back}=action
-      const saved=await api(root+'/revisions/'+target+'/restore?expected_head='+head,{method:'POST'})
+      const saved=await restoreRevision(root,target,head)
       const next={head:saved.revision_id,undo:back?undo.slice(1):[head,...undo],redo:back?[head,...redo]:redo.slice(1)}
       setHistory(next)
       try{sessionStorage.setItem(key,JSON.stringify(next))}catch{}
@@ -36,8 +36,8 @@ export default function RevisionActions({workspace,close}){
     finally{setBusy(false)}
   }
   return <>
-    <button className="v2-icon" aria-label="撤销上次方案修改" title="撤销上次方案修改" disabled={!undo.length||busy} onClick={()=>ask(true)}><Undo2 size={16}/></button>
-    <button className="v2-icon" aria-label="重做方案修改" title="重做方案修改" disabled={!redo.length||busy} onClick={()=>ask(false)}><Redo2 size={16}/></button>
+    {!!undo.length&&<button className="v2-icon" aria-label="撤销上次方案修改" title="撤销上次方案修改" disabled={!undo.length||busy} onClick={()=>ask(true)}><Undo2 size={16}/></button>}
+    {!!redo.length&&<button className="v2-icon" aria-label="重做方案修改" title="重做方案修改" disabled={!redo.length||busy} onClick={()=>ask(false)}><Redo2 size={16}/></button>}
     {action&&<Modal title={action.back?'撤销方案修改':'重做方案修改'} pending={busy} onClose={()=>!busy&&setAction(null)}>
       <div className="dialog-form"><p>恢复版本 {action.target.slice(0,8)} 的结构、归属和已保存正文，保留当前锁定并重新核验。当前稿 {head.slice(0,8)} 仍可在历史中查看。</p>
         {error&&<p role="alert" className="field-error">{error}</p>}

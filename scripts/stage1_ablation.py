@@ -19,6 +19,15 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def chemistry_module_hashes():
+    """Record the extracted implementations alongside the original public-module digest."""
+    root = Path(chemistry.__file__).parent
+    sources = [root / name for name in ("chemistry.py", "shared_layout.py", "term_semantics.py")]
+    sources.extend(root.glob("chem_*.py"))
+    sources.extend(root.glob("linked_*.py"))
+    return {source.name: sha(source.read_bytes()) for source in sorted(sources)}
+
+
 def load_batch(suite, split, name, path, *, manifest=None, keep_stereo=False, references=None):
     raw = path.read_bytes()
     digest = sha(raw)
@@ -181,6 +190,7 @@ def main():
     report = {"started": datetime.now().astimezone().isoformat(), "python": platform.python_version(),
               "rdkit": rdBase.rdkitVersion, "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
               "chemistry_sha256": sha(Path(chemistry.__file__).read_bytes()), "script_sha256": sha(Path(__file__).read_bytes()),
+              "chemistry_modules_sha256": chemistry_module_hashes(),
               "inputs": included, "configurations": {}}
     for name, enabled in configurations(options.all_combinations):
         results = [evaluate(batch, enabled) for batch in inputs]

@@ -19,10 +19,31 @@ from ..stage1_lineage import trace_sources
 from ..storage import audit, decode, encode
 from ..upper_layering import option_values
 from ..stage1_validation import clean_stage1, stage1_preview, limit_paragraphs
-from ..work import calculate
-from ..routes import update_group_fragment_references, access, scoped, revision_scheme, evidence_rows
+from ..claim_coverage import calculate
+from ..project_access import access, scoped, evidence_rows
+from ..revision_queries import revision_scheme
 from .formulas import editable_figure_rules
 from .previews import preview_user
+
+
+def update_group_fragment_references(group, claims, replacements):
+    found = False
+
+    def replace(combo):
+        nonlocal found
+        found = found or any(part in replacements for part in combo)
+        return [replacements.get(part, part) for part in combo]
+
+    group["assignments"] = {identifier: replace(combo) for identifier, combo in group["assignments"].items()}
+    if group["combinations"] is not None:
+        group["combinations"] = [replace(combo) for combo in group["combinations"]]
+    for claim in claims:
+        combinations = claim.get("combinations", {})
+        if group["name"] in combinations:
+            combinations[group["name"]] = [replace(combo) for combo in combinations[group["name"]]]
+    if found:
+        prune_group_sub_definitions(group)
+    return found
 
 
 class Stage1Edits:

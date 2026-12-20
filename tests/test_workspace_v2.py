@@ -117,6 +117,7 @@ def test_manual_first_real_match_and_saved_head_is_protected(lab):
     confirmation = dict(preview_id=plan["preview_id"], expected_head=None, confirmed=True)
     saved = post(client, drawing+"/apply", json=confirmation)
     assert post(client, drawing+"/apply", json=confirmation) == saved
+    assert client.get(root+"/revisions/"+saved["revision_id"]).json()["total_formula_job"] is None
     job = post(client, base+"/design-runs")
     wait(client, root+"/jobs/"+job["job_id"])
     assert client.post(base+"/design-runs/adopt", json={**job, "confirmed": True}).status_code == 409
@@ -131,12 +132,22 @@ def test_auto_preview_is_explicit_and_untrusted_payloads_cannot_replace_the_draf
     wait(client, root+"/jobs/"+job["job_id"])
     state = client.get(root+"/workspace").json()
     assert not state["project"]["head_id"] and state["design"]["result"]["candidates"]
+    assert not client.get(root).json()["versions"]
+    assert [j["kind"] for j in client.get(root).json()["jobs"]] == ["scaffolds"]
     apply = url+"/adopt"
     assert client.post(apply, json={**job, "confirmed": False}).status_code == 409
     assert client.post(apply, json={**job, "confirmed": True, "groups": []}).status_code == 422
     saved = post(client, apply, json={**job, "confirmed": True})
     assert client.post(apply, json={**job, "confirmed": True}).status_code == 409
-    wait(client, root+"/jobs/"+saved["job_id"])
+    coverage = wait(client, root+"/jobs/"+saved["job_id"])
+    assert coverage["exact"] and coverage["generated_count"] > 1
+    detail = client.get(root).json()
+    assert len(detail["versions"]) == 1
+    task, = [j for j in detail["jobs"] if j["kind"] == "total_formula"]
+    route = root+"/revisions/"+saved["revision_id"]+"/total-formula"
+    assert post(client, route)["job_id"] == task["id"]
+    wait(client, root+"/jobs/"+task["id"])
+    assert client.get(route).json()["job_id"] == task["id"]
     assert client.get(root+"/workspace").json()["project"]["head_id"] == saved["revision_id"]
 
 
@@ -183,7 +194,8 @@ def test_146_distinct_inputs_round_trip_without_automatic_generation(lab):
 def test_accounts_always_have_the_same_workspace(tmp_path, monkeypatch, local):
     monkeypatch.delenv("MARKUSH_WORKSPACE_V2", raising=False)
     monkeypatch.setenv("MARKUSH_LOCAL_ONLY", local)
-    monkeypatch.setenv("MARKUSH_WORKSPACE_AGENT", "0")
+    for name in ("REPRESENTATIVES", "ASSIGNMENTS", "MERGE", "EXAMPLES"):
+        monkeypatch.setenv("MARKUSH_WORKSPACE_AGENT_" + name, "0")
     app = create_app(tmp_path / "account", run_worker=False)
     with TestClient(app, headers=HEADERS) as client:
         assert client.get("/api/projects/unknown/workspace").status_code == 401
@@ -191,6 +203,7 @@ def test_accounts_always_have_the_same_workspace(tmp_path, monkeypatch, local):
         app.state.store.add_user("writer", key)
         user = post(client, "/api/login", json=dict(username="writer", password=key))
         assert user["workspace_v2"] and user["local_only"] == (local == "1")
+        assert user["workspace_agents"] == dict(representatives=False, assignments=False, merge=False, examples=False)
         root = "/api/projects/" + post(client, "/api/projects", json={"name": "one"})["id"]
         batch = upload(client, root).json()
         assert batch["job_id"] is None

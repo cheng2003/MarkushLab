@@ -1,4 +1,3 @@
-import logging
 import re
 
 from fastapi import Body, Depends, HTTPException
@@ -6,10 +5,11 @@ from fastapi.responses import Response
 
 from . import contracts as c
 from .chemdraw import EditableFigures, word_available
-from .export import DraftRenderingError, fragment_sites, stage1_claim_body, stage1_draft, upper_draft_docx
+from .export import fragment_sites, stage1_claim_body, stage1_draft, upper_draft_docx
 from .generalization import default_rule_config, generalize_rules, load_rule_config, save_rule_config, validate_rule_config
-from .routes import access, evidence_rows, require_layering_access, scoped, word_attachment
-from .storage import audit, decode, encode, now, save_revision
+from .project_access import access, action_access, evidence_rows, require_layering_access, scoped
+from .word_delivery import render_word, word_attachment
+from .storage import audit, decode, encode, fingerprint, now, save_revision
 from .work import calculate, coverage_snapshot, groups_for_claim, independent_expanded, range_comparison
 
 
@@ -294,11 +294,15 @@ def install_layering(api, store, current):
             suggestion = decode(row["body"])
             upper = {**suggestion["upper_draft"], "model": suggestion["model"], "source": row["source"]}
             refs = evidence_rows(db, project, suggestion["evidence_ids"], allow_withdrawn=True)
+        upper["opinion_token"] = fingerprint(encode(suggestion))
+        return head, base, render_upper(base, upper), upper, refs
+
+    def render_upper(base, upper):
         rules = decode(base["data"])
         generalization = upper.get("generalization")
         if generalization is None:
             generalization = generalize_rules(rules, upper["definitions"], rule_config=load_rule_config(store.root))
-            upper = {**upper, "generalization": generalization}
+            upper["generalization"] = generalization
         draft = stage1_draft(rules)
         content = stage1_claim_body(
             rules, draft, upper=upper["definitions"],
@@ -307,64 +311,78 @@ def install_layering(api, store, current):
         )
         if any("片段插图或顺序与文字不一致" in issue for issue in content["text_audit"]["issues"]):
             raise HTTPException(409, "分层稿正文尚未通过结构图核对。")
-        return head, base, {**draft, **content}, upper, refs
+        return {**draft, **content}
 
     @api.get("/api/projects/{project}/layering/rules")
     def get_generalization_rules(project: str, user=Depends(current)):
         require_layering_access(user)
         with store.connection() as db:
             access(db, project, user)
-        return {"rules": load_rule_config(store.root), "default_rules": default_rule_config()}
+        config = load_rule_config(store.root)
+        return {"rules": config, "default_rules": default_rule_config(), "rules_token": fingerprint(encode(config))}
 
     @api.put("/api/projects/{project}/layering/rules")
     def update_generalization_rules(project: str, payload: dict = Body(...), user=Depends(current)):
-        require_layering_access(user)
-        with store.connection() as db:
-            access(db, project, user)
-        config = default_rule_config() if payload.get("reset") else payload.get("rules")
-        try:
-            saved = save_rule_config(store.root, config)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+        # Serialize compare-and-replace across projects, including concurrent resets.
         with store.connection(write=True) as db:
-            audit(db, project, user["id"], "generalization.rules.update", "default" if payload.get("reset") else "custom")
-        return {"rules": saved}
+            action_access(db, project, user, "layer_rules")
+            if payload.get("rules_token") != fingerprint(encode(load_rule_config(store.root))):
+                raise HTTPException(409, "请重新读取当前全局规则，再确认发布。")
+            reset = payload.get("reset") is True
+            try:
+                config = default_rule_config() if reset else validate_rule_config(payload.get("rules"))
+                audit(db, project, user["id"], "generalization.rules.update", "default" if reset else "custom")
+                saved = save_rule_config(store.root, config)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+        return {"rules": saved, "rules_token": fingerprint(encode(saved))}
+
+    def current_upper(db, project, opinion, user, apply):
+        head = action_access(db, project, user, "layer_apply" if apply else "layer_preview")
+        row = scoped(db, "opinions", project, opinion)
+        packet = scoped(db, "packets", project, row["packet_id"])
+        if packet["task"] != "upper_layering" or packet["revision_id"] != row["revision_id"]:
+            raise HTTPException(404, "上位分层稿不存在。")
+        base = scoped(db, "revisions", project, row["revision_id"])
+        if (row["status"] != "open" or head["head_id"] != base["id"] or head["batch_id"] != base["batch_id"]
+                or base["stage"] != 1 or not base["reviewed_at"]):
+            raise HTTPException(409, "建议或基础稿已更新，请重新准备建议。")
+        refs = evidence_rows(db, project, decode(row["body"])["evidence_ids"])
+        return row, base, refs
 
     @api.post("/api/projects/{project}/layering/upper/{opinion}/regeneralize")
     def regeneralize_upper(project: str, opinion: str, payload: dict = Body(default={}), user=Depends(current)):
-        require_layering_access(user)
-        rule_config = load_rule_config(store.root)
-        if "rules" in payload and payload["rules"] is not None:
-            try:
-                rule_config = validate_rule_config(payload["rules"])
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from exc
-            if payload.get("save_rules", True):
-                save_rule_config(store.root, rule_config)
-
-        with store.connection(write=True) as db:
-            access(db, project, user)
-            row = scoped(db, "opinions", project, opinion)
-            packet = scoped(db, "packets", project, row["packet_id"])
-            if packet["task"] != "upper_layering":
-                raise HTTPException(404, "上位分层稿不存在。")
-            base = scoped(db, "revisions", project, row["revision_id"])
-            rules = decode(base["data"])
-            suggestion = decode(row["body"])
-            upper_draft = dict(suggestion["upper_draft"])
-            current_splits = (upper_draft.get("generalization") or {}).get("split_variables", [])
-            split_variables = payload["split_variables"] if "split_variables" in payload else current_splits
-            new_gen = generalize_rules(
-                rules, upper_draft.get("definitions", ()),
-                rule_config=rule_config, split_variables=split_variables,
-            )
-            upper_draft["generalization"] = new_gen
-            suggestion["upper_draft"] = upper_draft
-            db.execute("UPDATE opinions SET body=? WHERE id=?", (encode(suggestion), opinion))
-            audit(db, project, user["id"], "upper_layering.regeneralize", opinion)
-
-        _, base_row, draft, upper, refs = read_upper(project, opinion, user)
-        return {"draft": draft, "upper": upper, "references": refs, "revision_id": base_row["id"]}
+        # The legacy explicit save flag only applies the result to this opinion.
+        apply = payload.get("apply", payload.get("save_rules")) is True
+        with store.connection() as db:
+            row, base, refs = current_upper(db, project, opinion, user, apply)
+        suggestion = decode(row["body"])
+        if payload.get("opinion_token", fingerprint(encode(suggestion))) != fingerprint(encode(suggestion)):
+            raise HTTPException(409, "建议已更新，请刷新后重试。")
+        draft = suggestion["upper_draft"]
+        splits = payload.get("split_variables", (draft.get("generalization") or {}).get("split_variables", []))
+        if not isinstance(splits, list) or not all(isinstance(key, str) for key in splits):
+            raise HTTPException(400, "分句选项格式无效。")
+        try:
+            config = (validate_rule_config(payload["rules"]) if payload.get("rules") is not None
+                      else draft.get("rule_config") or load_rule_config(store.root))
+            draft["generalization"] = generalize_rules(decode(base["data"]), draft["definitions"],
+                                                       rule_config=config, split_variables=splits)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        # Keep subsequent split edits on the same local rules, even if global rules change.
+        draft["rule_config"] = config
+        upper = {**draft, "model": suggestion["model"], "source": row["source"],
+                 "opinion_token": fingerprint(encode(suggestion))}
+        content = render_upper(base, upper)
+        if apply:
+            with store.connection(write=True) as db:
+                if current_upper(db, project, opinion, user, True) != (row, base, refs):
+                    raise HTTPException(409, "建议已更新，请刷新后重试。")
+                db.execute("UPDATE opinions SET body=? WHERE id=?", (encode(suggestion), opinion))
+                audit(db, project, user["id"], "upper_layering.regeneralize", opinion)
+        return {"draft": content, "upper": upper, "references": refs, "revision_id": base["id"],
+                "applied": apply, "published": False}
 
     @api.get("/api/projects/{project}/layering/upper/{opinion}")
     def preview_upper(project: str, opinion: str, user=Depends(current)):
@@ -376,26 +394,9 @@ def install_layering(api, store, current):
     def export_upper(project: str, opinion: str, chemdraw: bool = False, image_fallback: bool = False, user=Depends(current)):
         require_layering_access(user)
         head, base, draft, upper, refs = read_upper(project, opinion, user)
-        data = None
-        word_format = "images"
-        if chemdraw:
-            try:
-                if not word_available():
-                    raise DraftRenderingError("当前无法生成包含可编辑 ChemDraw 对象的 Word。")
-                figures = EditableFigures()
-                data = figures.embed(upper_draft_docx(head, base, draft, upper, refs, draw=figures.draw))
-                word_format = "chemdraw"
-            except Exception as exc:
-                if not image_fallback:
-                    if isinstance(exc, (ValueError, RuntimeError)):
-                        raise HTTPException(409, str(exc) if isinstance(exc, ValueError) else "ChemDraw Word 生成失败。") from exc
-                    raise
-                logging.getLogger(__name__).warning("Upper layering ChemDraw export used image fallback (%s).", type(exc).__name__)
-        if data is None:
-            try:
-                data = upper_draft_docx(head, base, draft, upper, refs)
-            except DraftRenderingError as error:
-                raise HTTPException(409, str(error)) from error
+        data, word_format = render_word(upper_draft_docx, head, base, draft, upper, refs,
+                                        chemdraw=chemdraw, image_fallback=image_fallback,
+                                        available=word_available, figure_factory=EditableFigures)
         with store.connection(write=True) as db:
             audit(db, project, user["id"], "upper_layering.export", opinion)
         return word_attachment(data, f"markush-upper-{opinion[:12]}", word_format)
@@ -417,13 +418,13 @@ def install_layering(api, store, current):
     def apply_layering(project: str, opinion: str, body: c.ApplyLayering, user=Depends(current)):
         require_layering_access(user)
         with store.connection() as db:
-            access(db, project, user, review=True)
+            action_access(db, project, user, "layer_apply")
         draft, records = preview(project, opinion, user)
         if draft["gaps"]:
             raise HTTPException(409, " ".join(draft["gaps"]))
         rules = draft["rules"]
         with store.connection(write=True) as db:
-            head = access(db, project, user, review=True)
+            head = action_access(db, project, user, "layer_apply")
             row = scoped(db, "opinions", project, opinion)
             if row["status"] != "open" or head["head_id"] != rules["parent_id"]:
                 raise HTTPException(409, "建议或草稿已更新。请回到当前草稿重新核对。")

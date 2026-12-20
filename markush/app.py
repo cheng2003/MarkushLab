@@ -1,5 +1,6 @@
 import contextlib
 import json
+import logging
 import os
 import secrets
 import time
@@ -26,6 +27,7 @@ from .stage1_changes import Stage1Conflict
 from .spreadsheet import molecule_template_xlsx
 from .storage import LOCAL_PREVIEW_USER, Store, audit, digest, instance_lock, make_secret, now, uid, verify_password
 from .work import Worker
+from .workspace_advice import capabilities as workspace_agents
 
 BASE = Path(__file__).resolve().parents[1]
 COOKIE = "markush_session"
@@ -61,6 +63,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
             if require_wal and store.journal != 'wal':
                 raise RuntimeError('内网发布需要已修复 WAL 问题的 SQLite 运行时。')
             if run_worker:
+                logging.getLogger("uvicorn.error").info("Workspace AI: %s", workspace_agents())
                 worker.start()
             try:
                 yield
@@ -138,7 +141,8 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         return {"mailbox": bool(mailbox), "domains": list(mailbox["domains"]) if mailbox else []}
 
     def client_user(user):
-        return {**user, "local_only": local_only(), "workspace_v2": True}
+        return {**user, "local_only": local_only(), "workspace_v2": True,
+                "workspace_agents": workspace_agents()}
 
     def start_session(db, user_id, response):
         token = secrets.token_urlsafe(32)
