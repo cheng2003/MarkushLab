@@ -153,15 +153,25 @@ def decompose_chain_length_core(records, core_text, *, name="系列", selected_i
     site_items = sorted(chain_sites.items())
     ranges = [range(low, high + 1) for _, (low, high, _) in site_items]
     keys = {row["id"]: row["key"] for row in rows}
+    def chain_index(key):
+        # Lookup only. accept() still compares every atom and specified centre.
+        if "@" not in key:
+            return key
+        mol = molecule(key)
+        for atom in mol.GetAtoms():
+            atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+        return identity(mol)
+
     by_product = defaultdict(list)
     for identifier, key in keys.items():
-        by_product[key].append(identifier)
+        by_product[chain_index(key)].append(identifier)
     found = defaultdict(dict)
     uncertain, incomplete, failed = set(), set(), set()
 
     def accept(identifier, parts):
         try:
-            if join(canonical_core, parts, x_sites=x_sites, atom_choices=atom_choices) != keys[identifier]:
+            if join(canonical_core, parts, x_sites=x_sites, atom_choices=atom_choices,
+                    input_key=keys[identifier]) != keys[identifier]:
                 return
         except ChemicalExclusion:
             return
@@ -180,7 +190,7 @@ def decompose_chain_length_core(records, core_text, *, name="系列", selected_i
         if concrete is None:
             continue
         if not any(a.GetAtomicNum() == 0 for a in concrete.GetAtoms()):
-            for identifier in by_product.get(identity(concrete), ()):
+            for identifier in by_product.get(chain_index(identity(concrete)), ()):
                 accept(identifier, list(chain_parts))
             continue
         # A regular substituent may absorb part of a variable carbon chain.
@@ -355,7 +365,7 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
             limited = len(orders) >= 128 or choices is None
             if restore_ring and not limited and len(distinct) == 1 and len(choices) == 1:
                 try:
-                    if join(canonical, choices[0]) == row["key"]:
+                    if join(canonical, choices[0], input_key=row["key"]) == row["key"]:
                         resolved[row["id"]] = choices[0]
                         continue
                 except ChemicalExclusion:
@@ -411,7 +421,7 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
         fragments = sorted({Chem.MolToSmiles(part, isomericSmiles=True)
                             for key, part in parts.items() if key.startswith("R")})
         try:
-            actual = join(core_text, fragments)
+            actual = join(core_text, fragments, input_key=row["key"])
         except ChemicalExclusion as exc:
             pending.append({"id": row["id"], "code":"chemical_exclusion", "reason":str(exc),
                             "core":core_text, "fragments":fragments})

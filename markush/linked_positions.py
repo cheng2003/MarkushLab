@@ -312,7 +312,8 @@ def verify_cut_assignment(group, ctx, identifier, ordinary, near_smiles, far_smi
     if len(parts) > 100 or any(len(part) > 4000 for part in parts):
         return None, "拆分后的片段或组合超出草稿支持长度。"
     try:
-        rebuilt = rebuild(group["core"], parts, x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices"))
+        rebuilt = rebuild(group["core"], parts, x_sites=atom_variable_count(group),
+                          atom_choices=group.get("atom_choices"), input_key=ctx["valid"][identifier])
     except ValueError as exc:
         return None, str(exc)
     if rebuilt != ctx["valid"][identifier]:

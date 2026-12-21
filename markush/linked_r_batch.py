@@ -360,7 +360,8 @@ def batch_split(group, records, retained_fragment=None):
             pending[identifier] = "拆分后的片段或组合超出草稿支持长度。"
             continue
         try:
-            rebuilt = rebuild(group["core"], parts, x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices"))
+            rebuilt = rebuild(group["core"], parts, x_sites=atom_variable_count(group),
+                          atom_choices=group.get("atom_choices"), input_key=valid[identifier])
         except ValueError as exc:
             pending[identifier] = str(exc)
             continue

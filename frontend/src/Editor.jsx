@@ -657,7 +657,9 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     const action = fromAtomsAttrs(ketcher.editor.render.ctab, aid, attrs, true)
     ketcher.editor.update(action)
     setCustomVarInput(label)
-    setCustomVarNotice(`已将选中位置设为 ${label}`)
+    setCustomVarNotice(isBatch && /^X[1-9]\d*$/.test(label)
+      ? `${label} 目前是片段名称。如要限定单个原子的取值，请撤销改名后点「设为 X 位」。`
+      : `已将选中位置设为 ${label}`)
   }
 
   function applyChainLength(minOverride, maxOverride) {
@@ -1067,7 +1069,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
               </select>
             </Field>}
           </>}
-          <p>{isBatch?'添加 R 位时，先画一根键，再选末端原子。框选连接链或环可设为 L 或环A。':
+          <p>{isBatch?'环上只换一个原子，用 X 位选择取值。可替换整段结构时用 R 或 L。添加末端 R 位时先画一根键。':
             canChoose ? '框选连接链或整环，点 L 或环A。选单个原子可直接改名。'
             : '先在画布选中一个原子，再应用自定义名称或点选常用标签。'}</p>
           <div className="drawing-fields">
@@ -1176,7 +1178,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       </div>
     </DecisionDialog>}
     <div className="modal-footer">
-      {error&&<span className="field-error" role="alert">{error}</span>}
+      {error&&<span className={'field-error'+(isBatch?' drawing-error':'')} role="alert">{error}</span>}
       {retrySavedCore&&<button type="button" className="button secondary" disabled={!ready||saving||previewing}
         onClick={retrySaved}>重算已保存的图</button>}
       {cdxmlUrl&&mode!=='split'&&<a className="button secondary" href={cdxmlUrl}>下载当前版本 CDXML</a>}
@@ -1186,7 +1188,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       {isBatch&&mode!=='split'&&<button type="button" className="button secondary" disabled={!ready||saving||previewing||!!selection}
         onClick={()=>save(true)}>设置可变连接位点</button>}
       <button className="button primary" disabled={!ready||saving||previewing||!!selection} onClick={save}>
-        {saving?(previewCore?'正在核对…':'正在保存…'):mode==='split'?'保存拆分方案':submitLabel}
+        {saving?(isBatch?'正在检查通式…':previewCore?'正在核对…':'正在保存…'):mode==='split'?'保存拆分方案':submitLabel}
       </button>
     </div>
   </Modal>

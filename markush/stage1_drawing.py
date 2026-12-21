@@ -477,11 +477,17 @@ def catalog(payload):
 
 def batch_sources(trial, body):
     """Check provenance against server choices, including partial batches after overrides."""
-    if not body.batches:
+    if not body.batches and not body.learned_ids:
         return {}
     plans = {p["id"]:p for p in trial.get("batch_cuts",{}).get("plans",())}
     picks = {k:p.option for p in body.selections for k in p.ids} if hasattr(body,"selections") else None
-    sources = {}
+    # Learned suggestions are ordinary selections with a non-teaching marker.
+    # This marker never authorizes an option, changes a lock or bypasses verification.
+    selected = picks if picks is not None else dict(body.individual)
+    learned = set(body.learned_ids)
+    if len(learned) != len(body.learned_ids) or any(not selected.get(k) for k in learned):
+        raise Stage1Conflict("批量填入的编号与选择不符，请重新核对。")
+    sources = {k:"按拆分规则批量填入" for k in sorted(learned)}
     for batch in body.batches:
         plan = plans.get(batch.strategy)
         for key in batch.ids:
@@ -594,7 +600,9 @@ def drawing_summary(records, trial, groups, applied, manual, excluded, undo, out
         rows.append(dict(line=r["line"], id=key, status=status, retained=retained,
                          review=key in concerns, reason="、".join(r["problems"]) or detail.get("reason", ""),
                          code=detail.get("code"), choices=detail.get("options", 0)))
+    retained_centers = len(set(applied).intersection(outcome.get("input_chirality", {})))
     return dict(total=len(rows), applied=len(applied), verified=len(outcome["verified_ids"]),
+                **({"retained_chirality": retained_centers} if retained_centers else {}),
                 formula=drawing_key(trial),
                 retained=sum(bool(r["retained"]) for r in rows), rows=rows)
 
@@ -631,7 +639,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     if body.scope_option:
         if trial.get("positions"):
             raise Stage1Conflict("可变位点请按实际命中的连接图核对范围。")
-        if body.batches:
+        if body.batches or body.learned_ids:
             raise Stage1Conflict("整批切法不能与另一种范围方案同时采用。")
         from .drawing_alternatives import scope_plan
         return scope_plan(batch, previous, records, prior, history, decisions, trial, body)
@@ -648,7 +656,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     else:
         for key, terms in applied.items():
             if key not in rows or rebuild(formula["core"], terms, x_sites=atom_variable_count(formula),
-                                         atom_choices=formula["atom_choices"]) != rows[key]["key"]:
+                                         atom_choices=formula["atom_choices"], input_key=rows[key]["key"]) != rows[key]["key"]:
                 raise Stage1Conflict("有取值未能按编号还原，不能应用该方案。")
     groups = _merge(previous, formula, applied, undo, history,targets=targets)
     sources = batch_sources(trial, body)

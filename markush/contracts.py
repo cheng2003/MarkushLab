@@ -87,6 +87,7 @@ class DrawingIllustration(DrawingAssist):
 
 
 class DrawingScratch(DrawingAssist):
+    learned_ids: list[str] = Field(default_factory=list, max_length=1000, exclude_if=lambda ids: not ids)
     batches: list[DrawingBatch] = Field(default_factory=list, max_length=1000)
     previous_token: str | None = Field(None, max_length=80)
     individual: list[tuple[str,str]] = Field(default_factory=list, max_length=1000)
@@ -102,12 +103,20 @@ class DrawingChoice(Strict):
 
 
 class DrawingPreview(DrawingAssist):
+    learned_ids: list[str] = Field(default_factory=list, max_length=1000, exclude_if=lambda ids: not ids)
     batches: list[DrawingBatch] = Field(default_factory=list, max_length=1000)
     scope_option: Literal["direct","terminal_h"] | None = None
     selections: list[DrawingChoice] = Field(default_factory=list, max_length=1000)
     excluded_ids: list[str] = Field(default_factory=list, max_length=1000)
     undo_ids: list[str] = Field(default_factory=list, max_length=1000)
     lock: bool = Field(False, strict=True)
+
+
+class DrawingLesson(DrawingPreview):
+    example_ids: list[str] = Field(default_factory=list, max_length=1000)
+    held_ids: list[str] = Field(default_factory=list, max_length=1000)
+    use_model: bool = Field(False, strict=True)
+    consent: bool = Field(False, strict=True)
 
 
 class DrawingApply(Strict):

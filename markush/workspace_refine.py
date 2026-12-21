@@ -64,7 +64,8 @@ def refinements(trial, records, *, seconds=4, rounds=3):
                 if not confirmed or confirmed["core"] != option["core"]:
                     continue
                 if any(rebuild(formula["core"], terms,
-                               x_sites=formula.get("x_sites",0), atom_choices=formula.get("atom_choices")) != rows[k]["key"]
+                               x_sites=formula.get("x_sites",0), atom_choices=formula.get("atom_choices"),
+                               input_key=rows[k]["key"]) != rows[k]["key"]
                        for k,terms in auto.items()):
                     continue
             except (ValueError, RuntimeError, KeyError):

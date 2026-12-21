@@ -243,7 +243,7 @@ def _trace_assignment(record, group):
         result["sub_definitions"] = nested
     try:
         product = rebuild_molecule(group["core"], parts, x_sites=atom_variable_count(group),
-                                   atom_choices=group.get("atom_choices"), trace=True)
+                                   atom_choices=group.get("atom_choices"), trace=True, input_key=record["key"])
     except ValueError as error:
         return {**result, "status": "rebuild_failed", "reason": str(error)}
     if identity(product) != record["key"]:

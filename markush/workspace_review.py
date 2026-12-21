@@ -148,6 +148,9 @@ def review_data(records, rules, result, decisions):
                    candidates=info.get("choices", 0), code=code, groups=[a["group"] for a in trace["assignments"]],
                    candidate_groups=[name for name, key in signatures.items()
                                      if info and (not info.get("formula") or info["formula"] == key)])
+        if identifier in result.get("input_chirality", {}) and identifier in verified:
+            from .input_chirality import input_center_labels
+            row["input_centers"] = input_center_labels(record) or "按原分子保留"
         rows.append(row)
         for assignment in trace["assignments"]:
             number = groups[assignment["group"]]

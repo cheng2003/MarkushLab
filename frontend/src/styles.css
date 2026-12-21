@@ -398,6 +398,14 @@ input::placeholder,textarea::placeholder { color: #829092; }
 .dialog-form { padding: 15px 18px 18px; }
 .modal-footer { display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding: 6px 0 0; }
 .modal > .modal-footer { padding: 12px 16px; }
+.modal-footer .drawing-error {
+  flex: 1 1 260px;
+  overflow-wrap: anywhere;
+  padding: 7px 10px;
+  border-left: 3px solid currentColor;
+  background: #fff3ef;
+  line-height: 1.5;
+}
 .modal.adjustable > .modal-footer { position: sticky; bottom: 0; z-index: 2; flex-shrink: 0; flex-wrap: wrap; border-top: 1px solid var(--line); background: #fff; }
 .code-area { width: 100%; background: #f7faf8; font-size: 12px; }
 .ketcher-shell { grid-area: canvas; min-width: 0; min-height: 0; padding: 4px; border-radius: 8px; border: 1px solid var(--line); background: #fff; overscroll-behavior: contain; }

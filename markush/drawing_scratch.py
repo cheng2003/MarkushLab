@@ -16,10 +16,13 @@ def job_payload(formula, head, preference, rules_digest, records, context, *, pi
     core = molecule(formula["core"])
     if core and any(not a.GetAtomicNum() and (a.GetDegree() > 1 or
             any(not n.GetAtomicNum() for n in a.GetNeighbors())) for a in core.GetAtoms()):
-        payload["joint_networks"] = 1
+        from .chem_links import has_aromatic_port
+        payload["joint_networks"] = 2 if has_aromatic_port(core) else 1
     if core and any(not a.GetAtomicNum() and a.GetDegree() == 1 and a.GetNeighbors()[0].IsInRing()
                     and a.GetBonds()[0].GetBondTypeAsDouble() == 2 for a in core.GetAtoms()):
         payload["ring_search"] = 1
+    if any("@" in (r.get("key") or "") for r in records):
+        payload["input_chirality"] = 1
     if pins:
         payload["pins"] = pins
         # Distinguish a fresh trial from a pre-existing private selection.

@@ -218,7 +218,7 @@ def verified_cut(group, parts, target, join):
         raise CandidateSearchLimit("候选片段超过长度或数量上限，请核对变量边界。")
     try:
         return join(group["core"], parts, x_sites=atom_variable_count(group),
-                    atom_choices=group.get("atom_choices")) == target
+                    atom_choices=group.get("atom_choices"), input_key=target) == target
     except ChemicalExclusion:
         return False
     except (RuntimeError, ValueError) as error:

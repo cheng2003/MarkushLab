@@ -228,6 +228,9 @@ def drawing_router(edits, worker, current, local_trials):
         def compare(request):
             return drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,request)
         report = assist(batch,previous,records,prior,history,decisions,trial,body,compare)
+        if trial["families"] and (trial.get("cut_ids") or trial.get("reviewed_cut_ids")):
+            from ..workspace_advice import can_advise
+            report["lesson_ai"] = can_advise("assignments")
         if trial.get("network"):
             from ..workspace_advice import can_advise
             report["network_ai"] = can_advise("assignments")
@@ -268,6 +271,23 @@ def drawing_router(edits, worker, current, local_trials):
             from ..drawing_advisor import combined_interpretation
             report["combined"] = combined_interpretation(tools,report,began)
         return report
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/learn")
+    def learn_drawing(project: str, batch: str, body: c.DrawingLesson, user=Depends(preview_user(current))):
+        from ..drawing_lesson import learn
+        from ..workspace_advice import can_advise
+        if body.use_model and not (body.consent and can_advise("assignments")):
+            raise HTTPException(403, "未授权本次 AI 分析，请使用本机核对。")
+        source, *snapshot = drawing_snapshot(project,batch,body,user)
+
+        def fresh():
+            return (not ai_preview.cancelled() and (not body.use_model or can_advise("assignments"))
+                    and drawing_snapshot(project,batch,body,user)[0] == source)
+
+        result = learn(batch, *snapshot, body, fresh)
+        if not fresh():
+            raise HTTPException(409, "通式或授权已更新，请重新预览。")
+        return result
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/compare")
     def compare_drawing(project: str, batch: str, body: c.DrawingComparison, user=Depends(preview_user(current))):

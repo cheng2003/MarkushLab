@@ -149,6 +149,6 @@ def validate_applied(trial, body, applied, rows):
     targets = selected_cases(trial,body,applied)
     for key, group in targets.items():
         if key not in rows or rebuild(group["core"],applied[key],x_sites=atom_variable_count(group),
-                                      atom_choices=group["atom_choices"])!=rows[key]["key"]:
+                                      atom_choices=group["atom_choices"], input_key=rows[key]["key"])!=rows[key]["key"]:
             raise Stage1Conflict("该编号无法按所选位置回拼，不能保存。")
     return targets

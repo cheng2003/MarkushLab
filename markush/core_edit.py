@@ -20,15 +20,16 @@ from .stage1_mutations import combo_key, inherited_limit_owners, migrate_limits
 from .stage1_candidates import concrete_core, possible_absences, solve_rows, split_concrete
 
 
-def _rebuild(group, terms):
-    return rebuild(group["core"], terms, x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices"))
+def _rebuild(group, terms, key=None):
+    return rebuild(group["core"], terms, x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices"),
+                   input_key=key)
 
 
 def _valid(group, terms, key):
     if terms is None:
         return False
     try:
-        return _rebuild(group, terms) == key
+        return _rebuild(group, terms, key) == key
     except (ValueError, RuntimeError):
         return False
 
@@ -151,7 +152,7 @@ def _remap(group, before, records, removed, added, drop_x, move, mapping, reject
             if not _valid(before, parts, row["key"]):
                 continue
             try:
-                if _rebuild(group, parts) != row["key"]:
+                if _rebuild(group, parts, row["key"]) != row["key"]:
                     tentative[key] = parts
             except (ValueError, RuntimeError):
                 pass

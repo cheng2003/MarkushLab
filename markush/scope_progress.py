@@ -76,7 +76,7 @@ def advance(assessment, rules, records, evidence):
         raise Stage1Conflict("成文内容已变化，请重新预检。")
     before = evidence.size
     scope = audit_stage1_scope(records,rules,[],content=content,claim_ranges=result["claim_ranges"],
-                               limit=SLICE_LIMIT,memo=evidence)
+                               limit=SLICE_LIMIT,memo=evidence,input_chirality=result.get("input_chirality"))
     # The first slice may be shorter than the original quick search. Preserve
     # its stronger lower bounds while accumulating independently verified tuples.
     old = {r["claim_id"]:r for r in previous["claim_checks"]}

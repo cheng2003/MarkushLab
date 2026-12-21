@@ -210,6 +210,8 @@ def render(view, sections, columns, blocks, *, editable=False):
                 if column["values"]:
                     variable_heading(column)
                     actual(column, index=True)
+        if any(row.get("input_centers") for row in view["rows"]):
+            doc.add_paragraph("原始手性按各编号的具体结构标注。原子序号从 1 开始，按导入结构解析后的顺序排列。")
         audit_labels = {"verified": "还原一致", "review": "待核对", "invalid": "输入异常",
                         "ambiguous": "多种归属待确认", "unconfirmed": "切口待确认",
                         "excluded": "已排除或撤回", "incomplete": "未核完", "unassigned": "未匹配", "unverified": "还原待核对"}
@@ -222,6 +224,8 @@ def render(view, sections, columns, blocks, *, editable=False):
                     for c in columns for n, value in enumerate(c["values"]) if row["line"] in value["lines"]]
             status = audit_labels.get(row["status"], "待核对")
             note = "，".join([status, row["wording"], *filter(None, row["reasons"])])
+            if row.get("input_centers"):
+                note += "。原始手性 " + row["input_centers"]
             for cell, value in zip(table.add_row().cells, [str(row["line"]), row["id"], note, "、".join(refs)]):
                 cell.text = value or "—"
     data = save_checked(doc)

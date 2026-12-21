@@ -56,7 +56,7 @@ def linked_router(edits, current, local_trials):
         assignments = {k: parts for k, parts in original["assignments"].items() if k in identifiers}
         try:
             if any(rebuild(original["core"], parts, x_sites=atom_variable_count(original),
-                           atom_choices=original.get("atom_choices")) != keys.get(identifier)
+                           atom_choices=original.get("atom_choices"), input_key=keys.get(identifier)) != keys.get(identifier)
                    for identifier, parts in assignments.items()):
                 return None
         except (ValueError, RuntimeError):

@@ -110,7 +110,7 @@ def _stereo_gap(original, completed, parts, target, *, can_suggest):
     before, after = molecule(original), molecule(completed)
     if not _stereo_extension(before, after):
         return None
-    observed = rebuild(original, parts)
+    observed = rebuild(original, parts, input_key=target)
     if observed == target or _without_stereo(molecule(observed)) != _without_stereo(molecule(target)):
         return None
     if rebuild(completed, parts) != target:
@@ -123,7 +123,7 @@ def _stereo_gap(original, completed, parts, target, *, can_suggest):
 
 
 def drawing_assignments(split, records, concrete, *, can_suggest):
-    """Keep inferred stereochemistry in review and out of the drawn assignments."""
+    """Keep the drawing fixed. Input-only tetrahedra are checked per record."""
     keys = {row["id"]:row["key"] for row in records}
     for sub in split["groups"]:
         completed = sub.get("core")
@@ -175,6 +175,42 @@ def _concrete_anchors(group, concrete, variables, vacancies):
             for (name, index, kind), port in multi_anchor_ports(ordered).items()}
 
 
+def _split_aromatic_projection(group, records, core, concrete, variables, vacancies):
+    """Keep the drawn port directions when X changes the aromatic traversal.
+
+    X changes elements only. An allowed vacancy removes an ordinary leaf, never
+    an anchor or a linked site. Track source indices even on symmetric rings.
+    """
+    from .standalone_sites import decompose_on_scaffold
+
+    projected = concrete_core(group, variables)
+    for atom in projected.GetAtoms():
+        atom.SetIntProp("_origin", atom.GetIdx())
+    projected = remove_vacant(projected, [absent_site(v) for v in vacancies], group.get("atom_choices"))
+    Chem.SanitizeMol(projected)
+    if serialize_draft_mol(projected) != concrete:
+        raise ReconstructionUncertain("具体化后的环系与预期结构不一致。")
+    indices = {a.GetIntProp("_origin"): a.GetIdx() for a in projected.GetAtoms()}
+    layout = linked_r_layout(core)
+    for entries in layout.values():
+        for entry in entries:
+            b = core.GetBondWithIdx(entry["bond_index"])
+            start, end = indices.get(b.GetBeginAtomIdx()), indices.get(b.GetEndAtomIdx())
+            bond = projected.GetBondBetweenAtoms(start, end) if start is not None and end is not None else None
+            if (bond is None or bond.GetBondType() != b.GetBondType()
+                    or bond.IsInRing() != b.IsInRing()):
+                raise ReconstructionUncertain("环内变量的连接位置或键型发生变化，请核对 X 位取值。")
+            entry["bond_index"] = bond.GetIdx()
+            if entry["atom_index"] is not None:
+                entry["atom_index"] = indices[entry["atom_index"]]
+
+    def verify(parts, key):
+        return rebuild(group["core"], [*variables, *vacancies, *parts], input_key=key,
+                       x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices"))
+
+    return decompose_on_scaffold(records, concrete, projected, layout, verify)
+
+
 def split_concrete(group, records, concrete, variables, vacancies):
     """Return concrete cuts in the port namespace of the original drawing.
 
@@ -189,11 +225,16 @@ def split_concrete(group, records, concrete, variables, vacancies):
     if variables and not vacancies and not draft_attachment_atoms(molecule(group["core"])):
         from .chemistry import identity
         target = identity(molecule(concrete))
-        return [(row["id"], list(variables)) for row in records if row["key"] == target], []
+        return [(row["id"], list(variables)) for row in records if row["key"] == target or
+                ("@" in row["key"] and rebuild(concrete, [], input_key=row["key"]) == row["key"])], []
 
+    from .chem_links import has_aromatic_port
     mapping = {}
-    if concrete != group["core"]:
-        core = molecule(group["core"])
+    split = None
+    core = molecule(group["core"])
+    if variables and has_aromatic_port(core) and not chain_length_sites(core):
+        split = _split_aromatic_projection(group, records, core, concrete, variables, vacancies)
+    elif concrete != group["core"]:
         original = internal_connections(core)
         actual = internal_connections(molecule(concrete))
         anchors = multi_anchor_ports(core)
@@ -207,7 +248,8 @@ def split_concrete(group, records, concrete, variables, vacancies):
     def restore(parts):
         return [*variables, *vacancies, *remap_ports(parts, mapping)]
 
-    split = decompose(records, concrete, collect_choices=True)
+    if split is None:
+        split = decompose(records, concrete, collect_choices=True)
     can_suggest = concrete == group["core"] and not variables and not vacancies
     assignments = [(key, restore(parts)) for key, parts in drawing_assignments(
         split, records, concrete, can_suggest=can_suggest)]
@@ -414,8 +456,8 @@ def _solve_options(group, rows, x_options):
             incomplete.add(identifier)
             return
         try:
-            built = rebuild(group["core"], parts, x_sites=count, atom_choices=choices)
             target = rows[identifier]["key"]
+            built = rebuild(group["core"], parts, x_sites=count, atom_choices=choices, input_key=target)
             if built != target:
                 # Competing cuts at one atom can require different stereo
                 # drawings. Explain the gap without choosing the R numbering.

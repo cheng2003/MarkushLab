@@ -178,16 +178,16 @@ def core_site_labels(core_or_smiles):
     }
 
 
-def _verify_drawn_connections(source, text):
+def _verify_drawn_connections(source, text, *, params=None):
     """Follow the writer's atom permutation, including labels on symmetric anchors."""
     import json
 
     parsed = molecule(text)
-    if not source.HasProp("_smilesAtomOutputOrder"):
-        # The CX writer operates on an internal copy. Reproduce its canonical traversal.
-        Chem.MolToSmiles(source, Chem.SmilesWriteParams())
+    if params is not None or not source.HasProp("_smilesAtomOutputOrder"):
+        # The CX writer operates on an internal copy. Do not reuse an earlier traversal.
+        Chem.MolToSmiles(source, params or Chem.SmilesWriteParams())
     order = json.loads(source.GetProp("_smilesAtomOutputOrder"))
-    failure = "画布转为通式时连接发生变化，请核对变量编号、骨架端点和键型后重新载入。"
+    failure = "通式转换后无法还原原图，已暂停预览。请核对变量编号、连接端点和环内键型。"
     if (not parsed or parsed.GetNumAtoms() != source.GetNumAtoms()
             or parsed.GetNumBonds() != source.GetNumBonds() or len(order) != source.GetNumAtoms()):
         raise ValueError(failure)
@@ -218,13 +218,25 @@ def serialize_draft_mol(mol, *, verify_connections=False):
             else:
                 atom.SetProp("atomLabel", label)
                 has_custom = True
-    if has_custom:
-        text = Chem.MolToCXSmiles(cleaned, Chem.SmilesWriteParams(), Chem.CXSmilesFields.CX_ATOM_LABELS)
-    else:
-        text = Chem.MolToSmiles(cleaned, isomericSmiles=True, canonical=True)
-    if verify_connections:
-        _verify_drawn_connections(cleaned, text)
-    return text
+    # Implicit aromatic bonds next to two or more wildcard atoms may be read
+    # back as a different, non-aromatic ring. Protect every normalization pass,
+    # including concrete X variants, not just the initial canvas conversion.
+    aromatic_site = any(not a.GetAtomicNum() and a.GetIsAromatic() for a in cleaned.GetAtoms())
+    params = Chem.SmilesWriteParams()
+    for explicit in (False, True):
+        params.allBondsExplicit = explicit
+        if has_custom:
+            text = Chem.MolToCXSmiles(cleaned, params, Chem.CXSmilesFields.CX_ATOM_LABELS)
+        else:
+            text = Chem.MolToSmiles(cleaned, params)
+        if verify_connections or aromatic_site:
+            try:
+                _verify_drawn_connections(cleaned, text, params=params if has_custom else None)
+            except ValueError:
+                if not explicit and aromatic_site:
+                    continue
+                raise
+        return text
 
 
 def read_molfile_with_custom_labels(molfile, *, original_isotopes=None, auto_number=True):

@@ -64,7 +64,7 @@ def suggest_length(trial, records):
                     continue
                 verified, pending = solve_rows(dict(core=proposed), records)
                 if pending or any(combo_key(verified[r["id"]]) != combo_key(assignments[r["id"]])
-                                  or rebuild(proposed, verified[r["id"]]) != r["key"] for r in records):
+                                  or rebuild(proposed, verified[r["id"]], input_key=r["key"]) != r["key"] for r in records):
                     continue
                 found[proposed] = dict(core=proposed, kind="length", label=label, after=len(records),
                                        recovered_ids=missing, lengths=lengths,

@@ -248,7 +248,7 @@ def verify_layout(records, proposed, *, deadline=None):
                     continue
                 try:
                     same = rebuild(proposed.core, fragments, x_sites=proposed.x_sites,
-                                   atom_choices=proposed.atom_choices) == row["key"]
+                                   atom_choices=proposed.atom_choices, input_key=row["key"]) == row["key"]
                 except (CandidateSearchLimit, ReconstructionUncertain):
                     return _limited("unresolved", row["id"])
                 except ValueError:

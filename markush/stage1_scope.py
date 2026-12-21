@@ -96,6 +96,7 @@ class _Audit:
         self.novel = 0
         self.targets, self.limit = targets, limit
         self.products = defaultdict(set)
+        self.listed = {}
         self.extras = defaultdict(set)
         self.examples = {}
         self.matrix = [] if matrix else None
@@ -175,19 +176,22 @@ class _Audit:
             return True
         if witness and domain.seed is None:
             domain.seed = parts
-        self.products[claim].add(key)
-        if not d["partial"] and claim in self.targets and key not in self.targets[claim]:
-            domain.expanded = True
-            self.extras[claim].add(key)
-            item = dict(smiles=key,claim_id=claim,group=d["name"],fragments=parts)
-            # A repeated structure can have multiple claim occurrences. Report
-            # its identity once, without allocating an example for every product.
-            if key not in self.examples and len(self.examples)<MAX_SCOPE_EXAMPLES:
-                self.examples[key] = {**item,"claim_ids":[]}
-            if key in self.examples and claim not in self.examples[key]["claim_ids"]:
-                self.examples[key]["claim_ids"].append(claim)
-            if self.matrix is not None and len(self.matrix)<MAX_MATRIX_CELLS:
-                self.matrix.append(item)
+        observed = self.listed.get((d["name"], d["core"]))
+        products = observed(parts, key, info["review"]) if observed else (key,)
+        for key in products:
+            self.products[claim].add(key)
+            if not d["partial"] and claim in self.targets and key not in self.targets[claim]:
+                domain.expanded = True
+                self.extras[claim].add(key)
+                item = dict(smiles=key,claim_id=claim,group=d["name"],fragments=parts)
+                # A repeated structure can have multiple claim occurrences. Report
+                # its identity once, without allocating an example for every product.
+                if key not in self.examples and len(self.examples)<MAX_SCOPE_EXAMPLES:
+                    self.examples[key] = {**item,"claim_ids":[]}
+                if key in self.examples and claim not in self.examples[key]["claim_ids"]:
+                    self.examples[key]["claim_ids"].append(claim)
+                if self.matrix is not None and len(self.matrix)<MAX_MATRIX_CELLS:
+                    self.matrix.append(item)
         return True
 
     def witnesses(self, domain):
@@ -261,7 +265,7 @@ class _Audit:
 
 
 def audit_stage1_scope(records, rules, listed_structures, *, limit=MAX_SCOPE_COMBINATIONS, content=None,
-                       claim_ranges=None, memo=None):
+                       claim_ranges=None, memo=None, input_chirality=None):
     """Check each clause independently. Only independent clauses cover the input batch."""
     if content is None:
         content = stage1_claim_body(rules,stage1_draft(rules),include_scope=True)
@@ -314,6 +318,10 @@ def audit_stage1_scope(records, rules, listed_structures, *, limit=MAX_SCOPE_COM
     # Absence from a truncated list does not prove a structure is extra.
     comparable = {k:v for k,v in targets.items() if not ranges.get(k, {}).get("listing_truncated")}
     audit = _Audit(comparable,limit,matrix,memo)
+    if input_chirality:
+        from .input_chirality import listed_products
+        audit.listed = {(g["name"], g["core"]): listed_products(g, input_chirality, expected)
+                        for g in rules["groups"]}
     for domain in prepared:
         audit.witnesses(domain)
     # Prioritize all listed rows, then give each domain a turn before spending

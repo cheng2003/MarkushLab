@@ -184,7 +184,7 @@ def _proposal(rules, group, records, prior, key, body, protections, config, frag
             if linked and combo_key(updated) == combo_key(parts):
                 raise ValueError("与当前切口相同")
             if rebuild(new_core, updated, x_sites=atom_variable_count(group),
-                       atom_choices=group.get("atom_choices")) != targets[identifier]:
+                       atom_choices=group.get("atom_choices"), input_key=targets[identifier]) != targets[identifier]:
                 raise ValueError("原分子还原不一致")
             updates[identifier] = updated
             changes.append(dict(id=identifier, near=values[0], far=values[-1], values=values))

@@ -203,6 +203,7 @@ function Inspector({onShowIssue,workspace,current,row,column,cell,item,onCut,onA
       {!!cell?.attachments?.length&&<button className="text-button" onClick={()=>{setHighlight(undefined);setMarked(!marked)}}>
         {marked?'显示片段':'定位连接端'}</button>}
     </div>
+    {current.input_centers&&<small title="原子序号按导入结构解析后的顺序，从 1 开始">原始手性 · {current.input_centers}</small>}
     {onShowIssue&&column&&!cell&&<p className="v2-warn">当前编号无 {column.label} 取值
       {reviewIssue&&<button className="text-button" onClick={onShowIssue}>查看此条异常</button>}</p>}
     {item&&<div className="ws-current"><Value item={item}/><div><b>{column.label}</b>

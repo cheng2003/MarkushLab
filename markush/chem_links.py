@@ -1,7 +1,7 @@
 """Validate attachment ports and parse linked substituent values."""
 from collections import defaultdict
 from itertools import count
-from .term_semantics import remove_vacant
+from .term_semantics import vacant_endpoint
 from rdkit import Chem, rdBase
 from .chem_input import molecule
 from .chem_sites import (
@@ -140,13 +140,18 @@ def validate_linked_r_values(layout, values, outer_bonds):
     return fragments
 
 
-def cut_linked_r_sites(core, layout, *, vacant=(), atom_choices=None):
+def cut_linked_r_sites(core, layout, *, vacant=(), atom_choices=None, vacancy_source=None):
+    # Atom indices are unchanged by kekulization and FragmentOnBonds. Check
+    # aromatic N before the cut and delete its vacant leaves with the dummies.
+    if len(set(vacant)) != len(vacant):
+        raise ValueError("同一 R 位重复声明不存在。")
+    source = core if vacancy_source is None else vacancy_source
+    remove = {vacant_endpoint(source, n, atom_choices).GetIdx() for n in vacant}
     core = cut_form(core)
     cuts = {entry["bond_index"]: entry["port"] for ports in layout.values() for entry in ports}
     # Cutting the existing bonds preserves stereochemistry around the scaffold atoms.
     scaffold = Chem.RWMol(Chem.FragmentOnBonds(core, list(cuts), dummyLabels=[(port, port) for port in cuts.values()]))
     linked_sites = {int(site[1:]) for site in layout}
-    remove = set()
     for atom in core.GetAtoms():
         if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() in linked_sites:
             index = atom.GetIdx()
@@ -158,10 +163,7 @@ def cut_linked_r_sites(core, layout, *, vacant=(), atom_choices=None):
             atom.SetIsotope(0)
     for index in sorted(remove, reverse=True):
         scaffold.RemoveAtom(index)
-    # Use the original bond indices for the cuts. Then remove only explicitly
-    # absent, validated aromatic-N positions before testing the intermediate
-    # scaffold: neutral aromatic N cannot retain a temporary third bond.
-    result = remove_vacant(scaffold.GetMol(), vacant, atom_choices)
+    result = scaffold.GetMol()
     with rdBase.BlockLogs():
         if Chem.SanitizeMol(result, catchErrors=True):
             raise ValueError("相连 R 位切分后无法保留有效的骨架连接。")

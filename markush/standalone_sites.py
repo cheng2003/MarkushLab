@@ -61,9 +61,10 @@ def _bond_matches(mol_bt, is_arom, req_bt):
     return req_bt in ("SINGLE", "DOUBLE")
 
 
-def _prepare_core(core):
+def _prepare_core(core, layout=None):
     """Extract scaffold components, port definitions, and direct-bond eligibility."""
-    layout = linked_r_layout(core)
+    if layout is None:
+        layout = linked_r_layout(core)
     networks = variable_networks(layout, reverse=search_order.get() == "rings")
     if not networks:
         raise ValueError("没有可识别的多端变量。")
@@ -445,7 +446,7 @@ def _partial_ordinary_fragments(mol, order, spec):
     return sorted(recognized)
 
 
-def _solve_placement(mol, row_key, canonical, order, spec, deadline, budget):
+def _solve_placement(mol, row_key, verify, order, spec, deadline, budget):
     """Enumerate verified port assignments for one scaffold placement."""
     matched = set(order)
     mol_to_bare = {m_idx: b_idx for b_idx, m_idx in enumerate(order)}
@@ -635,7 +636,7 @@ def _solve_placement(mol, row_key, canonical, order, spec, deadline, budget):
                             if budget[0] < 0 or time.monotonic() >= deadline:
                                 raise _SearchLimited()
                         try:
-                            if rebuild(canonical, parts) == row_key:
+                            if verify(parts, row_key) == row_key:
                                 results.append((parts, ownership))
                         except ChemicalExclusion:
                             continue
@@ -689,7 +690,13 @@ def decompose_standalone(records, core_text, name="系列", selected_ids=None):
         raise ValueError("无法解析候选骨架 SMILES。请检查括号配对与键型，R 位可写作 [*:1]、[R1]、R1 或 *。")
     canonical = serialize_draft_mol(core)
     core = molecule(canonical)
-    spec = _prepare_core(core)
+    return decompose_on_scaffold(records, canonical, core, None, lambda parts, key: rebuild(canonical, parts, input_key=key),
+                                   name=name, selected_ids=selected_ids)
+
+
+def decompose_on_scaffold(records, canonical, core, layout, verify, *, name="系列", selected_ids=None):
+    """Match a projected scaffold while verifying complete cuts on the original drawing."""
+    spec = _prepare_core(core, layout)
 
     rows = [
         row for row in records
@@ -724,7 +731,7 @@ def decompose_standalone(records, core_text, name="系列", selected_ids=None):
             for order in placements:
                 if time.monotonic() >= deadline:
                     raise _SearchLimited()
-                found = _solve_placement(mol, row["key"], canonical, order, spec, deadline, budget)
+                found = _solve_placement(mol, row["key"], verify, order, spec, deadline, budget)
                 for candidate, ownership in found:
                     sol_key = combo_key(candidate)
                     solutions.setdefault(sol_key, candidate)

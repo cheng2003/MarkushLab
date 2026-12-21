@@ -66,8 +66,17 @@ def test_negative_controls_are_not_inferred_from_a_successful_rebuild():
     assert not free_permutations(dict(core="NC([*:1])([*:2])O", sub_definitions={"R1": {}}))
     assert not free_permutations(dict(core="NC([*:1])([*:2])O |$;;环A;;$|"))
     assert not free_permutations(dict(core="NC([*:1])([*:2])O |$;;R3a;;$|"))
-    stereo, auto, _ = evaluate(dict(core="NC([*:1])([*:2])O"), samples("N[C@](F)(Cl)O"))
-    assert not auto and not stereo["verified"] and stereo["unresolved"]
+    # Both cuts now rebuild with the source tetrahedron. The drawing still
+    # cannot decide which branch belongs to R1, so never auto-fold the pair.
+    group = dict(core="NC([*:1])([*:2])O")
+    rows = samples("N[C@](F)(Cl)O")
+    stereo, auto, waiting = evaluate(group, rows)
+    assert not auto and not stereo["equivalent"] and stereo["ambiguous"] == ["a0"]
+    assert len(waiting["a0"]["options"]) == 2
+    for parts in waiting["a0"]["options"]:
+        assert rebuild(group["core"], parts, input_key=rows[0]["key"]) == rows[0]["key"]
+    conflict, auto, _ = evaluate(dict(core="N[C@](F)([*:2])O"), samples("N[C@@](F)(Cl)O"))
+    assert not auto and not conflict["verified"] and conflict["unresolved"]
 
 
 def test_incomplete_and_truncated_rows_never_collapse_or_gain_evidence(monkeypatch):

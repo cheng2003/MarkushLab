@@ -13,12 +13,13 @@ from .chem_sites import (
 )
 from .chem_links import (
     linked_r_layout, split_linked_r_values, linked_r_outer_bonds, direct_bond_type,
-    validate_linked_r_values, cut_linked_r_sites,
+    validate_linked_r_values, cut_linked_r_sites, cut_form,
 )
 
 
-def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None):
-    result = rebuild_molecule(core_text, fragments, x1=x1, x_sites=x_sites, atom_choices=atom_choices)
+def rebuild(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None, input_key=None, evidence=None):
+    result = rebuild_molecule(core_text, fragments, x1=x1, x_sites=x_sites, atom_choices=atom_choices,
+                              input_key=input_key, evidence=evidence)
     try:
         return identity(result)
     except RuntimeError as exc:
@@ -125,7 +126,10 @@ def validate_chain_terms(core, fragments):
                 raise ChainDomainError(f"R{site} 的取值不符合 C{low}-C{high} 直链碳链及连接端要求。")
 
 
-def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None, trace=False):
+def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None, trace=False,
+                     input_key=None, evidence=None):
+    retain = bool(input_key and "@" in input_key)
+    trace = trace or retain
     core = molecule(core_text)
     if not core:
         raise ValueError("无法解析骨架。")
@@ -141,8 +145,14 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
     layout = linked_r_layout(core) if values else {}
     count = x_sites or int(x1)
     ch_sites = set()
+    source = core
     if count:
         positions = atom_variable_positions(core, count, atom_choices=atom_choices)
+        if layout:
+            # Assign the same Kekulé form as the ports *before* changing X maps
+            # or elements. Re-kekulizing after substitution can reverse a cut.
+            core = cut_form(core)
+            positions = {n: core.GetAtomWithIdx(a.GetIdx()) for n, a in positions.items()}
         chosen = {}
         substituents = []
         for part in fragments:
@@ -160,6 +170,12 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
                 raise ValueError(f"整组组合缺少 X{number} 的取值。")
             atom.SetAtomMapNum(0)
             set_x1_element(atom, ELEMENT_VALUES[chosen[number]])
+            if source is not core:
+                # Validate missing substituents against the still aromatic,
+                # substituted structure, before the ring is opened.
+                original = source.GetAtomWithIdx(atom.GetIdx())
+                original.SetAtomMapNum(0)
+                set_x1_element(original, ELEMENT_VALUES[chosen[number]])
             if chosen[number] == "CH":
                 atom.SetIntProp(CH_SITE, number)
                 ch_sites.add(number)
@@ -182,7 +198,8 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
         if set(vacant) - outer.keys():
             raise ValueError("缺省连接只能指定原通式中的普通末端 R 位。")
         internal_ports.update(entry["port"] for ports in layout.values() for entry in ports if entry["atom_index"] is None)
-        core = cut_linked_r_sites(core, layout, vacant=vacant, atom_choices=atom_choices)
+        core = cut_linked_r_sites(core, layout, vacant=vacant, atom_choices=atom_choices,
+                                  vacancy_source=source)
     else:
         core = remove_vacant(core, vacant, atom_choices)
     fragments = connected
@@ -245,6 +262,9 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
         if len(Chem.GetMolFrags(result)) != 1 or any(a.GetAtomicNum() == 0 for a in result.GetAtoms()):
             raise ValueError("回拼残留未连接的片段。")
         validate_ch_sites(result, ch_sites)
+        if retain:
+            from .input_chirality import retain_input_centers
+            return retain_input_centers(result, molecule(core_text), input_key, evidence)
         return result
     except RuntimeError as exc:
         raise ReconstructionUncertain("回拼未能核完，请复核连接原子、键型或化合价。") from exc

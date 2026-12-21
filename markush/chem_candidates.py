@@ -43,7 +43,8 @@ def validate_candidates(records, candidates):
         # Each assigned combination is also a listed combination. Exact per-ID
         # reconstruction proves the group ships the same finite structure set.
         for number, fragments in assignments.items():
-            if rebuild(group["core"], fragments, x_sites=atom_variable_count(group), atom_choices=group.get("atom_choices")) != rows[number]["key"]:
+            if rebuild(group["core"], fragments, x_sites=atom_variable_count(group),
+                       atom_choices=group.get("atom_choices"), input_key=rows[number]["key"]) != rows[number]["key"]:
                 raise ValueError("候选分组逐编号回拼不一致。")
 
 

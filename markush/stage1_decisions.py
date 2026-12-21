@@ -98,7 +98,7 @@ def _equivalent_locks(previous, draft, decisions, *, restore_records=None):
             if products is not None:
                 try:
                     if any(rebuild(g["core"], g["assignments"][key], x_sites=atom_variable_count(g),
-                                   atom_choices=g.get("atom_choices")) != products.get(key) for g in (a,b)):
+                                   atom_choices=g.get("atom_choices"), input_key=products.get(key)) != products.get(key) for g in (a,b)):
                         continue
                 except (ValueError, RuntimeError, OverflowError):
                     continue

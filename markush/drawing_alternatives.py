@@ -125,7 +125,7 @@ def reviewed_cuts(group, parts, input_key):
             choice = values["row"]
             signature = combo_key(choice)
             if (signature not in seen and rebuild(group["core"],choice,x_sites=atom_variable_count(group),
-                    atom_choices=group.get("atom_choices")) == input_key):
+                    atom_choices=group.get("atom_choices"), input_key=input_key) == input_key):
                 options.append(choice)
                 seen.add(signature)
     except (ValueError,RuntimeError,Stage1Conflict):
@@ -160,7 +160,7 @@ def reopen_scope_family(group, auto, rows, history):
     for key, label, terms in _recuts({**group, "auto":regular}):
         try:
             if all(rebuild(group["core"], parts, x_sites=atom_variable_count(group),
-                           atom_choices=group.get("atom_choices")) == inputs[k] for k, parts in terms.items()):
+                           atom_choices=group.get("atom_choices"), input_key=inputs[k]) == inputs[k] for k, parts in terms.items()):
                 options.append((key, label, terms))
         except (ValueError, RuntimeError):
             continue

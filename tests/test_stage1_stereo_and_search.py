@@ -28,17 +28,29 @@ def check(group, row, terms):
     ("CC([*:12])N[C@H](Br)CO", "C[C@H](F)N[C@H](Br)CO", "C[C@@H](F)N[C@H](Br)CO"),
     ("CC([*:12])C#N", "C[C@H](Br)C#N", "C[C@@H](Br)C#N"),
 ])
-def test_missing_stereo_offers_only_a_numbered_roundtrip_redraw(core, left, right):
+def test_unspecified_tetrahedra_retain_each_input_but_missing_ez_requires_redraw(core, left, right):
     group, rows = case(core, left, right)
     original = deepcopy((group, rows))
     auto, pending = solve_rows(group, rows)
     assert (group, rows) == original
-    assert not auto and set(pending) == {"0", "1"}
+    if "@" in left:
+        assert not pending and set(auto) == {"0", "1"}
+        assert auto["0"] == auto["1"]
+        assert solve_rows(group, rows[::-1]) == (auto, pending)
+    else:
+        assert not auto and set(pending) == {"0", "1"}
     for row, opposite in (rows, rows[::-1]):
-        item = pending[row["id"]]
-        assert item["code"] == "stereo_missing" and not item["options"]
-        assert "补" in item["reason"]
-        suggestion = item["suggested_core"]
+        if "@" in left:
+            key = row["key"]
+            assert rebuild(group["core"], auto[row["id"]], input_key=key) == key
+            assert rebuild(group["core"], auto[row["id"]]) != key
+            symbol = "Br" if "C#N" in core else "F"
+            suggestion = normalize_markush_smiles(row["raw"].replace(symbol, "[*:12]"))
+        else:
+            item = pending[row["id"]]
+            assert item["code"] == "stereo_missing" and not item["options"]
+            assert "补" in item["reason"]
+            suggestion = item["suggested_core"]
         edited = molecule(suggestion)
         before = molecule(group["core"])
         Chem.RemoveStereochemistry(edited)

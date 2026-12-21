@@ -128,7 +128,8 @@ def _definition_issues(group, lines):
 
 def validate_stage1(records, rules, result, independent_products):
     content = stage1_claim_body(rules, stage1_draft(rules), include_scope=True)
-    scope = audit_stage1_scope(records, rules, independent_products, content=content, claim_ranges=result["claim_ranges"])
+    scope = audit_stage1_scope(records, rules, independent_products, content=content, claim_ranges=result["claim_ranges"],
+                              input_chirality=result.get("input_chirality"))
     result["draft_scope"] = scope
     emitted, listed = defaultdict(set), defaultdict(set)
     written_children = defaultdict(set)

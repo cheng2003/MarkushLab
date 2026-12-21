@@ -1,0 +1,115 @@
+"""Synthetic multi-cut menus. The teacher uses different option numbers in every family."""
+from markush import workbuddy_sdk
+from markush.cut_rules import segment_facts
+from test_drawing_batch import BASE, csv
+from test_stage_01 import project_client
+from test_stage1_drawing import good, setup, start, save
+
+CORE = BASE.format("[*:17][*:4][*:33]")
+TAILS = ["OCCc2ccccc2", "OCCCc2ccc(C)cc2", "OCCCCc2ccc(F)cc2",
+         "OCCc2ccc(Cl)cc2", "NCCc2ccccc2", "OCCOCCc2ccccc2"]
+
+
+def choice(t, key, start="仅醚氧", end="从环碳起"):
+    f, = [f for f in t["families"] if key in f["ids"]]
+    options = []
+    for option in f["options"]:
+        facts = segment_facts(t["core"],option["assignments"][key])
+        if start in facts["R17"] and end in facts["R33"] and "直链亚烷基" in facts["R4"]:
+            options.append(option["key"])
+    return dict(family=f["key"], option=options[0], ids=[key])
+
+
+def lesson(project_client):
+    client,root,_,path = setup(project_client,csv(TAILS))
+    body,t = start(client,root,path,core=CORE)
+    data = dict(body,selections=[choice(t,"M0")],example_ids=["M0"])
+    return client,root,path,body,t,data
+
+
+def test_transfer_verify_scratch_save_and_do_not_reteach(project_client):
+    client,root,path,body,t,data = lesson(project_client)
+    r = good(client.post(path+"/learn",json=data))
+    assert r["ids"] == ["M1","M2","M3"] and r["remaining"] == 2, r
+    assert not r["used_model"] and r["after"] == 4
+    assert {i:p["option"] for p in r["picks"] for i in p["ids"]} == {i:choice(t,i)["option"] for i in r["ids"]}
+    picks = data["selections"]+r["picks"]
+    scratch = dict(body,individual=[(i,p["option"]) for p in picks for i in p["ids"]], learned_ids=r["ids"])
+    good(client.post(path+"/draft",json=scratch))
+    assert good(client.get(path+"/draft"))["draft"]["learned_ids"] == r["ids"]
+    head = save(client,path,dict(body,selections=picks,learned_ids=r["ids"]))
+    _, again = start(client,root,path,head,core=CORE)
+    assert set(again["previous_batch_ids"])==set(r["ids"])
+    assert "M0" in again["undoable_ids"]
+
+
+def test_withheld_and_conflicting_examples(project_client):
+    client,_,path,_,t,data = lesson(project_client)
+    r = good(client.post(path+"/learn",json=dict(data,held_ids=["M1"],excluded_ids=["M2"])))
+    assert r["ids"] == ["M3"]
+    for i in ["M1","M4"]:
+        second = choice(t,i,"仅氮" if i=="M4" else "仅醚氧")
+        payload = dict(data,selections=data["selections"]+[second],example_ids=["M0",i])
+        report = good(client.post(path+"/learn",json=payload))
+        if i=="M4":
+            assert "示范" in report["warning"] and "ids" not in report
+        else:
+            assert report["ids"] == ["M2","M3"]
+    for bad in (dict(example_ids=["M1"]),dict(learned_ids=["M0"]),dict(held_ids=["missing"])):
+        assert client.post(path+"/learn",json=dict(data,**bad)).status_code==409
+    assert client.post(path+"/preview",json={**{k:v for k,v in data.items() if k!="example_ids"},
+                                              "learned_ids":["M1"]}).status_code==409
+
+
+def test_explicit_ai_consent_evidence_and_veto(project_client,monkeypatch):
+    client,_,path,_,t,data = lesson(project_client)
+    sent = []
+    monkeypatch.setattr("markush.workspace_advice.can_advise",lambda k:k=="assignments")
+    data.update(use_model=True,instruction="R17 取醚氧，R4 取中间碳链，R33 收下末尾芳环及取代基")
+    def complete(prompt, **kwargs):
+        assert kwargs["before_send"]()
+        sent.append(prompt)
+        return '{"R17":["仅醚氧"],"R4":["直链亚烷基"],"R33":["从环碳起"]}', {}
+    monkeypatch.setattr(workbuddy_sdk,"complete",complete)
+    assert client.post(path+"/learn",json=data).status_code==403 and not sent
+    data.update(consent=True)
+    r = good(client.post(path+"/learn",json=data))
+    assert r["used_model"] and r["ids"] == ["M1","M2","M3"],r
+    assert len(sent)==1 and all(w not in sent[0] for w in ["M0","M1",t["core"],"[*:",path])
+    r = good(client.post(path+"/learn",json=dict(data,instruction="R17为氮，R4取中间碳链，R33收下芳环")))
+    assert "warning" in r,r
+    monkeypatch.setattr(workbuddy_sdk,"complete",lambda *a,**k:('{"R17":["编造"],"R4":[1],"R33":true}',{}))
+    assert "warning" in good(client.post(path+"/learn",json=data))
+
+
+def test_incomplete_rules_never_break_ties_or_override_known_clauses(project_client):
+    client,_,path,body,t,data = lesson(project_client)
+    response = good(client.post(path+"/learn",json=dict(body,instruction="R17为醚氧")))
+    assert not response["ids"] and response["remaining"]==6
+    assert response["reasons"]["仍有多种切法"] == ["M0","M1","M2","M3","M5"]
+    assert response["reasons"]["没有符合规则的切法"] == ["M4"]
+    for bad in ["R27为醚氧", "R17为氮", "部分编号 R17为醚氧", "这句话没有办法解析"]:
+        result = good(client.post(path+"/learn",json=dict(data,instruction=bad)))
+        assert result.get("warning") and not result.get("ids")
+    combined = good(client.post(path+"/learn",json=dict(data,instruction="R4为两个亚甲基")))
+    assert combined["ids"] == ["M3"]
+    assert combined["remaining"] == 4
+
+
+def test_model_unavailable_or_permissions_changed(project_client, monkeypatch):
+    from markush import workspace_advice
+    client,_,path,body,t,data = lesson(project_client)
+    data.update(use_model=True,consent=True)
+    monkeypatch.setattr(workspace_advice,"can_advise",lambda k:False)
+    assert client.post(path+"/learn",json=data).status_code==403
+    enabled = [True]
+    monkeypatch.setattr(workspace_advice,"can_advise",lambda k:enabled[0])
+    def fail(*args,**kwargs):
+        raise workbuddy_sdk.WorkBuddySDKError("service offline")
+    monkeypatch.setattr(workbuddy_sdk,"complete",fail)
+    assert "暂时不可用" in good(client.post(path+"/learn",json=data))["warning"]
+    def changed(*args,**kwargs):
+        enabled[0] = False
+        return '{"R17":["仅醚氧"]}',{}
+    monkeypatch.setattr(workbuddy_sdk,"complete",changed)
+    assert client.post(path+"/learn",json=data).status_code==409

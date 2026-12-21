@@ -69,6 +69,7 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
   }
   return <>
     {plan&&<FormulaImpact view={plan.formula_view}/>}
+    {!!summary.retained_chirality&&<p className="ws-scope-note">通式未限定的手性已按原分子保留，共 {summary.retained_chirality} 条。</p>}
     {!!summary.position_groups?.length&&<details className="drawing-summary">
       <summary>实际连接位置 · 按 {summary.position_groups.length} 张具体图保存</summary>
       {summary.position_groups.map(g=><div key={g.name} className="attachment-summary">
@@ -207,7 +208,7 @@ export function ComparedFragments({context,plans,selected,choose}) {
   </section>
 }
 
-function VerifiedPicks({plan,onPick,children,context}) {
+export function VerifiedPicks({plan,onPick,children,context}) {
   const entries = plan.picks.map(p=>'第 '+p.family.slice(1)+' 类拆分方式 '+p.option.slice(1)+' · '+p.ids.join('、'))
   return <div className="drawing-verified">
     <div className="drawing-apply">
@@ -251,7 +252,7 @@ export function useTeaching(path,request) {
 }
 
 // Keep the strongest exact name visible. The full set stays available for inspection.
-function brief(words) {
+export function brief(words) {
   const exact = words.filter(w=>w.startsWith('仅'))
   if (exact.length) return exact.find(w=>!['仅碳','仅氮','仅氧','仅硫','仅饱和碳'].includes(w))||exact.at(-1)
   return words.filter(w=>!words.some(other=>other!==w&&other.startsWith(w[0])&&other.endsWith(w.slice(1)))).join('且')

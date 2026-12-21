@@ -1943,6 +1943,8 @@ def add_stage1_document(doc, revision, rules, result, draw):
             doc.add_paragraph(f"权利要求 {item['number']} 的成文范围待核对。{item['review'][0]}")
     if rules.get("scope") == "open":
         doc.add_paragraph("仅核算已列组合，完整范围待 IP 复核。")
+    if retained := result.get("input_chirality"):
+        doc.add_paragraph(f"{len(retained)} 条输入保留了通式未限定的原始手性。按编号核对具体构型，通式不指定这些位置的构型。")
     if stereo_ids := result.get("unspecified_stereo_ids"):
         doc.add_paragraph(f"{len(stereo_ids)} 条输入按原样保留未指定的立体信息。")
     prefix = [p.text for p in doc.paragraphs]

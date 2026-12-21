@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ZoomIn, ZoomOut } from 'lucide-react'
 import { useDrawingSave } from './useDrawingSave'
+import DrawingLesson from './DrawingLesson'
 import BatchCutPlans from './BatchCutPlans'
 import { issueName } from './api'
 import { Field, Mol } from './common'
@@ -74,7 +75,7 @@ function sameChoices(left, right) {
   }
   const current = new Map(left.individual)
   return JSON.stringify(left.batches||[])===JSON.stringify(right.batches||[]) &&
-    left.position===right.position && same(left.excluded_ids,right.excluded_ids) &&
+    same(left.learned_ids||[],right.learned_ids||[]) && left.position===right.position && same(left.excluded_ids,right.excluded_ids) &&
     same(left.undo_ids,right.undo_ids) && current.size===right.individual.length &&
     right.individual.every(([id,option])=>current.get(id)===option)
 }
@@ -96,6 +97,8 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const resume = trial.restored
   const [position,setPosition] = useState(resume?.position||'')
   const [batches,setBatches] = useState(()=>resume?.batches||[])
+  const [learned,setLearned] = useState(()=>new Set(resume?.learned_ids))
+  const lessonAnchor = useRef(null)
   const [redo,setRedo] = useState([])
   const plans = useMemo(()=>new Map(result.batch_cuts?.plans.map(p=>[p.id,p])),[result])
   const taught = useMemo(()=>initialChoices(families),[families])
@@ -145,6 +148,8 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     const manual = selections.reduce((sum,item)=>sum+item.ids.length,0)
     const selection = {selections,excluded_ids:excludedIds,undo_ids:[...undo],lock:lock&&manual>0,instruction:trial.instruction}
     if(active.length)selection.batches=active
+    const applied=[...learned].filter(available)
+    if(applied.length)selection.learned_ids=applied
     return {affected,choices,manual,count:auto.filter(available).length+manual,selection}
   }
   const {affected,choices,manual,count,selection}=resolvePosition(rule)
@@ -153,12 +158,14 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const undecided = id=>available(id)&&!choices.has(id)&&!individual.has(id)
   const remaining = new Set(families.flatMap(f=>f.ids.filter(undecided)))
   const [showCompleted,setShowCompleted]=useState(false)
-  const batchCount=(selection.batches||[]).reduce((n,b)=>n+b.ids.length,affected.length)
+  const batchCount=(selection.batches||[]).reduce((n,b)=>n+b.ids.length,affected.length+(selection.learned_ids?.length||0))
   const reused=selections.reduce((n,item)=>n+item.ids.filter(id=>
     individual.has(id)&&initial.get(id)===item.option&&!examples.has(id)).length,0)
   const adjusted=manual-batchCount-reused
-  const complete=batchCount>0&&!remaining.size&&!error&&!heldBack.length
   const compact=families.length>8
+  // For a small set keep the selected fragments and their adjustment controls visible.
+  const collapse=compact||affected.length>0||selection.batches?.length>0
+  const complete=collapse&&batchCount>0&&!remaining.size&&!error&&!heldBack.length
   const released = result.excluded_ids.filter(id=>!excluded.has(id)&&!undo.has(id))
   const suggestions = new Map()
   for (const {id,suggested_core:core} of pending) {
@@ -178,7 +185,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     }
   })
   const base = {expected_head:expectedHead,job_id:jobId,selections,excluded_ids:excludedIds,
-    undo_ids:[...undo],held_ids:[...individual.keys()],batches:selection.batches}
+    undo_ids:[...undo],held_ids:[...individual.keys()],batches:selection.batches,learned_ids:selection.learned_ids}
   const unchanged = !resume&&individual===initial&&!position&&!batches.length&&!undo.size&&!lock&&
     excluded.size===result.excluded_ids.length&&result.excluded_ids.every(k=>excluded.has(k))
   const reportSummary=unchanged&&trial.report?.drawing_summary
@@ -192,6 +199,9 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const teachingAnchor = useRef(null)
   const batchAnchor = useRef(null)
   const demonstrations = [...examples].filter(([id])=>available(id))
+  const eligible = new Set([...(result.cut_ids||[]),...(result.reviewed_cut_ids||[])])
+  const lessonIds=demonstrations.map(([id])=>id).filter(id=>!result.previous_batch_ids?.includes(id))
+  const canLearn = !result.positions&&!lock&&[...remaining].some(id=>eligible.has(id)&&untouched(id))
   const hasBatchExamples = demonstrations.length>0 && [...plans.values()].some(p=>
     demonstrations.every(([id,key])=>p.options_by_id[id]===key)&&Object.keys(p.options_by_id).some(untouched))
   const transfer = useTeaching(path,focus?JSON.stringify({...base,family:focus,propagate:true}):'')
@@ -216,8 +226,8 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const draft = useMemo(()=>({
     expected_head:expectedHead,job_id:jobId,instruction:trial.instruction,
     individual:[...individual],position,excluded_ids:[...excluded],undo_ids:[...undo],
-    ...(batches.length?{batches}:{}),
-  }),[expectedHead,jobId,trial.instruction,individual,position,excluded,undo,batches])
+    ...(batches.length?{batches}:{}),...(learned.size?{learned_ids:[...learned]}:{}),
+  }),[expectedHead,jobId,trial.instruction,individual,position,excluded,undo,batches,learned])
   // Opening a result, or restoring a saved draft, should not trigger a discard warning.
   const fromScratch = !!resume && (resume===scratch?.draft || !!resume.fromScratch)
   const baseline = fromScratch && scratch?.draft || {
@@ -253,18 +263,41 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     setError('')
   }
 
+  function fillLesson(plan) {
+    // Store the source separately. Editing a filled row converts only that row to a human decision.
+    const ids=plan.ids.filter(untouched)
+    if (ids.length!==plan.ids.length) return
+    applyCompared(plan)
+    setLearned(new Set([...learned,...ids]))
+    if(lessonAnchor.current)lessonAnchor.current.open=false
+    setShowCompleted(false)
+    const unresolved=[...remaining].find(id=>!ids.includes(id))
+    if(unresolved)setResumeAt({id:unresolved})
+  }
+
+  function undoLesson(){
+    const next=new Map(individual)
+    for(const id of learned)next.delete(id)
+    setLearned(new Set())
+    setIndividual(next)
+    setError('')
+  }
+
   function choose(ids,option) {
+    const keep=new Set(learned)
     const next = new Map(individual)
     const lessons = new Map(examples)
     for (const id of ids) {
       if (!available(id)) continue
       // Explicitly clearing a row also holds it back from future shared actions.
+      keep.delete(id)
       next.set(id,option || '')
       if (option) lessons.set(id,option)
       else lessons.delete(id)
     }
     setExamples(lessons)
     setIndividual(next)
+    setLearned(keep)
     setError('')
   }
   function exclude(id) {
@@ -307,7 +340,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
           prominent={positionPanel} onChange={selectPosition}/>
         {!positionPanel&&affected.length>0&&<strong>按此位置选择 {affected.length} 条</strong>}
         {individual!==taught&&(individual.size>0||taught.size>0)&&<button className="text-button" type="button"
-          onClick={()=>{setIndividual(taught);setExamples(new Map());setError('')}}>
+          onClick={()=>{setIndividual(taught);setExamples(new Map());setLearned(new Set());setError('')}}>
           {individual===initial?'撤销本轮预选，保留上次的拆分示例':'撤销本次逐类和逐条调整'}
         </button>}
       </div>
@@ -349,6 +382,12 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
       {network&&<NetworkCheck check={network} active={networkFocus} focus={setNetworkFocus}
         enabled={unchanged&&trial.report?.network_ai} failed={!auto.length&&!families.length}
         path={path} jobId={jobId} expectedHead={expectedHead} retry={unchanged&&retryNetwork}/>}
+      {!!learned.size&&<div className="form-strip" role="status">
+        <strong>按规则已填 {selection.learned_ids?.length||0} 条</strong>
+        <button type="button" className="text-button" onClick={undoLesson}>撤销批填，保留手选</button>
+      </div>}
+      {canLearn&&<DrawingLesson path={path} base={base} context={context} examples={lessonIds}
+        canAsk={trial.report?.lesson_ai} setBusy={setBusy} initial={trial.instruction} onApply={fillLesson} anchor={lessonAnchor}/>}
       {result.positions&&<AttachmentResults {...{result,choices,available}}/>}
       {positionPanel&&positionChoices}
       {!!plans.size&&<BatchCutPlans {...{plans,path,expectedHead,jobId,busy,untouched,remaining,batches,redo,available,choices}}
@@ -366,7 +405,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
       {trial.fallback&&<p role="status">{trial.fallback}</p>}
       {!compact&&review}
       {!compact&&shared}
-      <TeachingAdvice context={context} plan={transfer} onPick={applyCompared} anchor={teachingAnchor}/>
+      <TeachingAdvice context={context} plan={transfer} onPick={fillLesson} anchor={teachingAnchor}/>
       {!expectedHead&&unchanged&&trial.report?.refinements?.map(item=><section className="drawing-review" key={item.turn}>
         <strong>建议改为 {item.label} · 可多匹配 {item.recovered_ids.length} 条（尚未采用）</strong>
         <Mol smiles={item.core} xSites={item.x_sites} monochrome alt={'局部调整 '+item.turn}/>
@@ -450,7 +489,10 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
           查看建议 · {suggestedCount} 条
         </button>}
         {!busy&&!count&&!undo.size&&!suggestedCount&&<span>{remaining.size ? '请先选择拆分方式' : '尚未选用本图取值'}</span>}
-        {hasBatchExamples&&<button type="button" className="text-button" onClick={()=>focusSection(batchAnchor)}>查看符合示例的整批切法</button>}
+        {canLearn&&!!lessonIds.length&&!transfer&&!hasBatchExamples?<button type="button" className="text-button" onClick={()=>{
+          lessonAnchor.current.open=true
+          focusSection(lessonAnchor)
+        }}>用 {lessonIds.length} 条示范批量拆分</button>:hasBatchExamples&&<button type="button" className="text-button" onClick={()=>focusSection(batchAnchor)}>查看符合示例的整批切法</button>}
         {transfer&&<button type="button" className="text-button" onClick={()=>focusSection(teachingAnchor)}>可按示例批量应用 {transfer.ids.length} 条 · 查看</button>}
         {manual>0&&<label className="check-inline">
           <input type="checkbox" checked={lock} onChange={e=>{setLock(e.target.checked);setError('')}}/>
