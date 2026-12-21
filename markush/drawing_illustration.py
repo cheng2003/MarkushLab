@@ -66,6 +66,14 @@ def illustrate(trial, records, body):
     result = {}
     for option in dict.fromkeys(body.options):
         group = {k:trial.get(k) for k in ("core","x_sites","atom_choices")}
+        if trial.get("positions"):
+            selected = next(o for f in trial["families"] if key in f["ids"]
+                            for o in f["options"] if o["key"]==option)
+            group["core"] = selected["landing_core"]
+            if not sites:
+                return {o["key"]:dict(core=o["landing_core"],title=o["scope_label"],x_sites=trial.get("x_sites"))
+                        for f in trial["families"] if key in f["ids"]
+                        for o in f["options"] if o["key"] in body.options}
         group.update(name="切法核对", assignments={key:options[option]})
         try:
             result[option] = _picture(group,row,sites,trial["site_labels"])

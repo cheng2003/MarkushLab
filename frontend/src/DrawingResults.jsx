@@ -8,6 +8,8 @@ import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
 import DrawingReview, { ComparedFragments, DrawingSummary, PositionChoices, SharedDecisions, TeachingAdvice, suggestedCut, useTeaching } from './DrawingReview'
 import ComparisonControls, { useCutComparison } from './CutComparison'
 import { toggle, AutomaticMatches, DrawingFamily, FamilyReview } from './DrawingFamilies'
+import { AttachmentResults } from './AttachmentEditor'
+import { NetworkCheck, PendingList } from './NetworkCheck'
 
 function initialChoices(families) {
   const selected = new Map()
@@ -82,9 +84,11 @@ function focusSection(ref) {
   ref.current?.scrollIntoView({block:'center'})
 }
 
-export function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, scratch, saveProgress, progress, actor}) {
+export function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, retryNetwork, scratch, saveProgress, progress, actor}) {
   const firstDraft=!!actor&&!expectedHead
   const {jobId, result} = trial
+  const network=result.network
+  const [networkFocus,setNetworkFocus]=useState(network?.blocked?0:null)
   const {auto_ids:auto, protected_ids:protectedIds, pending, families, undoable_ids:undoable=[]} = result
   const invalid=records.filter(row=>row.problems?.length)
   const unmatched=pending.filter(row=>row.code!=='invalid_input')
@@ -168,7 +172,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     menu.push({key:'',label:'跨类比较共同位置'})
   }
   families.forEach((f,i)=>{
-    if (f.options.length>=2&&!f.alignments&&f.ids.some(untouched)
+    if (!result.positions&&f.options.length>=2&&!f.alignments&&f.ids.some(untouched)
         &&f.options[0].assignments[f.ids[0]].some(term=>/^R\d+=/.test(term))) {
       menu.push({key:f.key,label:'第 '+(i+1)+' 类 · '+f.ids.filter(untouched).length+' 条未选'})
     }
@@ -319,14 +323,14 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
       {!!result.pins?.length&&<p role="status">确认保存时，将为本次采用的分子锁定 {result.pins.length} 处骨架。</p>}
       <div className={'drawing-sample drawing-overview'+(expanded?' expanded':'')}>
         <div className="drawing-core">
-          <Mol smiles={result.core} xSites={result.x_sites} monochrome alt="预览通式"
+          <Mol smiles={result.core} xSites={result.x_sites} atoms={network?.groups[networkFocus]?.atoms} monochrome alt="预览通式"
             onEdit={()=>setExpanded(!expanded)} editLabel={expanded?'收起通式大图':'放大预览通式'}/>
           {expanded?<ZoomOut size={16} aria-hidden="true"/>:<ZoomIn size={16} aria-hidden="true"/>}
         </div>
         <div>
           <div className="drawing-totals" role="status">
             {remaining.size>0&&<strong>待选拆分方式 {remaining.size} 条</strong>}
-            {retainedOnly?<strong>{reportSummary.applied} 条用新式 · {reportSummary.retained} 条沿用原式</strong>:unmatched.length>0&&<strong>暂未匹配 {unmatched.length} 条</strong>}
+            {network?.blocked?<strong>通式待检查 · 影响 {unmatched.length} 条</strong>:retainedOnly?<strong>{reportSummary.applied} 条用新式 · {reportSummary.retained} 条沿用原式</strong>:unmatched.length>0&&<strong>暂未匹配 {unmatched.length} 条</strong>}
             {invalid.length>0&&<strong>导入异常 {invalid.length} 条</strong>}
             {count>0&&!(unchanged&&trial.report?.drawing_summary)&&<strong>本图已选 {count} / {records.length} 条{complete&&!ready&&'，待核验'}</strong>}
             {batchCount>0&&<span>批选 {batchCount} 条{reused>0&&' · 沿用 '+reused+' 条'}{adjusted>0&&' · 单独调整 '+adjusted+' 条'}</span>}
@@ -342,8 +346,12 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
           {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
         </div>
       </div>
+      {network&&<NetworkCheck check={network} active={networkFocus} focus={setNetworkFocus}
+        enabled={unchanged&&trial.report?.network_ai} failed={!auto.length&&!families.length}
+        path={path} jobId={jobId} expectedHead={expectedHead} retry={unchanged&&retryNetwork}/>}
+      {result.positions&&<AttachmentResults {...{result,choices,available}}/>}
       {positionPanel&&positionChoices}
-      {!!plans.size&&<BatchCutPlans {...{plans,path,expectedHead,jobId,busy,untouched,remaining,batches,redo,available}}
+      {!!plans.size&&<BatchCutPlans {...{plans,path,expectedHead,jobId,busy,untouched,remaining,batches,redo,available,choices}}
         data={result.batch_cuts} active={selection.batches||[]} examples={demonstrations} anchor={batchAnchor}
         onChange={(next,stack)=>{
           if(next.length>batches.length){
@@ -402,10 +410,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
         {protectedIds.join('、')}
         <p>已锁定的编号如需修改，请先在分子追溯中解锁。</p>
       </details>}
-      {unmatched.length>0&&<details className="drawing-list">
-        <summary>{retainedOnly?'新式未匹配，沿用原式的编号':'尚无可用拆分方式'}（{unmatched.length}）</summary>
-        {unmatched.map(({id,reason},i)=><p key={i}>{id} · {reason}</p>)}
-      </details>}
+      {unmatched.length>0&&<PendingList items={unmatched} retained={retainedOnly} blocked={network?.blocked}/>}
       {invalid.length>0&&<details className="drawing-list">
         <summary>导入异常（{invalid.length}）</summary>
         {invalid.map(({id,line,problems})=><p key={line}>第 {line} 行{id&&' · '+id} · {problems.map(k=>issueName[k]||k).join('、')}</p>)}

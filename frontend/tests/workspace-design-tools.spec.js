@@ -9,6 +9,28 @@ const step=(page,name)=>page.getByRole('navigation',{name:'工作步骤'}).getBy
 const dialog=(page,name)=>page.getByRole('dialog',{name,exact:true})
 const matrix=page=>page.getByRole('table',{name:'取代基结构矩阵'})
 
+test('跨系列对齐可临时比较近邻，恢复原清单时保留基准和锁定',async({page},info)=>{
+  const {head,issues}=await importBatch(page,info,['Fc1ccc(Cl)cc1','Fc1ccc(Br)cc1','CCCCCCC'])
+  await button(page,'从代表分子开始').click()
+  await button(page,'比较代表分子 · 3').click()
+  const tiles=page.locator('.rv-tiles article')
+  await expect(tiles).toHaveCount(3)
+  const order=await tiles.evaluateAll(nodes=>nodes.map(n=>n.dataset.line))
+  await button(page,'选中环 1').click()
+  await button(page,'完全锁定选区').click()
+  await button(page,'比较与基准相近的 2 条').click()
+  await expect(tiles).toHaveCount(2)
+  await expect(tiles.first()).toHaveAttribute('data-line',order[0])
+  await expect(button(page,'设为基准')).toBeDisabled()
+  await button(page,'恢复原对齐清单').click()
+  await expect(tiles).toHaveCount(3)
+  expect(await tiles.evaluateAll(nodes=>nodes.map(n=>n.dataset.line))).toEqual(order)
+  await expect(button(page,'设为基准').first()).toBeDisabled()
+  await expect(button(page,'解除本次锁定')).toBeVisible()
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
 async function saved(page,info){
   const result=await importBatch(page,info)
   await button(page,'导入或粘贴通式').click()

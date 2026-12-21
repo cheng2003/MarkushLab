@@ -10,6 +10,8 @@ ATOM_VALUES = {"CH": 6, "N": 7}
 ELEMENT_VALUES = {**ATOM_VALUES, "C": 6, "O": 8, "S": 16}
 ATOM_VARIABLE = re.compile(r"^X(\d+)=(.*)$")
 LINKED_R_VALUE = re.compile(r"^(R[1-9][0-9]*)=(.+)$")
+POSITION_IMPORT_HELP = ("检测到外部可变连接键，不能按固定位置导入。请先把每个连接端画在一个具体原子上，"
+                        "再用“设置可变连接位点”标明允许位置。")
 
 
 def x1_atom(atom):
@@ -176,7 +178,35 @@ def core_site_labels(core_or_smiles):
     }
 
 
-def serialize_draft_mol(mol):
+def _verify_drawn_connections(source, text):
+    """Follow the writer's atom permutation, including labels on symmetric anchors."""
+    import json
+
+    parsed = molecule(text)
+    if not source.HasProp("_smilesAtomOutputOrder"):
+        # The CX writer operates on an internal copy. Reproduce its canonical traversal.
+        Chem.MolToSmiles(source, Chem.SmilesWriteParams())
+    order = json.loads(source.GetProp("_smilesAtomOutputOrder"))
+    failure = "画布转为通式时连接发生变化，请核对变量编号、骨架端点和键型后重新载入。"
+    if (not parsed or parsed.GetNumAtoms() != source.GetNumAtoms()
+            or parsed.GetNumBonds() != source.GetNumBonds() or len(order) != source.GetNumAtoms()):
+        raise ValueError(failure)
+
+    def signature(a):
+        return (a.GetAtomicNum(), a.GetIsotope(), a.GetAtomMapNum(), a.GetFormalCharge(),
+                site_display_name(a) if not a.GetAtomicNum() else None)
+
+    for after, before in enumerate(order):
+        atom = source.GetAtomWithIdx(before)
+        if signature(atom) != signature(parsed.GetAtomWithIdx(after)):
+            raise ValueError(failure)
+    for b in parsed.GetBonds():
+        original = source.GetBondBetweenAtoms(order[b.GetBeginAtomIdx()], order[b.GetEndAtomIdx()])
+        if not original or (original.GetBondType(), original.IsInRing()) != (b.GetBondType(), b.IsInRing()):
+            raise ValueError(failure)
+
+
+def serialize_draft_mol(mol, *, verify_connections=False):
     cleaned = Chem.Mol(mol)
     has_custom = False
     for atom in cleaned.GetAtoms():
@@ -189,12 +219,20 @@ def serialize_draft_mol(mol):
                 atom.SetProp("atomLabel", label)
                 has_custom = True
     if has_custom:
-        return Chem.MolToCXSmiles(cleaned, Chem.SmilesWriteParams(), Chem.CXSmilesFields.CX_ATOM_LABELS)
-    return Chem.MolToSmiles(cleaned, isomericSmiles=True, canonical=True)
+        text = Chem.MolToCXSmiles(cleaned, Chem.SmilesWriteParams(), Chem.CXSmilesFields.CX_ATOM_LABELS)
+    else:
+        text = Chem.MolToSmiles(cleaned, isomericSmiles=True, canonical=True)
+    if verify_connections:
+        _verify_drawn_connections(cleaned, text)
+    return text
 
 
 def read_molfile_with_custom_labels(molfile, *, original_isotopes=None, auto_number=True):
     """Parse V3000/V2000 molfiles preserving R-groups, custom variable labels, and encoded site ports."""
+    if "V3000" in molfile:
+        logical = re.sub(r"-\r?\nM  V30 ", "", molfile)
+        if re.search(r"^M  V30 .*\b(?:ENDPTS\s*=|ATTACH\s*=\s*ANY\b)", logical, re.M | re.I):
+            raise ValueError(POSITION_IMPORT_HELP)
     if re.search(r"\bRGROUPS=\(\s*(?:[2-9]|[1-9]\d+)\s", molfile):
         raise ValueError("同一个连接位置只能指定一个 R 编号。请把相连的变量画成不同的 R 位。")
     lines = molfile.splitlines()
@@ -291,6 +329,8 @@ def draft_smiles_molecule(text, *, auto_number=True):
         return None
     cleaned = text.strip().translate(FULLWIDTH_SMILES)
     smiles_part, separator, annotations = cleaned.partition("|")
+    if separator and re.search(r"(?:^|,)\s*m:\d+:", annotations):
+        raise ValueError(POSITION_IMPORT_HELP)
     smiles = re.sub(r"\s+", "", smiles_part)
     if not smiles:
         return None
@@ -425,7 +465,7 @@ def draft_formula_molfile_to_smiles(molfile):
 def validated_formula_smiles(mol, x_sites=0):
     validate_core_components(mol)
     validate_draft_site_names(draft_attachment_atoms(mol), x_sites)
-    smiles = serialize_draft_mol(mol)
+    smiles = serialize_draft_mol(mol, verify_connections=True)
     if len(smiles) > 4000:
         raise ValueError("通式超出 SMILES 长度限制。")
     return smiles

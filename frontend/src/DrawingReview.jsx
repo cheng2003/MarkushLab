@@ -69,12 +69,24 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
   }
   return <>
     {plan&&<FormulaImpact view={plan.formula_view}/>}
+    {!!summary.position_groups?.length&&<details className="drawing-summary">
+      <summary>实际连接位置 · 按 {summary.position_groups.length} 张具体图保存</summary>
+      {summary.position_groups.map(g=><div key={g.name} className="attachment-summary">
+        <Mol compact monochrome smiles={g.core} xSites={g.x_sites} alt={g.name}/>
+        <div><strong>{g.name} · 主图位置 {g.landing.join('、')}</strong><p>{g.ids.join('、')}</p></div>
+      </div>)}
+    </details>}
     {plan&&<div className="drawing-metrics" aria-label="本次核验">
       <span>本图拟采用 <b>{applied} / {total}</b></span>
       <span>整稿还原 <b>{verified} / {total}</b></span>
       <span>系统正文覆盖 <b>{plan.scope_covered??'—'} / {total}</b></span>
     </div>}
     {plan&&plan.scope_covered>verified&&<span className="v2-warn">正文覆盖数多出 {plan.scope_covered-verified} 条，仍需验证还原。</span>}
+    {!!summary.cut_changes?.length&&<details className="drawing-summary">
+      <summary>与常规自动切口不同的 {summary.cut_changes.length} 条</summary>
+      {summary.cut_changes.map(row=><p key={row.id}><strong>编号 {row.id}</strong><br/>
+        常规切口　{row.before}<br/>本次选择　{row.after}</p>)}
+    </details>}
     <details className="drawing-summary">
       <summary>
         {combined?'整稿还原 '+verified+' / '+total+' · 查看明细':plan?'匹配明细':<>{saved?'本图采用':'本图拟采用'} {applied} / {total}{!saved&&<> · 整稿还原 {verified} / {total}</>}</>}

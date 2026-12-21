@@ -1,0 +1,8 @@
+.network-check {font-size:14px;border-bottom:1px solid var(--line,#d9e3e3);padding:6px 0 10px}
+.network-check summary {color:#195b54;cursor:pointer;font-weight:600}
+.network-choices,.network-advice {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0 4px}
+.network-choices .chip {font-size:13px;white-space:normal;overflow-wrap:anywhere;gap:5px;height:auto}
+.network-choices .chip[aria-pressed=true] {background:#e1f3ec;border-color:#227965;color:#174c42}
+.network-advice small {color:#506467;line-height:1.5}
+.network-check p {margin:8px 0;line-height:1.6}
+.network-ids {overflow-wrap:anywhere;font-size:13px}

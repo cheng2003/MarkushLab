@@ -769,7 +769,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     throw new Error(conflicts.map(([label])=>label).join('、')+' 重复出现，已选中冲突位置。请修改新增位置的名称，例如 R'+n+'。')
   }
 
-  async function save() {
+  async function save(pickPositions=false) {
     if (!ready || saving || previewing || corePlan || selection) return
     if (!isBatch && pins.length) {
       setError('请先点「固定选中骨架并另存版本」，或取消待锁定的选区。如需同时修改结构和锁定，请使用「自定义通式并批量拆分」。')
@@ -820,7 +820,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
             throw new Error('画布的 X 位和取值数量不一致。请重新标记缺少的 X 位，或移除多余的取值。')
           }
         }
-        await onSave(isBatch ? {smiles:result.smiles,choices,pins} : result?.smiles ?? structure, ()=>checkCanvas(version))
+        await onSave(isBatch ? {smiles:result.smiles,choices,pins,...(pickPositions===true?{pickPositions:true}:{})} : result?.smiles ?? structure, ()=>checkCanvas(version))
       }
     } catch (error) {
       if(['fragment_name_conflict','split_name_conflict'].includes(error.detail?.code)&&shellRef.current&&
@@ -1183,6 +1183,8 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       <button type="button" className="button secondary" disabled={saving||previewing} onClick={close}>取消</button>
       {mode==='split'&&canSplit&&<button type="button" className="button secondary" disabled={!ready||saving||previewing}
         onClick={previewSplit}>{previewing?'正在匹配…':'预览拆分效果'}</button>}
+      {isBatch&&mode!=='split'&&<button type="button" className="button secondary" disabled={!ready||saving||previewing||!!selection}
+        onClick={()=>save(true)}>设置可变连接位点</button>}
       <button className="button primary" disabled={!ready||saving||previewing||!!selection} onClick={save}>
         {saving?(previewCore?'正在核对…':'正在保存…'):mode==='split'?'保存拆分方案':submitLabel}
       </button>

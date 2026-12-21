@@ -79,7 +79,7 @@ export function useRepresentatives(workspace,enabled) {
     // Mapping numbers belong to an exact ordered set of inputs, not just a row.
     const saved={...prefs.mappings,[lines.join(',')]:alternatives}
     const mappings=Object.fromEntries(Object.entries(saved).slice(-10))
-    update({lines:next,alternatives:next?mappings[next.join(',')]||{}:{},mappings,beforeRepair:null,
+    update({lines:next,alternatives:next?mappings[next.join(',')]||{}:{},mappings,beforeRepair:null,priorLines:null,
       open:false,...(keep?{}:{selected:[],lock:[],flexible:[],bridge:[]}),...extra})
   }
   useEffect(()=>{
@@ -356,6 +356,14 @@ export function Comparison({comparison,batch,drawing,locked,row}) {
           {batch.records.find(r=>r.line===line)?.id}</button>)}
       </details>}
       {view?.message&&<p className="v2-warn">{view.message}</p>}
+      {!!view?.nearby?.length&&<div className="v2-row">
+        <button className="rv-pill" disabled={!!waiting}
+          onClick={()=>select(view.nearby,{open:true,priorLines:prefs.priorLines||lines})}>比较与基准相近的 {view.nearby.length} 条</button>
+        <small>仅调整代表图，试算仍核对全部有效分子。</small>
+      </div>}
+      {prefs.priorLines?.[0]===lines[0]&&prefs.priorLines?.length>lines.length&&
+        <button className="rv-pill" disabled={!!waiting}
+          onClick={()=>select(prefs.priorLines,{open:true,priorLines:null})}>恢复原对齐清单</button>}
       {view&&lock.length>0&&<small>虚线为锁定区域，更换基准前请先解除锁定。</small>}
       <div className="rv-tiles" ref={tiles}>
         {view?.views.map((item,i)=><article key={item.line} data-line={item.line} tabIndex={-1}>

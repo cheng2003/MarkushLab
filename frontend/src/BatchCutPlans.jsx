@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { api } from './api'
+import { Mol } from './common'
 import './BatchCutPlans.css'
 
 const types = {position:'按位置',direct:'直连',hydrogen:'取氢',role:'按片段',class:'按各切口两端的环境'}
@@ -20,27 +21,44 @@ function Views({path,body,items,onPick,onReview,busy,index=0}) {
       return <section key={plan.id}>
         <div className="cut-row">
           <strong>{index+i?'乙':'甲'} · {plan.title}</strong>
-          <button type="button" disabled={busy} className="button primary small"
-            onClick={()=>onPick(plan.id,ids)}>采用{index+i?'乙':'甲'} · {ids.length} 条</button>
+          {onPick&&<button type="button" disabled={busy} className="button primary small"
+            onClick={()=>onPick(plan.id,ids)}>采用{index+i?'乙':'甲'} · {ids.length} 条</button>}
         </div>
         {plan.detail&&<span>{plan.detail}</span>}
-        {view?.image?<img alt={'编号 '+sample+' 的变量归属'} src={view.image}/>:
+        {view?.core?<Mol smiles={view.core} xSites={view.x_sites} alt={view.title} compact monochrome/>:
+          view?.image?<img alt={'编号 '+sample+' 的变量归属'} src={view.image}/>:
           <p>{view?.warning||(state?.body===body&&state.error)||'正在定位原分子上的切口…'}</p>}
         <div className="cut-row">
           {items.length===1&&<button type="button" className="text-button" onClick={()=>onReview(sample)}>核对 {sample}</button>}
           {view?.legend?.map(({label,color,text})=><span key={label}><i style={{background:color}}/>{label} · {text}</span>)}
         </div>
-        <details><summary>查看适用编号（{ids.length}）</summary>
+        {onPick&&<details><summary>查看适用编号（{ids.length}）</summary>
           <div className="cut-ids">{ids.map(id=><button key={id} type="button" className="text-button"
             onClick={()=>onReview(id)}>{id}</button>)}</div>
-        </details>
+        </details>}
       </section>
     })}
   </div>
 }
 
-export default function BatchCutPlans({plans,data,path,expectedHead,jobId,busy,untouched,remaining,
-                                        batches,active,redo,examples:lessons,anchor,onChange,onReview}) {
+function ChangedCuts({changes,choices,before,path,expectedHead,jobId}) {
+  const [selected,setSelected]=useState('')
+  const id=changes.includes(selected)?selected:changes[0]
+  const options=[before[id],choices.get(id)]
+  const items=['常规自动切口','本次选择'].map((title,i)=>({sample:id,
+    plan:{id:title,title,options_by_id:{[id]:options[i]}}}))
+  return <div>
+    <label>与常规切口不同的 {changes.length} 条　查看编号
+      <select value={id} onChange={event=>setSelected(event.target.value)}>
+        {changes.map(k=><option key={k}>{k}</option>)}
+      </select>
+    </label>
+    <Views path={path} items={items} body={JSON.stringify({expected_head:expectedHead,job_id:jobId,identifier:id,options})}/>
+  </div>
+}
+
+export default function BatchCutPlans({plans,data,path,expectedHead,jobId,busy,untouched,remaining,choices,
+                                        batches,active,redo,available,examples:lessons,anchor,onChange,onReview}) {
   const [preferred,setPreferred]=useState([])
   const [show,setShow]=useState('')
   const [byExample,setByExample]=useState(true)
@@ -82,9 +100,12 @@ export default function BatchCutPlans({plans,data,path,expectedHead,jobId,busy,u
     onChange(next,stack)
   }
   const skipped=Object.entries(data.skipped)
+  const reopened=Object.keys(data.reopened||{})
+  const changes=reopened.filter(id=>available(id)&&choices.has(id)&&choices.get(id)!==data.reopened[id])
   return <section className="cut-plans" aria-label="整批选择切法" ref={anchor} tabIndex={-1}>
     <div className="cut-row">
       <strong>整批选择切法</strong>
+      {active.length>1&&<span>合计已选 {active.reduce((sum,item)=>sum+item.ids.length,0)} 条</span>}
       <span>{data.edges.map(pair=>pair.join('–')).join('　')}</span>
       {!!data.inherited_ids.length&&<span>{data.inherited_ids.length} 条可沿用原切口</span>}
       {!!batches.length&&<button className="text-button" type="button" disabled={busy}
@@ -92,11 +113,23 @@ export default function BatchCutPlans({plans,data,path,expectedHead,jobId,busy,u
       {!!redo.length&&<button className="text-button" type="button" disabled={busy}
         onClick={()=>choose([...batches,redo[0]],redo.slice(1))}>重做批选</button>}
     </div>
+    {!!data.reference_ids?.length&&<details>
+      <summary>按拆分前的完整片段比对 {data.reference_ids.length} 条</summary>
+      {data.equivalent_ids?.length>0&&<p>以下编号在拆分前有等价连接端，批选沿用未拆分图的参考方向。请核对切口及其他位置。{data.equivalent_ids.join('、')}</p>}
+      <div className="cut-ids">{data.reference_ids.map(id=><button key={id} type="button" className="text-button"
+        onClick={()=>onReview(id)}>{id}</button>)}</div>
+    </details>}
+    {!!reopened.length&&<details>
+      <summary>常规切口另有可行拆法，需确认 {reopened.length} 条</summary>
+      <div className="cut-ids">{reopened.map(id=><button key={id} type="button" className="text-button"
+        onClick={()=>onReview(id)}>{id}</button>)}</div>
+    </details>}
     {active.map(({strategy,ids},i)=><details key={i}>
       <summary>已选 {ids.length} 条 · {plans.get(strategy).title}</summary>
       <div className="cut-ids">{ids.map(id=><button key={id} type="button" className="text-button"
         onClick={()=>onReview(id)}>{id}</button>)}</div>
     </details>)}
+    {!!changes.length&&<ChangedCuts {...{changes,choices,path,expectedHead,jobId}} before={data.reopened}/>}
     {!!matching.length&&<label><input type="checkbox" checked={byExample} onChange={e=>setByExample(e.target.checked)}/>
       只看符合已选示例的切法（{matching.length} 种）</label>}
     {!!lessons.length&&!matching.length&&!!filtered.length&&<span>没有同时符合全部示例的切法，以下方案只处理未选编号。</span>}
@@ -131,7 +164,7 @@ export default function BatchCutPlans({plans,data,path,expectedHead,jobId,busy,u
         <div className="cut-previews">{items.map((c,i)=><Views key={c.plan.id} path={path} busy={busy} items={[c]} index={i}
           body={JSON.stringify({expected_head:expectedHead,job_id:jobId,identifier:c.sample,options:[c.plan.options_by_id[c.sample]]})}
           onReview={onReview} onPick={(strategy,ids)=>choose([...batches,{strategy,ids}])}/>)}</div>}
-      <span>红色标出变量间的切口或直连键。批选只填未选编号，单独调整和例外优先。保存前需检查影响。</span>
+      <span>{data.edges.length?'红色标出变量间的切口或直连键。':'请核对每种连接图及其适用编号。'}批选只填未选编号，单独调整和例外优先。保存前需检查影响。</span>
     </React.Fragment>:remaining.size>0&&<span>剩余编号请逐类核对。</span>}
     {skipped.map(([reason,ids])=><details key={reason}><summary>{reason}（{ids.length} 条）</summary>{ids.join('、')}</details>)}
   </section>

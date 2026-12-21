@@ -5,6 +5,40 @@ const button=(scope,name)=>scope.getByRole('button',{name,exact:true})
 const base=tail=>'O=C1CCCCN1c1cc('+tail+')ccc1Cl'
 test.use({actionTimeout:12000})
 
+test('常规切口遇到短段时展示前后归属，撤销会移除差异',async({page},info)=>{
+  const tails=['OC2CCC(C3CC3)CC2','NC2CCC(C3CCC3)CC2','OC2CCC(OC3CC3)CC2','NC2CCC(NC3CCC3)CC2']
+  const csv=['ID,SMILES',...tails.map((s,i)=>'S'+i+','+base(s))].join('\n')
+  const {issues,head}=await beginProvided(page,info,csv)
+  await recognizeFormula(page,base('[*:17][*:4][*:33]'))
+  await button(page,'匹配全部化合物').click()
+  const panel=page.getByRole('region',{name:'整批选择切法'})
+  await expect(panel).toContainText('常规切口另有可行拆法，需确认 2 条')
+  const other=panel.getByText(/^更多切法/)
+  const primary=panel.getByLabel('更换甲')
+  await other.click()
+  await primary.selectOption({label:'2 条 · R17 保留首环，之后从近端逐段切分'})
+  await button(panel,'采用甲 · 2 条').click()
+  const short=panel.locator('section').filter({hasText:'保留首环，R4 用单键直连'})
+  if(!await short.count()){
+    if(!await primary.isVisible())await other.click()
+    await primary.selectOption({label:'2 条 · 保留首环，R4 用单键直连，剩余归 R33'})
+  }
+  await short.getByRole('button',{name:/采用/}).click()
+  await expect(panel).toContainText('合计已选 4 条')
+  await expect(panel.getByRole('img',{name:'编号 S0 的变量归属'})).toHaveCount(2)
+  await panel.getByLabel('与常规切口不同的').selectOption('S1')
+  await expect(panel.getByRole('img',{name:'编号 S1 的变量归属'})).toHaveCount(2)
+  await button(panel,'撤销上次批选').click()
+  await expect(panel).not.toContainText('与常规切口不同的')
+  await button(panel,'重做批选').click()
+  await button(page,'检查保存影响').click()
+  const confirm=page.getByRole('dialog',{name:'确认整批拆分'})
+  await expect(confirm).toContainText('与常规自动切口不同的 2 条')
+  await expect(confirm).toContainText('单键')
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
 test('四个相连位置先批选，再单独调整、暂缓和排除，撤销及暂存不覆盖人工决定',async({page},info)=>{
   const inputs=['A','B','C','D','E'].map(k=>k+','+base('OCCNC(=O)C'))
   const {issues,head}=await beginProvided(page,info,['ID,SMILES',...inputs].join('\n'))

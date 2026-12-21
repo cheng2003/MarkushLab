@@ -31,7 +31,11 @@ def _owners(groups):
 
 
 def _formula(group):
-    return dict(core=group["core"], x_sites=atom_variable_count(group) or None, atom_choices=group.get("atom_choices"))
+    result = dict(core=group["core"], x_sites=atom_variable_count(group) or None, atom_choices=group.get("atom_choices"))
+    for name in ("positions","attachment"):
+        if group.get(name):
+            result[name] = group[name]
+    return result
 
 
 def drawing_key(group):
@@ -354,6 +358,12 @@ def _reference_hints(group, auto, families, history):
 
 def catalog_version(formula):
     """Keep previous jobs outside the changed candidate domains usable."""
+    from .network_check import inspect_network
+    check = inspect_network(formula)
+    if check and check["blocked"]:
+        return f"{DRAW_VERSION}.blocked1"
+    if formula.get("positions"):
+        return f"{DRAW_VERSION}.positions1"
     choices = formula.get("atom_choices") or {}
     version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
     core = molecule(formula.get("core"))
@@ -365,12 +375,17 @@ def catalog_version(formula):
     if core:
         from .linked_topology import linked_r_components
         if sum(len(g.edges) for g, _ in linked_r_components(core)) > 1:
-            return f"{version}.batch1"
+            return f"{version}.batch2"
+        if linked_r_chain(core):
+            return f"{version}.pair2"
     return version
 
 
 def catalog(payload):
     group = payload["formula"]
+    if group.get("positions"):
+        from .position_matching import position_catalog
+        return position_catalog(payload)
     rows = payload["records"]
     protected = set(payload["protected"])
     signature = drawing_key(group)
@@ -378,7 +393,18 @@ def catalog(payload):
     # Releasing a lock can change the available reference molecules. Never
     # substitute a newly inferred cut for a previous deliberate choice.
     active = [r for r in rows if r["id"] not in protected and not r["problems"]]
-    auto, undecided = solve_rows(group, active)
+    from .network_check import inspect_network, solve_checked, summarize
+    network = inspect_network(group)
+    if network and network["blocked"]:
+        network["failures"] = {"drawing_blocked":len(active)}
+        return {**group, "network":network, "site_labels":site_names(group["core"]),
+                "auto":{}, "auto_ids":[], "families":[], "position_choices":[], "cut_ids":[],
+                "previous_batch_ids":[], "excluded_ids":[], "reviewed_cut_ids":[],
+                "protected_ids":sorted(protected), "undoable_ids":[],
+                "pending":[dict(id=r["id"], code="drawing_blocked", reason="通式连接待核对") for r in active]
+                          + [dict(id=r["id"], code="invalid_input", reason="、".join(r["problems"]))
+                             for r in rows if r["problems"]]}
+    auto, undecided = solve_checked(group, active, network, payload.get("network_strategy"), payload.get("network_focus"))
     bound = dict(group, pins=payload["pins"]) if payload.get("pins") else group
     fold_assignments(bound, active, auto, undecided, existing=bool(payload.get("expected_head")),
                      preferred=payload.get("matching_assignments"), protected=payload["history"])
@@ -413,15 +439,16 @@ def catalog(payload):
             undecided[key] = dict(reason=reason, options=options,
                                   reviewed_cut=bool(review and not lesson and len(options)>1))
     batch = None
-    if str(payload.get("version") or catalog_version(group)).endswith(".batch1"):
+    if str(payload.get("version") or catalog_version(group)).endswith((".batch2",".pair2")):
         from .drawing_batch import BatchCuts
-        batch = BatchCuts(group, active, payload.get("extension_sources", ()), history, payload["history"])
+        batch = BatchCuts(group, active, payload.get("extension_sources", ()), history, payload["history"],
+                          first=not payload.get("expected_head") and not payload.get("pins"))
         batch.prepare(auto, undecided)
     families = grouped_choices(undecided)
     if reopened:
         families.append(dict(reopened, key=f"F{len(families)+1}"))
     _reference_hints(group, auto, families, history)
-    positions = drawing_positions(group, active, undecided, families)
+    positions = drawing_positions(group, active, undecided, families, permits=batch.permits if batch else None)
     undoable = []
     for family in families:
         for choice in family["options"]:
@@ -433,7 +460,9 @@ def catalog(payload):
     available = set(auto) | {k for family in families for k in family["ids"]}
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
     labels = site_names(group["core"])
-    return {**group, **({"pins": payload["pins"]} if payload.get("pins") else {}),
+    summarize(network, undecided)
+    return {**group, **({"network":network} if network else {}),
+            **({"pins": payload["pins"]} if payload.get("pins") else {}),
             **({"batch_cuts":batch.menu(families, labels)} if batch else {}),
             "previous_batch_ids":[k for k in undoable if payload["history"][k].get("batch_source")],
             "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
@@ -490,26 +519,37 @@ def resolve_choices(trial, body, *, allow_empty=False):
     return applied, manual, excluded, undo
 
 
-def _merge(previous, formula, applied, undo, history):
+def _merge(previous, formula, applied, undo, history, *, targets=None):
     groups = deepcopy(previous["groups"]) if previous else []
     existing = {g["name"]:g for g in groups}
-    # Identity includes the X domain, not simply the SMILES or the group name.
-    matches = [g for g in groups if _eligible(g) and same_formula(g, formula)]
-    target = matches[0] if len(matches) == 1 else None
-    if applied and not target:
-        reserved = {item["before"]["name"] for item in history.values() if item.get("before")}
-        unavailable = existing.keys() | reserved
-        name = next(f"手绘通式 {n}" for n in range(1,len(unavailable)+2) if f"手绘通式 {n}" not in unavailable)
-        target = Group(name=name, **formula, assignments={}).model_dump()
-        groups.append(target)
+    reserved = {item["before"]["name"] for item in history.values() if item.get("before")}
+    unavailable = existing.keys() | reserved
+    destinations = {}
+    for key,parts in applied.items():
+        concrete = targets[key] if targets is not None else formula
+        token = concrete["core"]
+        if token not in destinations:
+            # Identity includes X domains and the rule, not just the SMILES.
+            matches = [g for g in groups if _eligible(g) and g.get("attachment")==concrete.get("attachment")
+                       and same_formula(g,concrete)]
+            if len(matches)==1:
+                target = matches[0]
+            else:
+                prefix = "连接位置分式" if targets is not None else "手绘通式"
+                name = next(f"{prefix} {n}" for n in range(1,len(unavailable)+2) if f"{prefix} {n}" not in unavailable)
+                unavailable.add(name)
+                target = Group(name=name, **concrete, assignments={}).model_dump()
+                groups.append(target)
+            destinations[token] = target
     affected = set(applied) | undo
     touched = set()
     for group in groups:
         for key in affected.intersection(group["assignments"]):
             touched.add(group["name"])
             del group["assignments"][key]
-    if applied:
-        target["assignments"].update(applied)
+    for key,parts in applied.items():
+        token = targets[key]["core"] if targets is not None else formula["core"]
+        destinations[token]["assignments"][key] = parts
     for key in sorted(undo):
         old = history[key]["before"]
         if not old:
@@ -559,6 +599,25 @@ def drawing_summary(records, trial, groups, applied, manual, excluded, undo, out
                 retained=sum(bool(r["retained"]) for r in rows), rows=rows)
 
 
+def _allocation(parts, trial):
+    """Short impact text. Exact stereochemical terms remain in the review options."""
+    from .chem_links import DIRECT_BONDS, direct_bond_type
+    values, _ = split_linked_r_values(parts)
+    result = []
+    for site, name in trial["site_labels"].items():
+        if site not in values:
+            continue
+        mol = molecule(values[site])
+        label = DIRECT_BONDS.get(direct_bond_type(mol))
+        if not label:
+            atoms = mol.GetNumHeavyAtoms()
+            rings = mol.GetRingInfo().NumRings()
+            label = (f"{atoms} 个重原子" + (f"、{rings} 个环" if rings else "")
+                     if atoms else values[site])
+        result.append(f"{name} {label}")
+    return "，".join(result)
+
+
 def trial_plan(batch, previous, records, prior, history, decisions, trial, body):
     """In-memory comparison. Saving always rechecks the current revision independently."""
     plan = make_plan(batch, previous, records, prior, history, trial, body, decisions=decisions)
@@ -570,6 +629,8 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     from .work import calculate
 
     if body.scope_option:
+        if trial.get("positions"):
+            raise Stage1Conflict("可变位点请按实际命中的连接图核对范围。")
         if body.batches:
             raise Stage1Conflict("整批切法不能与另一种范围方案同时采用。")
         from .drawing_alternatives import scope_plan
@@ -580,11 +641,16 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     formula = _formula(trial)
     signature = drawing_key(formula)
     rows = {r["id"]:r for r in records if not r["problems"]}
-    for key, terms in applied.items():
-        if key not in rows or rebuild(formula["core"], terms, x_sites=atom_variable_count(formula),
-                                     atom_choices=formula["atom_choices"]) != rows[key]["key"]:
-            raise Stage1Conflict("有取值未能按编号还原，不能应用该方案。")
-    groups = _merge(previous, formula, applied, undo, history)
+    targets = None
+    if trial.get("positions"):
+        from .position_matching import validate_applied
+        targets = validate_applied(trial,body,applied,rows)
+    else:
+        for key, terms in applied.items():
+            if key not in rows or rebuild(formula["core"], terms, x_sites=atom_variable_count(formula),
+                                         atom_choices=formula["atom_choices"]) != rows[key]["key"]:
+                raise Stage1Conflict("有取值未能按编号还原，不能应用该方案。")
+    groups = _merge(previous, formula, applied, undo, history,targets=targets)
     sources = batch_sources(trial, body)
     reason = f"整批手绘拆分，采用 {len(applied)} 条，人工选择 {len(manual)-len(sources)} 条，排除 {len(excluded)} 条，撤回 {len(undo)} 条"
     if sources:
@@ -596,6 +662,9 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
         draft["scheme"] = "unique" if len(groups)==1 else "grouped"
     else:
         draft = Revision(batch_id=batch, stage=1, title="手绘通式基础稿", groups=groups,reason=reason).model_dump()
+    if targets is not None and not previous:
+        draft["write_combination_limits"] = True
+        draft["scheme"] = "unique" if len(groups)==1 else "grouped"
     if limit_pairs:
         draft["write_combination_limits"] = True
         draft["reason"] += "，仅保留已列组合"
@@ -611,15 +680,38 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     summary = summarize_change(previous,draft,prior,outcome,len(records),force=True,records=records)
     summary["drawing_summary"] = outcome["drawing_summary"] = drawing_summary(
         records, trial, groups, applied, manual, excluded, undo, outcome)
+    if targets is not None:
+        summary["drawing_summary"]["position_groups"] = [
+            dict(name=g["name"],core=g["core"],x_sites=g.get("x_sites"),landing=g["attachment"]["landing"],
+                 ids=[key for key in g["assignments"] if key in applied])
+            for g in groups if g.get("attachment") and applied.keys() & g["assignments"].keys()]
+        summary["requires_confirmation"] = True
     if sources:
         summary["drawing_summary"]["batch_sources"] = sources
+    reopened = trial.get("batch_cuts", {}).get("reopened", {})
+    changes = []
+    for family in trial["families"] if reopened else ():
+        for key in family["ids"]:
+            if key not in reopened or key not in manual:
+                continue
+            before = next(o["assignments"][key] for o in family["options"] if o["key"] == reopened[key])
+            if combo_key(before) != combo_key(manual[key]):
+                changes.append(dict(id=key, before=_allocation(before, trial), after=_allocation(manual[key], trial)))
+    if changes:
+        summary["drawing_summary"]["cut_changes"] = changes
     summary.update(applied_ids=list(applied), manual_ids=list(manual), excluded_ids=sorted(excluded),
                    undo_ids=sorted(undo), released_ids=sorted(released))
     if applied and body.instruction.strip():
-        match, conflict = check_preference(body.instruction, formula["core"],
-                                            dict(assignments=applied, classes=[formula]),atom_choices=formula.get("atom_choices"))
-        if match is not True:
-            summary["preference_review"] = conflict or "无法完整验证所填偏好，请人工核对实际取值。"
+        conflicts = []
+        for current in (summary["drawing_summary"]["position_groups"] if targets is not None else [formula]):
+            subset = {k:applied[k] for k in current["ids"]} if targets is not None else applied
+            match, conflict = check_preference(body.instruction, current["core"],
+                                                dict(assignments=subset, classes=[current]),atom_choices=formula.get("atom_choices"))
+            if match is not True:
+                prefix = current["name"]+" · " if targets is not None else ""
+                conflicts.append(prefix+(conflict or "无法完整验证所填偏好，请人工核对实际取值。"))
+        if conflicts:
+            summary["preference_review"] = " ".join(conflicts)
             summary["risks"].append("本次采用的拆分结果需确认。" + summary["preference_review"])
     if summary["lost"]:
         summary["risks"].append("撤回后部分编号需要重新核对，请检查减少的还原结果。")
@@ -657,7 +749,7 @@ def preview_plans(batch, previous, records, prior, history, decisions, trial, bo
     scope = checked["draft_scope"]
     # Offer a second *fully checked* document only for a complete first drawing.
     # No saved limits, exclusions, custom clauses or historical choices are rewritten.
-    if (previous is None and not body.scope_option and not body.excluded_ids
+    if (previous is None and not trial.get("positions") and not body.scope_option and not body.excluded_ids
             and len(plan["rules"]["groups"])==1 and len(checked["verified_ids"])==len(records)
             and scope["extra_count"] and not scope["review"] and not scope["failed_combinations"]
             and not checked["validation"]["issues"] and not plan["summary"].get("preference_review")):

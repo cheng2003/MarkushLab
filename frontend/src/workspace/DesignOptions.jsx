@@ -93,6 +93,7 @@ function SingleCard({item,selected,choose,valid,improves}){
     <Mol compact smiles={item.group.core} xSites={item.group.x_sites||Number(!!item.group.x1)} alt={'候选图 '+item.name}/>
     {item.verified&&item.verified.length!==item.matched.length&&<span>可还原 {item.verified.length} / {valid}{includesPending&&'（含待选拆分）'}</span>}
     <span>{item.matched.length>0&&<>{item.equivalent?.length?'自动确定归属':'唯一还原'} {item.matched.length} / {valid} · </>}变量 {item.variables}</span>
+    {item.fragments?.rows>0&&<span>固定重原子 {item.fixed} · 已定片段 {item.fragments.distinct} 种</span>}
     {!!issues.length&&<span>{issues.join(' · ')}</span>}
     <Domains group={item.group}/>
     {!!c.未算完.length&&<span>{ownershipOnly?'拆分位置未核完':'未算完'} {c.未算完.length}</span>}
@@ -249,6 +250,11 @@ export function AutoTools({workspace,showGroupSelect,groups,index,setIndex,drawi
         {!version&&view&&<button className="button primary" disabled={busy} onClick={()=>setConfirm(design.id)}>核对整套分组</button>}
       </>}
       {choice&&<DrawingCounts key={choice.id} choice={choice} choices={choices}/>}
+      {choice?.fragments?.rows>0&&<small>
+        已确定归属的 {choice.fragments.rows} 条中，按位置需列 {choice.fragments.distinct} 种含重原子的完整片段，
+        其中 {choice.fragments.multi_end} 种有多个连接端。最大片段含 {choice.fragments.largest} 个重原子。
+        {choice.review_count>0&&<>另有 {choice.review_count} 条待处理，未计入片段统计。</>}
+      </small>}
       {!!choice?.equivalent?.length&&<small>其中 {choice.equivalent.length} 条仅涉及等价位置互换，已逐条还原。正文范围另行核对。</small>}
       {view&&<>
         {choice&&<button className="button primary" disabled={locked}
@@ -259,6 +265,8 @@ export function AutoTools({workspace,showGroupSelect,groups,index,setIndex,drawi
         <DesignTransfer key={choice?.id||index} {...{plan,choice,choices,comparison,workspace}} group={view}/>
         {facts&&<details className="ws-advanced"><summary>结构分析详情</summary>
         {choice?.origin&&<small>{choice.origin}。{choice.reason}</small>}
+        {choice?.fragments?.rows>0&&<small>单个位置最多 {choice.fragments.max_per_site} 种片段，
+          去重前共出现 {choice.fragments.occurrences} 次。氢、直连、条件缺位及原子变量单独核对。</small>}
         <div className="ds-counts"><span>固定重原子 <b>{facts.fixed}</b></span><span>环 <b>{facts.rings}</b></span><span>变量 <b>{facts.variables}</b></span></div>
         {!!facts?.sites?.length&&<small>核对位置 · {facts.sites.join('、')}</small>}
         {choice?.matched.length>0&&choice.outside_max!=null&&<small>自动确定归属的分子中，母核外平均 {choice.outside_mean} 个重原子，最多 {choice.outside_max} 个。</small>}

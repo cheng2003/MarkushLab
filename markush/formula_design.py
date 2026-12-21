@@ -6,6 +6,7 @@ from rdkit import Chem
 
 from .chemistry import atom_variable_count, chain_length_sites, molecule
 from .contracts import Revision
+from .fragment_quality import fragment_profile
 from .design_variables import annotated_scope, mapping_differences, pendant_rings
 from .stage1_validation import clean_stage1, consistent_reference, stage1_preview
 from .storage import digest, encode
@@ -200,6 +201,7 @@ def assess(records, groups, alignment, kind, limits):
                    validation=check["validation"]["status"],
                    title=title, risks=risk, flagged_ids=flagged)
     if len(groups) == 1:
+        summary["fragments"] = fragment_profile(groups[0]["assignments"])
         annotated_scope(summary, groups[0])
         if (alignment.get("status") == "review" and alignment.get("review_ids")
                 and not alignment.get("unassessed_ids") and scope["complete"]
@@ -535,7 +537,7 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
         # Prefer ordered attachment ends on a tie to preserve explicit bridge orientation.
         geometry = shape(cand)
         rank = (stats["clean"], geometry[0], not cand["alignment"]["review_ids"],
-                stats["complete"], *geometry[1:4], kind == "bridge",
+                stats["complete"], *geometry[1:4], -stats["fragments"]["total_atoms"], kind == "bridge",
                 -stats["extra"] if stats["complete"] else 0, *geometry[4:])
         audited.append((rank, {**cand, "kind": kind}, option))
     audited.sort(key=lambda x: x[0], reverse=True)

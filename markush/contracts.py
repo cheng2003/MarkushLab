@@ -40,7 +40,30 @@ class ScopeContinuation(Strict):
     expected_result_digest: str = Field(min_length=64, max_length=64)
 
 
+PositionIndex = Annotated[int, Field(strict=True, ge=1, le=1000000000)]
+
+
+class AttachmentEnd(Strict):
+    site: PositionIndex
+    anchor: PositionIndex
+    targets: list[PositionIndex] = Field(min_length=1, max_length=256)
+
+
+class PositionRule(Strict):
+    basis: str = Field(min_length=64, max_length=64)
+    ends: list[AttachmentEnd] = Field(min_length=1, max_length=32)
+    pairs: list[Annotated[list[PositionIndex], Field(min_length=1, max_length=32)]] = Field(
+        default_factory=list, max_length=512)
+
+
+class AttachmentCase(Strict):
+    template: str = Field(min_length=1, max_length=4000)
+    rule: PositionRule
+    landing: list[PositionIndex] = Field(min_length=1, max_length=32)
+
+
 class Drawing(Strict):
+    positions: PositionRule | None = Field(None, exclude_if=lambda v: v is None)
     expected_head: str | None
     check_cut_preference: bool = Field(False,strict=True)
     core: str = Field(min_length=1, max_length=4000)
@@ -153,6 +176,7 @@ class AssignmentDecision(Strict):
 
 
 class Group(Strict):
+    attachment: AttachmentCase | None = Field(None, exclude_if=lambda v: v is None)
     name: str = Field(min_length=1, max_length=100)
     core: str = Field(min_length=1, max_length=4000)
     assignments: dict[str, list[str]] = Field(max_length=1000)
@@ -165,6 +189,9 @@ class Group(Strict):
 
     @model_validator(mode="after")
     def fragments(self):
+        if self.attachment:
+            from .variable_attachment import validate_case
+            validate_case(self.model_dump())
         for combo in list(self.assignments.values()) + (self.combinations or []):
             if len(combo) > 100 or any(not part or len(part) > 4000 for part in combo):
                 raise ValueError("组合或片段超出支持范围。")

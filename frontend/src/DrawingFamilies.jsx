@@ -216,7 +216,7 @@ export function DrawingFamily({labels, family, index, initiallyOpen, compact, in
             <select disabled={!editable} value={editable?choices.get(sample)||'':''}
               onChange={e=>onChoose([sample],e.target.value)}>
               <option value="">{editable?(remaining.has(sample)?'待选择':'暂不采用'):undo.has(sample)?'已撤回':'已排除'}</option>
-              {family.options.map((option,n)=><option key={option.key} value={option.key}>拆分方式 {n+1}</option>)}
+              {family.options.map((option,n)=><option key={option.key} value={option.key}>拆分方式 {n+1}{option.landing_id?' · '+option.scope_label:''}</option>)}
             </select>
           </Field>}
         </div>
@@ -267,6 +267,9 @@ export function DrawingFamily({labels, family, index, initiallyOpen, compact, in
                     {bridges[n]?'连接 '+bridges[n]:'采用拆分方式 '+(n+1)}（{available.length} 条）
                   </button>}
             </div>
+            {option.landing_core&&<div className="attachment-option">
+              <Mol compact monochrome smiles={option.landing_core} xSites={option.x_sites} alt={'连接图 '+option.landing_id}/>
+            </div>}
             <div className="drawing-terms">
               {bySite(option.assignments[sample]).map((term,i)=>
                 <div key={i} className={differs(term)?'drawing-difference':'drawing-common'}>

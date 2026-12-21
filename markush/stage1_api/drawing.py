@@ -1,5 +1,6 @@
 """Drawing jobs, private selections, comparisons and verified previews."""
 from dataclasses import replace
+from typing import Literal
 from time import monotonic, perf_counter
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -23,7 +24,15 @@ from .previews import preview_user
 from .selection import StructurePin
 
 
+class NetworkRequest(c.Strict):
+    expected_head: str | None
+    job_id: str = Field(min_length=1, max_length=80)
+    consent: bool = Field(strict=True)
+
+
 class PinnedDrawing(c.Drawing):
+    network_strategy: Literal["anchors", "rings"] | None = None
+    network_focus: int | None = Field(default=None, ge=0, le=63, strict=True)
     pins: list[StructurePin] = Field(default_factory=list, max_length=16)
 
 
@@ -63,6 +72,16 @@ def drawing_router(edits, worker, current, local_trials):
             raise HTTPException(409, "已审核的基础稿不能直接整批重拆，请先建立新版本。")
         return source, previous, records, prior, history, decisions
 
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/sites")
+    def attachment_sites(project: str, batch: str, body: c.Drawing, user=Depends(current)):
+        from ..variable_attachment import diagram
+        with store.connection() as db:
+            current_project = access(db,project,user)
+            if current_project["batch_id"]!=batch or current_project["head_id"]!=body.expected_head:
+                raise HTTPException(409,"当前批次或基础稿已更新，请重新打开。")
+        return diagram(dict(core=normalize_markush_smiles(body.core),x_sites=len(body.atom_choices or {}) or None,
+                            atom_choices=body.atom_choices))
+
     @api.post("/api/projects/{project}/batches/{batch}/drawing", status_code=202)
     def draw_batch(project: str, batch: str, body: PinnedDrawing, user=Depends(current)):
         core = normalize_markush_smiles(body.core)
@@ -71,17 +90,27 @@ def drawing_router(edits, worker, current, local_trials):
         checked_atom_sites(mol, body.atom_choices)
         formula = dict(core=core,x_sites=count or None,atom_choices=body.atom_choices)
         source, previous, records, _, history, decisions = drawing_source(project,batch,body.expected_head,user)
+        if body.positions:
+            from ..variable_attachment import validate_rule
+            formula["positions"] = body.positions.model_dump()
+            validate_rule(formula,formula["positions"])
         context = stage1_drawing.drawing_context(previous,decisions,history)
         pins = [structure_locks.validate(pin.model_dump(), formula) for pin in body.pins]
         payload = job_payload(formula, body.expected_head, body.check_cut_preference,
                               source.parent_digest, records, context, pins=pins, previous=previous)
+        if body.network_strategy:
+            if body.positions:
+                raise HTTPException(409, "可变连接位点需按各自具体图复核。")
+            payload["network_strategy"] = body.network_strategy
+            if body.network_focus is not None:
+                payload["network_focus"] = body.network_focus
         with store.connection(write=True) as db:
             current = access(db,project,user)
             if current["batch_id"] != batch or current["head_id"] != body.expected_head:
                 raise HTTPException(409, "当前批次或基础稿已更新，请重新预览。")
             job = enqueue(db,project,"stage1_draw",batch,payload,job_key(batch,payload))
         worker.wake.set()
-        return {"job_id":job, "ai_available":workbuddy_sdk.available()}
+        return {"job_id":job, "ai_available":not body.positions and workbuddy_sdk.available()}
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/locks", status_code=202)
     def edit_locks(project: str, batch: str, body: StructureDecision, user=Depends(current)):
@@ -167,14 +196,41 @@ def drawing_router(edits, worker, current, local_trials):
         _, _, records, _, _, _, trial = drawing_snapshot(project,batch,body,user)
         return illustrate(trial,records,body)
 
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/network")
+    def check_network(project: str, batch: str, body: NetworkRequest, user=Depends(preview_user(current))):
+        from ..network_advice import advise_network
+        from ..workspace_advice import can_advise
+        if not body.consent or not can_advise("assignments"):
+            raise HTTPException(403, "未授权本次连接分析。")
+        source, _, records, _, _, _, trial = drawing_snapshot(project,batch,body,user)
+
+        def fresh():
+            return can_advise("assignments") and drawing_snapshot(project,batch,body,user)[0] == source
+
+        result = advise_network(trial, records, fresh)
+        if not fresh():
+            raise HTTPException(409, "通式或授权已更新，请重新预览。")
+        return result
+
     @api.post("/api/projects/{project}/batches/{batch}/drawing/assist")
     def assist_drawing(project: str, batch: str, body: c.DrawingAssist, user=Depends(current)):
         from ..drawing_assist import assist
 
         source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
+        if trial.get("positions"):
+            # A cut on the template alone cannot establish a landing.
+            return dict(selections=[],questions=[],comparisons=[],shared=[],alternatives=[],preflight={},
+                        follow_up=None,attempts=0,question_count=0,refinements=[])
+        if trial.get("network", {}).get("blocked"):
+            from ..workspace_advice import can_advise
+            return dict(selections=[], comparisons=[], questions=[], shared=[], alternatives=[], preflight={},
+                        follow_up=None, attempts=0, question_count=0, refinements=[], network_ai=can_advise("assignments"))
         def compare(request):
             return drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,request)
         report = assist(batch,previous,records,prior,history,decisions,trial,body,compare)
+        if trial.get("network"):
+            from ..workspace_advice import can_advise
+            report["network_ai"] = can_advise("assignments")
         if drawing_snapshot(project,batch,body,user)[0] != source:
             raise HTTPException(409, "批量拆分预览依据已更新，请重新核对。")
         if plan := report.pop("ready_plan"):
@@ -189,6 +245,8 @@ def drawing_router(edits, worker, current, local_trials):
         return report
 
     def drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,body):
+        if trial.get("positions"):
+            raise HTTPException(409, "请逐个核对具体落点，不能用主图的单一切口代替。")
         if body.scope_option:
             raise HTTPException(409, "范围备选请单独检查，不能与拆分方式比较混用。")
         if body.interpret and body.use_model and not (store.root / CHAIN_AI_SETTING).is_file():

@@ -1482,6 +1482,13 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                        "smiles": group["core"], "x_sites": atom_variable_count(group),
                        "site_labels": {str(site): label for site, label in site_names.items()}}
             body.append(formula)
+            if group.get("attachment"):
+                from .variable_attachment import validate_case
+                validate_case(group)
+                ref = group["attachment"]
+                moved_names = list(dict.fromkeys(site_names[e["site"]] for e in ref["rule"]["ends"]))
+                body.append({"kind":"text", "role":"intro",
+                             "text":f"在{reference['label']}中，{'、'.join(moved_names)}与骨架的连接位置以该式所示为准。"})
             if unknown := _unknown_references(group, reference):
                 issues.append(f"权利要求 {number} · {reference['label']} · 限定组包含通式图未定义的变量 {'、'.join(unknown)}。")
                 continue

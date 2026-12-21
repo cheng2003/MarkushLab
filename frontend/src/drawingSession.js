@@ -79,7 +79,8 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
   const [restored,setRestored] = useState(null)
   const progress = useRef(null)
   const [previous,setPrevious] = useState(null)
-  const [core,setCore] = useState(selectedFormula?.core || '')
+  const [core,setCore] = useState(selectedFormula?.attachment?.template||selectedFormula?.core || '')
+  const [positions,setPositions] = useState(selectedFormula?.attachment?.rule||selectedFormula?.positions||null)
   const [atoms,setAtoms] = useState(()=>groupAtoms(selectedFormula))
   const [pins,setPins] = useState(()=>canvas?.pins||[])
   const [jobId,setJobId] = useState(null)
@@ -115,6 +116,7 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
       if (signal.aborted) return
       const family = task.report?.follow_up
       if (resuming) {
+        setPositions(job.result.positions||null)
         setPins(job.result.pins||[])
         setCore(job.result.core)
         setAtoms(atomText(job.result.atom_choices||{}))
@@ -188,9 +190,9 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
     setJobId(resumeId)
   }
 
-  async function run(value=core,probe=false,atomText=atoms,pending=pins,fromEditor=false) {
+  async function run(value=core,probe=false,atomText=atoms,pending=pins,fromEditor=false,rule=positions,strategy) {
     remember()
-    const consent=!probe&&autoAdvice&&allowAdvice
+    const consent=!rule&&!probe&&autoAdvice&&allowAdvice
     setAllowAdvice(false)
     adviceJob.current=null
     setError('')
@@ -200,6 +202,8 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
     try {
       const job = await api(path,{method:'POST',body:{
         core:value.trim(), expected_head:expectedHead, atom_choices:atomChoices(atomText),
+        ...(rule?{positions:rule}:{}),
+        ...(strategy?{network_strategy:strategy.tool,network_focus:strategy.group}:{}),
         ...(pending?.length?{pins:pending}:{}),
         ...(instruction.trim()?{check_cut_preference:true}:{}),
       }})
@@ -225,7 +229,7 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
     }
   }
 
-  return {core,setCore,atoms,setAtoms,pins,setPins,instruction,setInstruction,allowAdvice,setAllowAdvice,
+  return {core,setCore,atoms,setAtoms,pins,setPins,positions,setPositions,instruction,setInstruction,allowAdvice,setAllowAdvice,
     jobId,cancelMatch:()=>setJobId(null),progress,trial,setTrial,previous,original,setOriginal,
     run,change,resumeId,resume,recover}
 }

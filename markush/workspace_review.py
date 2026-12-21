@@ -395,6 +395,9 @@ def install_review(api, edits, current, access, scoped, word_attachment):
         group["core"] = validated_formula_smiles(core, atom_variable_count(group))
         if core_site_labels(group["core"]).get(port) != body.label:
             raise ValueError("未能保留变量名称。")
+        if group.get("attachment"):
+            from .variable_attachment import rename_template
+            rename_template(group,port,body.label)
         draft.update(parent_id=revision, reason=f"{group['name']} 变量 {original} 改名为 {body.label}")
         result = calculate(records, draft, [], lambda _: None, alignment=edit_alignment(rules, draft, prior))
         impact = summarize_change(rules, draft, prior, result, len(records), force=True, records=records)

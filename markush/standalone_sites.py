@@ -1,7 +1,9 @@
-"""Automatic matching for standalone multi-port variables attached directly to the scaffold."""
+"""Joint placement of standalone bridges, connected variable networks and ordinary ports."""
 
 from collections import defaultdict
-from itertools import permutations
+from itertools import permutations, product
+from functools import lru_cache
+from math import prod
 import time
 
 from rdkit import Chem, rdBase
@@ -15,7 +17,10 @@ from .chemistry import (
     serialize_draft_mol,
 )
 from .stage1_mutations import combo_key
-from .term_semantics import ChemicalExclusion
+from .term_semantics import CandidateSearchLimit, ChemicalExclusion
+from .chem_links import LinkedValueMismatch, validate_linked_r_values
+from .linked_topology import variable_networks
+from .network_check import priority_sites, search_order
 
 
 MAX_SUBSTRUCT_MATCHES = 1024
@@ -59,8 +64,9 @@ def _bond_matches(mol_bt, is_arom, req_bt):
 def _prepare_core(core):
     """Extract scaffold components, port definitions, and direct-bond eligibility."""
     layout = linked_r_layout(core)
-    if not layout or any(p["atom_index"] is None for ports in layout.values() for p in ports):
-        raise ValueError("仅支持所有连接端均直接接在固定骨架上的多端点变量。")
+    networks = variable_networks(layout, reverse=search_order.get() == "rings")
+    if not networks:
+        raise ValueError("没有可识别的多端变量。")
 
     outer = linked_r_outer_bonds(core, layout)
     core_to_bare = {}
@@ -70,7 +76,8 @@ def _prepare_core(core):
 
     linked_sites = {}
     anchor_ports = defaultdict(list)
-    for site, ports in layout.items():
+    for network in networks:
+        site, ports = network.root, network.attachments
         entries = []
         for entry in ports:
             anchor = core_to_bare[entry["atom_index"]]
@@ -158,6 +165,7 @@ def _prepare_core(core):
         })
 
     return {
+        "expand": _network_expander(networks, layout, outer),
         "bare": bare,
         "bare_bonds": bare_bonds,
         "components": components,
@@ -167,6 +175,52 @@ def _prepare_core(core):
         "anchor_ports": dict(anchor_ports),
         "direct_eligible": dict(direct_eligible),
     }
+
+
+def _network_expander(networks, layout, outer):
+    """Split an exterior component only after locating all its scaffold anchors together."""
+    from .linked_r_graph import graph_candidates
+    from .linked_solver import chain_sites
+
+    grouped = {n.root:n for n in networks if n.graph.edges}
+    if not grouped:
+        return None
+
+    @lru_cache(maxsize=512)
+    def options(site, value):
+        graph = grouped[site].graph
+        sites = chain_sites(graph.edges)
+        local = {k: layout[k] for k in sites}
+        start = (value, *("" for _ in graph.edges))
+        for terminal in (False, True):
+            cuts, _ = graph_candidates(start, graph, terminal_hydrogen=terminal, open_cycle=bool(graph.closures))
+            accepted = []
+            for cut in cuts:
+                parts = dict(zip(sites, cut, strict=True))
+                try:
+                    validate_linked_r_values(local, parts, outer)
+                except LinkedValueMismatch:
+                    continue
+                accepted.append(tuple(f"{k}={v}" for k,v in parts.items()))
+            if accepted:
+                return tuple(accepted)
+        return ()
+
+    def expand(terms):
+        pools, rest = [], []
+        for term in terms:
+            key, _, value = term.partition("=")
+            if key not in grouped:
+                rest.append(term)
+                continue
+            pools.append(options(key, value))
+        if len(pools) != len(grouped) or not all(pools):
+            return
+        if prod(map(len, pools)) > MAX_PORT_STATES:
+            raise _SearchLimited()
+        for combination in product(*pools):
+            yield sorted([*rest, *(term for segment in combination for term in segment)])
+    return expand
 
 
 def _find_placements(mol, spec, deadline):
@@ -221,6 +275,8 @@ def _find_placements(mol, spec, deadline):
             return [], limited
         per_component.append((comp["atom_map"], list(dedup.values())))
 
+    if search_order.get():
+        per_component.sort(key=lambda item: (len(item[1]), -len(item[0])))
     # Combine disjoint component placements into full `order` tuples.
     n_bare = spec["bare"].GetNumAtoms()
     placements = []
@@ -479,7 +535,12 @@ def _solve_placement(mol, row_key, canonical, order, spec, deadline, budget):
             return []
         site_options[site] = opts
 
-    site_names.sort(key=lambda s: (len(site_options[s]), s))
+    if search_order.get() == "anchors":
+        site_names.sort(key=lambda s: (-len(spec["linked_sites"][s]), len(site_options[s])))
+    else:
+        site_names.sort(key=lambda s: (len(site_options[s]), s))
+    if focus := priority_sites.get():
+        site_names.sort(key=lambda s: s not in focus)
     results = []
     used_extra = set()
     used_ext = set()
@@ -567,11 +628,17 @@ def _solve_placement(mol, row_key, canonical, order, spec, deadline, budget):
                 ownership.update(direct_ownership)
                 for direct_terms in direct_variants:
                     candidate = sorted([*extracted, *ord_h, *direct_terms])
-                    try:
-                        if rebuild(canonical, candidate) == row_key:
-                            results.append((candidate, ownership))
-                    except ChemicalExclusion:
-                        continue
+                    variants = spec["expand"](candidate) if spec["expand"] else (candidate,)
+                    for parts in variants:
+                        if spec["expand"]:
+                            budget[0] -= 1
+                            if budget[0] < 0 or time.monotonic() >= deadline:
+                                raise _SearchLimited()
+                        try:
+                            if rebuild(canonical, parts) == row_key:
+                                results.append((parts, ownership))
+                        except ChemicalExclusion:
+                            continue
                 return
             for cuts, hydrogens in anchor_choices[a_idx]:
                 finalize_ordinary(a_idx + 1, [*ord_cuts, *cuts], [*ord_h, *hydrogens])
@@ -616,7 +683,7 @@ def _solve_placement(mol, row_key, canonical, order, spec, deadline, budget):
 
 
 def decompose_standalone(records, core_text, name="系列", selected_ids=None):
-    """Decompose molecules against a core whose multi-port variables attach directly to the scaffold."""
+    """Jointly solve all exterior components, then verify against the unmodified source."""
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:
         raise ValueError("无法解析候选骨架 SMILES。请检查括号配对与键型，R 位可写作 [*:1]、[R1]、R1 或 *。")
@@ -645,7 +712,7 @@ def decompose_standalone(records, core_text, name="系列", selected_ids=None):
             continue
 
         deadline = time.monotonic() + MAX_MOLECULE_SECONDS
-        budget = [MAX_PORT_STATES]
+        budget = [MAX_PORT_STATES * (4 if search_order.get() else 1)]
         search_limited = False
         placements = []
         solutions = {}
@@ -665,7 +732,7 @@ def decompose_standalone(records, core_text, name="系列", selected_ids=None):
                     ownerships[sol_key].add(sig)
                     if list(order) not in solution_orders[sol_key]:
                         solution_orders[sol_key].append(list(order))
-        except _SearchLimited:
+        except (_SearchLimited, CandidateSearchLimit):
             search_limited = True
         except (ValueError, RuntimeError):
             pending.append({"id":row["id"], "code":"calculation_failed", "core":canonical,

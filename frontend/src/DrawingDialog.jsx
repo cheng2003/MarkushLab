@@ -6,6 +6,7 @@ import { Field, Modal, Mol } from './common'
 import { DecisionDialog } from './Stage1Save'
 import { atomChoices, atomText, groupAtoms } from './drawingInput'
 import { DrawingResults } from './DrawingResults'
+import { AttachmentEditor } from './AttachmentEditor'
 
 function RepresentativeInput({records, onDraw, replacing}) {
   const [expanded, setExpanded] = useState(false)
@@ -49,6 +50,7 @@ function choiceSummary(draft) {
 export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula,saveIdea,structureLocks,canvas,actor}) {
   const panel = useRef(null)
   const [editing,setEditing] = useState(false)
+  const [selecting,setSelecting] = useState(!!selectedFormula?.pickPositions)
   const [inCanvas,setInCanvas] = useState(false)
   const [needsMatch,setNeedsMatch] = useState(false)
   const [sourceGroup,setSourceGroup] = useState(selectedFormula?.name)
@@ -56,7 +58,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
   const [busy,setBusy] = useState('')
   const [error,setError] = useState('')
   const path = root+'/batches/'+batchId+'/drawing'
-  const {core,setCore,atoms,setAtoms,pins,setPins,instruction,setInstruction,allowAdvice,setAllowAdvice,
+  const {core,setCore,atoms,setAtoms,pins,setPins,positions,setPositions,instruction,setInstruction,allowAdvice,setAllowAdvice,
     jobId,cancelMatch,progress,trial,setTrial,previous,original,setOriginal,run,change,resumeId,resume,recover} =
     useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,records,selectedFormula,canvas,setBusy,setError,actor})
   const {scratch,closing,setClosing,overwrite,setOverwrite,stashError,setStashError,saveProgress} =
@@ -110,7 +112,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
       const currentGroup = !sample && !trial && !previous &&
         formulas?.find(g=>g.name===sourceGroup&&g.core===core.trim()&&groupAtoms(g)===atoms)
       const blankTitle = expectedHead ? '从空白开始绘制' : '新画通式'
-      openEditor(sample?.key || core.trim(),async({smiles,choices,pins:nextPins,lockGroup},checkCanvas)=>{
+      openEditor(sample?.key || core.trim(),async({smiles,choices,pins:nextPins,lockGroup,pickPositions},checkCanvas)=>{
         if (lockGroup) {
           checkCanvas?.()
           const result = await api(path+'/locks',{method:'POST',body:{
@@ -120,7 +122,11 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
           return
         }
         const nextAtoms = atomText(choices)
-        await run(smiles,false,nextAtoms,nextPins,true)
+        if(pickPositions||positions&&(smiles!==core||nextAtoms!==atoms)){
+          checkCanvas?.()
+          change(setCore,smiles)
+          setSelecting(true)
+        }else await run(smiles,false,nextAtoms,nextPins,true)
         setOriginal(null)
         setCore(smiles)
         setAtoms(nextAtoms)
@@ -160,7 +166,8 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
     if (!group) return
     setSourceGroup(group.name)
     setAtoms(groupAtoms(group))
-    change(setCore,group.core)
+    setPositions(group.attachment?.rule||null)
+    change(setCore,group.attachment?.template||group.core)
   }
 
   function retryCore(value,probe=false,choices=null) {
@@ -180,10 +187,17 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
   return <Modal wide suspended={inCanvas} title={actor&&trial?"整批拆分预览":"自定义通式并批量拆分"} onClose={requestClose} pending={!closing&&!overwrite&&busy}>
     {actor&&jobId&&core&&<button type="button" className="text-button" onClick={requestClose}>停止等待并保留通式</button>}
     <fieldset ref={panel} className="batch-drawing" disabled={!!busy||disabled}>
+      {selecting&&<AttachmentEditor {...{core,atoms,path,expectedHead}} rule={positions}
+        cancel={()=>setSelecting(false)} apply={(value,rule)=>{
+          setCore(value);setPositions(rule);setSelecting(false);setOriginal(null)
+          run(value,false,atoms,pins,false,rule)
+        }}/>}
+      <div hidden={selecting} style={selecting?undefined:{display:'contents'}}>
       {trial&&<div className="drawing-edit-bar">
         <span>{expectedHead?'基于当前稿 · ':''}{records.length} 条输入 · 匹配预览，尚未保存</span>
         {saveIdea&&<details><summary>更多操作</summary>{saveIdea(trial.jobId,expectedHead)}</details>}
         {actor&&<button type="button" className="text-button" onClick={()=>draw()}>回画布修改</button>}
+        <button type="button" className="text-button" onClick={()=>setSelecting(true)}>{positions?'修改可变连接位点':'设置可变连接位点'}</button>
         <button type="button" className="text-button" aria-expanded={editing} onClick={()=>setEditing(!editing)}>
           <Pencil size={14}/>{editing?'收起拆分设置':'拆分设置'}
         </button>
@@ -234,6 +248,8 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
             onChange={e=>change(setCore,e.target.value)}/>
         </Field>
         {(!actor||!trial)&&<button type="button" className="button secondary" onClick={()=>draw()}><Pencil size={15}/>绘制通式</button>}
+        {!trial&&core.trim()&&<button type="button" className="button secondary" onClick={()=>setSelecting(true)}>
+          {positions?'修改可变连接位点':'设置可变连接位点'}</button>}
         <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或在画布中绘制':undefined} onClick={()=>run(core,!!original)}>预览批量拆分结果</button>
       </div>
       <RepresentativeInput records={records} onDraw={draw} replacing={!!(core||atoms)}/>
@@ -241,7 +257,8 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
         <input value={instruction} maxLength={300} placeholder="例如 R1 为亚甲基，R2 为单键直连"
           onChange={e=>change(setInstruction,e.target.value)}/>
       </Field>
-      {autoAdvice&&<label className="check-inline">
+      {positions&&<small>可变连接位点只在本机按具体图匹配。请逐项核对拆分偏好及多个候选。</small>}
+      {autoAdvice&&!positions&&<label className="check-inline">
         <input type="checkbox" checked={allowAdvice} onChange={e=>change(setAllowAdvice,e.target.checked)}/>
         仅本次预览，本机无法判定时允许向 WorkBuddy 发送偏好原文、匿名切口特征与拆分示例统计。不会自动附上结构式，请勿填写机密信息。
       </label>}
@@ -266,7 +283,10 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
         }}>返回原通式</button> 补位仅在本机预览，返回将放弃本次补位选择。
       </div>}
       {!trial&&error&&<div role="alert" className="alert error">{error}</div>}
-      {trial&&<DrawingResults key={trial.jobId} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore} {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError,actor}}/>}
+      {trial&&<DrawingResults key={trial.jobId} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore}
+        retryNetwork={!needsMatch ? strategy=>run(core,true,atoms,pins,false,null,strategy) : null}
+        {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError,actor}}/>}
+      </div>
     </fieldset>
     {closing&&<DecisionDialog title="还有未暂存的选择" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setClosing(null)}>
       <p>{!trial&&'修改前的预览中，'}{choiceSummary(closing.draft)}。</p>

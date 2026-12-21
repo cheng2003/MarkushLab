@@ -11,7 +11,7 @@ from rdkit import Chem, rdBase
 from rdkit.Chem.Draw import rdMolDraw2D
 
 from .workspace_sites import site_type, terminal_double_bond
-from .chem_sites import checked_atom_sites
+from .chem_sites import POSITION_IMPORT_HELP, checked_atom_sites
 from .chemistry import (_svg_ring_labels, ring_labels, draw_variable_labels, core_site_labels, custom_variable_label, draft_smiles_molecule,
                         linked_r_layout, molecule, read_molfile_with_custom_labels,
                         validated_formula_smiles)
@@ -33,6 +33,8 @@ def _chemdraw(data, binary):
         if tree.tag != "CDXML" or len(tree.findall(".//fragment")) != 1:
             raise ValueError("请在 ChemDraw 中展开缩写，只选择一个通式另存为 CDXML。")
         for node in tree.iter("n"):
+            if node.get("NodeType") == "VariableAttachment":
+                raise ValueError(POSITION_IMPORT_HELP)
             nickname = node.get("GenericNickname")
             if node.get("NodeType") in ("GenericNickname", "Nickname") or nickname:
                 label = nickname or "".join(node.itertext()).strip()
@@ -86,6 +88,8 @@ def inspect_formula(filename, data, atom_choices=None):
             raise HTTPException(415, "支持 CDX、CDXML、MOL 和单行 SMILES。")
     if not mol or not mol.GetNumAtoms() or mol.GetNumAtoms() > 500:
         raise ValueError("无法完整读取通式，请检查结构与变量。单张图最多 500 个原子。")
+    if any(b.HasProp("_MolFileBondEndPts") for b in mol.GetBonds()):
+        raise ValueError(POSITION_IMPORT_HELP)
     if mol.GetStereoGroups() or Chem.GetMolSubstanceGroups(mol):
         raise ValueError("含增强立体组或结构括号，暂不能无损解析，请在画布中核对。")
     if any(b.HasQuery() for b in mol.GetBonds()):

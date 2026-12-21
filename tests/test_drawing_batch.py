@@ -44,6 +44,95 @@ def find(trial,title):
     return next(p for p in trial["batch_cuts"]["plans"] if title in p["title"])
 
 
+@pytest.mark.parametrize("sites", ["[*:17][*:4][*:33]", "[*:6][*:12][*:2]"])
+def test_short_ring_reopens_conventional_cut_before_propagation(sites):
+    short = ["OC2CCC(C3CC3)CC2", "NC2CCC(C3CCC3)CC2"]
+    long = ["OC2CCC(OC3CC3)CC2", "NC2CCC(NC3CCC3)CC2"]
+    for tails in (short + long, (short + long)[::-1]):
+        trial, rows = prepare(sites, tails)
+        changed = {r["id"] for r,t in zip(rows,tails) if t in short}
+        assert not changed.intersection(trial["auto_ids"])
+        assert set(trial["batch_cuts"]["reopened"]) == changed
+        plan = find(trial, "保留首环，之后从近端")
+        direct = next(p for p in trial["batch_cuts"]["plans"]
+                      if p["kind"] == "direct" and "首环" in p["title"])
+        selected = terms(trial, direct)
+        assert set(selected) == changed
+        start, end = linked_r_chain(molecule(trial["core"]))
+        for key,parts in selected.items():
+            values,_ = split_linked_r_values(parts)
+            assert molecule(values[start.near_site]).GetNumHeavyAtoms() == 7
+            assert molecule(values[end.near_site]).GetNumHeavyAtoms() == 0
+            assert rebuild(trial["core"], parts) == next(r["key"] for r in rows if r["id"] == key)
+        assert set(plan["options_by_id"]).isdisjoint(changed)
+
+
+def test_reopened_cut_preview_save_and_reload_agree(project_client):
+    tails = ["OC2CCC(C3CC3)CC2", "NC2CCC(C3CCC3)CC2", "OC2CCC(OC3CC3)CC2", "NC2CCC(NC3CCC3)CC2"]
+    client,root,_,path = setup(project_client, csv(tails))
+    core = BASE.format("[*:17][*:4][*:33]")
+    body, trial = start(client,root,path,core=core)
+    chosen = next(p for p in trial["batch_cuts"]["plans"] if p["kind"]=="direct" and "首环" in p["title"])
+    picks = request(trial, chosen)
+    data = dict(body, **picks, excluded_ids=["M2"])
+    preview = good(client.post(path+"/preview",json=data))
+    changes = preview["strict"]["drawing_summary"]["cut_changes"]
+    assert {r["id"] for r in changes} == {"M0","M1"}
+    assert all("单键" not in r["before"] and "单键" in r["after"] for r in changes)
+    head = save(client,path,data)
+    _, restored = start(client,root,path,head,core)
+    assert restored["excluded_ids"]==["M2"]
+    selected = {key:combo_key(o["assignments"][key]) for f in restored["families"]
+                for o in f["options"] for key in o["suggested_ids"]}
+    assert selected == {k:combo_key(v) for k,v in terms(trial,chosen).items()}
+
+
+def test_zero_edge_origin_constraints_resolve_sibling_ports_without_changing_other_groups():
+    from markush.drawing_batch import _contract
+    from markush.stage1_candidates import solve_rows
+    rows = import_csv(csv(["OCNC(=O)C","OCCNC(=O)C"],"NC(F)({})O"), retain_unspecified=True)
+    single = dict(core=normalize_markush_smiles("NC([*:7])([*:11])O"))
+    _, pending = solve_rows(single,rows)
+    # Deliberately keep the fluorine on the same labelled port, regardless of hit order.
+    before = {k:next(o for o in item["options"] if "F[*:7]" in combo_key(o)) for k,item in pending.items()}
+    prior = dict(groups=[dict(single,assignments=before)])
+    group = dict(core=normalize_markush_smiles("NC([*:7])([*:11][*:18][*:3])O"))
+    payload = job_payload(group,"head",False,"",rows,dict(protected=[],history={}),previous=prior)
+    trial = catalog(payload)
+    plans = trial["batch_cuts"]["plans"]
+    assert plans and set(trial["batch_cuts"]["inherited_ids"])==before.keys()
+    for plan in plans:
+        for k,parts in terms(trial,plan).items():
+            assert _contract(parts,linked_r_chain(molecule(group["core"])),single["core"]) == combo_key(before[k])
+    assert not catalog({**payload,"extension_sources":[]})["batch_cuts"]["plans"]
+    assert not catalog({**payload,"extension_sources":[],"expected_head":None,"pins":[{"label":"pin"}]})["batch_cuts"]["plans"]
+
+
+def test_contiguous_direct_linkers_require_explicit_choice_and_rejoin():
+    from markush.drawing_batch import _contract
+    tails = ["C2CCCCC2","C2CCOCC2"]
+    trial,rows = prepare("[*:17][*:4][*:33]",tails)
+    direct = next(p for p in trial["batch_cuts"]["plans"] if p["kind"]=="direct")
+    assert not trial["auto"] and set(terms(trial,direct))=={"M0","M1"}
+    base,_ = prepare("[*:17]",tails)
+    for row in rows:
+        key = row["id"]
+        parts = terms(trial,direct)[key]
+        assert rebuild(trial["core"],parts)==row["key"]
+        assert _contract(parts,linked_r_chain(molecule(trial["core"])),base["core"]) == combo_key(base["auto"][key])
+
+
+def test_retained_ring_and_multiple_missing_segments_keep_original_end():
+    tails = ["OC2CCC(C3CC3)CC2", "NC2CCC(C3CCC3)CC2"]
+    trial, rows = prepare(SITES,tails)
+    plan = next(p for p in trial["batch_cuts"]["plans"] if p["kind"]=="direct" and "首环" in p["title"])
+    for row,n in zip(rows,[3,4]):
+        parts = terms(trial,plan)[row["id"]]
+        values,_ = split_linked_r_values(parts)
+        assert [molecule(values[s]).GetNumHeavyAtoms() for s in ("R17","R4","R33","R9")] == [7,0,0,n]
+        assert rebuild(trial["core"],parts)==row["key"]
+
+
 @pytest.mark.parametrize("sites",[SITES,"[*:5][*:21][*:8][*:36]"])
 def test_whole_chain_role_assignment_uses_actual_fragments_and_each_rows_own_option(sites):
     trial,rows=prepare(sites)
@@ -90,6 +179,16 @@ def test_new_branch_must_join_back_to_the_previous_assignment():
         for key,parts in terms(trial,plan).items():
             assert split_linked_r_values(parts)[0]["R4"]==split_linked_r_values(old[key])[0]["R4"]
     assert any(len(terms(trial,p))==len(rows) for p in trial["batch_cuts"]["plans"])
+
+
+def test_unverified_origin_cannot_be_selected_by_either_two_site_shortcut():
+    base,_ = prepare("[*:17]")
+    before = dict(core=base["core"], assignments={**base["auto"], "M0":base["auto"]["M1"]})
+    split,_ = prepare("[*:17][*:4]",before=before)
+    assert split["position_choices"]
+    for plan in [*split["position_choices"], *split["batch_cuts"]["plans"]]:
+        assert "M0" not in plan["options_by_id"]
+    assert any("M0" in f["ids"] for f in split["families"])
 
 
 def test_adding_a_second_independent_side_preserves_the_first_side():

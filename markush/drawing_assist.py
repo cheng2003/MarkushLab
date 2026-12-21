@@ -175,7 +175,8 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
              and len(records) == summary["drawing_summary"]["applied"]
              and clean_stage1(plan["outcome"]))
     missing_site, refinements = None, []
-    if previous is None and body.expected_head is None and trial.get("pending"):
+    if (previous is None and body.expected_head is None and trial.get("pending")
+            and not trial.get("network", {}).get("blocked")):
         from .stage1_candidates import suggest_missing_site
         missing_site = suggest_missing_site(trial, records)
         if not missing_site:

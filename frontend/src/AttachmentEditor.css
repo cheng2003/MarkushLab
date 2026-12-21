@@ -1,0 +1,46 @@
+.attachment-editor {
+  min-width:0; padding:14px; margin:10px 0; display:grid; gap:10px;scroll-margin-top:72px;
+  background:#f7fbfc; border:1px solid #b8d2da; border-radius:10px; overflow-wrap:anywhere;
+}
+.attachment-editor p,.attachment-editor small {margin:0;line-height:1.65}
+.attachment-editor select {max-width:100%;padding:5px;margin-left:4px}
+.attachment-bar {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.attachment-bar strong {color:#155265;margin-right:auto}
+.attachment-tab {color:#234c65;background:white;border:1px solid #bfd3df;padding:6px 10px;border-radius:7px;cursor:pointer}
+.attachment-tab[aria-pressed=true] {background:#13496e;border-color:#13496e;color:white}
+.attachment-scroll {overflow:auto;background:white;border:1px solid #d6e3e6;border-radius:8px}
+.attachment-map {position:relative;width:100%;min-width:740px;max-width:960px;margin:auto;aspect-ratio:900/430}
+.attachment-map img {display:block;width:100%;height:100%;max-height:none;object-fit:contain}
+.attachment-help b {color:#125783;margin:0 2px}
+/* Same percentage coordinates as the molecule. Paint targets and bonds above
+   the clipped ring face so a click on a vertex still edits just that atom. */
+.attachment-map .attachment-ring {
+  position:absolute;display:grid;place-items:center;background:#3181e52b;color:#164f91;
+  padding:0;border:0;border-radius:0;min-width:0;min-height:0;transition:background-color .12s;
+}
+.attachment-ring svg {pointer-events:none}
+.attachment-map .attachment-ring[aria-pressed=true] {background:#0d976d30;color:#006a4f}
+.attachment-map .attachment-ring:hover {background:#2a84e94a}
+.attachment-map .attachment-ring[aria-pressed=true]:hover {background:#0d976d50}
+.attachment-map .attachment-ring:focus-visible {background:#1556a6;color:white}
+.attachment-map .attachment-point,.attachment-map .attachment-bond {
+  position:absolute;transform:translate(-50%,-50%);display:grid;place-items:center;
+  padding:0;cursor:pointer;line-height:1;min-width:0;min-height:0;
+}
+.attachment-map .attachment-bond {width:26px;height:12px;border:1px solid #2863b7;background:#5598fa65;border-radius:6px}
+.attachment-map .attachment-bond[aria-pressed=true] {background:#1766d4b8}
+.attachment-map .attachment-point {width:23px;height:23px;border-radius:50%;background:white;
+  color:#1c486a;border:1px solid #67889e;font-size:12px;font-weight:650}
+.attachment-map .attachment-point[aria-pressed=true] {color:white;background:#057955;border-color:#024f38}
+.attachment-map .origin {box-shadow:0 0 0 3px #ffb448}
+.attachment-map .attachment-ghost {position:absolute;transform:translate(-50%,-50%);pointer-events:none;
+  width:22px;height:22px;display:grid;place-items:center;border-radius:50%;background:#d3f3eb;color:#11614a;
+  border:1px dashed #157c63;font-size:12px;font-weight:600}
+.attachment-scroll .attachment-scope {display:block;min-width:740px;max-width:100%;margin:auto;max-height:none}
+.attachment-pairs .attachment-scroll {max-height:65vh}
+.attachment-map button:not(.attachment-ring):is(:hover,:focus-visible) {outline:3px solid #2473ba;outline-offset:2px;z-index:2}
+.attachment-pairs {padding:8px;background:white;border-radius:6px;border:1px solid #dae4e7}
+.attachment-pairs summary {cursor:pointer;color:#174d67;font-weight:600}
+.attachment-summary {display:grid;grid-template-columns:minmax(210px,40%) 1fr;align-items:center;gap:16px}
+.attachment-summary img,.attachment-option img {max-width:100%;object-fit:contain;max-height:210px}
+@media(max-width:660px){.attachment-summary{grid-template-columns:1fr}.attachment-editor{padding:8px}.attachment-editor select{margin:4px 0;display:block}}

@@ -254,6 +254,11 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
               {currentView&&!saved&&<p>此行未分配到通式，画布显示原始输入。</p>}
               {currentView&&!locked&&!savedControl.columns.length&&<button className="text-button"
                 onClick={()=>workspace.open('variables',null,1,saved?.name)}>高级变量设置</button>}
+              {currentView&&saved?.attachment&&<div className="ws-config">
+                <strong>可变连接位点 · 主图位置 {saved.attachment.landing.join('、')}</strong>
+                <small>当前显示该编号的具体连接图。等价位置只显示一个代表。</small>
+                <button className="text-button" disabled={locked} onClick={()=>drawing.current.openFormula({...saved,pickPositions:true})}>查看主图和可变连接位点</button>
+              </div>}
               {currentView&&saved&&<button className="button secondary" disabled={locked} onClick={()=>drawing.current.openFormula(saved,true)}>按原图重新匹配</button>}
               {version?<details className="v2-replace" onKeyDown={e=>{
                 if(e.key==='Escape'&&e.currentTarget.open&&!e.target.closest('[role=dialog]')){

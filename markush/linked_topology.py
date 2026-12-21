@@ -35,27 +35,45 @@ class UnsupportedLinkedTopology(ValueError):
     """The layout can be drawn, but the automatic splitter cannot safely orient it."""
 
 
-def linked_r_components(core, *, strict=False):
-    """Orient each independent variable network from its own scaffold attachment."""
-    layout = linked_r_layout(core) if core is not None else {}
+class VariableNetwork(NamedTuple):
+    root: str
+    sites: tuple[str, ...]
+    graph: LinkedRGraph
+    attachments: tuple[dict, ...]
+
+
+def variable_networks(layout, *, reverse=False):
+    """Keep singleton bridges and R-R networks in the same port namespace."""
     anchors = [(site, port) for site, ports in layout.items() for port in ports if port["atom_index"] is not None]
+    if reverse:
+        anchors.reverse()
     components, covered = [], set()
     for root, attachment in anchors:
         if root in covered:
             continue
         visited, edges, closures = orient_component(layout, root, attachment["port"])
-        if not edges:
-            if strict:
-                raise UnsupportedLinkedTopology("相连 R 位存在单独的多端点变量，暂不支持自动拆分，请核对连接位置。")
-            return ()
         covered.update(visited)
-        components.append((LinkedRGraph(tuple(edges), tuple(closures)),
-                           sum(site in visited for site, _ in anchors)))
+        components.append(VariableNetwork(root, tuple(s for s in layout if s in visited),
+                                          LinkedRGraph(tuple(edges), tuple(closures)),
+                                          tuple(p for s, p in anchors if s in visited)))
     if len(covered) != len(layout):
-        if strict:
-            raise UnsupportedLinkedTopology("相连 R 位缺少与母核相接的端点，请核对连接位置。")
-        return ()
+        missing = "、".join(s for s in layout if s not in covered)
+        raise UnsupportedLinkedTopology(f"{missing} 缺少与母核相接的端点，请检查其连接键。")
     return tuple(components)
+
+
+def linked_r_components(core, *, strict=False):
+    """Compatibility view for tools which edit only continuous chains."""
+    try:
+        networks = variable_networks(linked_r_layout(core) if core is not None else {})
+    except UnsupportedLinkedTopology:
+        if strict:
+            raise
+        return ()
+    # Don't hand a partial graph or an empty edge list to a chain-only editor.
+    if any(not n.graph.edges for n in networks):
+        return ()
+    return tuple((n.graph, len(n.attachments)) for n in networks)
 
 
 def orient_component(layout, site, anchor):

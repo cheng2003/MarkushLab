@@ -14,6 +14,10 @@ def chain_sites(edges):
     return list(dict.fromkeys(site for edge in edges for site in (edge.near_site, edge.far_site)))
 
 
+class NonIndependentFragment(ValueError):
+    """The requested port cannot be isolated as a single-ended fragment."""
+
+
 def single_anchor_fragment(parts, edge, linked):
     """Rejoin a linked assignment or extract its unsplit precursor, preserving unrelated terms."""
     if linked:
@@ -42,7 +46,7 @@ def single_anchor_fragment(parts, edge, linked):
             if ports == [edge.anchor]:
                 matches.append((part, mol))
         if len(matches) != 1:
-            raise ValueError("请选择单个独立片段。联合成环或多端片段不能按单端拆分。")
+            raise NonIndependentFragment("请选择单个独立片段。联合成环或多端片段不能按单端拆分。")
         term, fragment = matches[0]
         ordinary = [s for s in parts if s != term]
     if not fragment or len(Chem.GetMolFrags(fragment)) != 1 or [

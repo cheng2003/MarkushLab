@@ -47,8 +47,23 @@ function editFragment({item,column,root,revision,openEditor,saveChange,refresh,n
   })
 }
 
-function Matrix({columns,rows,byLine,byId,current,active,choose,scale,issues,references}) {
+// Only collapse headers. Edits, source references and port order belong to the concrete formula.
+function matrixColumns(columns,groups) {
+  const positions=new Map(groups.filter(g=>g.attachment).map(g=>[g.name,g.attachment]))
+  const result=new Map()
+  for(const c of columns){
+    const attachment=positions.get(c.group)
+    const key=attachment?JSON.stringify([attachment.rule,c.slot,c.label]):c.key
+    if(!result.has(key))result.set(key,{key:c.key,label:c.label,group:c.group,members:[]})
+    const landing=attachment?.landing.filter((_,i)=>c.slot==='R'+attachment.rule.ends[i].site)
+    result.get(key).members.push({...c,landing:landing?.length?landing:null})
+  }
+  return [...result.values()]
+}
+
+function Matrix({columns,groups,rows,byLine,byId,current,active,choose,scale,issues,references}) {
   const scroll=useRef(null)
+  const headers=useMemo(()=>matrixColumns(columns,groups),[columns,groups])
   useEffect(()=>{
     const panel=scroll.current
     const target=panel.querySelector('tr[aria-selected=true]')
@@ -60,18 +75,20 @@ function Matrix({columns,rows,byLine,byId,current,active,choose,scale,issues,ref
   useEffect(()=>{
     const panel=scroll.current
     const cells=panel.querySelectorAll('thead th')
-    const index=columns.findIndex(c=>c.key===active)
+    const index=headers.findIndex(h=>h.members.some(c=>c.key===active))
     if(index<0)return
     const col=cells[index+(issues?3:2)]
     const fixed=cells[0].offsetWidth+cells[1].offsetWidth
     if(col.offsetLeft<panel.scrollLeft+fixed)panel.scrollLeft=index?col.offsetLeft-fixed:0
     else if(col.offsetLeft+col.offsetWidth>panel.scrollLeft+panel.clientWidth)
       panel.scrollLeft=col.offsetLeft+col.offsetWidth-panel.clientWidth
-  },[active,columns,scale,issues])
+  },[active,headers,scale,issues])
   return <div className={'ws-table '+scale} ref={scroll}>
     <table aria-label="取代基结构矩阵">
       <thead><tr><th>编号</th><th>原始结构</th>{issues&&<th>待核原因</th>}
-        {columns.map(c=><th key={c.key} className={active===c.key?'ws-active-column':undefined}><strong>{c.label}</strong>{references.has(c.group)&&<small title={c.group}>{references.get(c.group)}</small>}</th>)}</tr></thead>
+        {headers.map(h=><th key={h.key} className={h.members.some(c=>c.key===active)?'ws-active-column':undefined}>
+          <strong>{h.label}</strong>{h.members.length>1?<small>{h.members.length} 种连接图</small>:
+            references.has(h.group)&&<small title={h.group}>{references.get(h.group)}</small>}</th>)}</tr></thead>
       <tbody>{rows.map(row=>{
         const source=byLine.get(row.line)
         const select=()=>choose(row)
@@ -84,12 +101,18 @@ function Matrix({columns,rows,byLine,byId,current,active,choose,scale,issues,ref
           <td><button aria-label={'核对原图 '+row.line} onClick={select}><Mol compact smiles={source.key?source.raw||source.key:null} alt="原始结构"/></button></td>
           {issues&&<td><button onClick={select} className="v2-warn">{statuses[row.status]}
             {issues&&<small>{(row.reasons[0]&&reviewReason(row.reasons[0],row))||issueName[source.problems[0]]||issueName[source.warnings?.[0]]}</small>}</button></td>}
-          {columns.map(c=><td key={c.key}>{row.cells[c.key]?.map((cell,i)=>
-            <button key={i} aria-label={'核对 '+row.id+' '+c.label+' '+c.group} aria-pressed={current===row&&active===c.key}
-              onClick={()=>choose(row,c.key,cell)}><Value item={byId.get(cell.id)}/></button>)||
+          {headers.map(h=>{
+            const matches=h.members.filter(c=>row.cells[c.key]?.length)
+            const c=h.members.find(v=>row.missing.includes(v.key))||
+              h.members.find(v=>row.candidate_groups.includes(v.group))||h.members[0]
+            return <td key={h.key}>{matches.length?matches.flatMap(col=>row.cells[col.key].map((cell,i)=>
+            <button key={col.key+'-'+i} aria-label={'核对 '+row.id+' '+col.label+' '+col.group} aria-pressed={current===row&&active===col.key}
+              onClick={()=>choose(row,col.key,cell)}><Value item={byId.get(cell.id)}/>
+              {col.landing&&<small title={references.get(col.group)}>位置 {col.landing.join('、')}</small>}</button>)):
               <small>{row.missing.includes(c.key)?'未识别 · 待核对':!Object.keys(row.cells).length?'':
                 row.candidate_groups.includes(c.group)?statuses[row.status]:
-                Object.keys(row.cells).some(k=>k.split('/')[0]===c.key.split('/')[0])?'未识别':Object.keys(row.cells).length?<span className="ws-other" title="属于其他通式">—</span>:'—'}</small>}</td>)}
+                Object.keys(row.cells).some(k=>k.split('/')[0]===c.key.split('/')[0])?'未识别':Object.keys(row.cells).length?<span className="ws-other" title="属于其他通式">—</span>:'—'}</small>}</td>
+          })}
         </tr>
       })}</tbody>
     </table>
@@ -188,6 +211,10 @@ function Inspector({onShowIssue,workspace,current,row,column,cell,item,onCut,onA
         onClick={onRename}>变量改名</button>}
       {cell?.alignment==='ambiguous'&&<small className="v2-warn">映射不唯一，请展开明细确认。</small>}</div></div>}
     {item?.direction&&<small>{item.direction}</small>}
+    {item&&sourceGroup?.attachment&&<details>
+      <summary>查看实际连接图 · 主图位置 {sourceGroup.attachment.landing.join('、')}</summary>
+      <Mol smiles={sourceGroup.core} xSites={sourceGroup.x_sites} alt="该编号的具体连接图"/>
+    </details>}
     {current.reasons.map(t=><p className="v2-warn" key={t}>{reviewReason(t,current,sourceGroup)}</p>)}
     {[...row.problems,...(row.warnings||[])].map(t=><p className="v2-warn" key={t}>{issueName[t]||t}</p>)}
     {current.unplaced.map((t,i)=><p className="v2-warn" key={i}>{t.group} · 未定位片段 {t.term}</p>)}
@@ -409,7 +436,7 @@ function ReviewBody({workspace,data,path,openEditor,actions}) {
         {!visible.length?<div className="ws-empty">当前筛选没有匹配的编号。 <button className="text-button" onClick={()=>{
           setValueFilter('');setKeyword('');setFilter('');setMode('matrix')
         }}>查看全部输入</button></div>:mode==='gallery'?<Gallery {...{column,choose,byLine}} active={item} rows={visible}/>:
-          <Matrix columns={displayColumns} references={references} rows={visible} {...{byLine,byId,current,choose,scale}} active={column?.key} issues={mode==='issues'}/>}
+          <Matrix columns={displayColumns} groups={version.revision.data.groups} references={references} rows={visible} {...{byLine,byId,current,choose,scale}} active={column?.key} issues={mode==='issues'}/>}
         <div className="ws-table-foot">
           {gallery?<span>{column.label} 共 {gallery.count} 种取值，来自 {gallery.sources.size} / {visible.length} 条{visible.length===rows.length?'输入':'筛选结果'}</span>:
             <span>显示 {visible.length} / {rows.length} 条输入</span>}

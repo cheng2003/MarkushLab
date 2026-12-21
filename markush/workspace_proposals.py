@@ -7,6 +7,7 @@ from rdkit import Chem
 from . import stage1_drawing, structure_locks, workbuddy_sdk
 from .chemistry import atom_variable_positions, core_site_labels, molecule, validated_formula_smiles
 from .workspace_boundaries import boundaries
+from .fragment_quality import fragment_profile
 from .workspace_series import domain as _domain, continue_series
 from .stage1_api.selection import _candidate, _split
 from .stage1_candidates import solve_rows, suggest_missing_site
@@ -311,7 +312,7 @@ def evaluate(group, rows, *, unbound=True, constraints=None, pins=None):
     # Ambiguity alone is not evidence: require a concrete verified combination.
     verified = [r["id"] for r in rows if not r["problems"] and
                 (r["id"] in auto or pending.get(r["id"], {}).get("options"))]
-    return dict(matched=list(auto), ambiguous=ambiguous, unresolved=unresolved,
+    return dict(matched=list(auto), ambiguous=ambiguous, unresolved=unresolved, fragments=fragment_profile(auto),
                 verified=verified, equivalent=folded), auto, pending
 
 

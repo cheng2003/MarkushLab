@@ -117,7 +117,10 @@ export function FormulaIntake({drawing,locked,secondary=false}) {
     if(blocked)return
     const formula={...(resolved||{core:preview.core,x_sites:preview.x_sites,atom_choices:preview.atom_choices}),
       instruction:instruction.trim()}
-    if(match){
+    if(match==='sites'){
+      drawing.current.openFormula({...formula,pickPositions:true})
+      show(false)
+    }else if(match){
       drawing.current.openFormula(formula,true)
       show(false)
     }else{
@@ -202,6 +205,7 @@ export function FormulaIntake({drawing,locked,secondary=false}) {
                 onChange={e=>setIgnoreMaps(e.target.checked)}/>将映射号 {preview.ignored_maps.join('、')} 仅作为编号，不设置 X 位</label>}
               <div className="ws-buttons">
                 <button className="button secondary" disabled={blocked} onClick={()=>accept(false)}>先修改通式</button>
+                <button className="button secondary" disabled={blocked} onClick={()=>accept('sites')}>设置可变连接位点</button>
                 <button className="button primary" disabled={blocked} onClick={()=>accept(true)}>匹配全部化合物</button>
               </div>
             </>:changed&&<p role="status">输入已修改，请重新识别并预览。</p>}

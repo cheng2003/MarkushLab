@@ -14,6 +14,9 @@ def job_payload(formula, head, preference, rules_digest, records, context, *, pi
     # still refer to their exact original job and candidate numbering.
     from .chemistry import molecule
     core = molecule(formula["core"])
+    if core and any(not a.GetAtomicNum() and (a.GetDegree() > 1 or
+            any(not n.GetAtomicNum() for n in a.GetNeighbors())) for a in core.GetAtoms()):
+        payload["joint_networks"] = 1
     if core and any(not a.GetAtomicNum() and a.GetDegree() == 1 and a.GetNeighbors()[0].IsInRing()
                     and a.GetBonds()[0].GetBondTypeAsDouble() == 2 for a in core.GetAtoms()):
         payload["ring_search"] = 1
@@ -28,7 +31,7 @@ def job_payload(formula, head, preference, rules_digest, records, context, *, pi
         preferred = matching_assignments(formula, previous["groups"], context)
         if preferred:
             payload["matching_assignments"] = preferred
-    if previous and str(payload["version"]).endswith(".batch1"):
+    if previous and str(payload["version"]).endswith((".batch2",".pair2")):
         from .drawing_batch import extension_sources
         sources = extension_sources(formula, previous["groups"])
         if sources:
@@ -132,9 +135,12 @@ def inherit_title_edit(db, project, actor, batch, parent, revision, records):
         formula, preference = payload["formula"], payload["check_cut_preference"]
         pins = payload.get("pins")
         expected = job_payload(formula, parent, preference, fingerprint(rows[parent]), records, previous, pins=pins, previous=before)
+        strategy = {k:payload[k] for k in ("network_strategy", "network_focus") if k in payload}
+        expected.update(strategy)
         if payload!=expected or job["request_key"]!=job_key(batch,expected):
             return
         rebound = job_payload(formula, revision, preference, fingerprint(rows[revision]), records, current, pins=pins, previous=after)
+        rebound.update(strategy)
         trial = decode(job["result"])
         if trial.get("pins") != pins or any(trial[k]!=v for k,v in formula.items()):
             return

@@ -654,16 +654,21 @@ def suggest_missing_site(trial, records):
     return dict(group, label=label, recovered_ids=missing, after=len(records), reason=reason)
 
 
-def drawing_positions(group, records, pending, families):
+def drawing_positions(group, records, pending, families, *, permits=None):
     """A shortcut may only select exact options already verified for each numbered row."""
     from .linked_r_batch import linked_r_chain, position_choices
 
     originals = {k:v["unsplit"] for k,v in pending.items() if v.get("unsplit")}
     if len(originals) < 2 or len(linked_r_chain(molecule(group["core"]))) != 1:
         return []
-    choices = {(key, combo_key(parts)): option["key"]
-               for family in families for option in family["options"]
-               for key,parts in option["assignments"].items() if key in originals}
+    choices = {}
+    for family in families:
+        for option in family["options"]:
+            for key, parts in option["assignments"].items():
+                if key in originals:
+                    signature = combo_key(parts)
+                    if permits is None or permits(key, signature):
+                        choices[key, signature] = option["key"]
     proposals = position_choices({**group, "assignments":originals}, records, verified_options=choices)
     return [p for p in proposals if p["matching"] >= 2]
 

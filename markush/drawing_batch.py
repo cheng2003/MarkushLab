@@ -13,10 +13,10 @@ from .chemistry import (atom_variable_count, direct_bond_type, molecule, rebuild
                         serialize_draft_mol, split_linked_r_values)
 from .linked_positions import choose_cut_for_strategy, segment_fragment_units
 from .linked_review import chain_cut_end
-from .linked_solver import (chain_sites, chain_split_plan, matches_before_chain_extension,
-                            single_anchor_fragment, verified_cut)
+from .linked_solver import (NonIndependentFragment, chain_sites, chain_split_plan, matches_before_chain_extension,
+                            single_anchor_fragment, skip_linker, verified_cut)
 from .linked_topology import linked_r_chain, linked_r_components
-from .stage1_candidates import MAX_ROW_CHOICES
+from .stage1_candidates import MAX_ROW_CHOICES, solve_rows
 from .stage1_mutations import combo_key, remap_ports
 from .term_semantics import CandidateSearchLimit, ReconstructionUncertain
 
@@ -30,7 +30,7 @@ def _tree_extension(core, previous):
     if not added:
         return False
     current,old = linked_r_components(core),linked_r_components(previous)
-    if not old or any(n!=1 or g.closures for g,n in (*current,*old)):
+    if not current or any(n!=1 or g.closures for g,n in (*current,*old)):
         return False
     leaves = {int(e.far_site[1:]) for g,_ in current for e in g.edges}
     if not added <= leaves:
@@ -57,7 +57,7 @@ def extension_sources(formula, groups):
         previous = molecule(group["core"])
         old = linked_r_chain(previous)
         if edges:
-            if (not old or len(old) >= len(edges) or any(
+            if (len(old) >= len(edges) or any(
                     (a.near_site,a.far_site,a.bond_type) != (b.near_site,b.far_site,b.bond_type)
                     for a,b in zip(old, edges))):
                 continue
@@ -68,6 +68,22 @@ def extension_sources(formula, groups):
         if group.get("assignments"):
             result.append({k:group.get(k) for k in ("core","x_sites","atom_choices","assignments")})
     return result
+
+
+def _uncut_reference(group, edges, rows):
+    """Independently solve the drawing before a first split, never guess from option order."""
+    from .site_equivalence import collapse
+    core = Chem.RWMol(molecule(group["core"]))
+    removed = {e.far_site for e in edges}
+    for atom in reversed(list(core.GetAtoms())):
+        if not atom.GetAtomicNum() and f"R{atom.GetAtomMapNum()}" in removed:
+            core.RemoveAtom(atom.GetIdx())
+    base = dict(group, core=serialize_draft_mol(core))
+    solved, pending = solve_rows(base, rows)
+    # Only a proven orbit of unnamed, interchangeable, achiral sibling ports
+    # may supply a reference orientation. It is still an opt-in proposal.
+    folded = collapse(base, rows, solved, pending)
+    return dict(base, assignments=solved), set(folded)
 
 
 def _split_values(parts, sites):
@@ -81,9 +97,35 @@ def _parts(ordinary, sites, cut):
     return [*ordinary, *(f"{s}={v}" for s,v in zip(sites,cut,strict=True))]
 
 
+def _join_at(left, right, port):
+    """Join one interface. A direct link transfers its outside port to the other end."""
+    for link, other in ((left,right),(right,left)):
+        order = direct_bond_type(link)
+        if not order:
+            continue
+        ports = {a.GetAtomMapNum() for a in link.GetAtoms()}
+        targets = [a for a in other.GetAtoms() if not a.GetAtomicNum() and a.GetAtomMapNum() == port]
+        if (port not in ports or len(ports) != 2 or len(targets) != 1
+                or order != Chem.BondType.SINGLE or targets[0].GetDegree() != 1
+                or targets[0].GetBonds()[0].GetBondType() != order):
+            raise ValueError("不能无损合并直连端口。")
+        targets[0].SetAtomMapNum((ports-{port}).pop())
+        return other
+    with rdBase.BlockLogs():
+        joined = Chem.molzip(left,right)
+        if joined is None or Chem.SanitizeMol(joined,catchErrors=True):
+            raise ValueError("新增变量未能合回原位置")
+    return Chem.RemoveHs(joined)
+
+
+@lru_cache(maxsize=64)
+def _old_edges(previous):
+    return tuple(e for g,_ in linked_r_components(molecule(previous)) for e in g.edges)
+
+
 def _contract(parts, edges, previous):
     """Join only the newly added branches and compare the complete old assignment."""
-    old = tuple(e for g,_ in linked_r_components(molecule(previous)) for e in g.edges)
+    old = _old_edges(previous)
     old_sites = set(chain_sites(old))
     old_ports = {(e.near_site,e.far_site):e.join for e in old}
     values,ordinary = split_linked_r_values(parts)
@@ -93,11 +135,8 @@ def _contract(parts, edges, previous):
         if (a,b) in old_ports:
             ports[edge.join] = old_ports[a,b]
             continue
-        with rdBase.BlockLogs():
-            joined = Chem.molzip(molecule(values[a]),molecule(values.pop(b)))
-            if joined is None or Chem.SanitizeMol(joined,catchErrors=True):
-                raise ValueError("新增变量未能合回原位置")
-            values[a] = Chem.MolToSmiles(Chem.RemoveHs(joined),isomericSmiles=True)
+        joined = _join_at(molecule(values[a]), molecule(values.pop(b)), edge.join)
+        values[a] = Chem.MolToSmiles(joined,isomericSmiles=True)
     terms = [f"{s}={v}" if s in old_sites else v for s,v in values.items()]
     return combo_key([*ordinary,*remap_ports(terms,ports)])
 
@@ -146,7 +185,7 @@ def _composition(smiles):
 
 
 class BatchCuts:
-    def __init__(self, group, records, sources, history, all_history):
+    def __init__(self, group, records, sources, history, all_history, *, first=False):
         self.group = group
         self.records = records
         self.history = history
@@ -158,7 +197,12 @@ class BatchCuts:
         self.supported = all(n == 1 and not g.closures for g,n in components)
         self.sites = chain_sites(self.edges)
         self.sources = {k:src for src in sources for k in src["assignments"]}
+        self.first = first
+        self.references = set()
+        self.equivalent = set()
         self.paths = {}
+        self.direct_paths = defaultdict(dict)
+        self.reopened = {}
         self.skip = defaultdict(list)
         self.eligible = set()
         self.segments = lru_cache(maxsize=2048)(
@@ -172,6 +216,9 @@ class BatchCuts:
             if not verified_cut(src,before,row["key"],rebuild):
                 raise ValueError("原稿取值未通过还原")
             old = linked_r_chain(molecule(src["core"]))
+            if not old:
+                fragment, ordinary = single_anchor_fragment(before,self.chain[0],False)
+                return combo_key(ordinary), (), Chem.MolToSmiles(fragment, isomericSmiles=True)
             ports = {o.join:n.join for o,n in zip(old,self.chain)}
             values, ordinary = _split_values(remap_ports(before,ports),chain_sites(old))
             return ordinary,tuple(values[s] for s in self.sites[:len(old)]),values[self.sites[len(old)]]
@@ -226,11 +273,33 @@ class BatchCuts:
         # or a single atom can leave H. Do not silently choose either expression.
         for modes,_ in _policies(self.chain,{s:s for s in self.sites},len(prefix)):
             _,stopped = self._walk(start,modes)
-            if stopped and len(stopped[1]) == len(self.chain)-1:
-                segment = self.segments(stopped[2],self.chain[-1])
-                if not segment["cuts"] or segment["cuts"][0].get("is_hydrogen"):
-                    prefixes.add(stopped)
-        allowed = set()
+            if not stopped:
+                continue
+            ordinary, fixed, tail = stopped
+            remaining = self.chain[len(fixed):]
+            segment = self.segments(tail,remaining[0])
+            if any(not cut.get("is_hydrogen") for cut in segment["cuts"]):
+                continue
+            if len(remaining)==1:
+                prefixes.add(stopped)
+            elif fixed:
+                # The same boundary may be followed by several omitted units.
+                # Never iterate over arbitrary subsets or move a retained atom.
+                run = []
+                for edge in remaining:
+                    pair = skip_linker(molecule(tail),edge)
+                    if not pair:
+                        break
+                    direct,tail = pair
+                    run.append(direct)
+                else:
+                    result = _parts(ordinary,self.sites,(*fixed,*run,tail))
+                    signature = combo_key(result)
+                    if signature in existing or verified_cut(self.group,result,row["key"],rebuild):
+                        existing.setdefault(signature,result)
+                        self.direct_paths[key][modes] = (len(fixed),signature)
+                        if len(existing)>MAX_ROW_CHOICES:
+                            raise CandidateSearchLimit("补充直连候选达到上限。")
         for partial in sorted(prefixes):
             for result in self._tail_choices(row,*partial):
                 if not prefix and not item.get("unsplit"):
@@ -240,12 +309,9 @@ class BatchCuts:
                     if not molecule(values[self.sites[-1]]).GetNumHeavyAtoms():
                         continue
                 signature = combo_key(result)
-                allowed.add(signature)
                 existing.setdefault(signature,result)
                 if len(existing) > MAX_ROW_CHOICES:
                     raise CandidateSearchLimit("补充原切口候选达到上限。")
-        if prefix:
-            self.allowed[key] = allowed
         return list(existing.values())
 
     def prepare(self, auto, pending):
@@ -253,6 +319,27 @@ class BatchCuts:
         if not self.supported:
             self.skip["闭环或多锚点，请核对连接方向"] = [k for k,v in pending.items() if v["options"]]
             return
+        # Two-site menus already have positional shortcuts. Enable cumulative
+        # choices only when a positional pick would leave a group of short tails.
+        short_group = False
+        if len(self.chain) == 1:
+            def short(item):
+                return (item.get("unsplit") and item["options"] and not item.get("alignments")
+                        and all(not all(molecule(s).GetNumHeavyAtoms() for s in split_linked_r_values(p)[0].values())
+                                for p in item["options"]))
+            short_group = sum(bool(short(v)) for k,v in pending.items() if k not in self.all_history) >= 2
+        if self.first and self.chain:
+            unresolved = [r for r in self.records if r["id"] not in self.all_history
+                          and r["id"] not in self.sources and (v := pending.get(r["id"]))
+                          and v["options"] and not any(v.get(k) for k in ("alignments","unsplit","inner_link"))]
+            if unresolved:
+                try:
+                    source, self.equivalent = _uncut_reference(self.group, self.chain, unresolved)
+                    self.references = set(source["assignments"])
+                    self.sources.update(dict.fromkeys(self.references, source))
+                except (ValueError, RuntimeError):
+                    # Optional proof only. Leave the original choices and diagnostics intact.
+                    self.skip["原片段复核未完成"].extend(r["id"] for r in unresolved)
         for row in self.records:
             checkpoint()
             key = row["id"]
@@ -280,42 +367,73 @@ class BatchCuts:
                 if key in auto:
                     pending[key] = dict(options=[auto.pop(key)],reason="原稿有人工选择，请单独核对。")
                 continue
-            if item.get("alignments") or (key not in auto and not (item.get("unsplit") or item.get("inner_link"))):
+            if item.get("alignments") or (key not in auto and key not in self.sources
+                    and not (item.get("unsplit") or item.get("inner_link"))):
                 self.skip["骨架或其他位置有多种归属"].append(key)
                 continue
-            if key in auto and key not in self.sources:
+            # The existing two-site position panel owns ordinary single cuts.
+            if len(self.chain)==1 and (key in auto or (item.get("unsplit") and not short_group)) and key not in self.sources:
+                continue
+            # Replay the menu's directed walk on conventional heavy cuts too.
+            # Only a different verified allocation should reopen an automatic row.
+            if key in auto and key not in self.sources and not self.chain:
                 continue
             try:
                 contexts = {_split_values(v,self.sites)[1] for v in options}
-                if len(contexts) != 1:
+                if len(contexts) != 1 and key not in self.sources:
                     raise ValueError("其他位置有多种归属")
                 if self.chain:
                     options = self._extend(row,item,options)
-                elif key in self.sources:
+                if key in self.sources:
                     src = self.sources[key]
                     before = src["assignments"][key]
-                    if not verified_cut(src,before,row["key"],rebuild):
+                    if not self.chain and not verified_cut(src,before,row["key"],rebuild):
                         raise ValueError("原稿取值未通过还原")
+                    expected = combo_key(before)
+                    # The independent tail solver deliberately stops when it
+                    # finds ordinary cuts. A verified direct link from the full
+                    # graph is equally valid if it contracts to this exact owner.
                     self.allowed[key] = {combo_key(o) for o in options
-                                         if _contract(o,self.edges,src["core"])==combo_key(before)}
+                                         if _contract(o,self.edges,src["core"]) == expected}
                 if key in self.allowed and not self.allowed[key]:
                     raise ValueError("沿用上次切口后没有可用候选")
             except (ValueError,RuntimeError) as exc:
                 self.paths.pop(key,None)
-                self.skip["原切口或连接端未核完，需单独核对"].append(key)
+                reason = ("联合成环或多端片段，请核对全部连接端" if isinstance(exc,NonIndependentFragment)
+                          else "原切口或连接端未核完，需单独核对")
+                self.skip[reason].append(key)
                 if isinstance(exc,(CandidateSearchLimit,ReconstructionUncertain)):
                     code = "search_limited" if isinstance(exc,CandidateSearchLimit) else "calculation_failed"
                     pending[key] = dict(options=[],code=code,reason=str(exc))
                     auto.pop(key,None)
-                elif key in auto and key in self.sources:
+                elif key in auto:
                     pending[key] = dict(options=[auto.pop(key)],reason="未能核对原切口，请单独确认。")
                 continue
-            if key in auto and len(options)==1:
+            if key in auto and len(options)==1 and key not in self.all_history:
                 continue
             if key in auto or len(options) != len(item["options"]):
-                pending[key] = dict(item, options=options, reason="已补充保留前段后的可还原切法，请核对各段归属。")
+                if key in auto:
+                    self.reopened[key] = combo_key(auto[key])
+                reason = ("常规切口和保留前段的切法均可还原，请核对各段归属。" if len(options)>1
+                          else "保留原切口后请确认新增位置。")
+                pending[key] = dict(item, options=options, reason=reason)
                 auto.pop(key,None)
             self.eligible.add(key)
+
+        # A lone alternative with no batch or prior instruction to reconcile
+        # keeps the normal single-molecule workflow. Explicit review is separate.
+        if len(self.eligible)==1 and self.reopened:
+            key, = self.eligible
+            if key not in self.sources:
+                token = self.reopened.pop(key)
+                auto[key] = next(p for p in pending.pop(key)["options"] if combo_key(p)==token)
+                self.eligible.remove(key)
+
+    def permits(self, key, signature):
+        """Both position shortcuts and full plans must prove the same old assignment."""
+        if key in self.sources:
+            return key in self.eligible and signature in self.allowed.get(key, ())
+        return key not in self.all_history
 
     def _positions(self, key, choices, labels, plans):
         start = self.paths[key]
@@ -326,6 +444,12 @@ class BatchCuts:
             title = (f"保留 {carried}，" if carried else "") + title
             if sig in choices:
                 plans["position",title][key] = choices[sig]
+            elif modes in self.direct_paths.get(key, {}):
+                first, signature = self.direct_paths[key][modes]
+                if signature in choices:
+                    names = "、".join(labels[s] for s in self.sites[first:-1])
+                    detail = f"{title}，末段不足时 {names} 用单键直连，完整余段归 {labels[self.sites[-1]]}"
+                    plans["direct",detail][key] = choices[signature]
             elif stopped and len(stopped[1]) == len(self.chain)-1:
                 ordinary,prefix,tail = stopped
                 cuts = self.segments(tail,self.chain[-1])["cuts"]
@@ -340,7 +464,7 @@ class BatchCuts:
                         continue
                     values,_ = split_linked_r_values(parts)
                     near,far = (molecule(values[s]) for s in self.sites[-2:])
-                    if direct_bond_type(near) and far.GetNumHeavyAtoms():
+                    if direct_bond_type(near)==Chem.BondType.SINGLE and far.GetNumHeavyAtoms():
                         kinds["direct"].append(option)
                     elif (near.GetNumHeavyAtoms() and far.GetNumAtoms()==2
                           and any(a.GetAtomicNum()==1 and not a.GetIsotope() for a in far.GetAtoms())):
@@ -351,7 +475,7 @@ class BatchCuts:
                     if len(opts) != 1:
                         continue
                     near,far = (labels[s] for s in self.sites[-2:])
-                    context = {"saved":f"保留 {lead}", "after_first_ring":"保留首环",
+                    context = {"saved":f"保留 {lead}" if lead else "保留完整片段", "after_first_ring":"保留首环",
                                "after_unit_1":"保留近端分段", "back":"从末端分段"}[prefix_mode]
                     detail = f"{near} 用单键直连，剩余归 {far}" if kind=="direct" else f"剩余归 {near}，{far} 取氢"
                     if len(self.chain)-offset>2:
@@ -362,6 +486,7 @@ class BatchCuts:
         from .linked_review import describe_cut_environments
         positions,classes,roles = defaultdict(dict),defaultdict(dict),defaultdict(dict)
         inherited = []
+        reopened = {}
         for family in families:
             for key in family["ids"]:
                 if key not in self.eligible:
@@ -370,12 +495,17 @@ class BatchCuts:
                 choices = {}
                 for option in family["options"]:
                     parts = combo_key(option["assignments"][key])
-                    if key not in self.allowed or parts in self.allowed[key]:
+                    if parts == self.reopened.get(key):
+                        reopened[key] = option["key"]
+                    if self.permits(key, parts):
                         choices[parts] = option["key"]
-                if key in self.allowed:
+                if key in self.allowed and key not in self.references:
                     inherited.append(key)
                 if key in self.paths:
                     self._positions(key,choices,labels,positions)
+                    # An intact terminal unit can require any number of consecutive
+                    # zero-atom linkers. Only group an exact, unique, verified run.
+                    self._direct_runs(key,choices,labels,positions)
                 if key in self.allowed and len(choices)==1:
                     parts,option = next(iter(choices.items()))
                     values,_ = split_linked_r_values(parts)
@@ -419,5 +549,26 @@ class BatchCuts:
             boundary,detail = describe_cut_environments(ends)
             detail += " 各切口两端的杂化类型依次为 " + "、".join(f"{a[2]}–{b[2]}" for a,b in ends) + "。"
             add("class",boundary,options,detail)
-        return dict(plans=plans, inherited_ids=inherited, skipped=dict(self.skip),
+        return dict(plans=plans, inherited_ids=inherited, reopened=reopened, skipped=dict(self.skip),
+                    reference_ids=sorted(self.references & self.eligible),
+                    equivalent_ids=sorted(self.equivalent & self.eligible),
                     edges=[[labels[e.near_site],labels[e.far_site]] for e in self.edges])
+
+    def _direct_runs(self, key, choices, labels, plans):
+        offset = len(self.paths[key][1])
+        omitted = self.sites[offset:-1]
+        if not omitted or any(key in ids for (kind,_),ids in plans.items() if kind=="direct"):
+            return
+        options = []
+        for parts, option in choices.items():
+            values, _ = split_linked_r_values(parts)
+            if sum(bool(molecule(values[s]).GetNumHeavyAtoms()) for s in self.sites[offset:]) > 1:
+                return
+            if (all(direct_bond_type(molecule(values[s])) == Chem.BondType.SINGLE for s in omitted)
+                    and molecule(values[self.sites[-1]]).GetNumHeavyAtoms()):
+                options.append(option)
+        if len(options)==1:
+            names = "、".join(labels[s] for s in omitted)
+            lead = "保留原切口，" if offset else ""
+            title = f"{lead}{names} 用单键直连，完整余段归 {labels[self.sites[-1]]}"
+            plans["direct",title][key] = options[0]

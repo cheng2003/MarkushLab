@@ -69,7 +69,12 @@ def rank_option(item, valid):
     incomplete = sum(r["code"] in ("search_limited", "calculation_failed", "ownership_pending")
                      for r in item["unresolved"])
     tier = 0 if determined == valid else 1 if n == valid else 2 if n else 3
-    return [tier, -n, -determined, incomplete, -item["rings"], item.get("outside_max", 0),
+    # Compare writing effort only at equal reconstruction and ownership.
+    # Missing measurements must not beat a measured zero.
+    fragments = item.get("fragments") or {}
+    return [tier, -n, -determined, incomplete,
+            fragments.get("largest", 10**9), fragments.get("total_atoms", 10**9),
+            fragments.get("max_per_site", 10**9), -item["rings"], item.get("outside_max", 0),
             item.get("outside_mean", 0), -item["fixed"], item["variables"],
             -_explicit_sites(item["group"])]
 
@@ -100,6 +105,7 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
         if structural:
             # Having one group is not proof that each input has one assignment.
             existing, _, _ = evaluate(_labels(groups[0]), valid)
+            existing["review_count"] = len(valid)-len(existing["matched"])
             existing["rank"] = rank_option({**existing, **geometry(groups[0]), "group": groups[0]}, len(valid))
             output["existing"] = existing
             if len(existing["matched"])==len(valid):
@@ -124,7 +130,8 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
             return
         identifier = fingerprint(encode(formula))[:16]
         option = {k: summary[k] for k in ("matched", "ambiguous", "unresolved")}
-        option.update(verified=verified, equivalent=summary.get("equivalent", []))
+        option.update(verified=verified, equivalent=summary.get("equivalent", []),
+                      fragments=summary.get("fragments"), review_count=len(valid)-len(ids))
         # The stored forward assignment rebuilt this molecule. A failed inverse
         # search leaves its position open; it is not a missing molecule.
         if witness and len(verified) == len(valid) and option["unresolved"]:
@@ -165,6 +172,16 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
             output["notes"].append("跨组搜索未能完成，原有分组仍可核对。")
         if primary:
             collect(primary, "主要结构系列")
+            # A single broad drawing may encode almost every molecule in one
+            # substituent. Reserve one full inverse check for a supported
+            # larger core, even when the cross-series search exhausted its slot.
+            base_size = geometry(primary)["fixed"]
+            focus = [(len(g["assignments"]), geometry(g)["fixed"], signature(g), g)
+                     for g in structural if len(g["assignments"]) > 1 and geometry(g)["fixed"] > base_size
+                     and signature(g) not in seen]
+            if focus:
+                _, _, _, larger = max(focus, key=lambda x: (x[0]*x[1], x[0], x[1], x[2]))
+                collect(larger, "保留较大母核的系列")
     for candidate in candidates:
         if len(pool) >= 4 or monotonic()-start > seconds:
             output["limited"] = True
@@ -182,7 +199,7 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
             actions = Experiment(**body.model_dump(), basis=view["basis"])
             trial = experiment(valid, actions, view, mols, maps, lambda: False,
                                budget=max(0, min(24 if extended else 12 if single else 8, start+seconds-monotonic())))
-        output["limited"] |= trial["limited"]
+        output["limited"] |= trial["limited"] or view.get("partial", False)
         if view["message"]:
             output["notes"].append(view["message"])
         for item in trial["proposals"]:
@@ -216,13 +233,24 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
     selected = [pool[0]]
     # Prefer a genuinely different coverage trade-off to several similar high-scoring cuts.
     partial = [p for p in pool[1:] if 0 < len(p["verified"]) < len(valid)]
-    if partial and len([p for p in pool if p["rank"][0] < 2]) < 3:
+    larger = [p for p in partial if p["fixed"] > pool[0]["fixed"] and len(p["matched"]) > 1]
+    if larger:
+        selected.append(min(larger, key=lambda p: (-p["fixed"] * len(p["matched"]), p["rank"])))
+    elif partial and len([p for p in pool if p["rank"][0] < 2]) < 3:
         selected.append(min(partial, key=lambda p: (-p["fixed"], p["rank"])))
-    for p in pool:
-        if len(selected) >= 3:
-            break
-        if p not in selected:
-            selected.append(p)
+    # When two partial cuts cover exactly the same inputs, keep room for
+    # a complementary series. Full-batch candidates retain their priority.
+    remaining = [p for p in pool if p not in selected]
+    while remaining and len(selected) < 3:
+        pick = remaining[0]
+        if len(pick["verified"]) < len(valid) and any(
+                set(pick["verified"]) == set(p["verified"]) for p in selected):
+            represented = {k for p in selected if len(p["verified"]) < len(valid) for k in p["verified"]}
+            extra = [p for p in remaining if set(p["matched"]) - represented]
+            if extra:
+                pick = min(extra, key=lambda p: (-len(set(p["matched"]) - represented), p["rank"]))
+        selected.append(pick)
+        remaining.remove(pick)
     selected.sort(key=lambda item: item["rank"])
     base = geometry(primary) if primary else None
     for index, item in enumerate(selected):

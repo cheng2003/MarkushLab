@@ -1,5 +1,6 @@
 """Read-only representative design. Coordinates and atom IDs share one immutable input."""
 from base64 import b64encode
+from functools import lru_cache
 
 from typing import Annotated, Literal
 
@@ -11,6 +12,7 @@ from rdkit.Chem.Draw import rdMolDraw2D
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
 from .contracts import Strict
+from .chemistry import ring_atom_systems
 from .storage import decode, encode, fingerprint
 from .workspace_boundaries import boundaries
 
@@ -100,18 +102,60 @@ def recommend(rows, count):
     return result
 
 
-def _matches(mols):
+def _projections(mols, query):
+    if query is None or query.GetNumAtoms() < 2 or len(Chem.GetMolFrags(query)) != 1:
+        return None
+    choices = [list(m.GetSubstructMatches(query, uniquify=False, useChirality=True, maxMatches=65))
+               for m in mols]
+    return choices if all(choices) else None
+
+
+def _common_ring(mols, minimum):
+    """A complete connected ring system is a lower bound, never proof of a maximum."""
+    seed = min(mols, key=lambda m: m.GetNumHeavyAtoms())
+    for atoms in sorted(ring_atom_systems(seed), key=lambda s: (-len(s), sorted(s))):
+        if len(atoms) <= minimum:
+            break
+        query = Chem.MolFromSmarts(Chem.MolFragmentToSmarts(seed, sorted(atoms), isomericSmarts=True))
+        if choices := _projections(mols, query):
+            return choices
+
+
+@lru_cache(maxsize=32)
+def _matches(keys):
+    """Identical ordered inputs must give the same atom map at preview and at trial."""
+    mols = [Chem.MolFromSmiles(key) for key in keys]
     if len(mols) == 1:
-        return [[tuple(range(mols[0].GetNumAtoms()))]], ""
-    mcs = rdFMCS.FindMCS(mols, timeout=4, ringMatchesRingOnly=True, completeRingsOnly=True,
-                         atomCompare=rdFMCS.AtomCompare.CompareAnyHeavyAtom,
-                         bondCompare=rdFMCS.BondCompare.CompareOrderExact, matchChiralTag=True)
-    if mcs.canceled or mcs.numAtoms < 2:
-        return [[()] for _ in mols], ("共同结构搜索超时" if mcs.canceled else "未找到连续的共同结构")
-    query = Chem.MolFromSmarts(mcs.smartsString)
-    choices = [list(m.GetSubstructMatches(query, uniquify=False, maxMatches=65)) for m in mols]
-    if not all(choices):
-        return [[()] for _ in mols], "无法复核共同结构"
+        return ((tuple(range(mols[0].GetNumAtoms())),),), "", False
+    params = rdFMCS.MCSParameters()
+    params.Timeout = 4
+    params.AtomTyper = rdFMCS.AtomCompare.CompareAnyHeavyAtom
+    params.BondTyper = rdFMCS.BondCompare.CompareOrderExact
+    params.AtomCompareParameters.MatchChiralTag = True
+    params.BondCompareParameters.MatchStereo = True
+    params.BondCompareParameters.CompleteRingsOnly = True
+    params.BondCompareParameters.RingMatchesRingOnly = True
+    params.AtomCompareParameters.RingMatchesRingOnly = True
+    mcs = rdFMCS.FindMCS(mols, params)
+    choices = _projections(mols, mcs.queryMol)
+    partial = mcs.canceled or not choices
+    if partial:
+        choices = _common_ring(mols, len(choices[0][0]) if choices else 0) or choices
+        # A very broad element search can spend its whole budget on the
+        # wrong orientation. An exact-element pass is independent evidence
+        # for a larger lower bound, never a claim of optimality.
+        if not choices or len(choices[0][0])*3 < min(m.GetNumHeavyAtoms() for m in mols):
+            params.Timeout = 1
+            params.AtomTyper = rdFMCS.AtomCompare.CompareElements
+            exact = rdFMCS.FindMCS(mols, params)
+            fallback = _projections(mols, exact.queryMol)
+            if fallback and (not choices or len(fallback[0][0]) > len(choices[0][0])):
+                choices = fallback
+    warning = "共同结构搜索超时。" if mcs.canceled else ""
+    if not choices:
+        return tuple(((),) for _ in keys), warning+"未能复核连续的共同结构。", True
+    if partial:
+        warning += f"已在每个代表分子上核对 {len(choices[0][0])} 个原子的局部对应，最大共同结构未确定。"
     anchor = choices[0][0]
     reference = [mols[0].GetAtomWithIdx(i) for i in anchor]
 
@@ -125,8 +169,21 @@ def _matches(mols):
 
     for mol, options in zip(mols[1:], choices[1:]):
         options.sort(key=rank)
-    warning = "对应方式较多，仅列出前 64 种。" if any(len(a) > 64 for a in choices) else ""
-    return [[anchor], *[opts[:64] for opts in choices[1:]]], warning
+    if any(len(a) > 64 for a in choices):
+        warning += "对应方式较多，仅列出前 64 种。"
+    return ((anchor,), *(tuple(opts[:64]) for opts in choices[1:])), warning, partial
+
+
+def _neighbors(mols, lines):
+    """Suggest a closer comparison around the same reference, without dropping inputs."""
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048, includeChirality=True)
+    scores = DataStructs.BulkTanimotoSimilarity(gen.GetFingerprint(mols[0]),
+                                               [gen.GetFingerprint(m) for m in mols[1:]])
+    order = sorted(zip(scores, lines[1:]), key=lambda pair: (-pair[0],pair[1]))
+    if len(order)<2 or order[0][0] <= order[-1][0]:
+        return []
+    split = max(range(1,len(order)), key=lambda i: order[i-1][0]-order[i][0])
+    return [lines[0], *(line for _,line in order[:split])]
 
 
 def _classify(mols, maps):
@@ -211,7 +268,7 @@ def align(rows, body, pictures=True):
     mols = [Chem.MolFromSmiles(r["key"]) for r in selected]
     if any(not mol or mol.GetNumAtoms() >= 1000 for mol in mols):
         raise ValueError("结构过大或无法解析，请单独打开结构画布。")
-    choices, message = _matches(mols)
+    choices, message, partial = _matches(tuple(r["key"] for r in selected))
     maps, views = [], []
     for row, options in zip(selected, choices):
         index = body.alternatives.get(str(row["line"]), 0)
@@ -228,12 +285,16 @@ def align(rows, body, pictures=True):
                 try:
                     rdDepictor.GenerateDepictionMatching2DStructure(mol, mols[0], list(zip(maps[0], mapping)))
                 except (ValueError, RuntimeError):
-                    message = "部分结构无法统一方向，请按原子对应核对。"
+                    message += "部分结构无法统一方向，请按原子对应核对。"
                     rdDepictor.Compute2DCoords(mol)
             else:
                 rdDepictor.Compute2DCoords(mol)
             view.update(_picture(mol, mapping, maps[0], palette))
-    result = dict(basis=basis, views=views, common=list(maps[0]), message=message, differences=differences)
+    weak = len(maps[0])*3 < min(m.GetNumHeavyAtoms() for m in mols)
+    if weak and maps[0]:
+        message += "共同部分不足最小分子重原子的三分之一，建议按相近系列比较。"
+    result = dict(basis=basis, views=views, common=list(maps[0]), message=message, differences=differences,
+                  partial=partial, nearby=_neighbors(mols, body.lines) if weak or partial else [])
     if pictures and maps[0]:
         result["boundary"] = boundaries(mols[0], maps[0])
     return result, mols, maps

@@ -11,6 +11,23 @@ from .chem_sites import (
 )
 
 
+def has_aromatic_port(core):
+    return any(atom.GetAtomicNum() == 0 and any(b.GetIsAromatic() for b in atom.GetBonds())
+               for atom in core.GetAtoms())
+
+
+def cut_form(core):
+    """Choose explicit orders before opening an aromatic ring. Keep the source and indices intact."""
+    if not has_aromatic_port(core):
+        return core
+    explicit = Chem.Mol(core)
+    try:
+        Chem.Kekulize(explicit, clearAromaticFlags=True)
+    except (ValueError, RuntimeError) as exc:
+        raise ValueError("无法为环内变量确定单、双键，请检查环内键型及杂原子。") from exc
+    return explicit
+
+
 def linked_r_layout(core):
     """Identify the numbered attachment ends for each R symbol with explicit links."""
     linked = {atom.GetIdx() for atom in core.GetAtoms() if atom.GetAtomicNum() == 0
@@ -20,6 +37,7 @@ def linked_r_layout(core):
     draft_attachment_atoms(core)
     if not any(atom.GetAtomicNum() for atom in core.GetAtoms()):
         raise ValueError("相连 R 位的通式须包含接回的骨架原子。")
+    core = cut_form(core)
     reserved = {atom.GetAtomMapNum() for atom in core.GetAtoms()}
     unused = (number for number in count(1) if number not in reserved)
     layout = defaultdict(list)
@@ -123,6 +141,7 @@ def validate_linked_r_values(layout, values, outer_bonds):
 
 
 def cut_linked_r_sites(core, layout, *, vacant=(), atom_choices=None):
+    core = cut_form(core)
     cuts = {entry["bond_index"]: entry["port"] for ports in layout.values() for entry in ports}
     # Cutting the existing bonds preserves stereochemistry around the scaffold atoms.
     scaffold = Chem.RWMol(Chem.FragmentOnBonds(core, list(cuts), dummyLabels=[(port, port) for port in cuts.values()]))

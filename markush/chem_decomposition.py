@@ -270,10 +270,14 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
         # Serialization can reorder bonds, which defines the internal port numbers.
         normalized = serialize_draft_mol(core)
         core = molecule(normalized)
-        if all(p["atom_index"] is not None for ports in linked_r_layout(core).values() for p in ports):
-            from .standalone_sites import decompose_standalone
-            return decompose_standalone(records, normalized, name, selected_ids)
+        from .chem_links import has_aromatic_port
+        from .linked_topology import variable_networks
         try:
+            networks = variable_networks(linked_r_layout(core))
+            from .network_check import search_order
+            if search_order.get() or any(not n.graph.edges for n in networks) or has_aromatic_port(core):
+                from .standalone_sites import decompose_standalone
+                return decompose_standalone(records, normalized, name, selected_ids)
             graph = linked_r_graph(core, strict=True)
         except UnsupportedLinkedTopology as error:
             return {"groups": [], "pending": [
