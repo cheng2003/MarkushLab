@@ -42,11 +42,12 @@ test('普通账号注册、登录、切换身份及编辑者权限隔离',async(
   const project=(await (await page.request.get('/api/projects')).json())[0]
   const root='/api/projects/'+project.id
   async function loginAs(name){
+    await action(page,'账户菜单').click()
     await action(page,'退出登录').click()
     await page.getByLabel('账号',{exact:true}).fill(name)
     await page.getByLabel('密码',{exact:true}).fill(password)
     await action(page,'登录').click()
-    await expect(action(page,'新建项目')).toBeEnabled()
+    await expect(action(page,'新建项目').or(action(page,'切换项目')).last()).toBeEnabled()
   }
   await loginAs('browser-test')
   expect((await page.request.get(root+'/workspace')).ok()).toBe(false)
@@ -66,7 +67,7 @@ test('普通账号注册、登录、切换身份及编辑者权限隔离',async(
   await dialog.getByRole('button',{name:/合成项目 · 权限核对/}).first().click()
   await expect(page.getByRole('heading',{name:'合成项目 · 权限核对'})).toBeVisible()
   await action(page,'项目管理').click()
-  await expect(page.getByText('browser-test · 项目编辑')).toBeVisible()
+  await expect(page.getByText('权限 · 项目编辑')).toBeVisible()
   await expect(nav.getByRole('button')).toHaveCount(3)
   for(const label of ['基础通式','分层撰写','现有技术对照'])await expect(action(nav,label)).toBeVisible()
   await expect(action(page,'版本记录')).toBeVisible()

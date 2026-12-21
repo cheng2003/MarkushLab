@@ -2,7 +2,7 @@ import { downloadWordFile } from '../wordDownload'
 import React,{useState} from 'react'
 import {Busy,Modal} from '../common'
 
-export default function VariableExport({data,references,initial,path,onClose,revision}) {
+export default function VariableExport({data,references,initial,path,onClose}) {
   const {variables,rows,digest}=data
   const [keys,setKeys]=useState(initial?[initial]:variables.map(v=>v.key))
   const [editable,setEditable]=useState(true)
@@ -19,7 +19,7 @@ export default function VariableExport({data,references,initial,path,onClose,rev
     try {
       const format=await downloadWordFile('/api'+path+'/word',{
         body:{digest,variables:keys,editable},
-        filename:mode=>'取代基核对表-'+(selected.length===1?
+        filename:mode=>'取代基来源表-'+(selected.length===1?
           ((references.get(selected[0].group)||'式（I-1）')+'-'+selected[0].label).replace(/[\\/:*?"<>|]/g,'_'):selected.length+'个变量')+'-'+(mode==='chemdraw'?'ChemDraw':'图文')+'.docx',
         failure:'文件生成失败，请刷新后再试。',missingFormat:'无法确认导出格式。',
       })
@@ -27,14 +27,14 @@ export default function VariableExport({data,references,initial,path,onClose,rev
     } catch(e) {setError(e.message)}
     finally {setBusy(false)}
   }
-  return <Modal title="导出取代基核对表" pending={busy} onClose={()=>{if(!busy)onClose()}}>
+  return <Modal title="导出取代基来源表" pending={busy} onClose={()=>{if(!busy)onClose()}}>
     <div className="ws-export">
-      <div className="v2-row"><strong>基础稿 {revision.slice(0,8)}</strong><button className="text-button" disabled={busy}
+      {variables.length>1&&<div className="v2-row"><button className="text-button" disabled={busy}
         onClick={()=>choose(keys.length===variables.length?[]:variables.map(v=>v.key))}>
-        {keys.length===variables.length?'清空选择':'选择全部变量'}</button></div>
+        {keys.length===variables.length?'清空选择':'选择全部变量'}</button></div>}
       {variables.map(c=><label key={c.key}><input type="checkbox" checked={keys.includes(c.key)} disabled={busy}
         onChange={e=>choose(e.target.checked?[...keys,c.key]:keys.filter(k=>k!==c.key))}/>
-        <strong>{name(c)}</strong> · {c.group} · {c.values.length} 种</label>)}
+        <strong>{name(c)}</strong>{references.size>1&&' · '+c.group} · {c.values.length} 种</label>)}
       <div className="ws-impact">
         <strong>待导出 {selected.length} 个变量 · {count} 种取值</strong>
         {selected.map(c=>{
@@ -52,7 +52,7 @@ export default function VariableExport({data,references,initial,path,onClose,rev
       <div className="modal-footer">
         <button className="button secondary" disabled={busy} onClick={onClose}>返回核对</button>
         <button className="button primary" disabled={!keys.length||busy} onClick={download}>
-          {busy?<Busy>正在生成…</Busy>:'下载核对表 Word（'+selected.length+' 个变量）'}</button>
+          {busy?<Busy>正在生成…</Busy>:'下载来源表 Word（'+selected.length+' 个变量）'}</button>
       </div>
     </div>
   </Modal>

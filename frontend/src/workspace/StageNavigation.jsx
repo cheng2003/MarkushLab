@@ -212,7 +212,6 @@ export default function StageNavigation({state,route,onStep,visited,onOpenApprov
             onClick={()=>onStep({step:id})}>
             <span className="v2-step-badge">{!active&&done[id]?<Check size={12}/>:hint?<LockKeyhole size={11}/>:i+1}</span>
             {title}
-            {!active&&i===next&&<small className="v2-step-tag">下一步</small>}
             {pendingHuman&&i!==next&&<small className="v2-step-tag pending">待核对</small>}
           </button>
         </React.Fragment>

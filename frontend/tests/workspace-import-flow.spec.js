@@ -1,3 +1,4 @@
+import {openNewProject} from './fixtures/project.js'
 import {expect,test} from '@playwright/test'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
@@ -86,7 +87,7 @@ test('无项目导入校验、清单查看和进入通式设计',async({page},in
 test('切换项目保留输入方案和历史说明',async({page})=>{
   await login(page)
   const title='synthetic-ui-'+randomUUID().slice(0,8)
-  await button(page,'新建项目').click()
+  await openNewProject(page)
   const create=page.getByRole('dialog',{name:'新建项目'})
   await create.getByLabel('项目名称').fill(title)
   const created=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/api/projects'))

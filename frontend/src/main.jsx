@@ -32,7 +32,7 @@ class EditorErrorBoundary extends React.Component {
 }
 function Brand() {
   return <div className="brand"><div className="brand-icon"><Hexagon size={25}/><span/></div>
-    <div><strong>MarkushLab</strong><span>小分子专利工作台</span></div></div>
+    <div><strong>MarkushLab</strong></div></div>
 }
 
 function PasswordField({ label, name, autoComplete, placeholder, minLength, maxLength }) {

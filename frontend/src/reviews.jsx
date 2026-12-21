@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { ClipboardCopy, ExternalLink, FileJson, MessageSquare, SearchCheck, Sparkles } from 'lucide-react'
-import { api, fileUrl, shortId, stageName } from './api'
+import { api, fileUrl, dateTime, stageName } from './api'
 import { Badge, Empty, Field, Modal } from './common'
 
 const TASKS={scaffold:'骨架与 R 位建议',layering:'案例分层建议',prior_art:'现有技术修订建议'}
@@ -23,18 +23,18 @@ function PacketForm({project,data,version,selectedRefs,run,refresh,onMaterials})
     catch (error) {setError(error.message)}
     finally {setPending(false)}
   }
-  return <section className="panel"><div className="panel-head"><div><h2>准备审核资料</h2><p>可在企业版 WorkBuddy 生成建议，再回填到工作台。</p></div><Sparkles size={19}/></div>
+  return <section className="panel"><div className="panel-head"><div><h2>准备审核资料</h2></div><Sparkles size={19}/></div>
       <div className="panel-padding stack">
         <Field label="审核任务"><select value={task} onChange={e=>{setTask(e.target.value);setPacket(null);setResponse('');setError('')}}>
           {Object.entries(TASKS).filter(([id])=>id==='scaffold'||data.layering_enabled).map(([id,label])=>
             <option key={id} value={id}>{label}</option>)}</select></Field>
-        {task!=='scaffold'&&<div className="form-strip"><span>关联版本 {shortId(version?.revision.id)} · 已选证据 {selected.length} 条</span>
+        {task!=='scaffold'&&<div className="form-strip"><span>{version?.revision.title} · 已选证据 {selected.length} 条</span>
           <button className="text-button" onClick={onMaterials}>前往选证据</button></div>}
         <Field label="需要核对的问题"><textarea value={question} onChange={e=>setQuestion(e.target.value)} rows={3} placeholder="可选，例如：检查母项与优选项的范围变化。"/></Field>
         <button className="button primary" disabled={!canPrepare||pending} onClick={()=>submit(async()=>{
           setPacket(await api(root+'/packets',{method:'POST',body:{task,revision_id:task==='scaffold'?null:version.revision.id,
             evidence_ids:selected.map(item=>item.id),question}}));setResponse('')
-        })}><FileJson size={17}/>生成证据包</button>
+        })}><FileJson size={17}/>生成审核资料</button>
         {data.workbuddy_api&&<>
           <button className="button secondary" disabled={!canPrepare||pending} onClick={()=>submit(async()=>{
             await api(root+'/packets/auto',{method:'POST',body:{task,revision_id:task==='scaffold'?null:version.revision.id,
@@ -44,7 +44,7 @@ function PacketForm({project,data,version,selectedRefs,run,refresh,onMaterials})
           <p className="muted">本次会发送问题、有效分子编号、证据摘录及相关指导。{task==='scaffold'?'还会发送最多 60 条结构和 24 个骨架候选。':'还会发送条款、取代基和组合示例。分层未选证据时将自动选择参考案例。'}返回结果需人工复核。</p>
         </>}
         {packet&&<>
-          <div className="form-strip"><Badge>证据包 {shortId(packet.packet_id)}</Badge>
+          <div className="form-strip"><span>复制到企业版 WorkBuddy 后，可将建议粘贴到下方。</span>
             {packet.auto_evidence_ids?.length>0&&<Badge tone="good">自动选取 {packet.auto_evidence_ids.length} 条依据</Badge>}
             <button className="button secondary small" onClick={()=>run(async()=>{
               if (!navigator.clipboard) throw new Error('当前地址未开启浏览器剪贴板权限，请从下方文本框复制。')
@@ -73,6 +73,12 @@ export default function Reviews({project,data,version,selectedRefs,reviewable,ru
   const [resolve,setResolve]=useState(null)
   const [evidence,setEvidence]=useState(null)
   const [guidance,setGuidance]=useState(null)
+  const sources=new Map([...selectedRefs,...(version?.references||[])].map(item=>[item.id,item]))
+  function evidenceLabel(id,index){
+    const item=sources.get(id)
+    return item?[item.title,item.label,item.page&&'第 '+item.page+' 页'].filter(Boolean).join(' · '):'查看依据 '+(index+1)
+  }
+  const versionName=v=>v&&[v.title,dateTime(v.created),'第 '+(data.versions.length-data.versions.indexOf(v))+' 版'].join(' · ')
   return <div className="two-col review-grid">
     <PacketForm {...{project,data,version,selectedRefs,run,refresh,onMaterials}}/>
     <section className="panel"><div className="panel-head"><div><h2>审核意见库</h2></div><SearchCheck size={19}/></div>
@@ -85,9 +91,9 @@ export default function Reviews({project,data,version,selectedRefs,reviewable,ru
           <div className="chips">{[row.body.claim_id,row.body.compound_id&&'分子 '+row.body.compound_id,row.body.site,row.body.candidate_id]
             .filter(Boolean).map(value=><Badge key={value}>{value}</Badge>)}</div>
           {row.body.alternative_core&&<code>{row.body.alternative_core}</code>}
-          <div className="form-strip">{row.body.evidence_ids.map(id=><button key={id} className="text-button"
-            onClick={()=>run(async()=>setEvidence(await api(root+'/evidence/'+id)))}>证据 {shortId(id)}</button>)}</div>
-          {row.resolution&&<small>{row.resolution} {row.applied_revision&&'· 版本 '+shortId(row.applied_revision)}</small>}
+          <div className="form-strip">{row.body.evidence_ids.map((id,index)=><button key={id} className="text-button"
+            onClick={()=>run(async()=>setEvidence(await api(root+'/evidence/'+id)))}>{evidenceLabel(id,index)}</button>)}</div>
+          {row.resolution&&<small>{row.resolution} {row.applied_revision&&'· '+(versionName(data.versions.find(v=>v.id===row.applied_revision))||'历史稿')}</small>}
           {row.task==='upper_layering'&&<a className="button secondary small"
             href={'/api'+root+'/layering/upper/'+row.id+'/word'}>导出 Word</a>}
           {reviewable&&row.task!=='upper_layering'&&<div className="form-strip opinion-actions">
@@ -113,7 +119,7 @@ export default function Reviews({project,data,version,selectedRefs,reviewable,ru
       <Field label="处理理由"><textarea name="reason" rows={3} required defaultValue={resolve.resolution}/></Field>
       <Field label="已体现修改的版本"><select name="applied_revision_id" defaultValue={resolve.applied_revision||''}>
         <option value="">选择版本</option>{data.versions.filter(item=>item.id!==resolve.revision_id).map(item=><option key={item.id} value={item.id}>
-          {stageName[item.stage]} · {item.title} · {shortId(item.id)}</option>)}</select></Field>
+          {stageName[item.stage]} · {versionName(item)}</option>)}</select></Field>
       <button className="button primary">保存处理记录</button>
     </form></Modal>}
     {guidance&&<Modal title={guidance.withdraw?'撤回通用指导':'发布通用指导'} onClose={()=>setGuidance(null)}>

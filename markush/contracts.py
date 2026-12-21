@@ -213,6 +213,8 @@ class FragmentSplitEdit(Strict):
     format: Literal["smiles", "molfile"] = "molfile"
     group: str | None = Field(None, max_length=100)
     parent_id: str | None = Field(None, min_length=1, max_length=64)
+    suggest_names: bool = False
+    confirmed_names: dict[str, str] = Field(default_factory=dict, max_length=128)
     display_mode: Literal["independent", "paired"] = "independent"
 
 

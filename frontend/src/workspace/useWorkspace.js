@@ -65,6 +65,9 @@ export function useWorkspace(id, onLogout, actor) {
   const navigate = useCallback(change => {
     if (!current.current || conflicted.current) return
     const next = {...current.current,...change}
+    // Reopening the current step after a save must not race the first
+    // filtered row selection (or a reload) with a redundant generation.
+    if (generation.current && samePosition(next,current.current)) return
     current.current = next
     setCursor(next)
     savePosition(positionKey,next,generation.current,sending.current)

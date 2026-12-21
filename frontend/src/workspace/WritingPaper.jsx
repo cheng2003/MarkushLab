@@ -45,8 +45,8 @@ function Paragraph({desk,block}){
     <div className="wd-para-tools">
       {(block.manual||block.conflict)&&<small>{block.conflict?'结构已变 · 需选择':'人工修改'}</small>}
       <button className="wd-edit" disabled={desk.view.reviewed}
-        aria-label={block.section==='maximum'&&!block.conflict?'改上位表述':(block.conflict?'比较冲突':'编辑')+' · '+labels[block.section]} onClick={()=>desk.edit(block)}>
-        <PenLine size={13}/>{block.conflict?'比较冲突':block.section==='maximum'?'改上位表述':'编辑'}</button>
+        aria-label={block.section==='maximum'&&!block.conflict?'编辑上位定义':(block.conflict?'比较冲突':'编辑')+' · '+labels[block.section]} onClick={()=>desk.edit(block)}>
+        <PenLine size={13}/>{block.conflict?'比较冲突':block.section==='maximum'?'编辑上位定义':'编辑'}</button>
     </div>
     <p><RichText {...{block,desk}}/></p>
     {block.nested!=null&&column&&<Nested entry={column.nested[block.nested]}/>}
@@ -81,9 +81,9 @@ export function Values({desk,column}){
     <div className="v2-row"><h3>{column.label} · {column.values.length} 种完整取值</h3>
       {column.slot.startsWith('R')&&!view.reviewed&&<button className="text-button" onClick={()=>desk.rename(column)}>变量改名</button>}</div>
     {!view.reviewed&&definitions.map((b,i)=><button key={b.key} className="button secondary small"
-      onClick={()=>desk.edit(b)}>改 {column.label} 实际取值文字{definitions.length>1?' · '+(i+1):''}</button>)}
+      onClick={()=>desk.edit(b)}>编辑取值文字{definitions.length>1?' · '+(i+1):''}</button>)}
     <button className="button secondary" disabled={!first&&(!workspace.cursor.line||!!id||pending||unclassified)}
-      onClick={()=>desk.trace(column,line)}>调整具体结构与切分 <ArrowRight size={15}/></button>
+      onClick={()=>desk.trace(column,line)}>回到取代基核对 <ArrowRight size={15}/></button>
     {(column.values.length>8||column.values.some(v=>v.ids.length>8)||issues.length>0||canFilter)&&<div className="input-find">
       <input type="search" aria-label="按来源编号查取值" placeholder="精确查来源编号" value={query} onChange={e=>setQuery(e.target.value)}/>
       {canFilter&&<button className="ws-pill" aria-pressed={unclassified}

@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { shortId } from './api'
 
 const kinds = {
   lock: {
@@ -39,7 +38,7 @@ export function TraceDecision({trace, line, onDecide, busy}) {
   const info = kinds[kind]
   if (!info) return null
   return <div className="assignment-decision">
-    {decision && <strong>{info.status} · 来源版本 {shortId(decision.source_revision)}</strong>}
+    {decision && <strong>{info.status}</strong>}
     {action && <>
       <span>{action === 'clear' ? info.undo : info.effect}操作将生成新版本。</span>
       <DecisionButton {...{action, kind, onDecide, busy}} lines={[line]}/>
@@ -96,7 +95,7 @@ function DecisionRows({group, groups, onLocate, onDecide, busy, resume}) {
           disabled={busy} checked={selection.has(row.line)} onChange={()=>toggle(row.line)}/>}
         <button type="button" className="text-button" onClick={()=>onLocate(row.id, row.line)}
           aria-label={'定位编号 '+row.id}>编号 {row.id}</button>
-        <span className="muted">第 {row.line} 行{row.source_revision && ' · 来源版本 '+shortId(row.source_revision)}</span>
+        <span className="muted">第 {row.line} 行</span>
         <span className="assignment-values">{assignmentById.get(row.id)}</span>
       </div>)}
     </div>

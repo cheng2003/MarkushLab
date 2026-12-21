@@ -93,7 +93,7 @@ export function DraftDetails({draft,upper=false}) {
   return <details className="layer-draft-details" open>
     <summary>{upper?'实施方案正文与结构图':'权利要求正文与结构图'}</summary>
     <p className="draft-scope-note">{upper?'逐图核对以基础稿片段为准。上位类别及完整化合物范围供 IP 复核。':
-      '正文按位点列举片段。分层结果依据已记录的结构，位点搭配范围待 IP 复核。'}</p>
+      '正文按位点列举片段。本稿依据已记录的结构，位点搭配范围待 IP 复核。'}</p>
     <DraftPaper draft={draft}/>
   </details>
 }
@@ -386,6 +386,8 @@ export function Comparison({comparison,result,draft,project,layerNotes=[],refs=[
       const formulas=label?.formulas.map(key=>draft.structures[key].label).join('、')
       const note=notes.get(row.claim_id)
       const beforeCount=row.retained.length+row.removed.length
+      const unchanged=comparison.complete&&current.complete&&row.added.length===0&&row.removed.length===0&&
+        row.retained.length===current.structure_count
       const parentExcluded=current.parent_excluded_smiles||[]
       const repeatsParentExclusions=project&&parentExcluded.length===row.removed.length&&
         parentExcluded.every((smiles,index)=>smiles===row.removed[index])
@@ -398,6 +400,9 @@ export function Comparison({comparison,result,draft,project,layerNotes=[],refs=[
           <div className="layer-claim-references">{[...new Set(note.evidence_ids)].map(id=>
             <Reference key={id} project={project} item={sources.get(id)}/>)}</div>:
           <p className="muted">该条未记录对应的原件引用。</p>)}
+        {unchanged?<details><summary>范围未变，保留 {row.retained.length} 个结构</summary>
+          <Structures items={row.retained} inputIds={comparison.input_ids}/>
+        </details>:<>
         {(!project||beforeCount!==current.structure_count)&&<p>改前 {beforeCount} 个 → 改后 {current.structure_count} 个</p>}
         <div className="layer-changes">{changes.filter(([key])=>!project||row[key].length>0&&
           !(key==='removed'&&repeatsParentExclusions)).map(([key,title])=>
@@ -405,6 +410,7 @@ export function Comparison({comparison,result,draft,project,layerNotes=[],refs=[
           <summary>{title} {row[key].length}</summary>
           {row[key].length?<Structures items={row[key]} inputIds={comparison.input_ids}/>:<span className="muted">无</span>}
         </details>)}</div>
+        </>}
         {parentExcluded.length>0&&<details className="layer-excluded">
           <summary>{project?'相对母项排除':'相对本版直接母项排除'} {parentExcluded.length} 个</summary>
           <Structures items={parentExcluded} inputIds={comparison.input_ids}/>
@@ -506,8 +512,8 @@ export default function Layering({project,data,version,phase,go,modelEnabled,set
     <section className="panel"><div className="panel-head">
       <div><h2>分层撰写</h2><p>{!current&&revision
         ? '该历史基础稿尚未生成分层稿。'
-        : '请先完成基础草稿的覆盖核算，并由项目审核人确认版本。'}</p></div>
-      <button className="button secondary small" onClick={onStructure}>查看基础草稿</button></div></section>
+        : '请先完成基础稿的覆盖核算，并由项目审核人确认版本。'}</p></div>
+      <button className="button secondary small" onClick={onStructure}>查看基础稿</button></div></section>
   </div>
 
   const tested=preview?.id===selected?.id?preview?.value:null
@@ -532,16 +538,17 @@ export default function Layering({project,data,version,phase,go,modelEnabled,set
       <Materials {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}
         layering automaticCase showUpload={false} focusedDoc={focusDoc}/>
     </section>:<div className={active&&!isLayered?'st-split':'st-saved'}>
-      {active&&!isLayered&&<LayerSetup {...{data,version,go,refs,canWrite,editRules,hasCase,selected,preferences,setPreferences}}
+      {active&&!isLayered&&<LayerSetup {...{data,version,go,refs,canWrite,editRules,hasCase,modelEnabled,refresh,preferences,setPreferences}}
         failed={upperJob?.status==='failed'}
         available={generateAvailable} busy={busy||upperPending} onGenerate={generateDraft}/>}
       <section className="panel">
         {isLayered&&<div className="panel-head">
-          <div><h2>{revision.title}</h2><p>{revision.parent_id&&'改前版本 '+revision.parent_id.slice(0,8)+' · '}分层稿 {revision.id.slice(0,8)}</p></div>
+          <div><h2>{revision.title}</h2></div>
           <div className="toolbar">
             {current&&<button type="button" className="button secondary small" disabled={busy}
               onClick={editRules}>{confirmed?'另存分层稿':'编辑分层稿'}</button>}
-            {result&&<a className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出 Word</a>}
+            {result&&(current?<button className="button primary small" onClick={()=>go('document')}>核对正文与导出</button>:
+              <a className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出分层稿 Word</a>)}
             {confirmed?<Badge tone="good">{revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge>:<Badge tone="warn">待 IP 确认</Badge>}
           </div>
         </div>}

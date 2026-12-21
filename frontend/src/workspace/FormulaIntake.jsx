@@ -24,6 +24,7 @@ function Clipboard({onRead,onChange,busy,text,setText}) {
   }
   function paste(e) {
     if(busy||!e.clipboardData)return
+    setNotice('')
     const clip=e.clipboardData
     const file=Array.from(clip.files).find(f=>/\.(cdx|cdxml|mol|smi|smiles)$/i.test(f.name))
     if(file){e.preventDefault();setText('');onRead(file);return}
@@ -35,13 +36,14 @@ function Clipboard({onRead,onChange,busy,text,setText}) {
       onRead(new File([raw],type.includes('molfile')?'paste.mol':'paste.cdxml'))
       return
     }
+    if(!clip.getData('text/plain')&&Array.from(clip.types).some(t=>t.startsWith('image/')))
+      setNotice('剪贴板中只有图片，请导入 CDX、CDXML 或 MOL 文件。')
   }
   return <div className="ws-clipboard">
-    <textarea onPaste={paste} value={text} onChange={e=>{setText(e.target.value);onChange()}} disabled={busy}
+    <textarea onPaste={paste} value={text} onChange={e=>{setNotice('');setText(e.target.value);onChange()}} disabled={busy}
       aria-label="粘贴通式文本" placeholder="粘贴 ChemDraw SMILES、MOL 或 CDXML 文本" rows={4}/>
     {navigator.clipboard?.read&&<button type="button" className="text-button" disabled={busy} onClick={pasteObject}>从剪贴板读取结构对象</button>}
     {notice&&<small role="status">{notice}</small>}
-    <small>粘贴后只有图片时，请导入 CDX、CDXML 或 MOL 文件。</small>
   </div>
 }
 
@@ -50,6 +52,7 @@ export function FormulaIntake({drawing,locked,secondary=false}) {
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const [preview,setPreview]=useState(null)
+  const [changed,setChanged]=useState(false)
   const [focus,setFocus]=useState(null)
   const [siteModes,setSiteModes]=useState({})
   const [resolved,setResolved]=useState(null)
@@ -76,9 +79,9 @@ export function FormulaIntake({drawing,locked,secondary=false}) {
     catch(e){setProblem(e.message)}
     finally{setBusy(false)}
   }
-  function reset() {setSiteModes({});setResolved(null);setProblem('');setPreview(null);setError('');setFocus(null);setIgnoreMaps(false)}
+  function reset() {if(preview)setChanged(true);setSiteModes({});setResolved(null);setProblem('');setPreview(null);setError('');setFocus(null);setIgnoreMaps(false)}
   function show(value) {
-    reset();setSource(null);setText('');setAtoms('');setInstruction('');setOpen(value)
+    reset();setChanged(false);setSource(null);setText('');setAtoms('');setInstruction('');setOpen(value)
   }
   function loadFile(file) {
     if(!file||busy)return
@@ -193,7 +196,7 @@ export function FormulaIntake({drawing,locked,secondary=false}) {
                 <p>{resolved.mapped.map(m=>m.original+' → '+m.label+(m.mode==='aromatic'?'（CH / N）':['hetero','terminal'].includes(m.mode)?'（O / S）':'')).join('，')}</p>
                 <Mol compact smiles={resolved.core} xSites={resolved.x_sites} alt="变量定义后的通式"/>
               </div>}
-              <small>原图共 {preview.sites.length+(preview.x_sites||0)} 个变量标签 · {preview.stereo} 处潜在立体信息 · {preview.unspecified} 处未指定</small>
+              <small>原图共 {preview.sites.length+(preview.x_sites||0)} 个变量标签{preview.stereo>0&&' · '+preview.stereo+' 处潜在立体信息'}{preview.unspecified>0&&' · '+preview.unspecified+' 处未指定'}</small>
               {preview.warnings.map(t=><p key={t} className="v2-warn">{t}</p>)}
               {!!preview.ignored_maps?.length&&<label className="check-inline"><input type="checkbox" checked={ignoreMaps}
                 onChange={e=>setIgnoreMaps(e.target.checked)}/>将映射号 {preview.ignored_maps.join('、')} 仅作为编号，不设置 X 位</label>}
@@ -201,7 +204,7 @@ export function FormulaIntake({drawing,locked,secondary=false}) {
                 <button className="button secondary" disabled={blocked} onClick={()=>accept(false)}>先修改通式</button>
                 <button className="button primary" disabled={blocked} onClick={()=>accept(true)}>匹配全部化合物</button>
               </div>
-            </>:<p>识别后请核对变量与立体构型。</p>}
+            </>:changed&&<p role="status">输入已修改，请重新识别并预览。</p>}
         </section>
       </div>
     </Modal>}
@@ -222,7 +225,8 @@ export function HistoryPicker({workspace,onUse,disabled}) {
     const {signal}=controller
     api(root,{signal}).then(data=>{
       if(signal.aborted) return
-      const list=data.versions.filter(v=>v.stage===1&&v.batch_id===batch.id)
+      const list=data.versions.map((v,i)=>({...v,number:data.versions.length-i}))
+        .filter(v=>v.stage===1&&v.batch_id===batch.id)
       setVersions(list)
       setSelected(list.find(v=>v.id!==active)?.id||active||'')
     }).catch(e=>{if(!signal.aborted)setError(e.message)})
@@ -253,7 +257,7 @@ export function HistoryPicker({workspace,onUse,disabled}) {
             if(e.target.value===selected)return
             setError('');setSelected(e.target.value)
           }}>
-          {versions.map(v=><option key={v.id} value={v.id}>{v.id===active?'当前稿 · ':''}{v.id.slice(0,8)} · {v.title} · {new Date(v.created*1000).toLocaleString('zh-CN')}</option>)}
+          {versions.map(v=><option key={v.id} value={v.id}>{v.id===active?'当前稿 · ':''}第 {v.number} 版 · {v.title} · {new Date(v.created*1000).toLocaleString('zh-CN')}</option>)}
         </select>}
         {detail?.id===selected?<><p>{detail.data.reason}</p><div className="ws-figures">
           {detail.data.groups.map(group=><section key={group.name}>

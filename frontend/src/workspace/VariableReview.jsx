@@ -62,24 +62,28 @@ function Matrix({columns,rows,byLine,byId,current,active,choose,scale,issues,ref
     const cells=panel.querySelectorAll('thead th')
     const index=columns.findIndex(c=>c.key===active)
     if(index<0)return
-    const col=cells[index+3]
+    const col=cells[index+(issues?3:2)]
     const fixed=cells[0].offsetWidth+cells[1].offsetWidth
     if(col.offsetLeft<panel.scrollLeft+fixed)panel.scrollLeft=index?col.offsetLeft-fixed:0
     else if(col.offsetLeft+col.offsetWidth>panel.scrollLeft+panel.clientWidth)
       panel.scrollLeft=col.offsetLeft+col.offsetWidth-panel.clientWidth
-  },[active,columns,scale])
+  },[active,columns,scale,issues])
   return <div className={'ws-table '+scale} ref={scroll}>
     <table aria-label="取代基结构矩阵">
-      <thead><tr><th>编号</th><th>原始结构</th><th>状态</th>
-        {columns.map(c=><th key={c.key} className={active===c.key?'ws-active-column':undefined}><strong>{c.label}</strong><small title={c.group}>{references.get(c.group)||c.group}</small></th>)}</tr></thead>
+      <thead><tr><th>编号</th><th>原始结构</th>{issues&&<th>待核原因</th>}
+        {columns.map(c=><th key={c.key} className={active===c.key?'ws-active-column':undefined}><strong>{c.label}</strong>{references.has(c.group)&&<small title={c.group}>{references.get(c.group)}</small>}</th>)}</tr></thead>
       <tbody>{rows.map(row=>{
         const source=byLine.get(row.line)
         const select=()=>choose(row)
+        const reason=source.warnings?.includes('unspecified_stereo')?'构型待核':
+          checkConnection(row)?'外接键待核':
+          ({ambiguous:'待选切法',unconfirmed:'待选切法',unassigned:'未匹配',review:'待核对',invalid:'输入异常',unverified:'还原待核'})[row.status]
         return <tr key={row.line} aria-selected={current.line===row.line}>
-          <td><button onClick={select} title={'原表第 '+row.line+' 行'}>{row.id||'行 '+row.line}{row.locked&&<LockKeyhole size={13}/>}</button></td>
+          <td><button onClick={select} title={'原表第 '+row.line+' 行'}>{row.id||'行 '+row.line}{row.locked&&<LockKeyhole size={13}/>}
+            {!issues&&row.status!=='verified'&&<small className="v2-warn">{reason||statuses[row.status]}</small>}</button></td>
           <td><button aria-label={'核对原图 '+row.line} onClick={select}><Mol compact smiles={source.key?source.raw||source.key:null} alt="原始结构"/></button></td>
-          <td><button onClick={select} className={row.status!=='verified'?'v2-warn':''}>{statuses[row.status]}
-            {issues&&<small>{(row.reasons[0]&&reviewReason(row.reasons[0],row))||issueName[source.problems[0]]||issueName[source.warnings?.[0]]}</small>}</button></td>
+          {issues&&<td><button onClick={select} className="v2-warn">{statuses[row.status]}
+            {issues&&<small>{(row.reasons[0]&&reviewReason(row.reasons[0],row))||issueName[source.problems[0]]||issueName[source.warnings?.[0]]}</small>}</button></td>}
           {columns.map(c=><td key={c.key}>{row.cells[c.key]?.map((cell,i)=>
             <button key={i} aria-label={'核对 '+row.id+' '+c.label+' '+c.group} aria-pressed={current===row&&active===c.key}
               onClick={()=>choose(row,c.key,cell)}><Value item={byId.get(cell.id)}/></button>)||
@@ -124,7 +128,7 @@ function reviewReason(reason,row,group){
   return reason
 }
 
-function Inspector({workspace,current,row,column,cell,item,onCut,onAssign,onRename,edit,highlight,setHighlight,choose,columns,nextIssue,peers}) {
+function Inspector({onShowIssue,workspace,current,row,column,cell,item,onCut,onAssign,onRename,edit,highlight,setHighlight,choose,columns,nextIssue,peers}) {
   const {root,state:{version},navigate,refresh}=workspace
   const revision=version.revision.id
   const path=root+'/revisions/'+revision
@@ -171,13 +175,15 @@ function Inspector({workspace,current,row,column,cell,item,onCut,onAssign,onRena
       <button aria-label={zoom===1?'放大原图':'还原原图'} onClick={()=>setZoom(zoom===1?1.65:1)}>{zoom===1?'放大':'还原'}</button>
     </div>
     <div className="ws-buttons">
-      {columns.filter(c=>current.cells[c.key]).map(c=><button className="ws-pill" key={c.key} aria-pressed={column===c}
+      {columns.length>1&&columns.filter(c=>current.cells[c.key]).map(c=><button className="ws-pill" key={c.key} aria-pressed={column===c}
         onClick={()=>choose(current,c.key)}>{c.label}</button>)}
       {!!cell?.attachments?.length&&<button className="text-button" onClick={()=>{setHighlight(undefined);setMarked(!marked)}}>
         {marked?'显示片段':'定位连接端'}</button>}
     </div>
+    {onShowIssue&&column&&!cell&&<p className="v2-warn">当前编号无 {column.label} 取值
+      {reviewIssue&&<button className="text-button" onClick={onShowIssue}>查看此条异常</button>}</p>}
     {item&&<div className="ws-current"><Value item={item}/><div><b>{column.label}</b>
-      <small>{column.group}</small><small>本批 {new Set(item.lines).size} 条输入使用此值</small>
+      {groups.length>1&&<small>{column.group}</small>}<small>本批 {new Set(item.lines).size} 条输入使用此值</small>
       {column.slot.startsWith('R')&&!readOnly&&!editable&&<button className="text-button" disabled={busy}
         onClick={onRename}>变量改名</button>}
       {cell?.alignment==='ambiguous'&&<small className="v2-warn">映射不唯一，请展开明细确认。</small>}</div></div>}
@@ -194,7 +200,7 @@ function Inspector({workspace,current,row,column,cell,item,onCut,onAssign,onRena
         {isLinked(item)?'调整切分位置':'拆分为多个变量'}</button>}
       <button className="button secondary small" onClick={()=>edit(false)}><PenLine size={14}/>编辑取代基</button>
       {(column.slot.startsWith('R')||!isLinked(item)&&ports(item).length===1)&&
-        <MoreActions label="更多" side="up">
+        <MoreActions label="变量操作" side="up">
           {column.slot.startsWith('R')&&<button onClick={onRename}>变量改名</button>}
           {!isLinked(item)&&ports(item).length===1&&<button onClick={()=>edit(true)}><Layers size={14}/>设置下一级取代基</button>}
         </MoreActions>}
@@ -229,7 +235,7 @@ function ReviewBody({workspace,data,path,openEditor,actions}) {
     try{return JSON.parse(sessionStorage.getItem(prefs))||{}}catch{return {}}
   })
   const same=prior.digest===data.digest
-  const [mode,setMode]=useState(prior.mode||'matrix')
+  const [mode,setMode]=useState(prior.mode==='issues'&&rows.every(r=>r.status==='verified')?'matrix':prior.mode||'matrix')
   const [keyword,setKeyword]=useState(prior.keyword||'')
   const [filter,setFilter]=useState(data.counts[prior.filter]?prior.filter:'')
   const [valueFilter,setValueFilter]=useState(()=>{
@@ -251,7 +257,7 @@ function ReviewBody({workspace,data,path,openEditor,actions}) {
   })
   const [highlight,setHighlight]=useState()
   const [scale,setScale]=useState(prior.scale||'normal')
-  const [assignmentGroup,setAssignmentGroup]=useState('')
+  const [assignment,setAssignment]=useState(null)
   const [dialog,setDialog]=useState('')
   const byLine=useMemo(()=>new Map(batch.records.map(r=>[r.line,r])),[batch])
   const byId=useMemo(()=>new Map(variables.flatMap(c=>c.values.map(v=>[v.id,v]))),[variables])
@@ -259,6 +265,7 @@ function ReviewBody({workspace,data,path,openEditor,actions}) {
     ['document','scope','design'].includes(choice.step)?choice.step:null
   const editing=origin&&origin!=='design'?{...workspace,refresh:step=>refresh(step==='check'?origin:step)}:workspace
   const issues=rows.filter(r=>r.status!=='verified')
+  const issueLines=new Set(issues.map(r=>r.line))
   const connections=issues.filter(checkConnection).length
   const stereoChecks=issues.filter(r=>byLine.get(r.line)?.warnings?.includes('unspecified_stereo')).length
   // A saved position or an explicit source link takes precedence over triage.
@@ -315,44 +322,63 @@ function ReviewBody({workspace,data,path,openEditor,actions}) {
     if(next==='issues'&&filter==='verified')setFilter('')
   }
   function switchColumn(key) {
-    const row=current.cells[key]?current:rows.find(r=>r.cells[key])||current
-    choose(row,key)
+    choose(current,key)
   }
   const edit=nested=>editFragment({item,column,root,revision:version.revision.id,openEditor,saveChange,refresh:editing.refresh,nested})
   const active=mode==='gallery'?column?.key:null
   const pending=visible.filter(r=>r.status!=='verified').sort((a,b)=>Number(b.status==='unassigned')-Number(a.status==='unassigned'))
+  const batchRows=pending.filter(r=>!r.locked&&['ambiguous','unconfirmed'].includes(r.status)&&
+    current.candidate_groups.length===1&&r.candidate_groups.includes(current.candidate_groups[0]))
   const peers=pending.filter(r=>r.status==='unassigned')
   const displayColumns=useMemo(()=>focusOnly&&column?variables.filter(c=>c.group===column.group):variables,[focusOnly,column,variables])
   const nextIssue=pending.length&&(!pending.includes(current)||pending.length>1)?pending[(pending.indexOf(current)+1)%pending.length]:null
   useEffect(()=>{
-    if((mode==='issues'||filter&&filter!=='verified')&&!origin&&current.status==='verified'&&pending.length){
-      choose(pending.find(row=>row.line>current.line)||pending[0])
+    if((mode==='issues'||filter&&filter!=='verified')&&!origin&&!visible.includes(current)&&pending.length){
+      choose(pending.find(row=>row.line>current.line)||pending[0],column?.key)
     }
-  },[mode,current.line,current.status,origin,visible])
+  },[mode,current.line,filter,origin,visible,column])
+  const gallery=useMemo(()=>{
+    if(mode!=='gallery'||!column)return null
+    const lines=new Set(visible.map(r=>r.line))
+    const sources=new Set()
+    let count=0
+    for(const value of column.values){
+      const matched=value.lines.filter(line=>lines.has(line))
+      if(matched.length)count++
+      for(const line of matched)sources.add(line)
+    }
+    return {count,sources}
+  },[mode,column,visible])
   const summary=checkSummary({rows,counts:data.counts,outcome:version.job.result})
   return <>
     <div className="ws-checkbar">
       {origin&&<button className="button secondary small" onClick={()=>navigate({step:origin})}>
         {origin==='design'?'返回通式原位置':origin==='scope'?'返回范围概括原位置':'返回正文原位置'}</button>}
       <div className="v2-modebar">{modes.map(([key,label])=><button key={key} aria-pressed={mode===key}
-        onClick={()=>switchMode(key)}>{label}{key==='issues'?' '+issues.length:''}</button>)}</div>
+        disabled={key==='issues'&&!issues.length} onClick={()=>switchMode(key)}>
+          {key==='issues'?(issues.length?label+' '+issues.length:'无异常'):label}</button>)}</div>
       <div className="v2-stats">整稿还原 <b>{summary.restored??'—'} / {summary.inputs}</b></div>
       {actions}
       {data.diagrams.length>1&&!version.revision.reviewed_at&&<button className="button secondary small"
         onClick={()=>setDialog('merge')}>合并通式</button>}
       <button className="button secondary small ws-export-trigger" aria-description={active?column.group:"本批全部变量"} disabled={!variables.length} onClick={()=>setDialog('word')}>
-        <Download size={15}/>{active?'导出 '+[references.get(column.group),column.label].filter(Boolean).join(' · ')+' 核对表':'导出取代基核对表'}</button>
+        <Download size={15}/>{active?'导出 '+[references.get(column.group),column.label].filter(Boolean).join(' · ')+' 来源表':'导出取代基来源表'}</button>
       <button className={'button small '+(issues.length?'secondary':'primary')} onClick={()=>navigate({step:'scope'})}>范围概括<ArrowRight size={14}/></button>
     </div>
     {(issues.length>0||!summary.complete)&&<div className="ws-counts">
       {!!issues.length&&<div className="ws-buttons">
-        <span className="ws-counts-label">按状态筛选</span>
-        {['',...Object.keys(statuses)].filter(k=>!k||data.counts[k]).map(k=>
-          <button key={k} className="ws-pill" data-state={k} title={'点击筛选「'+(k?statuses[k]:'全部输入')+'」'} aria-pressed={filter===k&&!keyword&&!valueFilter&&(mode!=='issues'||!!k)}
-            onClick={()=>{
-              setKeyword('');setValueFilter('');setMode('matrix');setFilter(k)
-              choose(k?rows.find(r=>r.status===k):rows[0])
-            }}>{k?statuses[k]:'全部输入'} <b>{k?data.counts[k]:rows.length}</b></button>)}
+        {mode==='issues'&&<button className="text-button" onClick={()=>{
+          setMode('matrix');setKeyword('');setValueFilter('');setFilter('')
+        }}>返回全部化合物</button>}
+        {!version.revision.reviewed_at&&(batchRows.length>1&&batchRows.includes(current)?
+          <button className="button secondary small" onClick={()=>setAssignment({
+            group:current.candidate_groups[0],scope:new Set(batchRows.map(r=>r.line))
+          })}>批量处理待确认项</button>:
+          version.assignment_decision_options?.some(o=>issueLines.has(o.line))&&
+          <button className="button secondary small" onClick={()=>workspace.open('assignments')}>批量处理待确认项</button>)}
+        {['',...Object.keys(statuses)].filter(k=>!k||data.counts[k]&&(mode!=='issues'||k!=='verified')).map(k=>
+          <button key={k} className="ws-pill" data-state={k} aria-pressed={filter===k}
+            onClick={()=>setFilter(k)}>{k?statuses[k]:mode==='issues'?'全部异常':'全部输入'} <b>{k?data.counts[k]:mode==='issues'?issues.length:rows.length}</b></button>)}
       </div>}
       {connections>0&&<small>外接键待核对 {connections} 条{stereoChecks>0&&' · 构型待核对 '+stereoChecks+' 条'}</small>}
       {!summary.complete&&<strong className="v2-warn">组合范围尚未核完</strong>}
@@ -366,13 +392,9 @@ function ReviewBody({workspace,data,path,openEditor,actions}) {
             }} onKeyDown={e=>{
               if(e.key==='Enter'&&visible.length===1)choose(visible[0])
             }}/></label>
-          {issues.length>0&&(mode!=='matrix'||!!keyword||!!valueFilter)&&<select aria-label="匹配状态" value={filter} onChange={e=>setFilter(e.target.value)}>
-            <option value="">全部状态</option>
-            {Object.entries(statuses).filter(([k])=>data.counts[k]&&(mode!=='issues'||k!=='verified')).map(([k,v])=>
-              <option key={k} value={k}>{v}（{data.counts[k]??0}）</option>)}
-          </select>}
-          {!!variables.length&&<select aria-label="核对变量" value={column?.key} onChange={e=>switchColumn(e.target.value)}>
-            {variables.map(c=><option key={c.key} value={c.key}>{references.has(c.group)?references.get(c.group)+' · ':''}{c.label} · {c.group}</option>)}
+          {variables.length===1&&<strong>{column.label}</strong>}
+          {variables.length>1&&<select aria-label="核对变量" value={column?.key} onChange={e=>switchColumn(e.target.value)}>
+            {variables.map(c=><option key={c.key} value={c.key}>{references.has(c.group)?references.get(c.group)+' · ':''}{c.label}{references.size>0&&' · '+c.group}</option>)}
           </select>}
           {column&&<select aria-label="筛选变量取值" value={valueFilter} onChange={e=>setValueFilter(e.target.value)}>
             <option value="">全部取值 ({column.values.length})</option>
@@ -388,14 +410,17 @@ function ReviewBody({workspace,data,path,openEditor,actions}) {
           setValueFilter('');setKeyword('');setFilter('');setMode('matrix')
         }}>查看全部输入</button></div>:mode==='gallery'?<Gallery {...{column,choose,byLine}} active={item} rows={visible}/>:
           <Matrix columns={displayColumns} references={references} rows={visible} {...{byLine,byId,current,choose,scale}} active={column?.key} issues={mode==='issues'}/>}
-        <div className="ws-table-foot"><span>显示 {visible.length} / {rows.length} 条输入</span>
-          <button className="text-button" onClick={()=>setDialog('stats')}>查看各图统计</button>
+        <div className="ws-table-foot">
+          {gallery?<span>{column.label} 共 {gallery.count} 种取值，来自 {gallery.sources.size} / {visible.length} 条{visible.length===rows.length?'输入':'筛选结果'}</span>:
+            <span>显示 {visible.length} / {rows.length} 条输入</span>}
+          <button className="text-button" onClick={()=>setDialog('stats')}>{data.diagrams.length>1?'查看各图统计':'还原明细'}</button>
           {mode!=='gallery'&&references.size>1&&<button className="ws-pill" aria-pressed={focusOnly}
             onClick={()=>setFocusOnly(!focusOnly)}>{focusOnly?'显示全部通式':'只看当前式的变量'}</button>}
           {mode!=='gallery'&&references.size>1&&<span>灰色横线表示属于其他通式</span>}</div>
       </section>
       {visible.includes(current)?<Inspector key={current.line} {...{workspace,current,column,cell,item,edit,highlight,setHighlight,choose}}
-        columns={variables} row={byLine.get(current.line)} onAssign={setAssignmentGroup} onCut={()=>setDialog('cut')}
+        columns={variables} row={byLine.get(current.line)} onShowIssue={mode==='gallery'?()=>switchMode('issues'):null}
+        onAssign={group=>setAssignment({group})} onCut={()=>setDialog('cut')}
         peers={peers.length<=8?peers:[]} nextIssue={nextIssue} onRename={()=>setDialog('rename')}/>:
         <aside className="ws-inspector v2-panel">
           <h2>取代基与来源</h2>
@@ -404,8 +429,8 @@ function ReviewBody({workspace,data,path,openEditor,actions}) {
             <p>当前筛选没有输入需要核对。</p>}
         </aside>}
     </div>
-    {assignmentGroup&&<AssignmentDialog workspace={editing} row={current} group={assignmentGroup} onClose={()=>setAssignmentGroup('')}/>}
-    {dialog==='stats'&&<Modal title="各图统计" onClose={()=>setDialog('')}>
+    {assignment&&<AssignmentDialog workspace={editing} row={current} {...assignment} onClose={()=>setAssignment(null)}/>}
+    {dialog==='stats'&&<Modal title={data.diagrams.length>1?'各图统计':'还原明细'} onClose={()=>setDialog('')}>
       <div className="ws-export">
           <div><p>共 {data.diagrams.filter(d=>!d.fixed).length} 张通式、{data.diagrams.filter(d=>d.fixed).length} 个固定结构，
             有效去重结构 {batch.unique} 个。
@@ -416,7 +441,7 @@ function ReviewBody({workspace,data,path,openEditor,actions}) {
     </Modal>}
     {dialog==='merge'&&<MergeDialog workspace={workspace} onClose={()=>setDialog('')}/>}
     {dialog==='cut'&&<CutDialog workspace={editing} row={current} column={column} onClose={()=>setDialog('')}/>}
-    {dialog==='word'&&<VariableExport references={references} revision={version.revision.id} {...{data,path}} initial={active} onClose={()=>setDialog('')}/>}
+    {dialog==='word'&&<VariableExport references={references} {...{data,path}} initial={active} onClose={()=>setDialog('')}/>}
     {dialog==='rename'&&<RenameVariable workspace={editing} {...{column,path}} onClose={()=>setDialog('')}/>}
     {confirmation}
   </>

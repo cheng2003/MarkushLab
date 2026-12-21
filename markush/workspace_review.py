@@ -12,6 +12,7 @@ from fastapi import Depends, File, Form, HTTPException, UploadFile
 from pydantic import Field, TypeAdapter, ValidationError
 from rdkit.Chem.Draw import rdMolDraw2D
 
+from .stage1_names import available_r, occupied_names, variable_locations as name_positions
 from .chemistry import (CUSTOM_VAR_LABEL, CHAIN_LENGTH_LABEL, atom_variable_count,
                         core_site_labels, draw_variable_labels, fragment_endpoint_order, linked_r_layout,
                         ring_labels, _svg_ring_labels,
@@ -203,7 +204,7 @@ def review_data(records, rules, result, decisions):
 def _document(selected, pending, draw):
     doc = Document()
     doc.sections[0].header.paragraphs[0].add_run("待核对稿 · 变量取值")
-    doc.add_heading("取代基核对表", 0)
+    doc.add_heading("取代基来源表", 0)
     doc.add_paragraph(f"共选 {len(selected)} 个变量。整批待核对 {pending} 条。仅列当前稿已分配的实际取值。")
     pattern = word_variable_pattern({column["label"] for column in selected})
     expected, count = [], 0
@@ -374,6 +375,16 @@ def install_review(api, edits, current, access, scoped, word_attachment):
         original = core_site_labels(core).get(port) if core else None
         if not original or original == body.label:
             raise ValueError("请选择当前通式的取代位并输入不同的新名称。")
+        if body.label in occupied_names(group):
+            suggestion = available_r(group)
+            hint = f"新增独立位置时可在画布使用 {suggestion}。" if suggestion else ""
+            positions = dict(name_positions(group))
+            raise HTTPException(409, {
+                "code": "rename_name_conflict",
+                "message": f"通式「{body.group}」中已有变量 {body.label}，请换用其他名称。{hint}",
+                "conflicts": [{"name": body.label, "previous": positions.get(body.label),
+                               "proposed": positions.get(original), "original": original}],
+            })
         if group.get("sub_definitions") or any(CHAIN_LENGTH_LABEL.fullmatch(s) for s in (body.label, original)):
             raise ValueError("本图带有嵌套定义或碳链限定，请在画布核对后调整。")
         if (not CUSTOM_VAR_LABEL.fullmatch(body.label)

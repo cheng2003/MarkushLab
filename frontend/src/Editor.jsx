@@ -6,6 +6,7 @@ import { Focus, ImageIcon, ScanLine, Type } from 'lucide-react'
 import 'ketcher-react/dist/index.css'
 import { Field, Modal, Mol } from './common'
 import { api, discardTicket } from './api'
+import {VariableConflicts} from './VariableConflicts'
 import FragmentTree from './FragmentTree'
 import { prepareAI, usePreviewRequest } from './aiPreview'
 import { DecisionDialog, planBlocked, usePreviewTicket } from './Stage1Save'
@@ -66,6 +67,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const [smilesInput, setSmilesInput] = useState(value || '')
   const [mode, setMode] = useState(initialMode === 'split' && splitConfig ? 'split' : 'replace')
   const [displayMode, setDisplayMode] = useState(splitConfig?.nested?'paired':'independent')
+  const [nameReview,setNameReview] = useState(null)
   const [splitPreview, setSplitPreview] = useState(null)
   const [tree, setTree] = useState(null)
   usePreviewTicket(tree?.preview_id)
@@ -100,7 +102,6 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       const m = name.match(/^X(\d+)$/)
       return !m || Number(m[1]) > formulaXSites
     })
-  const suggestedLabels = splitSite ? [1, 2, 3, 4].filter(n => n !== splitSite).slice(0, 2).map(n => `R${n}`).join('、') : 'R1、R2'
   const backToCanvas = () => { setCorePlan(null); setError('') }
   const closeDisabled = Boolean(saving || matching || selecting)
   const close = () => {
@@ -199,7 +200,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
         }
       }
       const removable=atom&&terminalR(struct,atoms[0])
-      setSiteAction({removable,x,nextR,element:atom?.label,id:one?atoms[0]:null,last:last?.label,empty:!atoms.length&&!bonds.length})
+      setSiteAction({removable,x,nextR,bond:bonds.length===1&&atoms.length<=2,multiple:atoms.length>1,element:atom?.label,id:one?atoms[0]:null,last:last?.label,empty:!atoms.length&&!bonds.length})
     }
     function schedule(value){
       cancelAnimationFrame(frame)
@@ -230,13 +231,15 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
 
   useEffect(()=>{
     if (!ready||!isFragment||!instance.current) return
-    return showFragmentAttachments(instance.current.editor.render, mode==='split' ? fragmentSites : null)
-  },[ready,isFragment,fragmentSites,mode])
+    // Only original return bonds are waves. Keep new labels readable before review.
+    return showFragmentAttachments(instance.current.editor.render,fragmentSites)
+  },[ready,isFragment,fragmentSites])
 
   useEffect(() => {
     const ketcher = instance.current
     if (!ready || !ketcher) return
     const clearPreview = action => {
+      setNameReview(null)
       canvasVersion.current++
       setRemovedX(null)
       for(const op of action?.operations||[]){
@@ -607,7 +610,8 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       return
     }
     // Reject duplicate display names across two different atoms on the canvas.
-    let duplicateFound = false
+    let duplicateId = null
+    const occupiedPorts = new Set()
     let portInUseByOther = false
     const rMatch = label.match(/^R([1-9]\d*)$/)
     const rNum = rMatch ? Number(rMatch[1]) : 0
@@ -617,12 +621,17 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       const otherPseudo = other.isPseudo?.() ? (other.label || '').trim() : ''
       const otherR = other.label === 'R#' && other.rglabel ? rGroupNumberFromMask(other.rglabel) : 0
       const otherDisplay = otherAlias || otherPseudo || (otherR ? `R${otherR}` : '')
-      if (otherDisplay === label) duplicateFound = true
+      if (otherDisplay === label) duplicateId = otherId
       const otherPort = customPortsRef.current.get(otherId) || otherR || (other.aam > CUSTOM_SITE_AAM_OFFSET ? other.aam - CUSTOM_SITE_AAM_OFFSET : 0)
+      if (otherPort) occupiedPorts.add(otherPort)
+      if (/^R[1-9]\d*$/.test(otherDisplay)) occupiedPorts.add(Number(otherDisplay.slice(1)))
       if (rNum > 0 && otherPort === rNum) portInUseByOther = true
     })
-    if (duplicateFound) {
-      setError(`画布中已存在变量 ${label}，请换用其他名称或先修改原 ${label}。`)
+    if (duplicateId!==null) {
+      let next=1
+      while(occupiedPorts.has(next))next++
+      ketcher.editor.selection({atoms:[duplicateId,aid]})
+      setError('画布中已存在变量 '+label+'，已选中两个位置。请重新选中要修改的位置并换用其他名称，例如 R'+next+'。')
       return
     }
     const isNativeR = rNum >= 1 && rNum <= 32 && !portInUseByOther && (siteNum === 0 || siteNum === rNum)
@@ -723,6 +732,32 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     finally { setSaving(false) }
   }
 
+  // A whole drawing may include native R-group stamps, pasted atoms and
+  // aliases. Highlight every conflicting pair before serializing the drawing.
+  function checkDrawingNames() {
+    if(!isFormula)return
+    const editor=instance.current.editor
+    const positions=new Map()
+    const ports=new Set()
+    editor.struct().atoms.forEach((atom,id)=>{
+      const port=atom.label==='R#'&&atom.rglabel?rGroupNumberFromMask(atom.rglabel):0
+      if(port)ports.add(port)
+      const custom=customPortsRef.current.get(id)
+      if(custom)ports.add(custom)
+      const name=isScaffoldXAtom(atom,formulaXSites)?'X'+atom.aam:
+        atom.alias?.trim()||(port?'R'+port:atom.isPseudo?.()?atom.label.trim():'')
+      if(!name||!CUSTOM_VAR_PATTERN.test(name))return
+      if(!positions.has(name))positions.set(name,[])
+      positions.get(name).push(id)
+    })
+    const conflicts=[...positions].filter(([,ids])=>ids.length>1)
+    if(!conflicts.length)return
+    editor.selection({atoms:conflicts.flatMap(([,ids])=>ids)})
+    let n=1
+    while(positions.has('R'+n)||ports.has(n))n++
+    throw new Error(conflicts.map(([label])=>label).join('、')+' 重复出现，已选中冲突位置。请修改新增位置的名称，例如 R'+n+'。')
+  }
+
   async function save() {
     if (!ready || saving || previewing || corePlan || selection) return
     if (!isBatch && pins.length) {
@@ -731,14 +766,26 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     }
     const version=canvasVersion.current
     setSaving(true); setError('')
+    let submittedDrawing
     try {
+      checkDrawingNames()
+      if(isFragment)submittedDrawing=drawingBody(instance.current)
       const structure = useMolfile
         ? await exportMolfileWithAliases(instance.current, customPortsRef.current)
         : await instance.current.getSmiles()
       checkCanvas(version)
       if (!structure) { setError('请先绘制结构。'); return }
       if (mode === 'split' && canSplit) {
-        await splitConfig.onApplySplit(structure, displayMode, ()=>checkCanvas(version))
+        const names=Object.fromEntries((splitPreview?.name_conflicts||[]).map(c=>[c.name,c.suggestion]))
+        if(!splitPreview){
+          const preview=await splitConfig.onPreviewSplit(structure,displayMode)
+          checkCanvas(version)
+          if(preview.name_conflicts?.length){
+            setNameReview({code:'split_name_conflict',message:'以下名称已在当前通式中使用。',conflicts:preview.name_conflicts,preview})
+            return
+          }
+        }
+        await splitConfig.onApplySplit(structure, displayMode, ()=>checkCanvas(version),names)
         onClose()
       } else if (previewCore) {
         const plan = await previewCore(structure)
@@ -765,7 +812,10 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
         await onSave(isBatch ? {smiles:result.smiles,choices,pins} : result?.smiles ?? structure, ()=>checkCanvas(version))
       }
     } catch (error) {
-      if (error.name!=='AbortError') setError(error.message || '无法保存当前结构，请检查连接位置。')
+      if(['fragment_name_conflict','split_name_conflict'].includes(error.detail?.code)&&shellRef.current&&
+         (version===canvasVersion.current||submittedDrawing===drawingBody(instance.current))){
+        setNameReview(error.detail)
+      }else if (error.name!=='AbortError') setError(error.message || '无法保存当前结构，请检查连接位置。')
     }
     finally { setSaving(false) }
   }
@@ -805,6 +855,10 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       if (!structure) { setError('请先在画布上编辑拆分模板。'); return }
       const preview=await splitConfig.onPreviewSplit(structure, displayMode)
       checkCanvas(version)
+      if(preview.name_conflicts?.length){
+        setNameReview({code:'split_name_conflict',message:'以下名称已在当前通式中使用。',conflicts:preview.name_conflicts,preview})
+        return
+      }
       setSplitPreview(preview)
     } catch (error) {
       setSplitPreview(null)
@@ -975,7 +1029,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
           {hint&&<p>{hint}</p>}
         </aside>}
         {allowCustomVar&&drawingPanel==='variables'&&<section className="drawing-panel" aria-label="变量设置">
-          {canChoose ? <SelectionTools empty={siteAction.empty} representativeId={representativeId} count={formulaXSites} canMerge={isBatch}
+          {canChoose ? <SelectionTools action={siteAction} empty={siteAction.empty} representativeId={representativeId} count={formulaXSites} canMerge={isBatch}
             pins={pins} batch={isBatch}
             onUnpin={isBatch||lockGroup ? index=>setPins(items=>items.filter((_,i)=>i!==index)) : null}
             onSavePins={lockGroup && !canvasVersion.current && ready && !saving && !previewing ? async()=>{
@@ -993,7 +1047,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
             }}
             onSetR={()=>{if(instance.current?.editor.selection()?.atoms?.[0]===siteAction.id)applyCustomVar('R'+siteAction.nextR)}}/>}
           {mode==='split'&&canSplit&&<>
-            <p>保留 R{splitSite} 的波浪线端，用左侧 R-Group 工具在切口增加子 R 位，可选 {suggestedLabels} 等。保存后批量拆分同组片段。</p>
+            <p>保留 R{splitSite} 的波浪线端，用左侧 R-Group 工具在切口增加子 R 位，预览时会检查重名并显示同组匹配结果。</p>
             {!splitConfig.nested&&<Field label="多子位点写法">
               <select value={displayMode} disabled={saving||previewing}
                 onChange={event=>{setDisplayMode(event.target.value); setSplitPreview(null)}}>
@@ -1015,8 +1069,8 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
               onClick={()=>applyCustomVar()}>应用到选中原子</button>
           </div>
           {customVarNotice&&<span className="custom-var-notice" role="status">{customVarNotice}</span>}
-          <div className="custom-var-presets">
-            <strong>常用标签</strong>
+          <details className="custom-var-presets">
+            <summary>常用标签</summary>
             <div className="chips">
               {varPresets.map(preset=><button type="button" key={preset} className="chip" disabled={!ready||saving||previewing}
                 onClick={()=>{
@@ -1025,9 +1079,9 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
                   if (count===1 || (canChoose&&count)) applyCustomVar(preset)
                 }}>{preset}</button>)}
             </div>
-          </div>
-          {isFormula && <div className="custom-var-presets chain-length-controls">
-            <strong>碳链长度（如 C1-C6）</strong>
+          </details>
+          {isFormula && <details className="custom-var-presets chain-length-controls">
+            <summary>碳链长度（如 C1-C6）</summary>
             <p className="muted">{canChoose?'框选一段连续直碳链，设置允许的碳数。':'选中两条斜线中间的碳（或末端碳），设为可变长度直碳链。'}</p>
             <div className="chain-range-row">
               <label><span>C</span><input type="number" aria-label="最短碳数" min={0} max={20} value={chainMin}
@@ -1049,7 +1103,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
                   }}>{tag}</button>
               })}
             </div>
-          </div>}
+          </details>}
           {isFormula && formulaXSites > 0 && <div className="custom-var-presets">
             <strong>骨架 X 位</strong>
             <div className="chips">
@@ -1092,6 +1146,13 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
         </div>)}
       </div>
     </section>}
+    {nameReview&&<VariableConflicts review={nameReview} canSplit={canSplit} onBack={()=>setNameReview(null)}
+      onResolve={()=>{
+        setNameReview(null)
+        if(nameReview.code==='fragment_name_conflict')switchMode('split')
+        else if(nameReview.preview)setSplitPreview(nameReview.preview)
+        else previewSplit()
+      }}/>}
     {corePlan && <CoreDecision plan={corePlan} busy={saving} error={error} onBack={backToCanvas}
       onApply={approveCore} onPosition={choosePosition}/>}
     {confirmExit&&<DecisionDialog title="关闭画布？" onBack={()=>setConfirmExit(false)}>

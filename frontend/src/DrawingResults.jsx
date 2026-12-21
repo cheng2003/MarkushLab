@@ -148,6 +148,12 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const heldBack = [...individual].filter(([id,value])=>!value&&available(id)).map(([id])=>id)
   const undecided = id=>available(id)&&!choices.has(id)&&!individual.has(id)
   const remaining = new Set(families.flatMap(f=>f.ids.filter(undecided)))
+  const [showCompleted,setShowCompleted]=useState(false)
+  const batchCount=(selection.batches||[]).reduce((n,b)=>n+b.ids.length,affected.length)
+  const reused=selections.reduce((n,item)=>n+item.ids.filter(id=>
+    individual.has(id)&&initial.get(id)===item.option&&!examples.has(id)).length,0)
+  const adjusted=manual-batchCount-reused
+  const complete=batchCount>0&&!remaining.size&&!error&&!heldBack.length
   const compact=families.length>8
   const released = result.excluded_ids.filter(id=>!excluded.has(id)&&!undo.has(id))
   const suggestions = new Map()
@@ -322,7 +328,8 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
             {remaining.size>0&&<strong>待选拆分方式 {remaining.size} 条</strong>}
             {retainedOnly?<strong>{reportSummary.applied} 条用新式 · {reportSummary.retained} 条沿用原式</strong>:unmatched.length>0&&<strong>暂未匹配 {unmatched.length} 条</strong>}
             {invalid.length>0&&<strong>导入异常 {invalid.length} 条</strong>}
-            {count>0&&!(unchanged&&trial.report?.drawing_summary)&&<strong>本图已选 {count} / {records.length} 条</strong>}
+            {count>0&&!(unchanged&&trial.report?.drawing_summary)&&<strong>本图已选 {count} / {records.length} 条{complete&&!ready&&'，待核验'}</strong>}
+            {batchCount>0&&<span>批选 {batchCount} 条{reused>0&&' · 沿用 '+reused+' 条'}{adjusted>0&&' · 单独调整 '+adjusted+' 条'}</span>}
             {!retainedOnly&&count>manual&&<span>自动匹配 {count-manual} 条</span>}
             {!!protectedIds.length&&<span>受保护 {protectedIds.length} 条</span>}
             {!!heldBack.length&&<span>暂不采用 {heldBack.length} 条</span>}
@@ -330,7 +337,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
           {unchanged&&trial.report?.drawing_summary&&<DrawingSummary summary={trial.report.drawing_summary} combined={retainedOnly}/>}
           {compact&&review}
           {trial.instruction&&<p>本次偏好 · {trial.instruction}</p>}
-          {!unchanged&&<p>已修改，需重新核验。</p>}
+          {!unchanged&&!complete&&<p>已修改，需重新核验。</p>}
           {!!released.length&&<p>已取消排除 {released.length} 条。没有选定拆分方式的编号仍待核对。</p>}
           {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
         </div>
@@ -338,8 +345,15 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
       {positionPanel&&positionChoices}
       {!!plans.size&&<BatchCutPlans {...{plans,path,expectedHead,jobId,busy,untouched,remaining,batches,redo,available}}
         data={result.batch_cuts} active={selection.batches||[]} examples={demonstrations} anchor={batchAnchor}
-        onChange={(next,stack)=>{setBatches(next);setRedo(stack);setError('')}}
-        onReview={id=>setResumeAt({id})}/>}
+        onChange={(next,stack)=>{
+          if(next.length>batches.length){
+            const applied=new Set(next.at(-1).ids)
+            const unresolved=[...remaining].find(id=>!applied.has(id))
+            if(unresolved)setResumeAt({id:unresolved})
+          }
+          setShowCompleted(false);setBatches(next);setRedo(stack);setError('')
+        }}
+        onReview={id=>{setShowCompleted(true);setResumeAt({id})}}/>}
       {resume&&<p role="status">{resume.local?'已恢复本轮手选和例外，请重新检查。':'已恢复暂存的偏好和选择。锁定分配结果、模型授权与保存确认需重新操作。'}</p>}
       {trial.fallback&&<p role="status">{trial.fallback}</p>}
       {!compact&&review}
@@ -417,8 +431,10 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
         {shared}
         {batch}
       </details>:batch}
-      {compact?<FamilyReview families={families} {...familyProps}/>:
-        families.map((family,index)=><DrawingFamily key={family.key} {...familyProps} {...{family,index}} initiallyOpen={index===0}/>)}
+      {complete&&<button className="button secondary small" type="button" aria-expanded={showCompleted}
+        onClick={()=>setShowCompleted(!showCompleted)}>{showCompleted?'收起已处理类别':'查看或调整例外'}</button>}
+      {(!complete||showCompleted)&&(compact?<FamilyReview families={families} {...familyProps}/>:
+        families.map((family,index)=><DrawingFamily key={family.key} {...familyProps} {...{family,index}} initiallyOpen={index===0}/>))}
     </section>
     <div className="drawing-footer">
       {error&&<div role="alert" className="alert error">{error}</div>}
@@ -438,7 +454,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
       </div>
       <div className="chips">
         {scratch&&<button type="button" className="button secondary" onClick={()=>saveProgress(progress.current)}
-          title="只暂存到当前账号和基础稿，不提交版本，不锁定分配结果或保存模型授权">暂存并关闭</button>}
+          title="只暂存到当前账号和基础稿，不提交版本，不锁定分配结果或保存模型授权">暂存并退出</button>}
         <button type="button" className={'button '+(ready&&!error?'secondary':'primary')}
           disabled={!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length))} onClick={()=>check()}>{ready&&!error?'查看保存影响':error?'重新检查':!expectedHead&&unchanged&&trial.report?.refinements?.length?'检查当前 '+count+' 条':'检查保存影响'}</button>
         {ready&&!preview&&!error&&<button type="button" className="button primary" onClick={()=>save(true)}>

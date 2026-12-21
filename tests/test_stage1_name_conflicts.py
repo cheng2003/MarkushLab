@@ -183,3 +183,109 @@ def test_nested_split_observes_legacy_custom_names_and_actual_atom_sites():
     prune_group_sub_definitions(group)
     assert [d["variables"] for d in group["sub_definitions"]] == [["Y2"], ["Y1"]]
     assert not naming_issues(rules)
+
+
+@pytest.mark.parametrize("site", [3, 8, 17])
+def test_local_edit_requires_explicit_child_names_for_existing_positions(project_client, site):
+    from markush.chemistry import draft_figure_molfile, rebuild
+    client, root = project_client
+    group = dict(name="G", core=f"[*:1]c1cc([*:2])ccc1[*:{site}]",
+                 assignments={"A": ["C[*:1]", F, f"N[*:{site}]"], "B": ["C[*:1]", CL, f"N[*:{site}]"]})
+    csv = "id,SMILES\n" + "".join(f"{key},{rebuild(group['core'], terms)}\n"
+                                 for key, terms in group["assignments"].items())
+    batch = good(client.post(root + "/imports?start=validate_only",
+                             files={"file": ("names.csv", csv.encode(), "text/csv")}))["batch_id"]
+    rev = save(client, root, dict(stage=1, title="测试", batch_id=batch, groups=[group]))
+    path = f"{root}/revisions/{rev}/fragment"
+    template = draft_figure_molfile(molecule(f"[*:2]c1ccc([*:{site}])cc1"), 0, substituent=True)
+    request = dict(group="G", original=F, format="molfile")
+    edit = client.post(path, json=dict(request, replacement=template))
+    assert edit.status_code == 409 and edit.json()["detail"]["code"] == "fragment_name_conflict"
+    path += "-split"
+    body = dict(request, template=template)
+    preview = good(client.post(path + "/preview", json=body))
+    conflict, = preview["name_conflicts"]
+    assert conflict["name"] == f"R{site}" and conflict["suggestion"] == "R2a"
+    assert preview["matched_molecule_count"] == 2
+    for key in ("previous", "proposed"):
+        position = conflict[key]
+        assert not molecule(position["figure"]).GetAtomWithIdx(position["atom"]).GetAtomicNum()
+    for wrong in ({}, {f"R{site}": "R2b"}):
+        blocked = client.post(path, json=dict(body, confirmed_names=wrong))
+        assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "split_name_conflict"
+    assert good(client.get(root))["project"]["head_id"] == rev
+    response = client.post(path, json=dict(body, confirmed_names={f"R{site}": "R2a"}))
+    if response.status_code == 409:
+        response = confirm_change(client, response)
+    saved = good(response)
+    assert wait_job(client, root, saved["job_id"])["exact"]
+    updated = good(client.get(root + "/revisions/" + saved["revision_id"]))["revision"]["data"]
+    assert updated["groups"][0]["sub_definitions"][0]["variables"] == ["R2a"]
+    assert not naming_issues(updated)
+
+
+def test_split_allocation_avoids_existing_alias_and_does_not_reserve_other_formulas():
+    rules = draft()
+    group = rules["groups"][0]
+    other = dict(group, name="other", core="[*:3]C")
+    rules["groups"].append(other)
+    assert not preview_fragment_split(rules, F, TEMPLATE, group_name="G", replacement_format="smiles")["name_conflicts"]
+    group["core"] = normalize_markush_smiles("Fc1nc([*:2])cc([R2a])[cH:1]1")
+    proposal = preview_fragment_split(rules, F, TEMPLATE, group_name="G", replacement_format="smiles")
+    assert proposal["variables"] == ["R2b"]
+    assert proposal["name_conflicts"][0]["name"] == "R2a"
+
+
+@pytest.mark.parametrize("label", ["L1", "环A", "Yx1", "R2a"])
+def test_editor_suggests_distinct_child_label_for_existing_alias(label):
+    rules = draft()
+    # Use the actual atom label encoding so names need not be SMILES tokens.
+    def labeled(smiles):
+        mol = molecule(smiles)
+        site = next(atom for atom in mol.GetAtoms() if atom.GetAtomMapNum() == 3)
+        site.SetProp("atomLabel", label)
+        return serialize_draft_mol(mol)
+    rules["groups"][0]["core"] = labeled("Fc1nc([*:2])cc([*:3])[cH:1]1")
+    template = labeled(TEMPLATE)
+    preview = preview_fragment_split(rules, F, template, group_name="G",
+                                     replacement_format="smiles", suggest_names=True)
+    conflict, = preview["name_conflicts"]
+    assert conflict["name"] == label
+    assert conflict["suggestion"] == ("R2b" if label == "R2a" else "R2a")
+    assert conflict["previous"] and conflict["proposed"]["child"]
+    assert not naming_issues(rules)
+
+
+def test_multiple_names_in_one_template_are_reviewed_together():
+    rules = draft()
+    group = rules["groups"][0]
+    group["core"] = normalize_markush_smiles("Fc1nc([*:2])cc([L2])[cH:1]1")
+    two = "[*:2]c1cc(F)c(Cl)cc1"
+    group["assignments"] = {"A": ["X1=CH", two]}
+    preview = preview_fragment_split(rules, two, "[*:2]c1cc([L2])c([X1])cc1", group_name="G",
+                                     replacement_format="smiles", suggest_names=True)
+    conflicts = preview["name_conflicts"]
+    assert {c["name"] for c in conflicts} == {"L2", "X1"}
+    assert {c["suggestion"] for c in conflicts} == {"R2a", "R2b"}
+    assert len({c["proposed"]["atom"] for c in conflicts}) == 2
+
+
+def test_atom_alias_can_be_changed_only_after_specific_review(project_client):
+    client, root = project_client
+    rev = save(client, root, upload(client, root))
+    base = f"{root}/revisions/{rev}"
+    template = "[*:2]c1ccc([X1])cc1"
+    edit = client.post(base + "/fragment", json=dict(group="G", original=F, format="smiles", replacement=template))
+    assert edit.status_code == 409 and edit.json()["detail"]["conflicts"][0]["name"] == "X1"
+    rename = client.post(base + "/workspace/variables/rename", json=dict(group="G", slot="R2", label="X1"))
+    assert rename.status_code == 409 and rename.json()["detail"]["conflicts"][0]["original"] == "R2"
+    split = base + "/fragment-split"
+    body = dict(group="G", original=F, template=template, format="smiles", suggest_names=True)
+    preview = good(client.post(split + "/preview", json=body))
+    assert preview["variables"] == ["R2a"] and preview["matched_molecule_count"] == 2
+    assert client.post(split, json=body).status_code == 409
+    assert good(client.get(root))["project"]["head_id"] == rev
+    response = client.post(split, json=dict(body, confirmed_names={"X1": "R2a"}))
+    if response.status_code == 409:
+        response = confirm_change(client, response)
+    assert clean_stage1(wait_job(client, root, good(response)["job_id"]))

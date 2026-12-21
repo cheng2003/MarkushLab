@@ -1,11 +1,13 @@
 import React,{useState} from 'react'
 import {api} from '../api'
+import {VariableConflicts} from '../VariableConflicts'
 import {Busy,Modal,Mol} from '../common'
 import {applyConfirmedChange,SaveImpact,usePreviewTicket} from '../Stage1Save'
 
 export default function RenameVariable({workspace,column,path,onClose}) {
   const [label,setLabel]=useState(column.label)
   const [plan,setPlan]=useState(null)
+  const [conflict,setConflict]=useState(null)
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   usePreviewTicket(plan?.preview_id)
@@ -21,7 +23,10 @@ export default function RenameVariable({workspace,column,path,onClose}) {
         onClose()
         await workspace.refresh(workspace.cursor.step)
       }
-    } catch(e){setError(e.message)}
+    } catch(e){
+      if(e.detail?.code==='rename_name_conflict')setConflict(e.detail)
+      else setError(e.message)
+    }
     finally{setBusy(false)}
   }
   return <Modal title="变量改名" pending={busy} onClose={()=>{if(!busy)onClose()}}>
@@ -43,5 +48,6 @@ export default function RenameVariable({workspace,column,path,onClose}) {
           {busy?<Busy>正在核算…</Busy>:plan?'确认改名并保存新版本':'预览变量改名'}</button>
       </div>
     </form>
+    {conflict&&<VariableConflicts review={conflict} onBack={()=>setConflict(null)}/>}
   </Modal>
 }

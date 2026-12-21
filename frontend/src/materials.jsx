@@ -212,7 +212,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
       {showUpload&&<MaterialUpload {...{project,categories}} primary onUploaded={async document=>{
         switchDocument(document);await refresh()
       }}/>}</div>
-      {!documents.length?<Empty title="暂无申请材料" Icon={BookOpen}/>:
+      {!documents.length?(showUpload&&<Empty title="暂无申请材料" Icon={BookOpen}/>):
         <div className="material-list">
           <button className={'list-link '+(!docId?'list-selected':'')} onClick={()=>switchDocument(null)}>
             <div><strong>全部材料</strong><small>跨文件检索已解析条款</small></div>
@@ -304,7 +304,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
         {sectionCounts.example>0&&<button type="button" className={'chip '+(sectionFilter==='example'?'selected':'')} onClick={()=>setSectionFilter('example')}>实施例 ({sectionCounts.example})</button>}
         {sectionCounts.figure>0&&<button type="button" className={'chip '+(sectionFilter==='figure'?'selected':'')} onClick={()=>setSectionFilter('figure')}>附图 ({sectionCounts.figure})</button>}
       </div>}
-      {!showProcessingPlaceholder&&(filteredRows.length===0?<Empty title={current?'暂未提取到可读文字':'暂无可展示的条款'} Icon={FileText}><p>{current?'可点击上方「打开原件」查看原件页面。':'请先上传参考专利，或调整搜索条件。'}</p></Empty>:
+      {documents.length>0&&!showProcessingPlaceholder&&(filteredRows.length===0?<Empty title={current?'暂未提取到可读文字':'暂无可展示的条款'} Icon={FileText}><p>{current?'可点击上方「打开原件」查看原件页面。':'请调整搜索条件，或检查材料解析状态。'}</p></Empty>:
         <div className="evidence-list">{filteredRows.map(row=><article key={row.id} className="evidence-item">
           <div className="form-strip">{priorOnly?<strong>{row.label}</strong>:<label className="check-inline"><input type="checkbox" checked={selectedRefs.some(ref=>ref.id===row.id)}
             onChange={()=>select(row)}/><strong>{row.label}</strong></label>}

@@ -41,7 +41,7 @@ function InputList({batch,row,navigate,review,search,summary,onOptions}){
     list.current?.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'})
   },[row.line,query,filter])
   return <aside className="v2-panel v2-list">
-    <div className="v2-row"><h3>原始化合物</h3><span className="v2-meta">{items.length} / {batch.records.length}</span></div>
+    <div className="v2-row"><h3>原始化合物</h3>{(query||filter!=='all')&&<span className="v2-meta">找到 {items.length} / {batch.records.length} 条</span>}</div>
     {onOptions&&<button className="text-button" onClick={onOptions}>返回比较方案</button>}
     {summary}
     <label className="v2-search"><Search size={16}/><input type="search" aria-label="精确搜索编号" value={query}
@@ -59,7 +59,7 @@ function InputList({batch,row,navigate,review,search,summary,onOptions}){
         <Mol compact smiles={item.key} alt={'结构 '+item.id}/>
         <span><strong>{item.id||'第 '+item.line+' 行'}</strong>
           {item.problems.length>0?<small className="v2-warn">输入异常</small>:review?
-            <small>{reviewLabels[statuses.get(item.line)]}</small>:!!item.warnings?.length&&<small className="v2-warn" title={item.warnings.map(k=>issueName[k]||k).join('，')}>
+            statuses.get(item.line)!=='verified'&&<small>{reviewLabels[statuses.get(item.line)]}</small>:!!item.warnings?.length&&<small className="v2-warn" title={item.warnings.map(k=>issueName[k]||k).join('，')}>
               {item.warnings.includes('unspecified_stereo')?'未标手性/顺反':'输入待核对'}</small>}
         </span>
         {row.line===item.line&&<Check size={15}/>}
@@ -232,7 +232,7 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
       <StructureView {...{row,group,batch,workspace,board}} navigate={selectRow} control={currentView?savedControl:null}>
         <div className="v2-caption">
           {row.problems.length?row.problems.map(k=>issueName[k]||k).join('，'):
-            currentView?<span>编号 {row.id} · {selected?reviewLabels[selected.status]:saved?'当前稿':'未分配通式'}
+            currentView?<span>编号 {row.id}{selected?selected.status!=='verified'&&' · '+reviewLabels[selected.status]:!saved&&' · 未分配通式'}
               {selected?.locked?' · 切口已锁定':''}</span>:
             compare&&board.inputs&&candidate?<CandidateNote row={row} group={candidate} groups={groups} choice={choices.choice}/>:
             group?'候选预览':
@@ -248,23 +248,38 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
           <DrawingRecovery key={[batch.id,revisionId,dismissals].join('/')} {...{workspace,drawing,locked}} compact={!currentView&&(automatic||representative)}/>
           {automatic&&!currentView?<AutoTools showGroupSelect={board.panels.left||board.inputs||groups.length>6} key={workspace.state.slot} {...{workspace,groups,index,setIndex,drawing,locked,choices,comparison}}/>:representative&&!currentView?
             <RepresentativeTools {...{row,batch,navigate,drawing,locked,comparison}}/>:<>
-              <h2>{version?'当前稿通式':'使用已有通式'}</h2>
-              {editCurrent&&<FormulaEdit onEdit={editCurrent} onBlank={drawBlank}/>}
+              {editCurrent&&<FormulaEdit onEdit={editCurrent}/>}
               {currentView&&<SavedPanel key={saved?.name||'none'} control={savedControl} row={row} locked={locked}
                 onRename={()=>setDialog('rename')} onRules={()=>workspace.open('variables',null,1,saved.name)}/>}
               {currentView&&!saved&&<p>此行未分配到通式，画布显示原始输入。</p>}
               {currentView&&!locked&&!savedControl.columns.length&&<button className="text-button"
                 onClick={()=>workspace.open('variables',null,1,saved?.name)}>高级变量设置</button>}
-              <FormulaIntake key={revisionId||batch.id} drawing={drawing} locked={locked} secondary={!!version}/>
-              {!saved&&<button className="button secondary" disabled={locked} onClick={drawBlank}>
-                <PencilLine size={16}/>绘制通式</button>}
-              {!version&&<button className="text-button" disabled={locked} onClick={()=>workspace.open('scaffold')}>指定骨架拆分</button>}
-              {currentView&&saved&&<button className="text-button" disabled={locked} onClick={()=>drawing.current.openFormula(saved,true)}>按原图重新匹配</button>}
-              <HistoryPicker workspace={workspace} disabled={busy} onUse={locked?null:g=>drawing.current.openFormula(g)}/>
+              {currentView&&saved&&<button className="button secondary" disabled={locked} onClick={()=>drawing.current.openFormula(saved,true)}>按原图重新匹配</button>}
+              {version?<details className="v2-replace" onKeyDown={e=>{
+                if(e.key==='Escape'&&e.currentTarget.open&&!e.target.closest('[role=dialog]')){
+                  e.currentTarget.open=false
+                  e.currentTarget.querySelector('summary').focus()
+                }
+              }}>
+                <summary>换通式</summary>
+                <FormulaIntake key={revisionId} drawing={drawing} locked={locked} secondary/>
+                <button className="button secondary" disabled={locked} onClick={e=>{
+                  e.currentTarget.closest('details').open=false
+                  drawBlank()
+                }}><PencilLine size={16}/>从空白开始绘制</button>
+                <HistoryPicker workspace={workspace} disabled={busy} onUse={locked?null:g=>drawing.current.openFormula(g)}/>
+              </details>:<>
+                <FormulaIntake key={batch.id} drawing={drawing} locked={locked}/>
+                <button className="button secondary" disabled={locked} onClick={drawBlank}><PencilLine size={16}/>绘制通式</button>
+                <details className="v2-replace"><summary>高级设置</summary>
+                  <button className="text-button" disabled={locked} onClick={()=>workspace.open('scaffold')}>指定骨架拆分</button>
+                  <HistoryPicker workspace={workspace} disabled={busy} onUse={locked?null:g=>drawing.current.openFormula(g)}/>
+                </details>
+              </>}
             </>}
           {version?.revision.reviewed_at&&<p>已审核版本只读。另存可编辑基础稿后可继续调整。</p>}
           {!batch.valid&&<p role="alert">请检查清单，当前没有可计算的输入。</p>}
-          {version&&<div className="v2-lower"><h3>当前稿</h3><CurrentStatus workspace={workspace}/>
+          {version&&<div className="v2-lower"><CurrentStatus workspace={workspace}/>
             <button className={editCurrent?'button secondary':'button primary'} onClick={()=>navigate({step:'check'})}>核对取代基 <ArrowRight size={16}/></button></div>}
       </aside>
     </div>}
@@ -285,6 +300,7 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
 
 export function Review({workspace,actions}) {
   const {state:{batch,version},root,cursor,navigate}=workspace
+  const [scopeGroup,setScopeGroup]=useState(null)
   const scopeView=cursor.step==='scope'
   const [editing,setEditing]=useState(false)
   const [running,setRunning]=useState(false)
@@ -300,9 +316,11 @@ export function Review({workspace,actions}) {
   const ready=version?.stage1_draft&&version.job.status==='done'
   if(!ready)return <section className="v2-panel v2-review">{actions}<ToDesign workspace={workspace}/></section>
   return <>
-    <WritingDesk key={[version.revision.id,workspace.state.readSerial,workspace.cursor.step].join(':')} {...{workspace,scopeView,actions,running}} inspect={ref}/>
+    <WritingDesk key={[version.revision.id,workspace.state.readSerial,workspace.cursor.step].join(':')} {...{workspace,scopeView,actions,running,setScopeGroup}} inspect={ref}/>
     {scopeView&&<section className="v2-panel v2-review wd-check">
-      <div className="v2-row"><h2>组合明细</h2>
+      <div className="v2-row"><h2>组合范围</h2>
+        {scopeGroup&&!version.revision.reviewed_at&&<button className="button secondary small"
+          onClick={()=>workspace.open('limits',null,1,scopeGroup)}>修改允许组合</button>}
         <button type="button" className="button secondary small wd-return" onClick={e=>{
           const bar=e.currentTarget.closest('.wd-check').parentElement.querySelector('.wd-bar')
           bar?.scrollIntoView({block:'start'})

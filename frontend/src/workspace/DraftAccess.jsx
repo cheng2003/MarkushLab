@@ -23,14 +23,12 @@ export function MoreActions({children,label='更多操作',side='down'}){
 }
 
 export function DraftAccess({workspace,viewing,onView,compact}) {
-  const {state:{version,design,last_calculated:previous},busy,retryCoverage,open}=workspace
-  if(!version)return <span className="v2-meta">
-    {design?.status==='done'||Object.values(workspace.state.designs||{}).some(job=>job?.status==='done')?'候选未采用':'尚未创建基础稿'}
-  </span>
+  const {state:{version,last_calculated:previous},busy,retryCoverage,open}=workspace
+  if(!version)return null
   const {revision,job,stage1_draft:draft}=version
   const manual=version.manuscript?.edits>0
-  const label=(revision.reviewed_at?reviewLabel(revision,job.result)+' · 基础稿 ':manual?'编辑稿 ':'基础稿 ')+revision.id.slice(0,8)
-  if(revision.stage!==1)return <span className="v2-meta">{label}</span>
+  if(revision.stage!==1)return null
+  const label=revision.reviewed_at?reviewLabel(revision,job.result)+' · 只读':'基础稿'
   const adjust=compact&&workspace.cursor.step==='check'&&!revision.reviewed_at&&
     <button className="button secondary small" onClick={()=>open('assignments')}>批量调整归属</button>
   if(job.status==='failed')return <>
@@ -38,7 +36,7 @@ export function DraftAccess({workspace,viewing,onView,compact}) {
     {job.kind==='coverage'&&job.target===revision.id&&
       <button className="button secondary small" disabled={busy} onClick={retryCoverage}>重试核算</button>}
     {previous&&<button className="text-button" disabled={busy} onClick={()=>open('approval',previous)}>
-      查看上次核算稿 {previous.slice(0,8)}</button>}
+      查看上次核算稿</button>}
   </>
   if(job.status!=='done'||!draft)return <>{adjust}<span className="v2-meta" role="status">
     {label} · {job.status==='done'?'暂无可预览的正文':'基础稿生成中'+(job.progress?' · '+job.progress:'')}
@@ -55,14 +53,15 @@ export function DraftAccess({workspace,viewing,onView,compact}) {
   const show=<button className="button secondary small ws-view-draft" aria-pressed={viewing}
     title={full?'显示全部编辑内容，并重置本次导出选择':viewing?'返回工作区':'系统稿不包含人工文字'}
     onClick={full?showEdited:onView}>
-    <FileText size={15}/>{viewing?'返回工作区':full?'查看完整编辑稿':'查看系统稿'}
+    <FileText size={15}/>{viewing?'返回工作区':full?'查看完整编辑稿':'对照系统原稿'}
   </button>
   return <>
-    <span className={revision.reviewed_with_differences?'v2-warn':'v2-meta'}>{label}</span>
-    {adjust||compact&&full?<MoreActions key={workspace.cursor.step}>
+    {revision.reviewed_at&&<span className={revision.reviewed_with_differences?'v2-warn':'v2-meta'}>{label}</span>}
+    {!editing&&!viewing?<MoreActions label="稿件操作" key={workspace.cursor.step}>
       {show}
       {full&&<small>将重置本次导出选择</small>}
       {adjust}
+      {!compact&&<button className="button secondary small" onClick={()=>open('approval')}>稿件审核</button>}
     </MoreActions>:show}
   </>
 }
@@ -72,7 +71,7 @@ export function SystemDraft({workspace,onBack}) {
   const {revision,job,stage1_draft:draft}=version
   return <section className="v2-panel ws-system-draft" aria-label="系统草稿">
     <div className="v2-row">
-      <div><h2>系统生成稿 · {revision.id.slice(0,8)}</h2>
+      <div><h2>系统生成稿</h2>
         <p>仅含已保存的结构，最终文字见「正文与导出」。</p>
       </div>
       <button className="button secondary small" onClick={onBack}>返回工作区</button>

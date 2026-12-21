@@ -4,6 +4,7 @@ from collections import Counter
 
 from .chemistry import atom_variable_count, core_site_labels, molecule, substituent_variable_label
 from .upper_layering import UPPER_PORT
+from .chem_sites import site_display_name
 
 
 def _template_matches(definition):
@@ -18,6 +19,45 @@ def _template_matches(definition):
                      for a in figure.GetAtoms() if not a.GetAtomicNum())
     expected = [(1, ""), *enumerate(definition["variables"], UPPER_PORT)]
     return visible == expected
+
+
+def variable_locations(group):
+    """Display names are local to a formula. Keep atom indices in the displayed figure's order."""
+    x_count = atom_variable_count(group)
+    figures = [(group["core"], x_count, False)]
+    figures.extend((item["figure"], 0, True) for item in group.get("sub_definitions", ()) if item.get("figure"))
+    for smiles, xs, child in figures:
+        mol = molecule(smiles)
+        if mol is None:
+            continue
+        for atom in mol.GetAtoms():
+            port = atom.GetAtomMapNum()
+            if child:
+                if atom.GetAtomicNum() or port < UPPER_PORT:
+                    continue
+                name = substituent_variable_label(atom)
+            elif not atom.GetAtomicNum() and port:
+                name = site_display_name(atom)
+            elif atom.GetAtomicNum() and 1 <= port <= xs:
+                name = f"X{port}"
+            else:
+                continue
+            if name:
+                yield name, {"figure": smiles, "atom": atom.GetIdx(), "x_sites": xs, "child": child}
+
+
+def occupied_names(group):
+    names = set(core_site_labels(group["core"]).values())
+    names.update(f"X{i+1}" for i in range(atom_variable_count(group)))
+    for item in group.get("sub_definitions", ()):
+        names.update(item["variables"])
+    return names
+
+
+def available_r(group, extra=()):
+    taken = occupied_names(group).union(extra)
+    taken.update(f"R{i}" for i in core_site_labels(group["core"]))
+    return next((f"R{i}" for i in range(1, 1000) if f"R{i}" not in taken), None)
 
 
 def group_name_issues(group):

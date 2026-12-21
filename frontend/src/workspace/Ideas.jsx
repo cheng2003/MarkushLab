@@ -20,7 +20,7 @@ export function SaveIdea({jobId,path,expectedHead}){
   }
   return <div className="id-store">
     {!open?<button type="button" className="text-button" onClick={()=>{setNotice('');setOpen(true)}}>
-      <BookmarkPlus size={15}/>存为个人备选</button>:<>
+      <BookmarkPlus size={15}/>另存为备选</button>:<>
       <input aria-label="方案名称" placeholder="例如 保留完整母核" value={name} maxLength={80}
         onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(!busy&&name.trim())store()}}}
         onChange={e=>setName(e.target.value)} disabled={busy}/>

@@ -41,6 +41,10 @@ export function useReviewChange(workspace,onClose,previewId) {
 
   function save(id,message,invalidate) {
     return run(message,async current=>{
+      if (!await workspace.flushNavigation()) {
+        throw new Error('浏览位置未保存，请返回并重新读取项目。')
+      }
+      if (!current())return
       try { await applyConfirmedChange(root,revision,id) }
       catch(e) {
         if(current()&&e.status===409)invalidate()

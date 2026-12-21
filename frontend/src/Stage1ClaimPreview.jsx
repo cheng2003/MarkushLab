@@ -262,7 +262,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       </div>
       <div className="draft-tools">
         {(validation||auditIssues.length>0||reviewSignals.length>0)&&panelButton('checks',
-          allClean?'程序核验通过':reviewSignals.length||validation?.status==='expanded'?'核验详情':'核验待处理',
+          allClean?(confirmedWord?'结构核验通过 · 已人工确认':!version.revision.reviewed_at?'结构核验通过 · 待人工确认':'结构核验通过 · 查看复核记录'):reviewSignals.length||validation?.status==='expanded'?'核验详情':'核验待处理',
           allClean?'passed':'attention',reviewSignals.join(' · '))}
         {scope&&panelButton('scope','权利要求覆盖范围',
           (partial||different||expanded)?'attention':'')}
@@ -277,15 +277,15 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     {exportError&&<p className="field-error" role="alert">{exportError}</p>}
     {receipt&&<p className="word-receipt" role="status">{receipt}</p>}
     {panel==='checks'&&<section ref={inspector} className="draft-inspector" aria-label="核验详情">
-      <div className="draft-check-counts">
+      {(!foldPaper||!allClean)&&<div className="draft-check-counts">
         <strong>{coverageText}</strong>
         {scope&&<strong>系统正文覆盖 {scope.covered_ids.length} / {count}</strong>}
         {different&&verified===scope.covered_ids.length&&<span>数量相同，命中的编号不同。</span>}
-      </div>
+      </div>}
       {foldPaper&&allClean&&!alignment?.unassessed_ids?.length?
         <details className="draft-passed"><summary>查看逐项核验结果</summary>{checkList}</details>:checkList}
-      <p className="muted">{confirmedWord?'本次核验已由人工确认。':version.revision.reviewed_at&&!totalCheck&&!version.automatic_grouping?
-        '此版有复核记录，仍请核对差异或复核依据。':'请核对切分位置和保护范围。'}</p>
+      {(!foldPaper||!allClean||!!version.revision.reviewed_at&&!confirmedWord)&&<p className="muted">{confirmedWord?'本次核验已由人工确认。':version.revision.reviewed_at&&!totalCheck&&!version.automatic_grouping?
+        '此版有复核记录，仍请核对差异或复核依据。':'请核对切分位置和保护范围。'}</p>}
       {positionReview&&<p className="muted">取代基连接位置待确认，请核对上方通式与原图的连接位点。</p>}
       {chainAiJob?.status==='failed'&&<p className="field-error">本次自动分配未完成，请查看待处理分组。</p>}
       {auditIssues.length>0&&<AuditDetails issues={auditIssues}/>}

@@ -17,7 +17,7 @@ const source=`ID,SMILES
 090,bad`
 const button=(page,name)=>page.getByRole('button',{name,exact:true})
 const goal=(page,id)=>page.getByRole('group',{name:'生成目标'}).getByRole('radio',
-  {name:{single:'优先生成单一通式',series:'优先按系列分组'}[id],exact:true})
+  {name:{single:'单一通式',series:'系列分组'}[id],exact:true})
 const cards=page=>page.locator('.ds-option')
 const selectedSingle=page=>page.locator('.ds-single[aria-pressed=true]')
 async function openAlternatives(page){
@@ -256,7 +256,7 @@ test('未完整匹配才继续单图搜索，合并重复候选，切到分组�
   await checkSingle(page)
   await expect(cards(page)).toHaveCount(3)
   await expect(cards(page).first()).toHaveAttribute('aria-pressed','true')
-  await button(page,'查看系列分组').click()
+  await goal(page,'series').check()
   await expect(goal(page,'series')).toBeChecked()
   await checkSeries(page,3)
   await page.screenshot({path:info.outputPath('series-groups.png')})
@@ -415,7 +415,7 @@ test('单图无可用候选时不拿第一组替代，旧版分组选择也不�
   await expect(button(page,'预览整批拆分')).toHaveCount(0)
   await expect(button(page,'编辑候选通式')).toHaveCount(0)
   await expect(button(page,'继续寻找单一通式')).toBeVisible()
-  await button(page,'查看系列分组').click()
+  await goal(page,'series').check()
   await checkSeries(page,2)
   await expect(page.locator('.ds-group').last()).toHaveAttribute('aria-pressed','true')
   await goal(page,'single').check()

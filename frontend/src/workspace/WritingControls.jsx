@@ -158,7 +158,6 @@ export function ExportSettings({desk}){
     </label>
     <div className="wd-proof">
       <b>导出前核对</b>
-      {view.serial>0&&<small>结构版 {view.revision.slice(0,8)} · 文字版 {view.serial}</small>}
       {view.check.final.changes.filter(c=>sections.includes(c.section)&&(c.section==='definition'||
         c.columns.every(k=>variables.includes(k)))).map(c=><small className="v2-warn" key={c.key}>
         本次所选{labels[c.section]}有人工改动，涉及 {c.lines.length} 条输入
@@ -176,7 +175,7 @@ export function ExportSettings({desk}){
       })}
       {view.check.final.pending>0&&<strong className="v2-warn">整稿正文待复核 {view.check.final.pending} 条</strong>}
       {sections.includes('audit')&&sections.length>1&&<small>核对附表另起一页。</small>}
-      <button className="text-button" disabled={desk.busy||!!view.variables.length&&!variables.length} onClick={e=>desk.download(e,['audit'])}>单独导出核对表</button>
+      <button className="text-button" disabled={desk.busy||!!view.variables.length&&!variables.length} onClick={e=>desk.download(e,['audit'])}>导出正文核对表</button>
       {sections.includes('audit')&&sections.length>1&&<button className="text-button" disabled={desk.busy}
         onClick={e=>desk.download(e,sections.filter(k=>k!=='audit'))}>只导出正文，不含核对表</button>}
     </div>

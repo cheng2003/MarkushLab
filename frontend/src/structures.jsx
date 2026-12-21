@@ -3,7 +3,7 @@ import template from './molecules-template.xlsx?url'
 import { reviewLabel } from './workspace/status'
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { ArrowRight, Atom, ChevronLeft, ChevronRight, Check, CircleAlert, Download, FileText, FlaskConical, Layers, Pencil, ZoomIn } from 'lucide-react'
-import { api, revisionWordUrl, fileUrl, issueName, kindName, shortId, stageName } from './api'
+import { api, revisionWordUrl, fileUrl, issueName, kindName, stageName } from './api'
 import { ActionStatus, Badge, Busy, Empty, Modal, Mol } from './common'
 import FormulaSubstituents from './FormulaSubstituents'
 import Stage1Overview from './Stage1Overview'
@@ -515,12 +515,12 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
     {processingJob&&<GenerationProgress job={processingJob} onRetry={()=>run(async()=>{
       await api(root+'/jobs/'+processingJob.id+'/retry',{method:'POST'});await refresh()
     })}/>}
-    {waitingForVersion&&!processingJob&&<div className="alert" role="status"><Busy>正在打开基础草稿…</Busy></div>}
+    {waitingForVersion&&!processingJob&&<div className="alert" role="status"><Busy>正在打开基础稿…</Busy></div>}
     {!version&&!waitingForVersion&&!buildingCandidates&&job?.status==='done'&&!groups.length&&!issueCount&&<div className="alert warn">
-      暂未生成基础草稿，请查看下方待确认项。
+      暂未生成基础稿，请查看下方待确认项。
     </div>}
     {stage1Structure&&version?.job.status==='failed'&&<div className="alert error">
-      <span>{version.job.error||'基础草稿核算失败。'}</span>
+      <span>{version.job.error||'基础稿核算失败。'}</span>
       {!old&&<button type="button" className="button secondary small" onClick={()=>run(async()=>{
         await api(root+'/jobs/'+version.job.id+'/retry',{method:'POST'}); await refresh()
       })}>重试核算</button>}
@@ -579,7 +579,8 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
       {switchingScheme&&!schemePreview&&<ActionStatus floating>{schemeMessage}</ActionStatus>}
       {stage1Structure&&mode==='rules'&&!old&&(!version||!outcome)&&
         <p className="notice" role="status">{formulaStatus(version)}</p>}
-      {stage1Structure&&mode==='rules'&&version&&outcome ? <TotalFormulaComparison actions={toolbar} key={batch?.id||project}
+      {stage1Structure&&mode==='rules'&&version&&outcome ? <TotalFormulaComparison actions={!old&&!previewingTotal&&!viewingGroupedReference?
+        <details className="v2-replace"><summary>高级设置</summary>{toolbar}</details>:toolbar} key={batch?.id||project}
       expanded={expandedSchemes} setExpanded={setExpandedSchemes}
       {...{root,version,refresh,viewingUnique,outcome,alreadyUnique,groupedReference,schemes}}
       switchingScheme={switchingScheme||versionSwitching}
@@ -660,7 +661,7 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
           {version ? <>
             <div className="version-meta"><Badge tone={outcome?.exact?'good':outcome?.complete?'':'warn'}>{outcome?.exact?
               '精确覆盖':partialScope?'部分核算':outcome?.complete?'已核算':version.job.progress}</Badge>
-              <code>{shortId(version.revision.id)}</code></div>
+            </div>
             {version.claims.map(claim=>{
               const range=ranges.get(claim.id)
               const relation={independent:'独立项',subset:'母项的真子集',equal:'与母项范围相同',
@@ -673,11 +674,11 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
                 </div>
               </div>
             })}
-          </> : <><p>生成和核算完成后，在这里查看基础草稿。</p>
+          </> : <><p>生成和核算完成后，在这里查看基础稿。</p>
             <div className="draft-placeholder"><i/><i/><i/></div></>}
         </div>}
       </div>
-      {draft&&<Stage1ClaimPreview foldPaper={mode==='approval'||mode==='assignments'} initialPanel={mode==='approval'?'checks':mode==='assignments'?'trace':null} navigationRef={navigationRef} key={previewVersion.revision.id+':'+(showingAssisted?'assisted':previewingTotal?'total':'saved')}
+      {draft&&<Stage1ClaimPreview foldPaper={mode==='approval'||mode==='assignments'||(mode==='rules'&&stage1Structure&&!!outcome)} initialPanel={mode==='approval'?'checks':mode==='assignments'?'trace':null} navigationRef={navigationRef} key={previewVersion.revision.id+':'+(showingAssisted?'assisted':previewingTotal?'total':'saved')}
         {...{draft,source}} version={previewVersion} outcome={previewVersion.job.result}
         selectedGroup={group?.name} onSelectGroup={selectDraftGroup} onLocate={locateAssignment}
         onEditFigure={editVisibleFigures ? (item,fragment,location,initialMode)=>openDraftFigure(item,fragment,previewingTotal,location,initialMode) : undefined}
@@ -707,7 +708,7 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
         <summary>引用与本案依据 · {version.references.length} 条</summary>
         {version.references.map(ref=><div className="list-row" key={ref.id}><div>
           <strong>{ref.title} · {ref.label}</strong>
-          <small>{kindName[ref.kind] || '历史引用'} · {shortId(ref.id)}</small></div>
+          <small>{kindName[ref.kind] || '历史引用'}</small></div>
           {ref.document_id&&<a href={fileUrl(project,ref.document_id,ref.page)} target="_blank" rel="noreferrer">原件第 {ref.page} 页</a>}
         </div>)}
         {version.revision.data.reason&&<p>修改理由 · {version.revision.data.reason}</p>}

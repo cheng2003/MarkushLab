@@ -46,13 +46,14 @@ function EditorDesk({desk}){
   </div>
 }
 
-function WorkspaceContent({actions,workspace,path,view,setView,scopeView,inspect,running}){
+function WorkspaceContent({actions,workspace,path,view,setView,scopeView,inspect,running,setScopeGroup}){
   const {navigate}=workspace
   const key=draftKey(workspace)
   const refKey=key+'.cursor'
   const [target,setTarget]=useState(()=>stored(refKey,{}))
   const active=view.variables.find(c=>c.group===target.group&&c.slot===target.slot)||
     view.variables.find(c=>c.key===target.column)||view.variables[0]
+  useEffect(()=>{setScopeGroup(scopeView?active?.group:null)},[scopeView,active?.group,setScopeGroup])
   const [dialog,setDialog]=useState(null)
   const [settings,setSettings]=useState(()=>!target.returning)
   useEffect(()=>{if(target.returning)remember(refKey,{...target,returning:false})},[refKey])
@@ -149,30 +150,28 @@ function WorkspaceContent({actions,workspace,path,view,setView,scopeView,inspect
       <div className="wd-controls">
         {actions}
         {view.history.length>1&&<button className="button secondary small" onClick={()=>setDialog({history:true})}><History size={14}/>文字历史</button>}
-        {scopeView?<>{!view.reviewed&&view.variables.length>0&&<button className="button secondary small"
-            onClick={()=>workspace.open('limits',null,1,active?.group)}>设置允许组合</button>}
-          <button className="button secondary small wd-inspect" onClick={()=>inspect.current?.showScope()}>查看组合明细</button>
+        {scopeView?<><button className="button secondary small wd-inspect" onClick={()=>inspect.current?.showScope()}>组合范围</button>
           <button className="button primary small" onClick={()=>navigate({step:'document'})}>正文与导出 <ArrowRight size={15}/></button></>:<>
           <a className="button primary small" href="#export-document" aria-disabled={busy} onClick={download}>
-            <Download size={15}/>{busy?'正在生成 Word…':oneValue?'导出 '+variableName(selected[0])+' 定义 Word':hasEdits?'导出编辑稿 Word':sections.length===1&&sections[0]==='audit'?'导出核对表 Word':'导出待核对稿 Word'}</a></>}
+            <Download size={15}/>{busy?'正在生成 Word…':oneValue?'导出 '+variableName(selected[0])+' 定义 Word':hasEdits?'导出编辑稿 Word':sections.length===1&&sections[0]==='audit'?'导出正文核对表 Word':'导出待核对稿 Word'}</a></>}
       </div>
     </div>
     {scopeView&&<ScopeSummary view={view} batch={workspace.state.batch} running={running} openScope={()=>inspect.current?.showScope()}/>}
     {!scopeView&&<div className="v2-meta wd-selection" aria-label="本次导出范围">
-      <strong>{hasEdits?'编辑稿':'系统稿'}{(hasEdits||oneValue)&&!view.reviewed&&' · 待核对'}{view.serial>0&&' · 文字记录 '+view.serial}</strong>
-      <span>{format==='chemdraw'?'ChemDraw 对象':'图片版 Word'}</span>
-      {sections.some(s=>scoped.has(s)||s==='audit')&&view.variables.length>0&&
-        <strong>{selected.length===1?'取值范围 · '+variableName(selected[0]):'已选 '+selected.length+' / '+view.variables.length+' 个变量'}</strong>}
+      <strong>本次导出 {sections.some(s=>scoped.has(s)||s==='audit')&&view.variables.length>0&&
+        (selected.length===1?variableName(selected[0])+' · ':selected.length+' / '+view.variables.length+' 个变量 · ')}
+        {sections.map(k=>labels[k]).join('、')||'尚未选择内容'}</strong>
+      <span>{format==='chemdraw'?'ChemDraw 对象':'图片版 Word'}{(hasEdits||oneValue)&&!view.reviewed&&' · 待核对'}</span>
       {oneValue&&active&&active!==selected[0]&&<button className="text-button v2-warn" onClick={()=>{setPicks([active.key]);setNotice('')}}>
         改为导出当前查看的 {variableName(active)}</button>}
-      <span>{sections.map(k=>labels[k]).join('、')||'尚未选择内容'}</span>
       {hasConditions&&<span className={sections.includes('definition')?'':'v2-warn'}>
         {sections.includes('definition')?'含组合条件':'未选完整通式定义，组合条件不随本次导出'}
       </span>}
-      {manual.length>0&&<span>包含 {exported.length} / {manual.length} 段人工修改</span>}
+      {omitted>0?<strong className="v2-warn">不含已改的 {omitted} 段正文</strong>:
+        hasEdits&&<span>含全部 {exported.length} 段人工修改</span>}
       {omitted>0&&<button className="text-button v2-warn" onClick={()=>{
         selectSections([...new Set([...sections,...manual.map(b=>b.section)])]);setPicks(null)
-      }}>包含全部人工修改（{omitted} 段未选）</button>}
+      }}>加入全部修改</button>}
     </div>}
     {error&&<p className="wd-alert" role="alert">{error}</p>}
     {notice&&<p className="wd-success" role="status"><Check size={14}/> {notice}</p>}
@@ -198,7 +197,7 @@ function WorkspaceContent({actions,workspace,path,view,setView,scopeView,inspect
   </>
 }
 
-export default function WritingDesk({workspace,actions,scopeView,inspect,running}){
+export default function WritingDesk({workspace,actions,scopeView,inspect,running,setScopeGroup}){
   const path=workspace.root+'/revisions/'+workspace.state.version.revision.id+'/workspace/manuscript'
   const cache=workspace.manuscript
   const stamp=path+'#'+workspace.state.readSerial
@@ -220,5 +219,5 @@ export default function WritingDesk({workspace,actions,scopeView,inspect,running
   },[stamp,view])
   if(error)return <p role="alert">{error}</p>
   if(!view)return <Busy>正在核对实际取值与正文依据…</Busy>
-  return <WorkspaceContent {...{actions,workspace,path,scopeView,view,setView,inspect,running}}/>
+  return <WorkspaceContent {...{actions,workspace,path,scopeView,view,setView,inspect,running,setScopeGroup}}/>
 }

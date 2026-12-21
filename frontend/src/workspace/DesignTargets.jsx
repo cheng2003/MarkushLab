@@ -3,8 +3,8 @@ import {Sparkles} from 'lucide-react'
 import {needsSingleSearch} from './designGoals'
 
 const targets={
-  single:['优先生成单一通式','优先展示一张能还原整批的通式，其他候选可展开比较。'],
-  series:['优先按系列分组','按系列分别展示母核和组内编号，可核对并采用整套分组。'],
+  single:['单一通式','优先展示一张能还原整批的通式，其他候选可展开比较。'],
+  series:['系列分组','按系列分别展示母核和组内编号，可核对并采用整套分组。'],
 }
 const outcomes={
   equivalent:'初始通式已唯一还原全部有效输入。',

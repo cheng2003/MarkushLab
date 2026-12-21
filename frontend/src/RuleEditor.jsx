@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { Code2, Pencil, Plus, Trash2 } from 'lucide-react'
-import { shortId, stageName } from './api'
+import { stageName } from './api'
 import { Badge, Field, Modal, Mol } from './common'
 import ScopedDecomposition from './ScopedDecomposition'
 import { LinkedRCombo, LinkedRGuide, linkedROptions, useLinkedRSites } from './LinkedRSites'
@@ -79,7 +79,7 @@ export function RuleEditor({ title, limitsOnly=false, initial, initialGroup, foc
     return preserved
   }
 
-  return <Modal title={title||(firstDraft?'核对基础草稿':'编辑'+stageName[stage]+'规则')} pending={saving&&'正在核对并保存规则…'} onClose={()=>{if (!saving) onClose()}} wide>
+  return <Modal title={title||(firstDraft?'核对基础稿':'编辑'+stageName[stage]+'规则')} pending={saving&&'正在核对并保存规则…'} onClose={()=>{if (!saving) onClose()}} wide>
     <form className={'dialog-form editor-form'+(title?' ws-rule-editor':'')} inert={saving?'':undefined} onSubmit={async event => {
       event.preventDefault()
       if (saving||limitsOnly&&!limitsChanged) return
@@ -109,10 +109,11 @@ export function RuleEditor({ title, limitsOnly=false, initial, initialGroup, foc
             support_evidence_ids:[...new Set([...form.support_evidence_ids,...selectedSupport.map(item=>item.id)])],
           })}>加入材料页选中的证据</button></div>
         <div className="chips">
-          {['case_evidence_ids','support_evidence_ids'].flatMap(key => form[key].map(id => {
+          {['case_evidence_ids','support_evidence_ids'].flatMap(key => form[key].map((id,index) => {
             const ref = knownRefs.get(id)
+            const label=ref?.label||((key==='case_evidence_ids'?'案例':'本案依据')+' '+(index+1))
             return <button className="chip" type="button" key={id} onClick={()=>update({[key]:form[key].filter(item=>item!==id)})}
-              aria-label={'移除证据 '+(ref?.label||shortId(id))}>{ref?.title||'历史证据'} · {ref?.label||shortId(id)} ×</button>
+              aria-label={'移除证据 '+label}>{ref?.title||'历史证据'} · {label}{ref?.page&&' · 第 '+ref.page+' 页'} ×</button>
           }))}
         </div>
         {!form.case_evidence_ids.length && <p className="muted">请在分层页勾选参考案例。</p>}
@@ -289,7 +290,7 @@ export function RuleEditor({ title, limitsOnly=false, initial, initialGroup, foc
       </>}
       {error&&<div className="alert error" role="alert">{error}</div>}
       <div className="modal-footer"><button type="button" className="button secondary" onClick={onClose}>取消</button>
-        <button className="button primary" disabled={saving||limitsOnly&&!limitsChanged}>{saving?'保存中…':firstDraft?'保存基础草稿并核算':'另存新版本并核验'}</button></div>
+        <button className="button primary" disabled={saving||limitsOnly&&!limitsChanged}>{saving?'保存中…':firstDraft?'保存基础稿并核算':'另存新版本并核验'}</button></div>
     </form>
   </Modal>
 }

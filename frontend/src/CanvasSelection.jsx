@@ -36,7 +36,7 @@ export function selectedSites(editor, molfile, cutBond) {
   return {molfile,atom_count:coords.length,...(edge ? {bond:chosen} : {atoms:chosen})}
 }
 
-export function SelectionTools({empty,representativeId, onPreview, preview, onApply, onCancel, onRestore, count, canMerge,
+export function SelectionTools({action,empty,representativeId, onPreview, preview, onApply, onCancel, onRestore, count, canMerge,
                                 pins, onUnpin, onSavePins, batch}) {
   if (preview) return <div className="canvas-selection-preview" role="group" aria-label="选区预览">
     <strong>选择要载入画布的结构</strong>
@@ -56,9 +56,9 @@ export function SelectionTools({empty,representativeId, onPreview, preview, onAp
     <strong>{representativeId ? '代表分子 '+representativeId : '指定保留结构'}</strong>
     <span>用框选或套索选择母核，系统在边界单键补 R 位。也可点击一条键选择保留哪侧。</span>
     <div className="chips">
-      <button type="button" className="chip" disabled={empty} onClick={()=>onPreview()}>将选中结构设为母核</button>
-      <button type="button" className="chip" onClick={()=>onPreview({cutBond:true})}>从选中的化学键断开</button>
-      {onUnpin&&(batch||onSavePins)&&<button type="button" className="chip" onClick={()=>onPreview({pin:true})}
+      <button type="button" className={action.multiple&&!action.bond?'button primary small':'chip'} disabled={empty} onClick={()=>onPreview()}>将选中结构设为母核</button>
+      <button type="button" className={action.bond?'button primary small':'chip'} onClick={()=>onPreview({cutBond:true})}>从选中的化学键断开</button>
+      {onUnpin&&(batch||onSavePins)&&<button type="button" className={action.multiple&&!action.bond?'button secondary small':'chip'} onClick={()=>onPreview({pin:true})}
         title="只固定选中的原子和内部连接，允许继续修改外围">固定选中骨架</button>}
       {canMerge&&<button type="button" className="chip" title="一起框选至少两个编号 R 位及其相连骨架"
         onClick={()=>onPreview({merge:true})}>合并选中 R 位</button>}

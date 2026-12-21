@@ -1,5 +1,5 @@
-import React,{useRef,useState} from 'react'
-import {ChevronDown,PanelLeft,PanelRight,PencilLine} from 'lucide-react'
+import React,{useState} from 'react'
+import {PanelLeft,PanelRight,PencilLine} from 'lucide-react'
 import {remember,stored} from './writingOptions'
 
 // Panel preferences belong to this actor and batch, never to the shared draft.
@@ -28,24 +28,8 @@ export function PanelButtons({board}){
   })}</>
 }
 
-export function FormulaEdit({onEdit,onBlank}){
-  const [open,setOpen]=useState(false)
-  const toggle=useRef(null)
-  return <div className="vb-edit" onBlur={e=>{
-    if(!e.currentTarget.contains(e.relatedTarget))setOpen(false)
-  }} onKeyDown={e=>{
-    if(open&&e.key==='Escape'){
-      setOpen(false)
-      toggle.current.focus()
-    }
-  }}>
-    <button className="button primary" onClick={()=>{setOpen(false);onEdit()}}>
-      <PencilLine size={16}/>编辑当前通式</button>
-    <button className="button primary" ref={toggle} aria-label="更多绘制方式" title="更多绘制方式"
-      aria-expanded={open} onClick={()=>setOpen(!open)}><ChevronDown size={16}/></button>
-    {open&&<button className="button secondary vb-blank"
-      onClick={()=>{setOpen(false);onBlank()}}>从空白开始绘制</button>}
-  </div>
+export function FormulaEdit({onEdit}){
+  return <button className="button primary" onClick={onEdit}><PencilLine size={16}/>编辑当前通式</button>
 }
 
 export function DraftTools({workspace,group,locked,onEdit,merge}){

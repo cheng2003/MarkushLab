@@ -1,9 +1,9 @@
 import React, {useEffect, useRef, useState} from 'react'
-import {ChevronDown, FileText, Trash2, X, Folder, Check, RotateCw} from 'lucide-react'
+import {ChevronDown, FileText, Trash2, X, Folder, LogOut, Check, RotateCw} from 'lucide-react'
 import {api} from '../api'
 import {Modal} from '../common'
 
-export function ProjectPicker({projects,project,choose,disabled}){
+export function ProjectPicker({projects,project,choose,disabled,adding}){
   const drawer=useRef()
   const search=useRef()
   const [filter,setFilter]=useState(null)
@@ -15,7 +15,11 @@ export function ProjectPicker({projects,project,choose,disabled}){
   const key=p=>p.name.normalize().trim().replace(/\s+/gu,' ').toLowerCase()
   const counts=new Map()
   for(const p of projects)counts.set(key(p),(counts.get(key(p))||0)+1)
-  const tag=p=>counts.get(key(p))>1?'#'+p.id.slice(0,8):''
+  const tag=p=>{
+    if(counts.get(key(p))===1)return ''
+    const peers=projects.filter(q=>key(q)===key(p)&&q.owner===p.owner)
+    return [p.owner,peers.length>1?'项目 '+(peers.indexOf(p)+1):''].filter(Boolean).join(' · ')
+  }
   const current=projects.find(p=>p.id===project)
   const title=current&&[current.name,tag(current)].filter(Boolean).join(' · ')
   const visible=!shown?[]:projects.filter(p=>
@@ -33,11 +37,12 @@ export function ProjectPicker({projects,project,choose,disabled}){
         <header><h2>切换项目</h2><small aria-label={'共 '+projects.length+' 个项目'}>{projects.length} 个项目</small>
           <button className="v2-icon" aria-label="关闭" onClick={()=>drawer.current.close()}><X size={17}/></button>
         </header>
+        <button className="button secondary" disabled={disabled} onClick={()=>{drawer.current.close();adding()}}>新建项目</button>
         <input ref={search} type="search" aria-label="搜索项目" placeholder={projects.some(p=>p.owner)?'搜索项目名称或创建人':'搜索项目名称'}
           value={filter} onChange={e=>setFilter(e.target.value)}/>
         <div className="pj-directory">{visible.map(p=><button type="button" className="list-link" key={p.id} aria-pressed={p.id===project}
           onClick={()=>{drawer.current.close();choose(p.id)}}>
-          <div><b>{p.name}</b><small>{tag(p)} {p.owner||''} {p.role==='reviewer'?'审核人':''}</small></div>
+          <div><b>{p.name}</b><small>{tag(p)||p.owner} {p.role==='reviewer'?'审核人':''}</small></div>
           {p.id===project&&<Check size={17}/>}
         </button>)}
           {!visible.length&&<p>没有找到匹配项目。</p>}</div>
@@ -68,8 +73,7 @@ export function ProjectMenu({user,project,open,onDelete,onLogout,manager,refresh
       onKeyDown={e=>{if(e.key==='Escape'){setMenu(false);button.current.focus()}}}>
       <button ref={button} className="v2-plain" aria-expanded={menu} onClick={()=>setMenu(!menu)}>项目管理 <ChevronDown size={14}/></button>
       {menu&&<div className="pj-pop">
-        <strong>{project.name}</strong>
-        <small>{user.username} · {user.admin?'管理员':manager?'IP 审核':'项目编辑'}</small>
+        <small>权限 · {user.admin?'管理员':manager?'IP 审核':'项目编辑'}</small>
         <button onClick={()=>go('materials')}><FileText/>项目资料</button>
         <button disabled={refreshing} onClick={()=>{setMenu(false);refresh()}}><RotateCw/>重新读取项目</button>
         {manager&&<button className="pj-danger" onClick={()=>{setMenu(false);setProblem('');setDeleting(true)}}><Trash2/>删除项目</button>}
@@ -86,4 +90,20 @@ export function ProjectMenu({user,project,open,onDelete,onLogout,manager,refresh
       </form>
     </Modal>}
   </>
+}
+
+export function AccountMenu({user,logout,locked}){
+  const [shown,setShown]=useState(false)
+  const trigger=useRef()
+  return <div className="pj-menu" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setShown(false)}}
+    onKeyDown={e=>{if(e.key==='Escape'){setShown(false);trigger.current.focus()}}}>
+    <button ref={trigger} aria-label="账户菜单" title={user.username} aria-expanded={shown} onClick={()=>setShown(!shown)}>
+      <span className="v2-account">{user.username}</span><ChevronDown size={14}/>
+    </button>
+    {shown&&<div className="pj-pop">
+      <strong>{user.username}</strong>
+      <small>{user.local_only?'仅本机计算 · 外部 AI 已关闭':'外部 AI · 仅使用获授权的数据'}</small>
+      {!user.local_preview&&<button disabled={locked} onClick={logout}><LogOut/>退出登录</button>}
+    </div>}
+  </div>
 }

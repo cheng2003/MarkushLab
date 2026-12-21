@@ -9,6 +9,8 @@ from ..core_edit import plan_edit, prepare_form_changes
 from .. import scope_progress
 from ..chemistry import draft_attachment_atoms, molecule, validate_draft_structure
 from ..export import stage1_claim_body, stage1_draft
+from ..chem_sites import draft_smiles_molecule, read_molfile_with_custom_labels, serialize_draft_mol
+from ..stage1_names import available_r, variable_locations
 from ..fragment_split import (
     preview_fragment_split, prune_group_sub_definitions, replace_sub_definition_structure,
 )
@@ -24,6 +26,38 @@ from ..project_access import access, scoped, evidence_rows
 from ..revision_queries import revision_scheme
 from .formulas import editable_figure_rules
 from .previews import preview_user
+
+
+def check_fragment_names(group, body):
+    """Only additional outlets declare new names. The return bond keeps its original port."""
+    before = draft_attachment_atoms(molecule(body.original))
+    # Inspect aliases before attachment validation. An unnumbered custom label
+    # on a new branch would otherwise be reported as a missing port number.
+    raw = (read_molfile_with_custom_labels(body.replacement) if body.format == "molfile"
+           else draft_smiles_molecule(body.replacement))
+    if not raw:
+        return
+    ports = {atom.GetAtomMapNum() for atom in raw.GetAtoms() if not atom.GetAtomicNum()}
+    # Missing or changed return bonds are handled by the structural validator.
+    if not before.keys() < ports:
+        return
+    drawn = serialize_draft_mol(raw)
+    occupied = dict(variable_locations(group))
+    displayed = molecule(drawn)
+    extra = [(name, pos) for name, pos in variable_locations({"core": drawn})
+             if displayed.GetAtomWithIdx(pos["atom"]).GetAtomMapNum() not in before]
+    conflicts = [{"name": name, "previous": occupied[name], "proposed": pos}
+                 for name, pos in extra if name in occupied]
+    if conflicts:
+        labels = "、".join(c["name"] for c in conflicts)
+        suggestion = available_r(group, [name for name, _ in extra])
+        hint = f"独立变量可在通式画布使用 {suggestion}。" if suggestion else ""
+        if body.linked_site is not None or body.split_id or len(before) != 1:
+            hint += "编辑此片段时请保留原有连接端，不可新增连接端。"
+        else:
+            hint += "如需新增子变量，请切换到下一级拆分。"
+        raise HTTPException(409, {"code": "fragment_name_conflict", "conflicts": conflicts,
+                                  "message": f"通式「{group['name']}」已使用 {labels}。{hint}"})
 
 
 def update_group_fragment_references(group, claims, replacements):
@@ -194,15 +228,6 @@ def edit_router(edits, current):
                 known_smiles.add(entry["smiles"])
         if body.original not in known_smiles:
             raise HTTPException(404, "当前基础草稿未引用该片段。")
-        replacement = validate_draft_structure(body.original, body.replacement, replacement_format=body.format)
-        if body.linked_site is not None or body.split_id:
-            before = draft_attachment_atoms(molecule(body.original))
-            after = draft_attachment_atoms(molecule(replacement))
-            if before.keys() != after.keys() or any(atom.GetDegree() != 1 for atom in after.values()):
-                raise ValueError("请保留全部原有连接端点及编号，每个端点只接一条键。")
-            if body.split_id and any(before[port].GetBonds()[0].GetBondType() != atom.GetBonds()[0].GetBondType()
-                                     for port, atom in after.items()):
-                raise ValueError("请保留所有子变量连接端点原有的键型。")
         groups = [group for group in rules["groups"] if not body.group or group["name"] == body.group]
         if not body.group:
             groups = [g for g in groups if any(
@@ -213,6 +238,17 @@ def edit_router(edits, current):
             )]
             if len(groups) > 1:
                 raise HTTPException(409, "多个通式引用这个片段，请指定要修改的通式。")
+        for group in groups:
+            check_fragment_names(group, body)
+        replacement = validate_draft_structure(body.original, body.replacement, replacement_format=body.format)
+        if body.linked_site is not None or body.split_id:
+            before = draft_attachment_atoms(molecule(body.original))
+            after = draft_attachment_atoms(molecule(replacement))
+            if before.keys() != after.keys() or any(atom.GetDegree() != 1 for atom in after.values()):
+                raise ValueError("请保留全部原有连接端点及编号，每个端点只接一条键。")
+            if body.split_id and any(before[port].GetBonds()[0].GetBondType() != atom.GetBonds()[0].GetBondType()
+                                     for port, atom in after.items()):
+                raise ValueError("请保留所有子变量连接端点原有的键型。")
         found = False
         for group in groups:
             if body.split_id:
@@ -281,7 +317,8 @@ def edit_router(edits, current):
             rules, _ = editable_figure_rules(db, project, revision, user, total_job, assisted)
         return preview_fragment_split(
             rules, body.original, body.template,
-            replacement_format=body.format, group_name=body.group, display_mode=body.display_mode, parent_id=body.parent_id,
+            replacement_format=body.format, group_name=body.group, display_mode=body.display_mode,
+            parent_id=body.parent_id, suggest_names=body.suggest_names,
         )
 
     @api.post("/api/projects/{project}/revisions/{revision}/fragment-split", status_code=202)
@@ -291,8 +328,18 @@ def edit_router(edits, current):
         rules = deepcopy(previous)
         preview = preview_fragment_split(
             rules, body.original, body.template,
-            replacement_format=body.format, group_name=body.group, display_mode=body.display_mode, parent_id=body.parent_id,
+            replacement_format=body.format, group_name=body.group, display_mode=body.display_mode,
+            parent_id=body.parent_id, suggest_names=body.suggest_names,
         )
+        # Recompute on this revision and template. A generic impact confirmation
+        # cannot grant permission to reinterpret a reused variable name.
+        conflicts = preview["name_conflicts"]
+        expected = {c["name"]: c["suggestion"] for c in conflicts}
+        if expected != body.confirmed_names:
+            if not expected:
+                raise HTTPException(409, "变量已变化，请重新预览拆分。")
+            raise HTTPException(409, {"code": "split_name_conflict", "conflicts": conflicts,
+                                      "message": "通式已有同名变量，请确认下一级名称。"})
         target = next((item for item in rules["groups"] if item["name"] == preview["group"]), None)
         if target is None:
             raise HTTPException(404, "当前基础草稿未找到对应的通式系列。")

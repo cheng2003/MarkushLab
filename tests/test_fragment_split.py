@@ -305,6 +305,9 @@ def test_edit_child_value_and_template_rebuilds_only_the_selected_sub_definition
         assert {block.get("fragment_edit", {}).get("split_id") for block in linked_blocks} == {first["id"], second["id"], None}
 
         request = {"group": "甲", "split_id": first["id"], "original": "C[*:2]", "replacement": "N[*:2]"}
+        conflict = client.post(path + "/fragment", json={**request, "replacement": "[*:2]C[*:4]"})
+        assert conflict.status_code == 409
+        assert [item["name"] for item in conflict.json()["detail"]["conflicts"]] == ["R4"]
         assert client.post(path + "/fragment", json={**request, "split_id": second["id"]}).status_code == 404
         child = good(confirm_change(client, client.post(path + "/fragment", json=request)))
         coverage = wait_job(client, project, child["job_id"])

@@ -1,3 +1,4 @@
+import {openNewProject} from './fixtures/project.js'
 import {test,expect} from '@playwright/test'
 import {login,createProject,downloadWord} from './fixtures/project.js'
 import {importBatch,recognizeFormula,compounds,formulas} from './fixtures/workspace-import.js'
@@ -11,7 +12,7 @@ test('同账号新建重名拦截，并发只创建一次，已删除名称可�
   await login(page)
   const name='合成测试 ABC 001'
   const id=await createProject(page,name)
-  await button(page,'新建项目').click()
+  await openNewProject(page)
   await page.getByLabel('项目名称',{exact:true}).fill('  合成测试    abc  001 ')
   await button(page,'创建项目').click()
   await expect(page.getByRole('alert')).toContainText('你已创建同名项目')
@@ -32,6 +33,7 @@ test('不同账号可用同一名称，管理账号可区分和切换同名项�
   const name='名称区分 AB 002'
   await login(page)
   await createProject(page,name)
+  await button(page,'账户菜单').click()
   await button(page,'退出登录').click()
   await page.getByLabel('账号',{exact:true}).fill('browser-admin')
   await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
@@ -40,7 +42,8 @@ test('不同账号可用同一名称，管理账号可区分和切换同名项�
   await button(page,'切换项目').click()
   const items=page.locator('.pj-directory .list-link').filter({hasText:name})
   await expect(items).toHaveCount(2)
-  await expect(items.first()).toContainText('#'+id.slice(0,8))
+  await expect(items.first()).toContainText('browser-admin')
+  await expect(items.first()).not.toContainText(id.slice(0,8))
   const labels=await items.locator('small').allTextContents()
   expect(labels[0].trim().slice(0,9)).not.toEqual(labels[1].trim().slice(0,9))
   await page.screenshot({path:info.outputPath('same-name.png')})
@@ -125,17 +128,17 @@ test('按原编号查找输入和完整取值，核对与返回不更改稿件',
   await expect(page.locator('.ws-layout')).toBeVisible()
   const saved=await head()
   await step('范围概括').click()
-  await expect(button(page,'调整具体结构与切分')).toBeInViewport()
+  await expect(button(page,'回到取代基核对')).toBeInViewport()
   const lookup=page.getByLabel('按来源编号查取值')
   await lookup.fill('015')
   await expect(page.locator('.wd-value')).toHaveCount(1)
   await expect(page.locator('.wd-source')).toHaveText('015')
-  await button(page,'查看组合明细').click()
+  await button(page,'组合范围').click()
   await expect(button(page,'返回范围定义')).toBeInViewport()
   await expect(page.locator('.wd-check .draft-paper')).toBeHidden()
   await button(page,'返回范围定义').click()
   await expect(lookup).toHaveValue('015')
-  await button(page,'调整具体结构与切分').click()
+  await button(page,'回到取代基核对').click()
   await expect(page.locator('.ws-inspector')).toContainText('015')
   expect(await head()).toBe(saved)
   expect(issues).toEqual([])

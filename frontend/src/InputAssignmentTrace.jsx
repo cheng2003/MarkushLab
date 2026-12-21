@@ -140,9 +140,6 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
   const [error,setError] = useState('')
   const [retry,setRetry] = useState(0)
   useEffect(()=>{
-    if (locate) trace.current.open = true
-  },[locate])
-  useEffect(()=>{
     const controller = new AbortController()
     const {signal} = controller
     setResult(null)
@@ -160,11 +157,11 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
   }
 
   const primary = result?.assignments?.length === 1 ? result.assignments[0] : null
-  const quickItems = []
+  const items = []
   if (primary) {
     for (const term of primary.terms || []) {
       const atoms = (term.atom_indices?.length ? term.atom_indices : term.attachment_atoms) || []
-      quickItems.push({
+      items.push({
         key: 't-' + term.term,
         label: term.sites.join('、') || '片段',
         ...quickValue(term, primary.status==='rebuilt'),
@@ -179,7 +176,7 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         const val = def.values[i]
         const pos = def.positions?.[i]
         const atoms = (pos?.atom_indices?.length ? pos.atom_indices : pos?.attachment_atoms) || []
-        quickItems.push({
+        items.push({
           key: `s-${def.id}-${i}`,
           label: val.name,
           ...quickValue(val, def.status==='verified'),
@@ -192,12 +189,13 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
     }
   }
 
+  const quickItems=locate?items.filter(item=>item.sub||item.warn||item.examples.length):items
   return <>
     {result && (quickItems.length > 0 || result.status !== 'rebuilt') && <div className="trace-quick-bar" aria-label="当前分子变量映射">
       <div className="trace-quick-head">
-        <span className={'trace-status-dot ' + (result.status === 'rebuilt' && !result.issues?.length ? 'ok' : 'warn')}>
+        {(!locate||result.status!=='rebuilt'||result.issues?.length>0)&&<span className={'trace-status-dot ' + (result.status === 'rebuilt' && !result.issues?.length ? 'ok' : 'warn')}>
           {statusLabels[result.status] || result.status}
-        </span>
+        </span>}
         {onHighlight && quickItems.some(item => item.atoms.length > 0) &&
           <small className="muted">点选高亮</small>}
         {quickItems.some(item => item.fragment) && <small className="muted">波浪线标示连接端</small>}

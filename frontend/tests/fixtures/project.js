@@ -5,14 +5,16 @@ const button=(page,name)=>page.getByRole('button',{name,exact:true})
 
 export async function login(page) {
   await page.goto('/')
-  await page.getByLabel('账号',{exact:true}).fill('browser-test')
+  const account=page.getByLabel('账号',{exact:true})
+  await expect(account).toBeVisible({timeout:30000})
+  await account.fill('browser-test')
   await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
   await button(page,'登录').click()
-  await expect(button(page,'新建项目').last()).toBeEnabled()
+  await expect(page.getByRole('button',{name:'账户菜单'})).toBeVisible({timeout:30000})
 }
 
 export async function createProject(page,title) {
-  await button(page,'新建项目').last().click()
+  await openNewProject(page)
   await page.getByLabel('项目名称',{exact:true}).fill(title)
   const created=page.waitForResponse(r=>r.request().method()==='POST' && r.url().endsWith('/api/projects'))
   await button(page,'创建项目').click()
@@ -20,6 +22,16 @@ export async function createProject(page,title) {
   expect(response.ok()).toBeTruthy()
   await expect(page.getByText('导入后保存在当前项目。',{exact:false})).toBeVisible()
   return (await response.json()).id
+}
+
+export async function openNewProject(page){
+  const newProject=button(page,'新建项目')
+  await expect(newProject.or(button(page,'切换项目')).last()).toBeEnabled()
+  if(await newProject.count()) await newProject.last().click()
+  else {
+    await button(page,'切换项目').click()
+    await page.getByRole('dialog',{name:'切换项目'}).getByRole('button',{name:'新建项目',exact:true}).click()
+  }
 }
 
 export async function openProject(page,title) {

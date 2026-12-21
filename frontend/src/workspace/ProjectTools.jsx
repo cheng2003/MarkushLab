@@ -2,7 +2,7 @@ import { reviewLabel } from './status'
 import React,{Suspense,useCallback,useEffect,useRef,useState} from 'react'
 import './writingStages.css'
 import {ArrowLeft} from 'lucide-react'
-import {api,revisionWordUrl,dateTime,shortId,stageName} from '../api'
+import {api,revisionWordUrl,dateTime} from '../api'
 import {Badge,Busy,Empty,Modal} from '../common'
 import StructureTools from '../structures'
 import Materials from '../materials'
@@ -35,6 +35,11 @@ function versionLabel(v,byId){
   return v.title+' · '+parts.join(' · ')
 }
 
+function versionStamp(v,versions){
+  const number=versions.length-versions.findIndex(item=>item.id===v.id)
+  return draftNames[v.stage]+' · '+dateTime(v.created)+' · 第 '+number+' 版'
+}
+
 function VersionList({data,onSelect,filter}){
   const byId=new Map(data.versions.map(v=>[v.id,v]))
   const sources=filter==='sources'
@@ -48,9 +53,9 @@ function VersionList({data,onSelect,filter}){
           '历史稿只读。确认恢复后才会另存一版并重新核算。'}</p></div>
     </div>
     {!versions.length&&<Empty title={sources?'当前批次暂无已确认的基础稿或分层稿':filter?'暂无'+draftNames[filter]+'历史版本':'尚无草稿版本'}/>}
-    {versions.map(v=><button key={v.id} className="list-link" disabled={v.stage>1&&!data.layering_enabled}
+    {versions.map(v=><button key={v.id} className="list-link" data-version={v.id} disabled={v.stage>1&&!data.layering_enabled}
       onClick={()=>onSelect(v)}>
-      <div><strong>{versionLabel(v,byId)}</strong><small>{stageName[v.stage]} · {shortId(v.id)} · {dateTime(v.created)}
+      <div><strong>{versionLabel(v,byId)}</strong><small>{versionStamp(v,data.versions)}
         {v.stage>1&&!data.layering_enabled&&' · 当前账号未开放'}
         {v.batch_id!==data.batch?.id?' · 历史批次':''}</small></div>
       <div className="chips">
@@ -72,8 +77,8 @@ function DraftExport({version,root}){
   </div>
   return <section className="panel layer-workspace">
     <div className="panel-head">
-      <div><h2>{revision.title}</h2><p>{draftNames[revision.stage]} {shortId(revision.id)} · {revision.reviewed_at?'已审核':'待审核'} · 导出本版完整权利要求及结构图</p></div>
-      <a className="button primary small" href={revisionWordUrl(root,revision.id)}>导出 Word</a>
+      <div><h2>{revision.title}</h2><p>{draftNames[revision.stage]} · {revision.reviewed_at?'已审核':'待审核'} · 导出本版完整权利要求及结构图</p></div>
+      <a className="button primary small" href={revisionWordUrl(root,revision.id)}>导出{draftNames[revision.stage]} Word</a>
     </div>
     <div className="panel-padding"><DraftDetails draft={draft}/></div>
   </section>
@@ -122,7 +127,7 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
     }catch(e){
       if(valid()){
         if(e.status===401)onLogout()
-        else setError(old?'版本 '+shortId(selected)+' 加载失败。'+e.message:e.message)
+        else setError(old?'历史版本加载失败。'+e.message:e.message)
       }
     }
   },[root,project,view,state.project.head_id,state.project.batch_id,state.version?.revision.stage,state.version?.revision.reviewed_at,old,selected,sync,onLogout])
@@ -151,7 +156,7 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
   async function saved(result,note,position){
     if(!live.current)return
     if(position&&position.action)workspace.keepDecision(result.revision_id,{...position,note})
-    setMessage({type:'good',text:note||'已另存版本 '+shortId(result.revision_id)+'，正在重新核算。'})
+    setMessage({type:'good',text:note||'已另存新版本，正在重新核算。'})
     await sync()
   }
   function showVersion(v) {
@@ -198,9 +203,9 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
     const {receipt,error}=transition
     if(!error)return <Busy>正在读取当前稿…</Busy>
     return <div className="alert error" role="alert">
-      {receipt?shortId(receipt.id)+' 已保存，无需重复保存。':'当前稿 '+shortId(state.project.head_id)+' 加载失败。'}{error}
+      {receipt?'已保存，无需重复保存。':'当前稿加载失败。'}{error}
       <button className="text-button" onClick={()=>loadHead(receipt)}>重试</button>
-      {!receipt&&version&&<button className="text-button" onClick={()=>setTransition(null)}>返回已载入版本 {shortId(selected)}</button>}
+      {!receipt&&version&&<button className="text-button" onClick={()=>setTransition(null)}>返回已载入版本</button>}
     </div>
   }
   return <section className="pj-tool" aria-label={titles[tool]}>
@@ -208,7 +213,7 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
       {!primary&&<button className="v2-plain" onClick={old?()=>loadHead(null):close}><ArrowLeft size={16}/>{filter==='sources'?'返回对照':old||filter?'返回当前稿':'返回工作步骤'}</button>}
       <h2>{primary?({reference:tool==='layers'?'参考专利与本案依据':'对照材料',analysis:'差异分析',
         scope:tool==='layers'?'分层与上位概括':'修订建议与复核'}[phase]||titles[tool]):tool==='draft'&&version?draftNames[version.revision.stage]+'正文与导出':titles[tool]}</h2>
-      {old&&<Badge tone="warn">查看历史稿 {shortId(selected)} · 只读</Badge>}
+      {old&&<Badge tone="warn">历史稿 · 只读</Badge>}
       {old&&version&&version.revision.batch_id===data?.batch?.id&&
         <button className="button secondary small" onClick={()=>requestRestore(version.revision)}>{version.revision.stage===1?'按此版恢复为新版本':'恢复为此版本'}</button>}
       {actions}
@@ -216,7 +221,7 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
     </div>
     {message&&<div className={'alert '+message.type} role="status">{message.text}</div>}
     {error?<div className="alert error" role="alert">{error}<button className="text-button" onClick={()=>read(!old)}>重试</button></div>
-    :blocked?<Busy>{old?'正在打开版本 '+shortId(selected)+'…':'正在读取项目与版本…'}</Busy>
+    :blocked?<Busy>{old?'正在打开历史稿…':'正在读取项目与版本…'}</Busy>
     :tool==='history'?<VersionList data={data} filter={filter} onSelect={showVersion}/>
     :tool==='materials'?<Materials {...shared}/>
     :tool==='opinions'?<Reviews {...shared} onMaterials={()=>open('materials')}/>
@@ -227,7 +232,7 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
       direct={['variables','limits'].includes(tool)?{group,close,title:titles[tool]}:null}
       initialLine={old?null:workspace.decision?.line??workspace.cursor?.line} decision={workspace.decision} onSaved={saved}/></div>}
     {restore&&<Modal title="恢复历史版本" pending={saving} onClose={()=>{if(!saving)setRestore(null)}}>
-      <div className="dialog-form"><p>将 {shortId(restore.target.id)} 的结构和规则恢复为新版本，重新核算。现有版本 {shortId(restore.expected)} 会保留。</p>
+      <div className="dialog-form"><p>将「{versionLabel(restore.target,new Map(data.versions.map(v=>[v.id,v])))}」的结构和规则恢复为新版本，重新核算。当前稿会保留。</p><p>{versionStamp(restore.target,data.versions)} · {reviewLabel(restore.target)}</p>
         {restore.target.stage===1&&<><p>默认一并恢复该版本的人工正文，保留当前锁定。与新核算结果冲突的文字会单列待核对。</p>
         <label><input type="checkbox" checked={!!restore.keep} onChange={e=>setRestore({...restore,keep:e.target.checked})}/> 改为沿用当前版本的人工正文</label></>}
       {restore.error&&<div role="alert" className="alert error">{restore.error}</div>}

@@ -162,6 +162,9 @@ def test_edit_linked_figure_by_group_and_site_keeps_other_references(tmp_path):
         body = {"group": "甲", "linked_site": 3, "original": old, "replacement": "S([*:1])[*:3]"}
         assert client.post(path + "/fragment", json={**body, "replacement": "S[*:3]"}).status_code == 400
         assert client.post(path + "/fragment", json={**body, "replacement": "[*:1]C([*:3])[*:4]"}).status_code == 400
+        conflict = client.post(path + "/fragment", json={**body, "replacement": "[*:1]C([*:3])[*:8]"})
+        assert conflict.status_code == 409
+        assert [item["name"] for item in conflict.json()["detail"]["conflicts"]] == ["R8"]
         assert client.post(path + "/fragment", json={**body, "linked_site": 8}).status_code == 404
         edited = good(confirm_change(client, client.post(path + "/fragment", json=body)))
         result = _wait_job_long(client, project, edited["job_id"])

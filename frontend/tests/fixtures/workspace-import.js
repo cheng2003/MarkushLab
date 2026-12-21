@@ -27,9 +27,10 @@ async function upload(page,info,file,capture=false){
     if(/^https?:/.test(request.url())&&new URL(request.url()).hostname!=='127.0.0.1')issues.push('Non-local request')
   })
   await login(page)
-  const project=await createProject(page,info.title)
+  const title=info.repeatEachIndex?info.title+' · '+(info.repeatEachIndex+1):info.title
+  const project=await createProject(page,title)
   // The previous project can also have an empty import panel.
-  await expect(page.getByRole('heading',{name:info.title,exact:true})).toBeVisible()
+  await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible()
   await expect(page.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled()
   if(capture)await page.screenshot({path:info.outputPath('import.png')})
   const root='/api/projects/'+project

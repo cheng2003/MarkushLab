@@ -16,14 +16,14 @@ export function fragmentEdits({root,revision,original,group,query='',confirmImpa
 
   function split(site,parentId) {
     const body=parentId?{...target,parent_id:parentId}:target
-    const splitBody=(template,display_mode)=>({...body,template,display_mode,format:'molfile'})
+    const splitBody=(template,display_mode)=>({...body,template,display_mode,suggest_names:true,format:'molfile'})
     const url=path+'-split'
     return {
       site,nested:Boolean(parentId),treePath:url+'/tree'+query,treeBody:body,
       applyTree:async previewId=>onSaved(await applyConfirmedChange(root,revision,previewId)),
       onPreviewSplit:(template,mode)=>api(url+'/preview'+query,{method:'POST',body:splitBody(template,mode)}),
-      onApplySplit:async(template,mode,checkCanvas)=>{
-        const result=await saveChange(revision,url+query,splitBody(template,mode),checkCanvas)
+      onApplySplit:async(template,mode,checkCanvas,confirmedNames)=>{
+        const result=await saveChange(revision,url+query,{...splitBody(template,mode),confirmed_names:confirmedNames},checkCanvas)
         await onSaved(result)
       },
     }

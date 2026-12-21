@@ -82,14 +82,14 @@ function Domains({group}){
   return terms.length?<span className="ds-domains">{terms.map(([key,values])=>key+' 选自 '+values.join(' / ')).join('，')}</span>:null
 }
 
-function SingleCard({item,selected,choose,valid}){
+function SingleCard({item,selected,choose,valid,improves}){
   const c=counts(item)
   const includesPending=item.ambiguous.some(id=>item.verified?.includes(id))
   const ownershipOnly=c.未算完.every(row=>row.code==='ownership_pending')
   const issues=[item.ambiguous.length&&'待选拆分方式 '+item.ambiguous.length,
     c.未匹配.length&&'未匹配 '+c.未匹配.length].filter(Boolean)
   return <button className="ds-option ds-single" aria-pressed={selected} onClick={()=>choose(item.id)}>
-    <b>{item.name}</b>
+    <b>{item.name}{improves&&' · 可匹配 '+item.matched.length+' 条'}</b>
     <Mol compact smiles={item.group.core} xSites={item.group.x_sites||Number(!!item.group.x1)} alt={'候选图 '+item.name}/>
     {item.verified&&item.verified.length!==item.matched.length&&<span>可还原 {item.verified.length} / {valid}{includesPending&&'（含待选拆分）'}</span>}
     <span>{item.matched.length>0&&<>{item.equivalent?.length?'自动确定归属':'唯一还原'} {item.matched.length} / {valid} · </>}变量 {item.variables}</span>
@@ -103,6 +103,7 @@ export function DesignList({workspace,groups,index,choices,onInputs}) {
   const {state:{batch,design}}=workspace
   const {choice,options,choose,single,setIndex}=choices
   const remaining=options.filter(item=>item!==choice)
+  const better=Math.max(0,...remaining.map(item=>item.matched.length))
   const shelf=design.result.shelf
   return <aside className="v2-panel v2-side ds-list">
     <div className="v2-row"><h3><GitCompareArrows size={16}/>{single?'单一通式':'系列分组 · '+groups.length}</h3>
@@ -110,8 +111,8 @@ export function DesignList({workspace,groups,index,choices,onInputs}) {
     {single?<>{choice?<SingleCard item={choice} selected choose={choose} valid={batch.valid}/>:
       <small>本轮暂无单一通式候选。</small>}
       {!!remaining.length&&<details className="ds-more">
-        <summary>其他候选（{remaining.length}）</summary>
-        {remaining.map(item=><SingleCard key={item.id} item={item} selected={false} choose={choose} valid={batch.valid}/>)}
+        <summary>其他候选（{remaining.length}）{better>(choice?.matched.length||0)&&' · 可匹配 '+better+' 条'}</summary>
+        {remaining.map(item=><SingleCard key={item.id} item={item} selected={false} improves={item.matched.length>(choice?.matched.length||0)} choose={choose} valid={batch.valid}/>)}
       </details>}
       {shelf?.notes?.map((note,i)=><small key={i}>{note}</small>)}
       {shelf?.limited&&<small className="v2-warn">{choice?.verified?.length===batch.valid?
@@ -222,26 +223,21 @@ function DrawingCounts({choice,choices}){
 }
 
 export function AutoTools({workspace,showGroupSelect,groups,index,setIndex,drawing,locked,choices,comparison}) {
-  const {busy,switchDesign,adopt,state:{design,version,batch}}=workspace
+  const {busy,adopt,state:{design,version,batch}}=workspace
   const [confirm,setConfirm]=useState(null)
   const {choice,single}=choices
   const view=single?choice?.group:groups[index]
   const shelf=design?.result?.shelf
   const facts=choice||shelf?.baseline?.[index]
   const plan=transferPlan(batch.records,groups,index,choice)
-  const best=single&&choices.options[0]
   const searching=workspace.state.running&&single
   const invalid=batch.records.length-batch.valid
   return <>
-    <h2>全自动生成</h2>
     <DesignTargets workspace={workspace} choice={choice}/>
     {pending(design)&&<Busy>{design.progress||'正在计算候选…'}</Busy>}
     {design?.status==='done'&&<>
       {!!invalid&&<small className="v2-warn">另有 {invalid} 条输入异常，未计入有效分子或对照。</small>}
-      {single?<>
-        {(!choice||choice.matched.length<batch.valid)&&<button className="text-button" disabled={busy}
-          onClick={()=>switchDesign('series')}>查看系列分组</button>}
-      </>:<>
+      {!single&&<>
         <p>整套已分配 {plan.assigned} 条{plan.remaining.length>0&&'，未分配 '+plan.remaining.length+' 条'}</p>
         {plan.remaining.length>0&&<details><summary>查看未分配编号</summary><p>{plan.remaining.map(r=>r.id).join('、')}</p></details>}
         {groups.length>1&&showGroupSelect&&<label className="ds-select">当前组
@@ -253,10 +249,6 @@ export function AutoTools({workspace,showGroupSelect,groups,index,setIndex,drawi
           <div className="ds-issues">{plan.members.map(r=>r.id).join('、')}</div></details>}
         {!version&&view&&<button className="button primary" disabled={busy} onClick={()=>setConfirm(design.id)}>核对整套分组</button>}
       </>}
-      {best&&best!==choice&&best.matched.length>choice.matched.length&&
-        <button className="text-button" onClick={()=>choices.choose(best.id)}>
-          查看另一方案 · {best.variables} 个变量，匹配 {best.matched.length} 条
-        </button>}
       {choice&&<DrawingCounts key={choice.id} choice={choice} choices={choices}/>}
       {!!choice?.equivalent?.length&&<small>其中 {choice.equivalent.length} 条仅涉及等价位置互换，已逐条还原。正文范围另行核对。</small>}
       {view&&<>

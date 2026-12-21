@@ -66,13 +66,13 @@ test('从正文查看原编号、改名回到来源段落，手改定义独立�
   await button(page,'查看 R1 实际取值').first().click()
   await page.locator('.wd-source button').filter({hasText:'S2'}).click()
   await expect(button(page,'返回正文原位置')).toBeVisible()
-  await button(page,'更多').click()
+  await button(page,'变量操作').click()
   await button(page,'变量改名').click()
   await input(page,'新名称').fill('Ra')
   await button(page,'预览变量改名').click()
   await button(page,'确认改名并保存新版本').click()
   await expect(page.locator('.wd-anchor')).toContainText('Ra')
-  await button(page,'改 Ra 实际取值文字').click()
+  await button(page,'编辑取值文字').click()
   const value=await input(page,'人工正文').inputValue()
   await input(page,'人工正文').fill(value.replace('选自','仅可选自'))
   await button(page,'保存段落').click()
@@ -85,7 +85,7 @@ test('从正文查看原编号、改名回到来源段落，手改定义独立�
   await input(page,'核对结果及结构对应表').check()
   await expect(page.locator('.wd-appendix tbody tr')).toHaveCount(2)
   await page.screenshot({path:info.outputPath('writing.png')})
-  for(const name of ['单独导出核对表','只导出正文，不含核对表']){
+  for(const name of ['导出正文核对表','只导出正文，不含核对表']){
     const waiting=page.waitForEvent('download')
     await button(page,name).click()
     const file=await waiting

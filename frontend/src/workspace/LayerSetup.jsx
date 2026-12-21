@@ -1,6 +1,6 @@
 import React,{useEffect,useState} from 'react'
 import {ArrowRight} from 'lucide-react'
-import {api,shortId} from '../api'
+import {api} from '../api'
 import {Busy,Field,Modal,Mol} from '../common'
 
 function LayerValues({column}){
@@ -37,7 +37,7 @@ export function ActualValues({root,revision,expanded}){
     return ()=>controller.abort()
   },[root,revision.id,open,reply,retry])
   return <details className="st-values" open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary>基础稿实际取值 · {shortId(revision.id)}</summary>
+    <summary>基础稿实际取值</summary>
     {open&&(error?<p role="alert">{error} <button className="text-button" onClick={()=>setRetry(n=>n+1)}>重试</button></p>:
       !reply?<Busy>正在读取基础稿取值…</Busy>:<>
         {!reply.variables.length&&<p>该稿只有固定结构，暂无变量取值。</p>}
@@ -46,7 +46,7 @@ export function ActualValues({root,revision,expanded}){
   </details>
 }
 
-export default function LayerSetup({data,version,go,preferences,setPreferences,failed,refs,canWrite,editRules,available,hasCase,busy,selected,onGenerate}){
+export default function LayerSetup({data,version,go,preferences,setPreferences,failed,refs,canWrite,editRules,available,hasCase,busy,modelEnabled,refresh,onGenerate}){
   const {kind,question,model}=preferences
   const change=patch=>setPreferences(prev=>({...prev,...patch}))
   const [confirm,setConfirm]=useState(false)
@@ -74,14 +74,15 @@ export default function LayerSetup({data,version,go,preferences,setPreferences,f
       <><p>{refs.length?'使用本次勾选的条款。':'未勾选条款时，自动检索案例与本案依据。'}建议需审核人采纳后另存。</p>
         <Field label="分层撰写要求（选填）"><textarea rows={4} maxLength={1600} value={question} disabled={busy}
           placeholder="说明希望保留的范围和从属项的限定顺序" onChange={e=>change({question:e.target.value})}/></Field></>}
-    {models.length>0&&<Field label="分层模型"><select value={model} disabled={busy} onChange={e=>change({model:e.target.value})}>
+    {models.length>0&&<details><summary>模型设置{model&&' · '+(models.find(m=>m.id===model)?.name||'已选择')}</summary><Field label="分层模型"><select value={model} disabled={busy} onChange={e=>change({model:e.target.value})}>
       <option value="">沿用当前配置</option>
       {models.map(m=><option value={m.id} key={m.id}>{m.name}</option>)}
-    </select></Field>}
+    </select></Field></details>}
     <button className="button primary small" disabled={!enabled} onClick={()=>setConfirm(true)}>
-      {busy?'分层任务处理中…':!upper?'生成权利要求分层建议':failed?'重试生成':selected?'AI 重新生成分层稿':'AI 生成分层稿'} <ArrowRight size={15}/></button>
+      {busy?'分层任务处理中…':(failed?'重试生成':'生成')+(upper?'上位实施方案':'权利要求分层建议')} <ArrowRight size={15}/></button>
     </>}
-    {!available?<small role="status">分层模型当前不可用。</small>:
+    {!available?modelEnabled&&<small role="status">当前未提供可用的分层模型，可继续手动撰写。
+      <button type="button" className="text-button" onClick={()=>refresh()}>重新读取配置</button></small>:
       !hasCase?<small>请先上传参考专利，等待解析完成。</small>:
       invalid?<small role="alert">请勾选至少一条案例，连同本案依据最多选择 12 条。</small>:null}
     {confirm&&<Modal title="确认分层分析范围" onClose={()=>setConfirm(false)}>

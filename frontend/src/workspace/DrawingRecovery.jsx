@@ -32,7 +32,7 @@ export default function DrawingRecovery({workspace,drawing,locked,compact}) {
     if(scratch&&counts?.token===scratch.token&&Number.isInteger(counts.waiting))
       caption=' · 已选 '+counts.count+' 条，待选 '+counts.waiting+' 条'
   }catch{/* Counts are a local convenience only. */}
-  const label=head?'基础稿 '+head.slice(0,8):'尚未建稿'
+  const label=head?'当前基础稿':'尚未建稿'
   const date=value=>new Date(value*1000).toLocaleString('zh-CN')
   return <>
     {failed&&<small className="v2-warn">部分进度读取失败，请从项目管理重新读取项目。</small>}

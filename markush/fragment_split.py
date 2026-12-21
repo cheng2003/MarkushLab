@@ -21,7 +21,7 @@ from .chemistry import (
     molecule,
     read_molfile_with_custom_labels,
 )
-from .stage1_names import group_name_issues
+from .stage1_names import group_name_issues, occupied_names, variable_locations
 from .storage import uid
 from .upper_layering import UPPER_PORT, canonical, join_branch, normalized_fragment, option_values
 
@@ -153,7 +153,9 @@ def parse_fragment_template(original_smiles, template_input, *, replacement_form
         if Chem.SanitizeMol(editable, catchErrors=True):
             raise ValueError("拆分模板的化学价态有误，请检查结构。")
     if return_labels:
-        return site, canonical(Chem.RemoveHs(editable)), len(sub_candidates), custom_names
+        drawn_names = [custom_variable_label(atom) or (f"R{port}" if port else None)
+                       for port, atom in sub_candidates]
+        return site, canonical(Chem.RemoveHs(editable)), len(sub_candidates), custom_names, drawn_names
     return site, canonical(Chem.RemoveHs(editable)), len(sub_candidates)
 
 
@@ -660,9 +662,9 @@ def trace_sub_definitions(group, parts):
 
 def preview_fragment_split(rules, original_smiles, template_input, *, replacement_format="molfile",
                            group_name=None, display_mode="independent", parent_id=None,
-                           require_unique=False, deadline=None):
+                           require_unique=False, deadline=None, suggest_names=False):
     """Match a user-drawn fragment template against all observed fragments at the same R site."""
-    site, scaffold, sub_count, custom_names = parse_fragment_template(
+    site, scaffold, sub_count, custom_names, drawn_names = parse_fragment_template(
         original_smiles, template_input, replacement_format=replacement_format, return_labels=True,
     )
     target_group, parent, parent_index = None, None, None
@@ -710,6 +712,31 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
         raise ValueError("该片段已被现有的子 R 位拆分覆盖，请先撤销对应拆分后再重新拆。")
 
     offset = sum(len(item["variables"]) for item in all_at_site)
+    # Ketcher numbers on a split template designate temporary outlets, not
+    # references to positions in the parent. Capture them before normalization.
+    taken = occupied_names(target_group)
+    reserved = taken.union(filter(None, custom_names))
+    changes = {}
+    for index, name in enumerate(drawn_names):
+        if custom_names[index] and not (suggest_names and name in taken):
+            # Leave explicit, non-conflicting labels alone. Clients without a
+            # confirmation step keep the strict validation of explicit names.
+            continue
+        number = offset + index
+        suggested = sub_variable_name(site, number)
+        default = suggested
+        while suggested in reserved:
+            number += 1
+            suggested = sub_variable_name(site, number)
+        reserved.add(suggested)
+        if suggested != default or custom_names[index]:
+            custom_names[index] = suggested
+        if name in taken or default in taken:
+            conflict = name if name in taken else default
+            if conflict in changes:
+                raise ValueError(f"新位置的变量名 {conflict} 重复，请分别命名后再预览。")
+            changes[conflict] = suggested
+
     template_mol = molecule(scaffold)
     compiled = _build_template_query(template_mol, sub_count)
 
@@ -774,10 +801,17 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
 
     matched_molecules = {identifier for row in matched_fragments for identifier in row["input_ids"]}
     total_available = len(site_frags) - len(already_covered & set(site_frags))
+    conflicts = []
+    if changes:
+        existing = dict(variable_locations(target_group))
+        proposed_positions = dict(variable_locations({"core": target_group["core"], "sub_definitions": [definition]}))
+        conflicts = [{"name": name, "suggestion": suggestion, "previous": existing.get(name),
+                      "proposed": proposed_positions[suggestion]} for name, suggestion in changes.items()]
     return {
         "group": target_group["name"],
         "site": site,
         "site_label": site_name,
+        "name_conflicts": conflicts,
         "definition": definition,
         "variables": variables,
         "figure": definition["figure"],

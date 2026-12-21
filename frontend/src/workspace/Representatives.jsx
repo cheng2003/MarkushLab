@@ -135,8 +135,7 @@ export function RepresentativeTools({row,batch,navigate,drawing,locked,compariso
   const valid=!row.problems.length&&row.key
   const entries=lines.map(line=>batch.records.find(r=>r.line===line)).filter(Boolean)
   return <>
-    <h2>从代表分子开始</h2>
-    <div className="rv-focus"><span>正在查看 <b>{row.id}</b>{entries.length>0&&<> · 以 <b>{entries[0].id}</b> 为基准比较</>}</span>
+    <div className="rv-focus"><span>正在查看 <b>{row.id}</b></span>
       {!selected&&<button className="text-button" disabled={!valid||lines.length>=10}
         title={lines.length>=10?'最多选择 10 条，请先移出一条':undefined}
         onClick={()=>select(toggle(lines,row.line))}>加入 {row.id}</button>}
@@ -151,6 +150,11 @@ export function RepresentativeTools({row,batch,navigate,drawing,locked,compariso
       </select></div>
     {error&&<p role="alert">{error}</p>}
     {!rec&&!error&&<Busy>正在选择代表分子…</Busy>}
+    {entries.length>1&&<label className="v2-row">基准分子
+      <select value={lines[0]} disabled={!!lock.length}
+        onChange={e=>{const line=Number(e.target.value);select([line,...lines.filter(l=>l!==line)])}}>
+        {entries.map(item=><option key={item.line} value={item.line}>{item.id}</option>)}
+      </select></label>}
     <div className="rv-chips">
       {entries.map((item,i)=><div className="rv-chip" key={item.line}>
         <button className="v2-plain" aria-pressed={row.line===item.line} onClick={()=>navigate({line:item.line})}>
@@ -162,7 +166,8 @@ export function RepresentativeTools({row,batch,navigate,drawing,locked,compariso
     </div>
     <div className="rv-actions">
       {(!selected||lines.length>1)&&<button className="text-button" disabled={!valid||!!lock.length&&lines[0]!==row.line} onClick={()=>select([row.line])}>仅选当前</button>}
-      <button className="text-button" disabled={!!lock.length} onClick={()=>select(undefined)}>恢复推荐</button>
+      {rec&&JSON.stringify(lines)!==JSON.stringify(rec.points.map(p=>p.line))&&
+        <button className="text-button" disabled={!!lock.length} onClick={()=>select(undefined)}>恢复推荐</button>}
     </div>
     {rec&&<details className="rv-evidence"><summary>为什么推荐这些分子</summary>
       <p>按不同结构计算指纹相似度并兼顾骨架和特殊连接。同一结构只占一个推荐位。</p>

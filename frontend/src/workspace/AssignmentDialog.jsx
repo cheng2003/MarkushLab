@@ -6,7 +6,7 @@ import {SaveImpact} from '../Stage1Save'
 import {useReviewChange} from './useReviewChange'
 import ChemicalAdvice,{Description} from './ChemicalAdvice'
 
-export default function AssignmentDialog({workspace,row,group,onClose}) {
+export default function AssignmentDialog({workspace,row,group,scope,onClose}) {
   const {root,state:{version,batch}}=workspace
   const revision=version.revision.id
   const path=root+'/revisions/'+revision+'/workspace/assignments'
@@ -23,10 +23,18 @@ export default function AssignmentDialog({workspace,row,group,onClose}) {
   useEffect(()=>{
     const controller=new AbortController()
     api(path,{method:'POST',body:{line,group},signal:controller.signal})
-      .then(data=>{if(!controller.signal.aborted)setPacket(data)})
+      .then(data=>{
+        if(controller.signal.aborted)return
+        // Preselect only visible entries in the family verified by the server.
+        if(scope){
+          const eligible=data.choices[0].rows.filter(r=>scope.has(r.line))
+          if(eligible.length<=1000)setLines(eligible.map(r=>r.line))
+        }
+        setPacket(data)
+      })
       .catch(e=>{if(!controller.signal.aborted)setError(e.message)})
     return ()=>controller.abort()
-  },[path,line,group])
+  },[path,line,group,scope])
   const members=packet?.choices[0].rows||[]
   const record=batch.records.find(r=>r.line===focus)
   const matches=query.trim()?members.filter(r=>r.id===query.trim()):members
@@ -72,7 +80,7 @@ export default function AssignmentDialog({workspace,row,group,onClose}) {
         </section>
         <section>
           <h3>应用范围</h3>
-          <p>点编号查看，勾选后一起调整。</p>
+          <p>{scope?'已选 '+lines.length+' 条，共 '+members.length+' 条可按同一方式处理。可取消勾选，单独调整。':'点编号查看，勾选后一起调整。'}</p>
           {members.length>2&&<div className="input-find">
             {members.length>8&&<input aria-label="查找可同时处理的编号" type="search" value={query}
               onChange={e=>setQuery(e.target.value)} placeholder="精确查编号"/>}

@@ -28,7 +28,7 @@ export default function GenerationProgress({ job, onRetry, queueInfo = null }) {
   const chain = job.kind === 'linked_chain_ai'
   const upper = job.kind === 'upper_layering'
   const hasTotal = Boolean(timing?.total)
-  const title = upper ? 'AI 正在生成上位分层草稿' : chain ? 'AI 辅助归类' : assisted ? '正在用 WorkBuddy 查找通式' : totalFormula ? '正在生成单一通式' : job.kind === 'scaffolds' ? '正在生成通式与基础草稿' : '正在核算基础草稿'
+  const title = upper ? 'AI 正在生成上位分层草稿' : chain ? 'AI 辅助归类' : assisted ? '正在用 WorkBuddy 查找通式' : totalFormula ? '正在生成单一通式' : job.kind === 'scaffolds' ? '正在生成通式与基础稿' : '正在核算基础稿'
   if (totalFormula&&!failed) return <section className="total-progress" aria-label="单一通式生成进度">
     <Busy>{title}</Busy>
     <span>{queued?'排队中':`已用 ${duration(elapsed)}`}</span>

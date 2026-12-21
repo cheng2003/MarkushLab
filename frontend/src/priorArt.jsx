@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Download, ExternalLink, ArrowRight } from 'lucide-react'
-import { api, revisionWordUrl, fileUrl, shortId } from './api'
+import { api, revisionWordUrl, fileUrl } from './api'
 import { Badge, Busy, Field, Modal, Mol } from './common'
 import { Comparison } from './layering'
 import Materials from './materials'
@@ -80,7 +80,7 @@ function PriorFindings({project, before, after, number, title}) {
   </section>
 }
 
-export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,version,phase,go,actor,previewCache,setProgress,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLayering,onStructure}) {
+export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,version,phase,go,actor,previewCache,setProgress,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLayering}) {
   const root='/projects/'+project
   const revision=version?.revision
   const result=version?.job.result
@@ -213,9 +213,10 @@ export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,
 
     <section className="panel">
       <div className="panel-head"><div><h2>{revision.title}</h2>
-        <p>修订稿 {shortId(revision.id)} · 改前版本 {shortId(revision.parent_id)} · 已用原件 {revision.data.prior_document_ids.length} 份</p></div>
+        <p>本稿已用原件 {revision.data.prior_document_ids.length} 份</p></div>
         <div className="toolbar">
-          {saved&&result&&<a className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出 Word</a>}
+          {saved&&result&&(current?<button className="button primary small" onClick={()=>go('document')}>核对正文与导出</button>:
+            <a className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出修订稿 Word</a>)}
           {revision.reviewed_at?<Badge tone="good">{revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge>:
             <Badge tone="warn">待 IP 确认</Badge>}
         </div>
@@ -236,7 +237,6 @@ export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,
         </div>}
       </div>}
     </section>
-    {current&&<button className="text-button st-inline" onClick={onStructure}>查看结构与编辑规则</button>}
     </>:!tested?<section className="panel panel-padding stack st-empty">
       <h3>{changedEvidence?'结构证据已更新，请重新对照':analysis?'先对照原件，再逐项核对差异':'先完成对照，再选择修订范围'}</h3>
       <p>{changedEvidence?'旧结果已失效，重新对照后再核对修订范围。':documents.length?'已保留本次勾选的 '+documents.length+' 份原件。请重新对照以读取最新证据。':'请先选择已解析的现有技术原件。'}</p>
@@ -285,7 +285,9 @@ export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,
       </aside>
       <section className="panel panel-padding stack">
         <div className="st-bar"><strong>范围变化</strong>
-          <span>新增 {tested.comparison.added.length} 个 · 移除 {tested.comparison.removed.length} 个结构</span>
+          {tested.comparison.complete&&!tested.comparison.added.length&&!tested.comparison.removed.length?
+            <span>结构总范围未变，逐项变化见下方</span>:
+            <span>新增 {tested.comparison.added.length} 个 · 移除 {tested.comparison.removed.length} 个结构</span>}
           {reviewable?<button className={'button small prior-save '+(stale||tested.blocked||!canCalculate?'secondary':'primary')} disabled={busy||stale||tested.blocked||!canCalculate}
             onClick={()=>{setFormError('');setDialog('save')}}>填写理由并另存</button>:<small>由项目审核人保存修订稿</small>}
         </div>
@@ -302,7 +304,7 @@ export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,
       <form className="dialog-form" onSubmit={event=>{
         event.preventDefault();save(new FormData(event.currentTarget).get('note'))
       }}>
-        {dialog==='save'&&<p>依据版本 {shortId(revision.id)} 和 {documents.length} 份原件另存新稿，保留改前版本。{tested.excluded_input_ids.length?'将排除输入编号 '+tested.excluded_input_ids.join('、')+'。':''}</p>}
+        {dialog==='save'&&<p>依据当前稿和 {documents.length} 份原件另存新稿，保留改前版本。{tested.excluded_input_ids.length?'将排除输入编号 '+tested.excluded_input_ids.join('、')+'。':''}</p>}
         <p>{dialog==='save'?'记录所依据的原件位置、处理理由和保留或排除的范围。':
           '记录 IP 对明确命中、文字和通式及其对本案影响的复核结论。'}</p>
         <Field label={dialog==='save'?'修订理由':'IP 复核依据'}><textarea name="note" rows={4} required maxLength={1600}/></Field>

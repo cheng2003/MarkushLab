@@ -181,11 +181,11 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
     {actor&&jobId&&core&&<button type="button" className="text-button" onClick={requestClose}>停止等待并保留通式</button>}
     <fieldset ref={panel} className="batch-drawing" disabled={!!busy||disabled}>
       {trial&&<div className="drawing-edit-bar">
-        <span>{expectedHead?'基于当前稿 '+expectedHead.slice(0,8)+' · ':''}{records.length} 条输入 · 匹配预览，尚未保存</span>
-        {saveIdea?.(trial.jobId,expectedHead)}
-        {actor&&<button type="button" className="text-button" onClick={()=>draw()}>返回改图</button>}
+        <span>{expectedHead?'基于当前稿 · ':''}{records.length} 条输入 · 匹配预览，尚未保存</span>
+        {saveIdea&&<details><summary>更多操作</summary>{saveIdea(trial.jobId,expectedHead)}</details>}
+        {actor&&<button type="button" className="text-button" onClick={()=>draw()}>回画布修改</button>}
         <button type="button" className="text-button" aria-expanded={editing} onClick={()=>setEditing(!editing)}>
-          <Pencil size={14}/>{editing?'收起通式和偏好':'修改通式和偏好'}
+          <Pencil size={14}/>{editing?'收起拆分设置':'拆分设置'}
         </button>
       </div>}
       <div className="drawing-inputs" hidden={!!trial&&!editing} onChange={()=>setNeedsMatch(true)}>
@@ -277,7 +277,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
         <button type="button" className="text-button" disabled={!!busy} onClick={onClose}>放弃选择</button>
         <button type="button" className="button secondary" data-initial-focus disabled={!!busy} onClick={()=>setClosing(null)}>继续核对</button>
         <button type="button" className="button primary" disabled={!!busy||!scratch||scratch.unavailable}
-          onClick={()=>saveProgress(closing)}>{busy?'正在暂存…':trial?'暂存并关闭':'暂存修改前的选择并关闭'}</button>
+          onClick={()=>saveProgress(closing)}>{busy?'正在暂存…':trial?'暂存并退出':'暂存修改前的选择并关闭'}</button>
       </div>
     </DecisionDialog>}
     {release&&<DecisionDialog title="解除骨架锁" busy={!!busy} pending={busy} onBack={()=>setRelease(null)}>
