@@ -139,6 +139,10 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
   const [result,setResult] = useState(null)
   const [error,setError] = useState('')
   const [retry,setRetry] = useState(0)
+  // Open the requested row on an explicit trace. Ordinary row changes stay compact.
+  useEffect(()=>{
+    if (locate && trace.current) trace.current.open = true
+  },[locate])
   useEffect(()=>{
     const controller = new AbortController()
     const {signal} = controller

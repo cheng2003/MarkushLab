@@ -1,3 +1,4 @@
+import {openProject,openSystemPaper,openAdvanced} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 import { coreEdit } from './stage1-actions.js'
 
@@ -7,15 +8,7 @@ const decisions = page => page.locator('details.assignment-decisions')
 const button = (view, name) => view.getByRole('button', {name, exact:true})
 
 async function openSample(page, name) {
-  await page.goto('/')
-  await page.getByLabel('账号', {exact:true}).fill('browser-test')
-  await page.getByLabel('密码', {exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await button(page,'登录').click()
-  await button(page,'新建项目').last().click()
-  await page.getByLabel('项目名称', {exact:true}).fill(name)
-  await button(page,'创建项目').click()
-  await expect(page.getByRole('heading', {name,exact:true})).toBeVisible()
-  const project = await page.getByRole('option', {name,exact:true}).getAttribute('data-project')
+  const project = await openProject(page,name)
   const root = '/api/projects/'+project
   const halogens = ['F','Cl','Br']
   const csv = ['id,SMILES', ...halogens.map((atom,i)=>`M${i+1},COC(=O)c1cc(${atom})ccc1OC`)].join('\n')
@@ -35,6 +28,7 @@ async function openSample(page, name) {
   expect(detail.assignment_decision_options.map(row=>row.action)).toEqual(['lock','lock','lock'])
   const lines = Object.fromEntries(detail.assignment_decision_options.map(({id,line})=>[id,line]))
   await page.reload()
+  await openSystemPaper(page)
   await expect(decisions(page)).toContainText('批量设置分子拆分结果')
   return {root,revision_id,lines}
 }
@@ -73,9 +67,10 @@ test('单行锁定保留到新版本，冲突不关闭表单，刷新后可以�
   expect(locked.assignment_decisions).toMatchObject([{id:'M1',line:lines.M1,kind:'lock'}])
   await expect(decisions(page)).toContainText('已锁定拆分结果 1 条')
   await page.reload()
+  await openSystemPaper(page)
   await expect(decisions(page)).toContainText('已锁定拆分结果 1 条')
   const edit = button(page,'编辑通式与组合规则')
-  if (!await edit.isVisible()) await page.getByText('更多操作',{exact:true}).click()
+  await openAdvanced(page)
   await edit.click()
   const form = page.getByRole('dialog',{name:'编辑基础 Markush规则'})
   const title = form.getByLabel('草稿标题')
@@ -98,6 +93,7 @@ test('单行锁定保留到新版本，冲突不关闭表单，刷新后可以�
   const current = await readRevision(page,root,(await response.json()).revision_id)
   expect(current.assignment_decisions).toEqual(locked.assignment_decisions)
   await page.reload()
+  await openSystemPaper(page)
   await decisions(page).locator('> summary').click()
   await button(decisions(page),'定位编号 M1').click()
   await expect(row).toHaveAttribute('open','')
@@ -106,6 +102,7 @@ test('单行锁定保留到新版本，冲突不关闭表单，刷新后可以�
   expect(cleared.assignment_decisions).toEqual([])
   await expect(decisions(page)).toContainText('批量设置分子拆分结果')
   await page.reload()
+  await openSystemPaper(page)
   await row.locator('> summary').click()
   await expect(button(row,'锁定当前拆分结果')).toBeVisible()
 })
@@ -118,8 +115,8 @@ test('按行号多选锁定、定位与解除，未勾选的分子保持原状',
   await list.getByLabel('选择编号 M3 第 '+lines.M3+' 行').check()
   const locked = await decide(page,root,revision_id,button(list,'锁定当前拆分结果（2 条）'),'lock',[lines.M1,lines.M3])
   expect(locked.assignment_decisions.map(row=>row.id).sort()).toEqual(['M1','M3'])
-  await expect(list).toContainText('已锁定拆分结果 2 条')
-  await list.locator('> summary').click()
+  await expect(list).toContainText('已锁定 2 条拆分位置')
+  await expect(list).toHaveJSProperty('open',true)
   await button(list,'定位编号 M3').click()
   await expect(page.getByLabel('选择分子',{exact:true})).toHaveValue('M3')
   await expect(button(trace(page),'解除锁定')).toBeVisible()
@@ -138,6 +135,7 @@ test('待处理行支持单行和批量忽略上次拆分位置，撤销一行�
   const damaged = await readRevision(page,root,(await edit.json()).revision_id)
   expect(damaged.assignment_decision_options.map(row=>row.action)).toEqual(Array(3).fill('reject_history'))
   await page.reload()
+  await openSystemPaper(page)
   const row = trace(page), list = decisions(page)
   await row.locator('> summary').click()
   const first = await decide(page,root,damaged.revision.id,button(row,'忽略上次拆分位置'),'reject_history',[lines.M1])
@@ -148,6 +146,7 @@ test('待处理行支持单行和批量忽略上次拆分位置，撤销一行�
   const all = await decide(page,root,first.revision.id,button(list,'忽略上次拆分位置（2 条）'),'reject_history',[lines.M2,lines.M3])
   expect(all.assignment_decisions).toHaveLength(3)
   await page.reload()
+  await openSystemPaper(page)
   await expect(list).toContainText('忽略上次拆分位置 3 条')
   await row.locator('> summary').click()
   const remaining = await decide(page,root,all.revision.id,button(row,'允许沿用上次拆分位置'),'clear',[lines.M1])
@@ -185,6 +184,7 @@ test('已审核稿可定位锁定的分子，不能设置或解除决定', async
   })
   expect(review.ok()).toBeTruthy()
   await page.reload()
+  await openSystemPaper(page)
   const list = decisions(page)
   await expect(list).toContainText('已锁定拆分结果 1 条')
   await list.locator('> summary').click()

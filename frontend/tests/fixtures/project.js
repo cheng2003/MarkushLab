@@ -43,13 +43,45 @@ export async function openProject(page,title) {
 export async function importDraft(page,file) {
   await page.getByLabel('导入清单').setInputFiles(file)
   await button(page,'全自动生成').click()
-  await page.getByRole('radio',{name:'优先按系列分组',exact:true}).check()
+  await page.getByRole('radio',{name:'系列分组',exact:true}).check()
   await button(page,'生成候选通式').click()
   await button(page,'核对整套分组').click({timeout:45000})
   await button(page,'创建基础稿').click()
   await expect(page.getByRole('table',{name:'取代基结构矩阵'})).toBeVisible({timeout:45000})
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
   await button(page,'比较通式方案').click()
+}
+
+// Open the saved system manuscript, including its editable figures, from the workspace.
+export async function openSystemPaper(page) {
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await button(page,'比较通式方案').click()
+  await expandSystemPaper(page)
+}
+
+export async function expandSystemPaper(page) {
+  const draft=page.getByRole('region',{name:'基础权利要求草稿'})
+  await expect(draft).toBeVisible()
+  const folded=draft.locator('details.draft-paper-fold:not([open]) > summary')
+  if(await folded.count()) await folded.click()
+  await expect(draft.locator('.draft-paper')).toBeVisible()
+}
+
+export async function openApproval(page){
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/取代基核对/}).click()
+  await page.getByRole('button',{name:'稿件审核',exact:true}).click()
+}
+
+export async function openAdvanced(page) {
+  const details=page.locator('details.v2-replace').filter({has:page.getByText('高级设置',{exact:true})})
+  await expect(details).toBeVisible()
+  if(!await details.evaluate(element=>element.open)) await details.locator('summary').click()
+}
+
+export async function openScaffold(page) {
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await openAdvanced(page)
+  await button(page,'指定骨架拆分').click()
 }
 
 export async function waitJob(page,root,id) {
@@ -61,4 +93,14 @@ export async function downloadWord(page,link) {
   expect(file.suggestedFilename()).toMatch(/\.docx$/)
   expect((await readFile(await file.path())).subarray(0,2).toString()).toEqual('PK')
   return file
+}
+
+// Simulate the client capability only. The test server stays local-only.
+export async function enableMockModelUI(page) {
+  await page.route(/\/api\/(me|login)$/,async route=>{
+    const response=await route.fetch()
+    if(!response.ok()) return route.fulfill({response})
+    await route.fulfill({response,json:{...await response.json(),local_only:false}})
+  })
+  await page.route('**/api/ai/prepare/*',route=>route.fulfill({json:{ok:true}}))
 }

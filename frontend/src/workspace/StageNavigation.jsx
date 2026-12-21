@@ -41,8 +41,9 @@ export function useStageNavigation(workspace,storageKey){
   // Version history is project-wide. Keep an explicitly opened list visible
   // even when an in-flight scheme switch finishes just after the click.
   const [transfer,setTransfer]=useState(null)
-  // Carry the comparison only to the exact revision returned by our decision.
-  const decision=transfer?.panel===stored&&transfer?.id===head&&current===1?transfer:null
+  // Only follow a save made in this panel, within the same batch. An unrelated
+  // head change (e.g. a save in another tab) must still close the editor.
+  const decision=transfer?.panel===stored&&stored?.batch===batch&&transfer?.id===head&&current===1?transfer:null
   const panel=!stored||stored.batch!==batch||!Object.hasOwn(titles,stored.tool)?null
     :stored.head===head||decision?stored:stored.tool==='history'?{tool:'history'}:null
   const selected=panel?.selected||null
@@ -59,7 +60,7 @@ export function useStageNavigation(workspace,storageKey){
   const blocked=tool==='history'||tool==='materials'?''
     :tool==='opinions'&&!state?.layering_enabled?prerequisite(2,state)
     :!selected?prerequisite(stage,state):''
-  function keepDecision(id,position){
+  function keepReview(id,position){
     if(id&&!selected&&current===1&&['assignments','rules'].includes(panel?.tool))
       setTransfer({id,panel:stored,...position})
   }
@@ -125,7 +126,7 @@ export function useStageNavigation(workspace,storageKey){
     remember({tool:'approval',stage:current,approvalTarget:requested})
     if(step!=='check')navigate({step:'check'})
   }
-  return {stage,step:activeStep,tool,decision,keepDecision,openApproval,approvalTarget:panel?.approvalTarget,setProgress,progress:progress?.head===head&&progress?.stage===stage?progress:null,group:panel?.group,selected,filter,blocked,reason,inHistory,open,close,switchStage,changeStep,
+  return {stage,step:activeStep,tool,decision,keepReview,openApproval,approvalTarget:panel?.approvalTarget,setProgress,progress:progress?.head===head&&progress?.stage===stage?progress:null,group:panel?.group,selected,filter,blocked,reason,inHistory,open,close,switchStage,changeStep,
     primary:!inHistory&&primaryView}
 }
 

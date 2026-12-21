@@ -255,3 +255,22 @@ def test_reviewed_copy_keeps_locks_and_project_access(lab):
     assert client.get(base).json()["revision"]["reviewed_at"]
     assert client.get(latest+"/workspace/variables").json()["rows"][0]["locked"]
     assert client.post(latest+"/review", json={"note": "test"}).status_code == 403
+
+
+def test_drawing_advice_availability_agrees_across_workspaces(lab, monkeypatch):
+    from markush.linked_r_batch import CHAIN_AI_SETTING
+
+    client, root, _ = lab
+    flag = client.app.state.store.root / CHAIN_AI_SETTING
+
+    def check(expected):
+        for url in (root, root+"/workspace"):
+            assert client.get(url).json()["chain_ai_auto"] is expected
+
+    check(False)
+    flag.touch()
+    check(False)  # Local-only even with the installation flag.
+    monkeypatch.setattr("markush.workbuddy_sdk.available", lambda: True)
+    check(True)
+    flag.unlink()
+    check(False)

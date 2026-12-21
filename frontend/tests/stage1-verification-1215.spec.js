@@ -1,19 +1,8 @@
+import {openProject,openSystemPaper,openAdvanced,openApproval} from './fixtures/project.js'
 import { test, expect } from '@playwright/test'
 import { confirmChange, coreEdit, restoreRevision } from './stage1-actions.js'
 
 const HEADERS = { 'X-Markush-Request': '1' }
-
-async function openProject(page, name) {
-  await page.goto('/')
-  await page.getByLabel('账号', { exact: true }).fill('browser-test')
-  await page.getByLabel('密码', { exact: true }).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await page.getByRole('button', { name: '登录', exact: true }).click()
-  await page.getByRole('button', { name: '新建项目', exact: true }).last().click()
-  await page.getByLabel('项目名称', { exact: true }).fill(name)
-  await page.getByRole('button', { name: '创建项目', exact: true }).click()
-  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
-  return await page.getByRole('option', { name, exact: true }).getAttribute('data-project')
-}
 
 async function waitCoverageDone(page, project, revisionId) {
   for (let i = 0; i < 60; i++) {
@@ -57,6 +46,7 @@ test('合成吡啶 2x2 组合矩阵、只读预览取代基组合限制、写入
   await waitCoverageDone(page, project, rev1)
 
   await page.reload()
+  await openSystemPaper(page)
   const matrix = page.getByRole('region', { name: '成文组合矩阵' })
   await expect(matrix).toHaveCount(0)
   await page.getByRole('button',{name:/^权利要求覆盖范围/}).click()
@@ -96,7 +86,7 @@ test('合成吡啶 2x2 组合矩阵、只读预览取代基组合限制、写入
   await expect(limModal).toHaveCount(0)
 
   const draft = page.getByRole('region', { name: '基础权利要求草稿' })
-  await expect(draft.getByText(/程序核验通过/)).toBeVisible()
+  await expect(draft.getByText(/结构核验通过/)).toBeVisible()
   await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
   await expect(matrix.getByText('已启用取代基组合限制', { exact: true })).toBeVisible()
   await expect(matrix.getByRole('button', { name: '未列入限定', exact: true })).toBeVisible()
@@ -126,7 +116,8 @@ test('合成吡啶 2x2 组合矩阵、只读预览取代基组合限制、写入
   const { revision_id: restoredId } = await restoreResp.json()
   await waitCoverageDone(page, project, restoredId)
   await page.reload()
-  await expect(draft.getByText(/程序核验通过/)).toBeVisible()
+  await openSystemPaper(page)
+  await expect(draft.getByText(/结构核验通过/)).toBeVisible()
 })
 
 test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷新不变', async ({ page }) => {
@@ -161,6 +152,7 @@ test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷�
   }
 
   await page.reload()
+  await openSystemPaper(page)
   const beforeState = await (await page.request.get(root)).json()
   await expect(page.getByRole('button',{name:'收起通式方案',exact:true})).toHaveAttribute('aria-expanded','true')
   const uniqueCard = page.getByRole('article', { name: '单一通式' })
@@ -174,6 +166,7 @@ test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷�
   await page.keyboard.press('Escape')
   await expect(modal).toHaveCount(0)
   await page.reload()
+  await openSystemPaper(page)
   const afterClose = await (await page.request.get(root)).json()
   expect(afterClose.project.head_id).toBe(beforeState.project.head_id)
   expect(afterClose.versions.length).toBe(beforeState.versions.length)
@@ -184,6 +177,7 @@ test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷�
   await expect(modal).toBeVisible()
   await modal.getByRole('button', { name: '采用为当前草稿', exact: true }).click()
   await expect(modal).toHaveCount(0)
+  await openSystemPaper(page)
   await expect(uniqueCard).toContainText('当前编辑')
 
   const afterAdopt = await (await page.request.get(root)).json()
@@ -202,6 +196,7 @@ test('方案预览弹窗只读不改版本，显式采用才切换，关闭刷�
   await groupedCard.getByRole('button', { name: '预览分组通式草稿', exact: true }).click()
   await gModal.getByRole('button', { name: '采用为当前草稿', exact: true }).click()
   await expect(gModal).toHaveCount(0)
+  await openSystemPaper(page)
   await expect(groupedCard).toContainText('当前编辑')
   expect((await (await page.request.get(root)).json()).project.head_id).toBe(rev1)
 })
@@ -249,6 +244,7 @@ test('多端点母核更换在追溯面板分开展示原始片段、已识别�
   await waitCoverageDone(page, project, rev2)
 
   await page.reload()
+  await openSystemPaper(page)
   // Locate INTER molecule and open assignment trace details
   const picker = page.getByLabel('选择分子', { exact: true })
   await picker.selectOption('INTER')
@@ -268,6 +264,7 @@ test('多端点母核更换在追溯面板分开展示原始片段、已识别�
 
   // Reload preserves evidence
   await page.reload()
+  await openSystemPaper(page)
   await page.getByLabel('选择分子', { exact: true }).selectOption('INTER')
   await page.locator('details.input-assignment-trace > summary').click()
   await expect(page.locator('details.input-assignment-trace')).toContainText('候选拆分（尚未采用） · 2 组')
@@ -299,8 +296,9 @@ test('局部对称等价分子在浏览器追溯面板展示等价说明与位�
   await waitCoverageDone(page, project, revision_id)
 
   await page.reload()
+  await openSystemPaper(page)
   const draft = page.getByRole('region', { name: '基础权利要求草稿' })
-  await expect(draft.getByText(/程序核验通过/)).toBeVisible()
+  await expect(draft.getByText(/结构核验通过/)).toBeVisible()
   // Quick trace bar shows 位1 / 位2 highlight toggles
   const quickBar = page.locator('.trace-quick-bar')
   await expect(quickBar).toContainText('还原一致')
@@ -351,6 +349,7 @@ test('复杂连接与非观测额外组合不被简化组合矩阵误导', async
   const { revision_id: rev1 } = await r1Resp.json()
   await waitCoverageDone(page, project, rev1)
   await page.reload()
+  await openSystemPaper(page)
   await expect(page.getByRole('region', { name: '成文组合矩阵' })).toHaveCount(0)
   const limit = page.getByRole('button', { name: '预览按已列组合收窄范围', exact: true })
   await expect(limit).toHaveCount(0)
@@ -394,6 +393,7 @@ test('复杂连接与非观测额外组合不被简化组合矩阵误导', async
   const { revision_id: rev2 } = await r2Resp.json()
   await waitCoverageDone(page, project, rev2)
   await page.reload()
+  await openSystemPaper(page)
   await page.getByRole('button',{name:/^权利要求覆盖范围/}).click()
   await expect(page.getByRole('region', { name: '成文组合矩阵' })).toHaveCount(0)
 })
@@ -425,6 +425,7 @@ test('骨架 X 位在编辑画布直接替换原子顶点显示（无 X2O 错位
   })
   expect(revResp.ok()).toBe(true)
   await page.reload()
+  await openSystemPaper(page)
 
   const formulaBtn = page.getByRole('button', { name: '编辑结构 式（I-1）' })
   await expect(formulaBtn).toBeVisible()
@@ -488,7 +489,7 @@ test('多组独立 R 位缺值防堆叠、母核对比弹窗、全部通过绿�
   expect(up.ok()).toBe(true)
   const { batch_id } = await up.json()
 
-  // Revision 1: all 3 groups pass 100% (6/6), verifying "程序核验通过" with no redundant coverage count in header.
+  // Revision 1: all 3 groups pass 100% (6/6), verifying "结构核验通过" with no redundant coverage count in header.
   const rev1Resp = await page.request.post(`${root}/revisions`, {
     headers: HEADERS,
     data: {
@@ -521,9 +522,10 @@ test('多组独立 R 位缺值防堆叠、母核对比弹窗、全部通过绿�
   await waitCoverageDone(page, project, rev1)
 
   await page.reload()
+  await openSystemPaper(page)
   const draft = page.getByRole('region', { name: '基础权利要求草稿', exact: true })
   const head = draft.locator('.draft-document-head')
-  await expect(head.getByRole('button', { name: '程序核验通过' })).toBeVisible()
+  await expect(head.getByRole('button', { name: /^结构核验通过/ })).toBeVisible()
   await expect(head).not.toContainText('6 / 6')
   await expect(draft.locator('.draft-batch-actions')).toHaveCount(0)
 
@@ -562,6 +564,7 @@ test('多组独立 R 位缺值防堆叠、母核对比弹窗、全部通过绿�
   await waitCoverageDone(page, project, rev2)
 
   await page.reload()
+  await openSystemPaper(page)
   // Draft header must cap directly shown rows to 2 and collapse remaining 1 behind toggle.
   await expect(draft.locator('.draft-review-row')).toHaveCount(2)
   const moreBtn = draft.getByRole('button', { name: '另有 1 组待处理' })
@@ -625,15 +628,16 @@ test('多组独立 R 位缺值防堆叠、母核对比弹窗、全部通过绿�
 
   // Open Revision 2 as a read-only historical revision via 版本记录.
   await page.reload()
-  await page.getByRole('navigation', { name: '项目工作台' }).getByRole('button', { name: '版本记录', exact: true }).click()
+  await openSystemPaper(page)
+  await page.getByRole('button', { name: '版本记录', exact: true }).click()
   const rev2Row = page.locator('.list-link').filter({ hasText: '三组同时缺独立R位' })
   await expect(rev2Row).toHaveCount(1)
   await rev2Row.click()
-  await expect(page.getByText(/正在查看历史版本/)).toBeVisible()
+  await expect(page.getByText(/历史稿 · 只读/)).toBeVisible()
   // Read-only history hides direct edit/batch-repair buttons while keeping inspectors readable.
   await expect(draft.getByRole('button', { name: '核对母核与变量' })).toHaveCount(0)
   await expect(page.locator('.finding-group').getByRole('button', { name: '核对母核与变量' })).toHaveCount(0)
-  await draft.getByRole('button', { name: /核验/ }).click()
+  await expect(draft.getByRole('button',{name:/核验/})).toHaveAttribute('aria-expanded','true')
   await expect(draft.getByRole('region', { name: '核验详情' })).toBeVisible()
   await draft.getByRole('button', { name: /取代基来源/ }).click()
   await expect(draft.getByRole('region', { name: '取代基来源' })).toBeVisible()
@@ -670,6 +674,7 @@ test('串联变量统一提供批量处理切分入口，并验证窄屏草稿�
   await waitCoverageDone(page, project, revision_id)
 
   await page.reload()
+  await openSystemPaper(page)
   const draft = page.getByRole('region', { name: '基础权利要求草稿', exact: true })
   await expect(draft.getByRole('button', { name: '批量处理切分', exact: true })).toBeVisible()
   await expect(page.locator('.finding-group').getByRole('button', { name: '批量处理切分', exact: true })).toBeVisible()
@@ -701,6 +706,7 @@ test('母核删去桥接位置先对比，返回画布不改稿，确认备选�
   const {revision_id} = await create.json()
   await waitCoverageDone(page,project,revision_id)
   await page.reload()
+  await openSystemPaper(page)
   const draft = page.getByRole('region',{name:/基础.*权利要求草稿/})
   await draft.locator('.draft-formula img').first().click()
   const editor = page.getByRole('dialog',{name:/编辑结构 · 式/})
@@ -724,6 +730,7 @@ test('母核删去桥接位置先对比，返回画布不改稿，确认备选�
   const saved = await head()
   expect(saved).not.toBe(revision_id)
   await page.reload()
+  await openSystemPaper(page)
   await expect(draft).toContainText('R13')
   const data = await waitCoverageDone(page,project,saved)
   expect(data.job.result.verified_ids).toEqual(['a','b'])
@@ -748,6 +755,7 @@ test('比较拆分方式可排除整类，切换方案并在人工确认后保�
     {headers:HEADERS,data:{group:'G',replacement:'Oc1ccc([*:3][*:8][*:9])cc1'}})
   const head=(await edited.json()).revision_id
   await page.reload()
+  await openSystemPaper(page)
   await page.getByRole('region',{name:/基础.*权利要求草稿/}).getByRole('button',{name:'批量处理切分'}).click()
   const dlg=page.getByRole('dialog')
   await dlg.getByText('比较其他拆分方式',{exact:true}).click()
@@ -804,6 +812,7 @@ test('旧稿在画布直接重算已保存的图，原版本在确认前不变',
   const head=await revision(parent,{...group,core:'Fc1cc[c:1]([*:8])cc1',
     assignments:{a:['X1=N'],b:['X1=C','[H][*:8]']}})
   await page.reload()
+  await openSystemPaper(page)
   const draft=page.getByRole('region',{name:/基础.*权利要求草稿/})
   await draft.locator('.draft-formula img').first().click()
   const dlg=page.getByRole('dialog',{name:/编辑结构 · 式/})
@@ -849,10 +858,12 @@ test('旧版核验不展示对照，实际审核提交时绑定当前页面的�
     await route.fulfill({response,json:data})
   })
   await page.reload()
-  await expect(page.locator('.stat').filter({hasText:'可还原原分子'})).toBeVisible({timeout:18000})
+  await openSystemPaper(page)
+  await expect(page.locator('.stat').filter({hasText:'整稿还原'})).toBeVisible({timeout:18000})
   await expect(page.getByRole('region',{name:'核验结果对照'})).toHaveCount(0)
   await page.unroute('**'+path)
   await page.reload()
+  await openApproval(page)
   await page.getByRole('button',{name:'确认本版本',exact:true}).click()
   const review = page.waitForResponse(r=>r.url().endsWith(path+'/review'))
   await page.getByRole('button',{name:'确认并进入分层撰写',exact:true}).click()
@@ -865,9 +876,11 @@ test('旧版核验不展示对照，实际审核提交时绑定当前页面的�
 test('另一窗口保存新版本后，旧保存前检查不能覆盖，原表单可继续查看', async ({page})=>{
   const {root,detail} = await freshReference(page,'两窗口同时编辑')
   await page.reload()
+  await openApproval(page)
   const full = page.getByRole('button',{name:'编辑通式与组合规则',exact:true})
   await expect(page.getByRole('button',{name:'确认本版本',exact:true})).toBeVisible()
-  if (!await full.isVisible()) await page.getByText('更多操作',{exact:true}).click()
+  await openSystemPaper(page)
+  await openAdvanced(page)
   await full.click()
   const editor = page.getByRole('dialog',{name:'编辑基础 Markush规则'})
   await editor.getByLabel('核算口径').selectOption('open')
@@ -912,6 +925,7 @@ test('三乘三独立位点核对全部额外结构并收窄回三组输入', as
   const initial = await waitCoverageDone(page, project, revision_id)
   expect(initial.job.result.verified_ids).toEqual(['T1','T2','T3'])
   await page.reload()
+  await openSystemPaper(page)
   const draft = page.getByRole('region',{name:'基础权利要求草稿',exact:true})
   await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
   const scope = draft.getByRole('region',{name:'权利要求覆盖范围'})
@@ -940,6 +954,7 @@ test('三乘三独立位点核对全部额外结构并收窄回三组输入', as
   const limited = await waitCoverageDone(page, project, state.project.head_id)
   expect(limited.job.result.verified_ids).toEqual(['T1','T2','T3'])
   await page.reload()
+  await openSystemPaper(page)
   await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
   await expect(matrix.getByText('已启用取代基组合限制',{exact:true})).toBeVisible()
   await expect(matrix.getByRole('button',{name:'未列入限定',exact:true})).toHaveCount(6)

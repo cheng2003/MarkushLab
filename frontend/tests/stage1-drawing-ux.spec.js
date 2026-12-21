@@ -1,4 +1,4 @@
-import {openProject,importDraft} from './fixtures/project.js'
+import {openProject,importDraft,openAdvanced} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 test.use({viewport:{width:1366,height:768}})
@@ -11,6 +11,7 @@ async function trial(page,title) {
     name:'pairs.csv',mimeType:'text/csv',
     buffer:Buffer.from('编号,SMILES\nA,N#Cc1cc(F)cc(CNC)c1\nB,N#Cc1cc(F)cc(CNO)c1'),
   })
+  await openAdvanced(page)
   const entry=button(page,'自定义通式并批量拆分')
   const modal=page.getByRole('dialog',{name:'自定义通式并批量拆分'})
   const warning=page.getByRole('dialog',{name:'还有未暂存的选择'})
@@ -58,10 +59,10 @@ test('手绘未暂存选择保护关闭、Esc 和遮罩，暂存失败后可重�
   await page.route('**/drawing/draft',route=>route.fulfill({
     status:503,json:{detail:'暂存测试失败'},
   }),{times:1})
-  await button(warning,'暂存并关闭').click()
+  await button(warning,'暂存并退出').click()
   await expect(warning.getByRole('alert')).toContainText('本次选择仍在窗口中')
   await page.screenshot({path:info.outputPath('stash-failure.png')})
-  await button(warning,'暂存并关闭').click()
+  await button(warning,'暂存并退出').click()
   await reopen('恢复暂存的选择')
   const a=choices.getByLabel('单独调整 A')
   await expect(a).toHaveValue('O1')
@@ -80,7 +81,7 @@ test('修改通式前的选择可从关闭提示暂存，锁定和未预览修�
   await expect(choices).toContainText('待选拆分方式 1 条')
   const lock=modal.getByLabel('锁定本次选择的 1 条分配结果')
   await lock.check()
-  await button(modal,'修改通式和偏好').click()
+  await button(modal,'拆分设置').click()
   await input.fill('N#Cc1cc(F)cc([*:2])c1')
   await expect(choices).toHaveCount(0)
   await page.keyboard.press('Escape')
@@ -89,6 +90,6 @@ test('修改通式前的选择可从关闭提示暂存，锁定和未预览修�
   await reopen('恢复暂存的选择')
   await expect(choices.getByLabel('单独调整 A')).toHaveValue('O1')
   await expect(lock).not.toBeChecked()
-  await button(modal,'修改通式和偏好').click()
+  await button(modal,'拆分设置').click()
   await expect(input).toHaveValue(core)
 })

@@ -13,7 +13,7 @@ class DesignRequest(Strict):
     expected_head: str | None = None
 
 
-ALGORITHM = 4
+ALGORITHM = 5
 
 
 SLOTS = {"balanced": ("balanced", "standard"), "series": ("series", "standard"),
@@ -32,7 +32,7 @@ def identities(batch, records):
     # or locks are input to this calculation. Those apply at drawing/commit time.
     digest = fingerprint(encode(records))
     runs = {}
-    for algorithm in (ALGORITHM, 3):
+    for algorithm in (ALGORITHM, 4, 3):
         for slot, (goal, intensity) in SLOTS.items():
             identity = dict(batch=batch, inputs=digest, goal=goal, intensity=intensity,
                             constraints="raw-valid-inputs", algorithm=algorithm)

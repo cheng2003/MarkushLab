@@ -10,8 +10,24 @@ def job_payload(formula, head, preference, rules_digest, records, context, *, pi
     """Use the exact same cache identity on a fresh trial and on a verified rebind."""
     payload = dict(version=catalog_version(formula), formula=formula, expected_head=head,
                    check_cut_preference=preference, rules_digest=rules_digest, records=records, **context)
+    # Invalidate only the affected calculation keys. Existing private drafts
+    # still refer to their exact original job and candidate numbering.
+    from .chemistry import molecule
+    core = molecule(formula["core"])
+    if core and any(not a.GetAtomicNum() and a.GetDegree() == 1 and a.GetNeighbors()[0].IsInRing()
+                    and a.GetBonds()[0].GetBondTypeAsDouble() == 2 for a in core.GetAtoms()):
+        payload["ring_search"] = 1
     if pins:
         payload["pins"] = pins
+        # Distinguish a fresh trial from a pre-existing private selection.
+        from .site_equivalence import free_permutations
+        if free_permutations(dict(formula, pins=pins)):
+            payload["fold_unpinned"] = True
+    if previous and head:
+        from .stage1_drawing import matching_assignments
+        preferred = matching_assignments(formula, previous["groups"], context)
+        if preferred:
+            payload["matching_assignments"] = preferred
     if previous and str(payload["version"]).endswith(".batch1"):
         from .drawing_batch import extension_sources
         sources = extension_sources(formula, previous["groups"])

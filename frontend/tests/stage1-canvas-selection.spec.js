@@ -1,4 +1,4 @@
-import {openProject,importDraft} from './fixtures/project.js'
+import {openProject,importDraft,openAdvanced,openScaffold,expandSystemPaper} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 test.use({viewport:{width:1366,height:768}})
@@ -11,14 +11,15 @@ async function workspace(page,title,rows,options={}) {
   const csv=['编号,SMILES',...rows.map((smiles,i)=>(i<26?String.fromCharCode(65+i):'M'+(i+1))+','+smiles)].join('\n')
   const file = {name:'series.csv',mimeType:'text/csv',buffer:Buffer.from(csv)}
   if (options.noDraft) {
-    const upload = await page.request.post(root+'/imports?auto_draft=false',{
+    const upload = await page.request.post(root+'/imports?start=validate_only',{
       headers:{'X-Markush-Request':'1'},multipart:{file},
     })
     expect(upload.ok()).toBeTruthy()
     await page.reload()
-    await button(page,'指定骨架拆分').click()
+    await openScaffold(page)
   } else {
     await importDraft(page,file)
+    await openAdvanced(page)
     await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible()
   }
   const head = async()=> (await (await page.request.get(root)).json()).project.head_id
@@ -40,6 +41,18 @@ async function workspace(page,title,rows,options={}) {
     await button(modal,'从该分子选母核').click()
   }
   await expect(use).toBeEnabled({timeout:30000})
+  if(!options.current||options.original) {
+    // The editor can enable Save before its first fit-to-view finishes.
+    // SVG atoms are selected by coordinates, so wait for their layout to settle.
+    await expect(canvas.getByTestId('atom').first()).toBeVisible()
+    let previous
+    await expect.poll(async()=>{
+      const current=JSON.stringify(await positions(canvas.getByTestId('atom')))
+      const stable=current!=='[]'&&current===previous
+      previous=current
+      return stable
+    }).toBe(true)
+  }
   return {modal,editor,canvas,use,head,before,root}
 }
 
@@ -78,6 +91,7 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
     await other.getByRole('dialog',{name:'切换项目'}).getByText('骨架锁 · 代表分子',{exact:true}).click()
     await other.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
     await button(other,'比较通式方案').click()
+    await openAdvanced(other)
     await button(other,'自定义通式并批量拆分').click()
     await other.getByText('已锁定 1 处骨架',{exact:true}).click()
     const img=other.getByRole('img',{name:'骨架锁 1'})
@@ -89,6 +103,7 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
   await page.reload()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
   await button(page,'比较通式方案').click()
+  await openAdvanced(page)
   await button(page,'自定义通式并批量拆分').click()
   await modal.getByText('已锁定 1 处骨架',{exact:true}).click()
   await expect(modal.getByRole('img',{name:'骨架锁 1'})).toBeVisible()
@@ -131,6 +146,7 @@ test('直接在正文通式上框选锁定，不经整批重拆',async({page})=>
   await button(batchEditor,'关闭').click()
   await button(modal,'关闭').click()
   const draft=page.getByRole('region',{name:/基础.*权利要求草稿/})
+  await expandSystemPaper(page)
   await button(draft,'编辑结构 式（I-1）').click()
   const editor=page.getByRole('dialog',{name:'编辑结构 · 式（I-1）',exact:true})
   await expect(button(editor,'保存并重新核算')).toBeEnabled({timeout:30000})
@@ -272,8 +288,9 @@ test('点原子设置 X 位，拒绝遗漏基准元素并按选择执行整批�
   const ctx=await workspace(page,'原子设为X',['CCOc1ccc(F)cc1','CCSc1ccc(F)cc1'])
   const {editor,canvas}=ctx
   await atom(canvas,'O').click({force:true})
-  await button(editor,'设为 X1').click()
-  await expect(editor.getByRole('alert')).toContainText('包含选中元素')
+  const allowed=editor.getByLabel('新增 X 位取值')
+  await expect(allowed).toHaveValue('O/S')
+  expect((await allowed.locator('option').allTextContents()).every(value=>value.split('/').includes('O'))).toBe(true)
   await editor.getByLabel('新增 X 位取值').selectOption('O/S')
   await button(editor,'设为 X1').click()
   await expect(canvas.getByText('X1',{exact:true})).toHaveCount(1)
@@ -299,6 +316,7 @@ test('框选连接链、碳数与整环，确认后保留标签和真实连接',
   expect(chain.length).toBe(2)
   expect(ring.length).toBe(6)
   await box(page,ring)
+  if(!await button(editor,'环A').isVisible()) await editor.getByText('常用标签',{exact:true}).click()
   await button(editor,'环A').click()
   await expect(button(editor,'设为 环A')).toBeVisible({timeout:5000})
   await button(editor,'设为 环A').click()
@@ -311,9 +329,11 @@ test('框选连接链、碳数与整环，确认后保留标签和真实连接',
   await page.mouse.down()
   await page.mouse.move(start.x-8,start.y-16,{steps:12})
   await page.mouse.up()
+  if(!await button(editor,'L').isVisible()) await editor.getByText('常用标签',{exact:true}).click()
   await button(editor,'L').click()
   await expect(button(editor,'设为 L')).toBeVisible({timeout:5000})
   await button(editor,'取消预览').click()
+  await editor.getByText('碳链长度（如 C1-C6）').click()
   await button(editor,'C1-C6').click()
   await button(editor,'设为 C1-C6').click()
   await expect(canvas.getByText('C1-C6',{exact:true})).toHaveCount(1)
@@ -419,6 +439,7 @@ test('拒绝切断苯环和把氧当碳链，画布原样保留',async({page})=>
   await button(editor,'将选中结构设为母核').click()
   await expect(editor.getByRole('alert')).toContainText(/完整环系|单键/)
   await atom(canvas,'O').click({force:true})
+  await editor.getByText('碳链长度（如 C1-C6）').click()
   await button(editor,'C1-C6').click()
   await expect(editor.getByRole('alert')).toContainText('单键碳链')
   await expect(atom(canvas,'O')).toHaveCount(1)
@@ -442,6 +463,7 @@ test('显式合并两个 R 位，取消预览不改变量，确认后整批保�
   const dist = p=>r.reduce((sum,v)=>sum+Math.hypot(p.x-v.x,p.y-v.y),0)
   const carbon=points.filter(p=>p.label==='C').sort((a,b)=>dist(a)-dist(b))[0]
   await box(page,[...r,carbon])
+  if(!await button(editor,'L').isVisible()) await editor.getByText('常用标签',{exact:true}).click()
   await button(editor,'L').click()
   await expect(editor.getByRole('alert')).toContainText('移除现有变量')
   await merge.click()

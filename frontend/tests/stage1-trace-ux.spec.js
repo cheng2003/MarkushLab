@@ -70,7 +70,6 @@ test('追溯氯位点与原图共用原子顺序，清除与切行、换版同�
   await chlorine.click()
   await detail.locator('> summary').click()
   await button(detail,'锁定当前拆分结果').click()
-  await button(page,'比较通式方案').click()
   await expect(page.locator('.assignment-decisions')).toContainText('已锁定拆分结果 1 条')
   await expect(chlorine).toHaveAttribute('aria-pressed','false')
   await expect(a).not.toHaveAttribute('src',/highlight=/)
@@ -96,10 +95,11 @@ test('由矩阵及片段定位原图并返回原入口，区分甲基与氟的�
   await page.getByRole('button',{name:/^权利要求覆盖范围/}).click()
   const matrix=page.getByRole('region',{name:'成文组合矩阵'})
   await button(matrix,'P2').click()
-  async function roundTrip(origin,id,label) {
+  async function roundTrip(origin,id,label,line) {
     await origin.click()
     await expect(picker(page)).toHaveValue(id)
     await expect(trace(page)).toHaveAttribute('open','')
+    await expect(trace(page)).toContainText('输入第 '+line+' 行 · 还原一致')
     await expect(image(page,id)).not.toHaveAttribute('src',/highlight=/)
     await expect(image(page,id)).toBeInViewport({ratio:0.95})
     const back=button(page,'返回'+label)
@@ -109,12 +109,12 @@ test('由矩阵及片段定位原图并返回原入口，区分甲基与氟的�
     await expect(origin).toBeFocused()
     await expect(origin).toBeInViewport({ratio:1})
   }
-  await roundTrip(button(matrix,'溯源 P2'),'P2','组合')
+  await roundTrip(button(matrix,'溯源 P2'),'P2','组合',3)
   await expect(button(matrix,'P2')).toHaveAttribute('aria-pressed','true')
   await page.getByRole('button',{name:/^取代基来源/}).click()
   const fragments=page.getByRole('region',{name:'取代基来源',exact:true})
   await fragments.getByRole('searchbox').fill('Cl')
-  await roundTrip(button(fragments,'P3'),'P3','取代基来源')
+  await roundTrip(button(fragments,'P3'),'P3','取代基来源',4)
   await expect(fragments.getByRole('searchbox')).toHaveValue('Cl')
 })
 
@@ -126,6 +126,7 @@ test('候选骨架的多处对齐沿用规范 SMILES，定位后可回到失败�
   expect(job.ok()).toBe(true)
   await page.reload()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  await page.getByText('高级设置',{exact:true}).click()
   await button(page,'指定骨架拆分').click()
   await page.getByText('查看失败结构或对齐位置',{exact:true}).click()
   const origin=button(page,'查看对齐 1')

@@ -1,6 +1,8 @@
+import GenerationProgress from '../GenerationProgress'
 import React from 'react'
 import {Sparkles} from 'lucide-react'
 import {needsSingleSearch} from './designGoals'
+import {transferPlan} from './DesignTransfer'
 
 const targets={
   single:['单一通式','优先展示一张能还原整批的通式，其他候选可展开比较。'],
@@ -25,6 +27,12 @@ export function DesignTargets({workspace,choice}){
   const unnecessary=single&&batch.unique<2
   const more=single&&!extended&&(!designs.single||designs.single.legacy)&&needsSingleSearch(designs.balanced)
   const hasExtension=designs.extended&&!designs.extended.legacy
+  // Count the actual destination of the series tab, never the suggested
+  // single drawing or the sum of groups with overlapping identifiers.
+  const series=designs.series?.status==='done'?designs.series:designs.balanced
+  const grouped=single&&shelf?.status==='partial'&&series?.status==='done'?
+    series.result.candidates.flatMap(c=>c.groups):[]
+  const assigned=grouped.length?transferPlan(batch.records,grouped,0,null).assigned:0
   const supplement=single&&!unnecessary&&!extended&&!designs.balanced&&design?.status==='done'&&shelf?.status==='equivalent'
   return <div className="ds-targets">
     <fieldset className="ds-goals" disabled={busy}>
@@ -42,14 +50,20 @@ export function DesignTargets({workspace,choice}){
       onClick={()=>compute(extended?'extended':'balanced')}><Sparkles size={16}/>生成候选通式</button>}
     {failed&&<><p role="alert">{designs[failed].error||'本轮计算失败。'}</p>
       <button className="button secondary" disabled={busy||!!running} onClick={()=>compute(failed)}>重试本批候选计算</button></>}
-    {running&&design?.status==='done'&&<small role="status">{running==='extended'?'正在延长搜索，保留已核对的结果…':running==='single'?'正在继续寻找单一通式…':'正在补充比较不同切分…'}</small>}
+    {running&&<GenerationProgress job={designs[running]} candidateTitle={
+      running==='extended'?'正在延长搜索，保留已核对的结果':
+      running==='single'?'正在继续寻找单一通式':
+      design?.status==='done'?'正在补充比较不同切分':'正在生成候选通式'}/>}
     {!running&&single&&!unnecessary&&design?.legacy&&<button className="text-button" disabled={busy}
       onClick={()=>compute(extended?'extended':'single')}>按新版规则重新核对</button>}
     {single&&!running&&outcomes[shelf?.status]&&<small role="status">
       {choice?.verified?.length===batch.valid&&choice.matched.length<batch.valid?
         choice.unresolved.length?'整批均可还原，拆分位置尚未核完。':'整批均可还原，请确认拆分方式。':
         choice&&choice.matched.length<batch.valid&&['equivalent','found'].includes(shelf.status)?
-        '本候选未全部还原。可展开其他候选查看完整匹配方案。':outcomes[shelf.status]}
+        '本候选未全部还原。可展开其他候选查看完整匹配方案。':
+        assigned>0&&assigned>(choice?.verified?.length??choice?.matched.length??0)?
+        <>单图只覆盖部分输入。切到「系列分组」可整套核对，已分配 {assigned} / {batch.valid} 条。</>:
+        outcomes[shelf.status]}
     </small>}
     {!running&&!design?.legacy&&more&&<button className="button secondary small" disabled={busy} onClick={()=>compute('single')}>继续寻找单一通式</button>}
     {!running&&supplement&&<button className="text-button" disabled={busy} onClick={()=>compute('balanced')}>补充比较其他切分</button>}

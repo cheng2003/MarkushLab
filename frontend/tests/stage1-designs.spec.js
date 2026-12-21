@@ -41,6 +41,7 @@ test('比较候选，修改闭环通式，续算时不改当前稿', async({page
   await drawing.getByText('原子变量 X（选填）').click()
   await expect(drawing.getByLabel('X 位取值')).toHaveValue(/X1=/)
   await button(drawing,'关闭').click()
+  await page.getByText('高级设置',{exact:true}).click()
   await button(page,'自定义通式并批量拆分').click()
   await expect(input).toHaveValue('')
   await button(drawing,'关闭').click()

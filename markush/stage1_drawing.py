@@ -280,6 +280,45 @@ def drawing_context(rules, decisions, history):
     return dict(protected=sorted(protected), history=history)
 
 
+def matching_assignments(formula, groups, context):
+    """Only a single unchanged destination can preserve the old port numbering."""
+    from .site_equivalence import free_permutations
+    permutations = free_permutations(formula)
+    if not permutations:
+        return {}
+    candidates = [g for g in groups if _eligible(g) and not g.get("pins")]
+    matches = [g for g in candidates if same_formula(g, formula)]
+    blocked = set(context.get("protected", ())) | context.get("history", {}).keys()
+    if matches:
+        if len(matches) != 1:
+            return {}
+        return {k: parts for k, parts in matches[0]["assignments"].items() if k not in blocked and parts}
+
+    # Other R numbers can change without invalidating an independent pair.
+    # Keep every interchangeable port fixed. Never infer a correspondence
+    # between two differently numbered sets of interchangeable siblings.
+    fixed = frozenset(permutations[0])
+    mapped = []
+    for group in candidates:
+        old = free_permutations(dict(group, partial_evidence={}))
+        if old and old[0].keys() == fixed and (mapping := site_map(group, formula, fixed=fixed)):
+            mapped.append((group, mapping))
+    if len(mapped) != 1:
+        return {}
+    source, mapping = mapped[0]
+    return {key: new for key, parts in source["assignments"].items()
+            if key not in blocked and parts and (new := remap_terms(parts, mapping))}
+
+
+def fold_assignments(group, rows, auto, pending, *, existing, preferred, protected):
+    """Use the same ownership proof for a representative trial and its drawing."""
+    from .site_equivalence import collapse
+    if existing and not preferred:
+        return []
+    return collapse(group, rows, auto, pending, protected=protected,
+                    preferred=preferred, require_match=existing)
+
+
 def _reference_hints(group, auto, families, history):
     """Show only actual, complete, independent references. Hints never preselect options."""
     if not auto or not families:
@@ -340,10 +379,9 @@ def catalog(payload):
     # substitute a newly inferred cut for a previous deliberate choice.
     active = [r for r in rows if r["id"] not in protected and not r["problems"]]
     auto, undecided = solve_rows(group, active)
-    from .site_equivalence import collapse
-    # Preserve old choices on an existing draft, protected rows and all user pins.
-    if not (payload.get("pins") or payload.get("expected_head") or protected or payload["history"]):
-        collapse(group, active, auto, undecided)
+    bound = dict(group, pins=payload["pins"]) if payload.get("pins") else group
+    fold_assignments(bound, active, auto, undecided, existing=bool(payload.get("expected_head")),
+                     preferred=payload.get("matching_assignments"), protected=payload["history"])
     reopened = None
     if history and auto:
         from .drawing_alternatives import reopen_scope_family

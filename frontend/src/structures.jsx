@@ -1,7 +1,7 @@
 import { formulaStatus, poll, readFormula } from './workspace/tasks'
 import template from './molecules-template.xlsx?url'
 import { reviewLabel } from './workspace/status'
-import React, { useEffect, useId, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Atom, ChevronLeft, ChevronRight, Check, CircleAlert, Download, FileText, FlaskConical, Layers, Pencil, ZoomIn } from 'lucide-react'
 import { api, revisionWordUrl, fileUrl, issueName, kindName, stageName } from './api'
 import { ActionStatus, Badge, Busy, Empty, Modal, Mol } from './common'
@@ -58,9 +58,8 @@ function useTotalResponse(path, job) {
   return job?.status==='done'&&response?.id===job.id&&response.path===path ? response : null
 }
 
-export default function StructureTools({ project,mode,direct,data,initialLine,decision,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onSaved,onLayering,afterReview,onRestore }) {
+export default function StructureTools({ project,mode,direct,data,initialLine,decision,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onSaved:commit,onLayering,afterReview,onRestore }) {
   const root='/projects/'+project
-  const drawingEntryId=useId()
   const navigationRef=useRef(null)
   const differencesRef=useRef(null)
   const {saveChange,confirmation}=useStage1Save(root)
@@ -172,6 +171,11 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
   const traceRevision=previewVersion?.revision.id
   const {activeTarget,activeHighlight,locateAssignment}=forRevision(row,traceRevision)
   const stage1Structure=!version||version.revision.stage===1
+  function onSaved(result,note,position) {
+    return commit(result,note,{
+      line:row?.line,paperOpen:navigationRef.current?.isPaperOpen()??false,...position,
+    })
+  }
   // A trace points into the original SMILES. Candidate alignments instead index
   // the canonical SMILES, whose atom order may be completely different.
   const candidateAlignment=activeHighlight?.order==='key'
@@ -365,7 +369,7 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
       const result=await api(root+'/revisions/'+revisionId+'/assignment-decisions',{method:'POST',body:{action,lines}})
       const note=action==='lock'?'已锁定 '+lines.length+' 条拆分位置':
         action==='clear'?'已解除 '+lines.length+' 条拆分设置':'已忽略 '+lines.length+' 条历史拆分位置'
-      await onSaved(result,note,{action,line:row?.line,...position})
+      await onSaved(result,note,{action,...position})
     } finally { setBatchTask(null) }
   } : null
   const uniqueGroupById=new Map()
@@ -501,7 +505,7 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
               {version ? (stage1Structure ? '编辑通式与组合规则' : '编辑规则') : '手动生成草稿'}
             </button>
           )}
-          {mode==='rules'&&canDraw&&<section aria-label="整批手绘" id={drawingEntryId} tabIndex={-1}>
+          {mode==='rules'&&canDraw&&<section aria-label="整批手绘">
             <button type="button" className="button secondary small" disabled={drawingDisabled}
               onClick={()=>drawingRef.current?.openBlank()}><Pencil size={15}/>自定义通式并批量拆分</button>
           </section>}
@@ -572,7 +576,7 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
         disabled={switchingScheme||versionSwitching} onEdit={canDraw&&!batchAction&&!stage1CoverageBusy?editDesign:null}/>}
     <section className="panel workspace-panel" aria-label="结构与权利要求">
       {/* Incoming comparisons can replace the toolbar while the user is drawing. */}
-      {canDraw&&<ProjectDrawing {...{root,batch,version,drawingRef,openEditor,onSaved}}
+      {canDraw&&<ProjectDrawing {...{root,batch,version,drawingRef,openEditor}} onSaved={result=>onSaved(result)}
         autoAdvice={data.chain_ai_auto} initialFormula={followUp?.formula} disabled={drawingDisabled}/>}
       {batchTask?.kind==='scaffolds'&&<ActionStatus floating>正在提交骨架生成任务…</ActionStatus>}
       {batchTask?.kind==='assignments'&&<ActionStatus floating>正在更新 {batchTask.count} 条分子拆分结果…</ActionStatus>}
@@ -580,7 +584,7 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
       {stage1Structure&&mode==='rules'&&!old&&(!version||!outcome)&&
         <p className="notice" role="status">{formulaStatus(version)}</p>}
       {stage1Structure&&mode==='rules'&&version&&outcome ? <TotalFormulaComparison actions={!old&&!previewingTotal&&!viewingGroupedReference?
-        <details className="v2-replace"><summary>高级设置</summary>{toolbar}</details>:toolbar} key={batch?.id||project}
+        <details key="scheme-actions" className="v2-replace"><summary>高级设置</summary>{toolbar}</details>:toolbar} key={batch?.id||project}
       expanded={expandedSchemes} setExpanded={setExpandedSchemes}
       {...{root,version,refresh,viewingUnique,outcome,alreadyUnique,groupedReference,schemes}}
       switchingScheme={switchingScheme||versionSwitching}
@@ -678,7 +682,7 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
             <div className="draft-placeholder"><i/><i/><i/></div></>}
         </div>}
       </div>
-      {draft&&<Stage1ClaimPreview foldPaper={mode==='approval'||mode==='assignments'||(mode==='rules'&&stage1Structure&&!!outcome)} initialPanel={mode==='approval'?'checks':mode==='assignments'?'trace':null} navigationRef={navigationRef} key={previewVersion.revision.id+':'+(showingAssisted?'assisted':previewingTotal?'total':'saved')}
+      {draft&&<Stage1ClaimPreview paperOpen={decision?.paperOpen} foldPaper={mode==='approval'||mode==='assignments'||(mode==='rules'&&stage1Structure&&!!outcome)} initialPanel={mode==='approval'?'checks':mode==='assignments'?'trace':null} navigationRef={navigationRef} key={previewVersion.revision.id+':'+(showingAssisted?'assisted':previewingTotal?'total':'saved')}
         {...{draft,source}} version={previewVersion} outcome={previewVersion.job.result}
         selectedGroup={group?.name} onSelectGroup={selectDraftGroup} onLocate={locateAssignment}
         onEditFigure={editVisibleFigures ? (item,fragment,location,initialMode)=>openDraftFigure(item,fragment,previewingTotal,location,initialMode) : undefined}
@@ -744,7 +748,8 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
             ? '分子分组无差异' : `${issueCount||otherReasons.length} 项待确认`}
         </Badge></div>
         {followUp&&<div className="list-row"><span>{followUp.text}</span>
-          <a href={'#'+drawingEntryId}>返回手绘继续核对</a></div>}
+          <button type="button" className="text-button" disabled={drawingDisabled}
+            onClick={()=>drawingRef.current?.openBlank()}>返回手绘继续核对</button></div>}
         {job && ['queued','running'].includes(job.status)&&!version&&<div className="panel-padding"><Busy>{job.progress}</Busy></div>}
         {!hasFindings&&!scope&&<Empty title="暂无差异或待确认项" Icon={Check}/>}
         {hasFindings&&<div className="findings">

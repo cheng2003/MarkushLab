@@ -45,7 +45,7 @@ async function sample(page, name, {history=false, incomplete=false, named=false}
   const current = history ? await save('标题修订后',first.id) : first
   await page.reload()
   await button(page,'版本记录').click()
-  await page.locator('.list-link').filter({hasText:current.short}).click()
+  await page.locator('[data-version="'+current.id+'"]').click()
   await expect(page.locator('.revision-identity, .revision-review')).toHaveCount(0)
   await expect(draftOf(page).getByRole('link',{name:/^导出.*Word$/})).toHaveAttribute('href',new RegExp(current.id+'/word'))
   return {root,current,first}
@@ -94,27 +94,27 @@ test('历史版本读取中和失败后不能编辑、复核或导出前一版�
   await button(page,'版本记录').click()
   await page.getByRole('button',{name:/历史样本/}).click()
   try {
-    await expect(page.getByText('正在打开版本 '+first.short+'…')).toBeVisible()
+    await expect(page.getByText('正在打开历史稿…')).toBeVisible()
     await unavailable()
   } finally { release() }
   const error=page.getByRole('alert')
-  await expect(error).toContainText('版本 '+first.short+' 加载失败')
+  await expect(error).toContainText('历史版本加载失败')
   await expect(page.getByText('工作台在线')).toHaveCount(0)
   await unavailable()
   await page.screenshot({path:info.outputPath('history-error.png')})
   await button(error,'重试').click()
-  await expect(page.getByText('查看历史稿 '+first.short)).toBeVisible()
+  await expect(page.getByText('历史稿 · 只读')).toBeVisible()
   const link=draft.getByRole('link',{name:/导出.*Word/})
   await expect(link).toHaveAttribute('href',new RegExp(first.id+'/word'))
   await page.route('**'+current.path,fail,{times:1})
   await button(page,'返回当前稿').click()
-  await expect(error).toContainText(current.short+' 加载失败')
+  await expect(error).toContainText('当前稿加载失败')
   await unavailable()
-  await button(error,'返回已载入版本 '+first.short).click()
-  await expect(page.getByText('查看历史稿 '+first.short)).toBeVisible()
+  await button(error,'返回已载入版本').click()
+  await expect(page.getByText('历史稿 · 只读')).toBeVisible()
   await expect(link).toHaveAttribute('href',new RegExp(first.id+'/word'))
   await button(page,'返回当前稿').click()
-  await expect(page.getByText('查看历史稿 '+first.short)).toHaveCount(0)
+  await expect(page.getByText('历史稿 · 只读')).toHaveCount(0)
   await expect(link).toHaveAttribute('href',new RegExp(current.id+'/word'))
 })
 
@@ -125,7 +125,7 @@ test('未分配的输入与原始结构缺失导致未评估分开计数，不�
   const checks=draft.getByRole('region',{name:'核验详情'})
   await expect(checks).toContainText('变量分配 · 未分配 1 条，位置未评估 1 条')
   await expect(checks).not.toContainText('变量分配 · 通过')
-  await expect(draft.getByText('程序核验通过')).toHaveCount(0)
+  await expect(draft.getByText(/^结构核验通过/)).toHaveCount(0)
   await checks.screenshot({path:info.outputPath('unassigned.png')})
 })
 
@@ -133,7 +133,7 @@ test('恢复历史版已保存但读取项目失败时，显示回执并避免�
   const {root,first} = await sample(page,'版本保存后断线',{history:true})
   await button(page,'版本记录').click()
   await page.getByRole('button',{name:/历史样本/}).click()
-  await button(page,'恢复为此版本').click()
+  await button(page,'按此版恢复为新版本').click()
   const before=await (await page.request.get(root)).json()
   await page.route('**'+root+'/workspace',fail,{times:1})
   const [response]=await Promise.all([
@@ -143,7 +143,7 @@ test('恢复历史版已保存但读取项目失败时，显示回执并避免�
   expect(response.ok()).toBe(true)
   const {revision_id}=await response.json()
   const notice=page.getByRole('alert')
-  await expect(notice).toContainText(revision_id.slice(0,8)+' 已保存，无需重复保存')
+  await expect(notice).toContainText('已保存，无需重复保存')
   await expect(draftOf(page)).toHaveCount(0)
   await expect(button(page,'确认恢复')).toHaveCount(0)
   await button(notice,'重试').click()
@@ -159,7 +159,7 @@ for (const named of [false,true]) {
   test('Word 返回 '+format+' 时真实展示导出格式和复核状态',async({page},info)=>{
     const {current}=await sample(page,'导出核对 '+format,{named})
     const draft=draftOf(page)
-    await expect(button(draft,'程序核验通过')).toBeVisible()
+    await expect(draft.getByRole('button',{name:/^结构核验通过/})).toBeVisible()
     await expect(page.locator('.revision-identity, .revision-review')).toHaveCount(0)
     let state='待核对稿'
     if (!named) {
@@ -169,6 +169,8 @@ for (const named of [false,true]) {
       }})
       expect(reviewed.ok()).toBe(true)
       await page.reload()
+      await button(page,'版本记录').click()
+      await page.locator('[data-version="'+current.id+'"]').click()
       state='已确认稿'
     }
     const [response,download]=await Promise.all([

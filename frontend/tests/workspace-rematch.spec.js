@@ -1,0 +1,65 @@
+import {expect,test} from '@playwright/test'
+import {beginProvided,recognizeFormula} from './fixtures/workspace-import.js'
+
+test.skip(process.env.MARKUSH_LOCAL_ONLY!=='1','Isolated workspace only')
+test.use({actionTimeout:15000})
+const button=(scope,name)=>scope.getByRole('button',{name,exact:true})
+const permission=page=>page.getByLabel(/本机无法判定时允许/)
+
+test('同一通式保存重载后按原图匹配，等价取值不逐条重选',async({page},info)=>{
+  const {issues,head}=await beginProvided(page,info,'ID,SMILES\na,NC(F)(Cl)O\nb,NC(Cl)(Br)O\nc,NC(F)(I)O\n')
+  await recognizeFormula(page,'NC([*:2])([*:8])O')
+  await button(page,'匹配全部化合物').click()
+  const results=page.locator('.drawing-results')
+  await expect(results).toContainText('自动匹配 3 条')
+  await expect(permission(page)).toHaveCount(0)
+  const create=button(page,'创建基础稿')
+  const check=button(page,'检查保存影响')
+  await expect(create.or(check).first()).toBeVisible()
+  if(!await create.isVisible())await check.click()
+  await create.click()
+  await expect(page.getByRole('table',{name:'取代基结构矩阵'})).toBeVisible()
+  const before=await head()
+  expect(before).toBeTruthy()
+  await page.reload()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+  const report=page.waitForResponse('**/drawing/assist')
+  await button(page,'按原图重新匹配').click()
+  expect((await (await report).json()).question_count).toBe(0)
+  await expect(results).toContainText('自动匹配 3 条')
+  await expect(results.locator('.drawing-family')).toHaveCount(0)
+  expect(await head()).toBe(before)
+  expect(issues).toEqual([])
+})
+
+test('主画布建议需要本次授权，默认本机试算，重载不会重发',async({page},info)=>{
+  for(const [url,key] of [['**/api/projects/*/workspace','chain_ai_auto'],['**/drawing','ai_available']]){
+    await page.route(url,async route=>{
+      const response=await route.fetch()
+      await route.fulfill({response,json:{...await response.json(),[key]:true}})
+    })
+  }
+  const calls=[]
+  await page.route('**/drawing/compare',async route=>{
+    calls.push(route.request().postDataJSON())
+    await route.fulfill({json:{note:'本地模拟建议',trials:[],rounds:1}})
+  })
+  const {issues,head}=await beginProvided(page,info,'ID,SMILES\nA,N#Cc1cc(Cl)cc(CO)c1\nB,N#Cc1cc(Cl)cc(CN)c1\n')
+  await recognizeFormula(page,'N#Cc1cc(Cl)cc([*:17][*:26][*:32])c1')
+  await button(page,'匹配全部化合物').click()
+  await button(page,'拆分设置').click()
+  await expect(permission(page)).not.toBeChecked()
+  expect(calls).toEqual([])
+  await page.getByLabel('拆分要求（选填）').fill('靠近母核只留一小段，第二段不占原子')
+  await permission(page).check()
+  await button(page,'预览批量拆分结果').click()
+  await expect.poll(()=>calls.length).toBe(1)
+  expect(calls[0]).toMatchObject({interpret:true,use_model:true,include_structures:false})
+  await button(page,'拆分设置').click()
+  await expect(permission(page)).not.toBeChecked()
+  await page.reload()
+  await expect(button(page,'我已有通式')).toBeVisible()
+  expect(calls).toHaveLength(1)
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})

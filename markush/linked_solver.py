@@ -2,7 +2,7 @@
 from collections import defaultdict
 from contextlib import contextmanager
 from functools import lru_cache
-from rdkit import Chem
+from rdkit import Chem, rdBase
 from .ai_preview import checkpoint
 from .term_semantics import CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain
 from .chemistry import atom_variable_count, molecule, rebuild, serialize_draft_mol, split_linked_r_values
@@ -12,6 +12,43 @@ from .linked_positions import ring_hydrogen_cuts
 
 def chain_sites(edges):
     return list(dict.fromkeys(site for edge in edges for site in (edge.near_site, edge.far_site)))
+
+
+def single_anchor_fragment(parts, edge, linked):
+    """Rejoin a linked assignment or extract its unsplit precursor, preserving unrelated terms."""
+    if linked:
+        pair = [next((p for p in parts if p.startswith(site + "=")), None)
+                for site in chain_sites(linked)]
+        if not all(pair):
+            raise ValueError("没有完整的相连取值。")
+        combined = molecule(pair[0].split("=", 1)[1])
+        for part in pair[1:]:
+            combined = Chem.CombineMols(combined, molecule(part.split("=", 1)[1]))
+        with rdBase.BlockLogs():
+            joined = Chem.molzip(combined)
+            if Chem.SanitizeMol(joined, catchErrors=True):
+                raise ValueError("原切口不能无损合并。")
+            fragment = molecule(Chem.MolToSmiles(Chem.RemoveHs(joined)))
+        ordinary = [s for s in parts if s not in pair]
+    else:
+        matches = []
+        for part in parts:
+            if "=" in part and part.startswith("X"):
+                continue
+            mol = molecule(part)
+            if mol is None:
+                continue
+            ports = [a.GetAtomMapNum() for a in mol.GetAtoms() if not a.GetAtomicNum()]
+            if ports == [edge.anchor]:
+                matches.append((part, mol))
+        if len(matches) != 1:
+            raise ValueError("请选择单个独立片段。联合成环或多端片段不能按单端拆分。")
+        term, fragment = matches[0]
+        ordinary = [s for s in parts if s != term]
+    if not fragment or len(Chem.GetMolFrags(fragment)) != 1 or [
+            a.GetAtomMapNum() for a in fragment.GetAtoms() if not a.GetAtomicNum()] != [edge.anchor]:
+        raise ValueError("片段的连接端不完整。")
+    return fragment, ordinary
 
 
 def skip_linker(fragment, edge):

@@ -52,7 +52,7 @@ class CorrespondingAtoms(rdFMCS.MCSAtomCompare):
                 and a.GetDegree() == b.GetDegree() == 2)
 
 
-def reference_alignment(rows, mols, deadline, *, deep=False, previous=None):
+def reference_alignment(rows, mols, deadline, *, deep=False, previous=None, preview=False):
     """Use the whole molecular environment to distinguish repeated small anchors."""
     generator = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     fingerprints = [generator.GetFingerprint(mol) for mol in mols]
@@ -67,6 +67,12 @@ def reference_alignment(rows, mols, deadline, *, deep=False, previous=None):
     # slice on difficult rows. Restore source order before scoring layouts.
     pending = set(cache.get("not_started", ()))
     schedule = sorted(range(len(mols)), key=lambda i: (rows[i]["id"] not in pending, i))
+    # Only a continued interactive search needs to fit the remaining rows
+    # into a shared preview window. Never count the reference or a cached row
+    # twice, even when the next cache hit is near the end of the schedule.
+    paced = bool(preview and cache and not deep)
+    outstanding = sum(i != reference_index and not cache.get("rows", {}).get(row["id"])
+                      for i, row in enumerate(rows)) if paced else 0
     previous_by_key = {}
     duplicate_reuse = 0
     for index in schedule:
@@ -106,8 +112,15 @@ def reference_alignment(rows, mols, deadline, *, deep=False, previous=None):
                      min(.2, .12 + max(0, complexity - 45) / (400 if len(rows)<20 else 1800)))
         # A single hard row should not starve the tail of a large batch.
         instant = time.monotonic()
-        share = (deadline-instant) / max(1, len(rows)-len(states)-len(cache.get("rows", {})))
-        params.ProgressCallback = AlignmentBudget(min(deadline, instant + min(allowance, max(.12, 2*share))))
+        if paced:
+            # Leave room for match extraction and callback latency. Recompute
+            # after each molecule so easy cases release time to harder ones.
+            window = .8 * (deadline-instant) / max(1, outstanding)
+            outstanding -= 1
+        else:
+            share = (deadline-instant) / max(1, len(rows)-len(states)-len(cache.get("rows", {})))
+            window = max(.12, 2*share)
+        params.ProgressCallback = AlignmentBudget(min(deadline, instant + min(allowance, window)))
         common = rdFMCS.FindMCS([reference, mol], params)
         query = Chem.MolFromSmarts(common.smartsString) if common.smartsString else None
         if query is None:
@@ -765,7 +778,7 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
     # Preserve a window for template fitting even when every reference match is hard.
     allowance = min(allowance, trace.get("alignment_seconds", allowance))
     alignment = reference_alignment(ordered, mols, min(deadline, started + allowance),
-                                    deep=deep, previous=previous)
+                                    deep=deep, previous=previous, preview="alignment_seconds" in trace)
     trace["alignment_ms"] = round(1000 * (time.monotonic() - started))
     trace["reused_rows"] = alignment["reused"]
     trace["reused_duplicates"] = alignment.get("duplicate_reuse", 0)

@@ -35,10 +35,11 @@ def _confirmed(report):
 def _explicit_batch(batch, records, trial, base, instruction, deadline):
     """A known preference should not stop at the per-family trial budget.
     Inspect every option on every row and verify the resulting single plan.
-    No partial result, scope expansion or uncertain match can take this path.
+    Selecting an exact boundary does not approve the scope of the resulting draft.
     """
     families = trial["families"]
-    if sum(min(len(f["options"]), MAX_TRIALS) for f in families) <= 3 * MAX_TRIALS:
+    sizes = [len(f["options"]) for f in families]
+    if max(sizes, default=0) <= MAX_TRIALS and sum(sizes) <= 3 * MAX_TRIALS:
         return [], None
     eligible = set(trial.get("cut_ids", ())) | set(trial.get("reviewed_cut_ids", ()))
     if (eligible != {row["id"] for row in records}
@@ -68,10 +69,17 @@ def _explicit_batch(batch, records, trial, base, instruction, deadline):
         plan = trial_plan(batch,None,records,None,{},[],trial,request)
     except (Stage1Conflict,ValueError,RuntimeError):
         return [], None
-    summary = plan["summary"]
-    if (set(summary["applied_ids"]) != eligible or summary.get("preference_review")
-            or summary.get("blocked_reasons") or plan["outcome"]["claim_issues"]
-            or not clean_stage1(plan["outcome"])):
+    summary, outcome = plan["summary"], plan["outcome"]
+    validation, scope = outcome["validation"], outcome["draft_scope"]
+    # A known expansion needs explicit review, just as it does for a small
+    # family. Never bypass an incomplete scope check or a chemistry issue.
+    extras_only = (scope["complete"] and scope["extra_count"] and not scope["review"]
+                   and not scope["failed_combinations"] and not scope["missing_ids"]
+                   and not scope.get("unverified_ids") and not validation["issues"]
+                   and all(ok for key, ok in validation["checks"].items() if key != "scope"))
+    if (set(summary["applied_ids"]) != eligible or set(outcome["verified_ids"]) != eligible
+            or summary.get("preference_review") or summary.get("blocked_reasons") or outcome["claim_issues"]
+            or not (clean_stage1(outcome) or extras_only)):
         return [], None
     return picks, plan
 
@@ -152,16 +160,18 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         grouped = {k for decision in shared for k in decision["ids"]}
         questions = [dict(q,ids=left) for q in questions if (left:=[k for k in q["ids"] if k not in grouped])]
     auto = set(trial["auto_ids"]) - held
-    if not plan and (auto or selections):
+    if auto or selections:
         request = DrawingPreview(**base, selections=selections, instruction=instruction)
-        plan = trial_plan(batch, previous, records, prior, history, decisions, trial, request)
+        if not plan:
+            plan = trial_plan(batch, previous, records, prior, history, decisions, trial, request)
     summary = plan["summary"] if plan else {}
     alternatives = []
     if plan and summary["extra_count"] and not summary.get("blocked_reasons"):
         from .drawing_alternatives import scope_options
         alternatives = scope_options(batch,previous,records,prior,history,decisions,trial,request,plan)
     # Only a clean, unchanged proposal may skip the extra preview click.
-    ready = (plan and not questions and not shared and not summary.get("blocked_reasons") and not summary["risks"]
+    ready = (plan and not questions and not shared and not summary["extra_count"]
+             and not summary.get("blocked_reasons") and not summary["risks"]
              and len(records) == summary["drawing_summary"]["applied"]
              and clean_stage1(plan["outcome"]))
     missing_site, refinements = None, []

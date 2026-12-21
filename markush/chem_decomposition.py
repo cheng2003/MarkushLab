@@ -229,6 +229,34 @@ def decompose_chain_length_core(records, core_text, *, name="系列", selected_i
     return {"groups": groups, "pending": pending}
 
 
+def _ring_query(bare, sites):
+    """An exocyclic double bond to a placeholder can break aromatic perception.
+
+    Search only the affected rings. Keep the original atom types, bond orders
+    outside those rings and every stereo constraint. This query proposes
+    placements only, never a replacement scaffold or a proof of identity.
+    """
+    anchors = {i for i, kind in sites if kind == Chem.BondType.DOUBLE and bare.GetAtomWithIdx(i).IsInRing()}
+    if not anchors:
+        return None
+    query = Chem.RWMol(bare)
+    changed = False
+    for ring in Chem.GetSymmSSSR(bare):
+        if not anchors.intersection(ring):
+            continue
+        indices = list(ring)
+        for a, b in zip(indices, indices[1:]+indices[:1]):
+            bond = bare.GetBondBetweenAtoms(a, b)
+            if bond.GetStereo() != Chem.BondStereo.STEREONONE or bond.GetBondDir() != Chem.BondDir.NONE:
+                continue
+            kind = bond.GetBondType()
+            if kind in (Chem.BondType.SINGLE, Chem.BondType.DOUBLE):
+                pattern = "-,:" if kind == Chem.BondType.SINGLE else "=,:"
+                query.ReplaceBond(bond.GetIdx(), Chem.BondFromSmarts(pattern))
+                changed = True
+    return query.GetMol() if changed else None
+
+
 def decompose(records, core_text, name="系列", selected_ids=None, *, collect_choices=False, join=rebuild):
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:
@@ -273,6 +301,7 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
     site_indexes = [(anchor_indexes[a.GetNeighbors()[0].GetIdx()], a.GetBonds()[0].GetBondType())
                     for a in core.GetAtoms() if a.GetAtomicNum() == 0]
     canonical = serialize_draft_mol(core)
+    ring_query = _ring_query(bare, site_indexes) if collect_choices else None
     resolved = {}
 
     def mismatch(identifier, target, reason):
@@ -293,6 +322,9 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
                 continue
         else:
             orders = mol.GetSubstructMatches(bare, uniquify=False, useChirality=True, maxMatches=128)
+            restore_ring = not orders and ring_query is not None
+            if restore_ring:
+                orders = mol.GetSubstructMatches(ring_query, uniquify=False, useChirality=True, maxMatches=128)
             ranks = Chem.CanonicalRankAtoms(mol, breakTies=False)
             matches = []
             for order in orders:
@@ -313,10 +345,23 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
             # Matching ranks of individual anchors cannot prove that complete
             # numbered bridge pairings coincide. Compare the full set of cuts.
             compare_cuts = len(distinct) > 1 or repeated or (len(matches) > 1 and len(site_indexes) > 1)
-            if collect_choices and len(orders) < 128 and compare_cuts:
+            if collect_choices and len(orders) < 128 and (compare_cuts or restore_ring):
                 from .stage1_candidates import aligned_terms
                 choices = aligned_terms(core, mol, matches, site_indexes)
             limited = len(orders) >= 128 or choices is None
+            if restore_ring and not limited and len(distinct) == 1 and len(choices) == 1:
+                try:
+                    if join(canonical, choices[0]) == row["key"]:
+                        resolved[row["id"]] = choices[0]
+                        continue
+                except ChemicalExclusion:
+                    pass
+                except (ValueError, RuntimeError):
+                    pending.append({"id": row["id"], "code": "calculation_failed",
+                                    "reason": "环上键型核对发生异常，请复核连接和立体信息。"})
+                    continue
+                pending.append(mismatch(row["id"], mol, "环上键型变化后未能按原图还原。"))
+                continue
             if not limited and repeated and len(matches) == 1 and len(choices) > 1:
                 # At a single fixed placement, specified stereochemistry can
                 # distinguish two branches even when both bonds are single.
@@ -330,7 +375,7 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
                 if len(exact) == 1:
                     resolved[row["id"]] = exact[0]
                     continue
-            if limited or len(distinct) > 1 or len(choices) > 1 or (collect_choices and repeated and not choices):
+            if restore_ring or limited or len(distinct) > 1 or len(choices) > 1 or (collect_choices and repeated and not choices):
                 reason = ("骨架对齐达到搜索上限，尚未完成归属核对。" if limited else
                           "同一骨架可产生不同 R 位归属，请手动确认。")
                 examples = list(dict.fromkeys(tuple(sorted(m)) for m in matches))

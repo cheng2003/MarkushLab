@@ -180,7 +180,7 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
     }catch(e){e.status===401?onLogout():setCopyError(e.message)}
     finally{setCopying(false)}
   }
-  const projectWorkspace={...workspace,designVisit:visit,reviewTarget,decision:route.decision,keepDecision:route.keepDecision,actor:user.id,modelEnabled:!user.local_only,
+  const projectWorkspace={...workspace,designVisit:visit,reviewTarget,decision:route.decision,keepReview:route.keepReview,actor:user.id,modelEnabled:!user.local_only,
     mergeAgent:!user.local_only&&user.workspace_agents?.merge===true,onLogout,open,navigate:changeStep}
   const loading=!header.projects||id&&!state&&!problem
   const compact=basic&&!tool&&['check','scope','document'].includes(step)

@@ -1,18 +1,11 @@
+import {openProject,openSystemPaper} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 const headers = {'X-Markush-Request':'1'}
 const button = (scope, name) => scope.getByRole('button',{name,exact:true})
 
 async function openCore(page, title, rows, groups) {
-  await page.goto('/')
-  await page.getByLabel('账号',{exact:true}).fill('browser-test')
-  await page.getByLabel('密码',{exact:true}).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await button(page,'登录').click()
-  await button(page,'新建项目').last().click()
-  await page.getByLabel('项目名称',{exact:true}).fill(title)
-  await button(page,'创建项目').click()
-  await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible()
-  const project = await page.getByRole('option',{name:title,exact:true}).getAttribute('data-project')
+  const project=await openProject(page,title)
   const root = '/api/projects/'+project
   const csv = ['id,SMILES',...rows].join('\n')
   const uploaded = await page.request.post(root+'/imports',{headers,multipart:{file:{
@@ -38,6 +31,7 @@ async function openCore(page, title, rows, groups) {
     expect((await read(revision_id)).revision.data.groups).toEqual(original.revision.data.groups)
   }
   await page.reload()
+  await openSystemPaper(page)
   const draft = page.getByRole('region',{name:/基础.*权利要求草稿/})
   await draft.locator('.draft-formula img').first().click()
   const editor = page.getByRole('dialog',{name:/编辑结构 · 式/})
@@ -99,7 +93,7 @@ for (const expand of [false,true]) {
     await expect(decision).toContainText('还原一致 1 → 1 / 3')
     await include.check()
     await expect(decision).toContainText('还原一致 1 → 3 / 3')
-    await expect(decision).toContainText('个额外结构')
+    await expect(decision).toContainText(/额外结构.*6 个/)
     await expect(decision.locator('img')).toHaveCount(1)
     await checkUnchanged()
     await button(decision,'返回画布').click()

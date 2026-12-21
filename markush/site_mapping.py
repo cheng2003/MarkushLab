@@ -30,7 +30,7 @@ def pair_groups(old_groups, new_groups):
     return paired
 
 
-def _marked_graphs(group, allow_linked):
+def _marked_graphs(group, allow_linked, fixed):
     """Each signature marks exactly one R position. Preserve real X atom maps and stereo."""
     mol = molecule(group["core"])
     if mol is None or mol.GetStereoGroups():
@@ -40,12 +40,18 @@ def _marked_graphs(group, allow_linked):
     if not allow_linked:
         labels(mol, core=True)
     sites = draft_attachment_atoms(mol)
-    for atom in sites.values():
-        atom.SetAtomMapNum(0)
+    if not fixed <= sites.keys():
+        return None
+    for number, atom in sites.items():
+        if number not in fixed:
+            atom.SetAtomMapNum(0)
     plain = Chem.MolToSmiles(mol, isomericSmiles=True)
     marked = {}
+    marker = max(fixed, default=0) + 1
     for number, atom in sites.items():
-        atom.SetAtomMapNum(1)
+        if number in fixed:
+            continue
+        atom.SetAtomMapNum(marker)
         key = Chem.MolToSmiles(mol, isomericSmiles=True)
         atom.SetAtomMapNum(0)
         if key in marked:
@@ -54,8 +60,8 @@ def _marked_graphs(group, allow_linked):
     return plain, marked
 
 
-def site_map(before, after, *, allow_linked=False):
-    """Return old -> new port numbers only for a unique, stereo-preserving correspondence."""
+def site_map(before, after, *, allow_linked=False, fixed=frozenset()):
+    """Prove a unique stereo-preserving port map, optionally holding specified labels fixed."""
     if (atom_variable_count(before) != atom_variable_count(after)
             or before.get("atom_choices") != after.get("atom_choices")):
         return None
@@ -65,10 +71,11 @@ def site_map(before, after, *, allow_linked=False):
         # A pure length-site renumbering also needs an ordered port map. An
         # ordinary SMILES comparison alone would lose the CXSMILES bounds.
         linked = allow_linked or bool(before_chains and after_chains)
-        left, right = _marked_graphs(before, linked), _marked_graphs(after, linked)
+        left, right = _marked_graphs(before, linked, fixed), _marked_graphs(after, linked, fixed)
         if not left or not right or left[0] != right[0] or left[1].keys() != right[1].keys():
             return None
         mapping = {old: right[1][key] for key, old in left[1].items()}
+        mapping.update({number: number for number in fixed})
         if {mapping[n]: bounds for n, bounds in before_chains.items()} != after_chains:
             return None
         # Finally prove the entire numbered graph, including stereocentres

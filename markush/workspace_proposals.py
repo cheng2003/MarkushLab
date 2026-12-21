@@ -293,10 +293,18 @@ def _actions(mol, body, view, mols, maps):
             yield "R+X", side, changes, None, f"保留 {a+1}—{b+1} 切口，同时处理元素差异"
 
 
-def evaluate(group, rows, *, unbound=True):
-    from .site_equivalence import collapse
+def evaluate(group, rows, *, unbound=True, constraints=None, pins=None):
     auto, pending = solve_rows(group, rows)
-    folded = collapse(group, rows, auto, pending) if unbound else []
+    folded = []
+    if unbound and pending:
+        context = constraints or {}
+        previous = context.get("previous")
+        protected = set(context.get("protected", ())) | context.get("history", {}).keys()
+        preferred = (stage1_drawing.matching_assignments(group, previous["groups"], context)
+                     if previous else None)
+        bound = dict(group, pins=pins) if pins else group
+        folded = stage1_drawing.fold_assignments(bound, rows, auto, pending, existing=bool(previous),
+                                                 preferred=preferred, protected=protected)
     ambiguous = [key for key, issue in pending.items() if issue["code"] == "ambiguous_assignment"]
     unresolved = [dict(id=key, code=item["code"], reason=item["reason"]) for key, item in pending.items()
                   if key not in ambiguous]
@@ -367,7 +375,7 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18, constrai
         pins = (_bridge_pin(mol, body, group, removed) if removed & set(body.lock)
                 else _pin(mol, body, positions, group))
         summary, auto, pending = evaluate(
-            group, rows, unbound=not (pins or locks or history or protected or constraints.get("previous")))
+            group, rows, unbound=not read_only, constraints=constraints, pins=pins)
         preserved, _ = stage1_drawing.history_protection(dict(group, assignments=auto), history)
         held = protected | preserved
         if locks and constraints.get("previous") is not None:

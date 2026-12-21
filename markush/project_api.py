@@ -9,7 +9,7 @@ from . import stage1_assist
 from . import scope_progress
 from . import workbuddy_sdk
 from .deepseek_layering import available as deepseek_available
-from .linked_r_batch import CHAIN_AI_SETTING
+from .linked_r_batch import chain_advice_enabled
 from .stage1_validation import RENDER_VERSION, VERSION as VALIDATION_VERSION
 from .storage import audit, decode, now, uid
 from .project_access import missing, access, scoped, evidence_rows, layering_enabled_for
@@ -166,7 +166,7 @@ def install_projects(api, store, current, workbuddy_api_available):
                     "layering_provider": provider,
                     "layering_models": layering_models.options() if provider == "workbuddy_sdk" else [],
                     "layering_default_model": layering_models.DEFAULT_MODEL if provider == "workbuddy_sdk" else None,
-                    "chain_ai_auto": sdk_ready and (store.root / CHAIN_AI_SETTING).is_file(),
+                    "chain_ai_auto": chain_advice_enabled(store.root),
                     "pdf_vision_available": pdf_vision.enabled(),
                     "ai_queue": workbuddy_sdk.queue_status(),
                     "stage1_model_available": stage1_assist.available()}

@@ -54,6 +54,11 @@ INTERACTIVE_MODEL_SECONDS = 120
 BACKGROUND_MODEL_SECONDS = 300
 
 
+def chain_advice_enabled(root):
+    """Expose the single-use opt-in only when the installation can honor it."""
+    return (root / CHAIN_AI_SETTING).is_file() and workbuddy_sdk.available()
+
+
 def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=None, independent=False):
     """Apply only uniquely verified cuts, or one explicitly selected cut for a review group."""
     return linked_solver.chain_split_plan(group, records, edges, review_cut=review_cut,

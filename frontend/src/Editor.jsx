@@ -265,6 +265,14 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     if(!canvasDraft||!ready||!isBatch||!ketcher)return
     let timer,active=true
     const queue=()=>{
+      // A delayed load notification is not an edit. Never suppress a changed
+      // X domain, pin, or an undo after the user has started editing.
+      if(!draftVersion.current&&initialDrawing.current&&
+          draftSettings.current.choices===choices&&draftSettings.current.pins===pins){
+        try{
+          if(drawingBody(ketcher)===initialDrawing.current)return
+        }catch{/* An unreadable canvas still needs the normal unsaved-change guard. */}
+      }
       clearTimeout(timer)
       const sequence=++draftVersion.current
       setDraftStatus('改动尚未试算 · 正在暂存…')
@@ -565,6 +573,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     }
     const ketcher = instance.current
     if (!ketcher?.editor) return
+    ketcher.editor.hover(null)
     const sel = ketcher.editor.selection()
     const selectedAtoms = sel?.atoms || []
     if (!selectedAtoms.length) {
@@ -630,8 +639,10 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     if (duplicateId!==null) {
       let next=1
       while(occupiedPorts.has(next))next++
-      ketcher.editor.selection({atoms:[duplicateId,aid]})
-      setError('画布中已存在变量 '+label+'，已选中两个位置。请重新选中要修改的位置并换用其他名称，例如 R'+next+'。')
+      // Keep the edit target selected. Adding the occupied atom to the selection
+      // turns a corrected name into a multi-atom cut on the next Apply.
+      ketcher.editor.hover({map:'atoms',id:duplicateId})
+      setError('画布中已存在变量 '+label+'。请为选中位置换个名称，例如 R'+next+'。')
       return
     }
     const isNativeR = rNum >= 1 && rNum <= 32 && !portInUseByOther && (siteNum === 0 || siteNum === rNum)
@@ -948,7 +959,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
           if (value) {
             await setMolecule(value)
             // The opened structure is the starting point for Undo, not an edit.
-            if (representativeId) {
+            if (representativeId || canvasDraft) {
               initialDrawing.current=drawingBody(ketcher)
             }
             ketcher.editor.clearHistory()

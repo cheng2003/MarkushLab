@@ -1,4 +1,4 @@
-import {openProject,importDraft} from './fixtures/project.js'
+import {openProject,importDraft,openAdvanced} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 const button=(root,name)=>root.getByRole('button',{name,exact:true})
@@ -34,6 +34,7 @@ test('操作等待提示区分本机与模型，失败后可重试，导出后�
   } finally { release() }
   await download
   await expect(status).toHaveCount(0)
+  await openAdvanced(page)
   await button(page,'自定义通式并批量拆分').click()
   const modal=page.getByRole('dialog',{name:'自定义通式并批量拆分'})
   await modal.getByLabel('整批通式 SMILES').fill('N#Cc1cc(Cl)cc([*:17][*:26][*:32])c1')
@@ -89,8 +90,8 @@ test('操作等待提示区分本机与模型，失败后可重试，导出后�
 test('三种办公视口的双图、编号切换及权利要求覆盖范围快捷核对',async({page},info)=>{
   await start(page,'双图与组合入口','P1,Fc1nccc(C)c1\nP2,CCc1ccnc(F)c1\nP3,Cc1ccnc(Cl)c1')
   const overview=page.locator('.stage1-overview')
-  await expect(overview).toContainText('可还原原分子 3 / 3')
-  await expect(overview).toContainText('草稿覆盖分子 3 / 3')
+  await expect(overview).toContainText('整稿还原 3 / 3')
+  await expect(overview).toContainText('系统正文覆盖 3 / 3')
   await expect(button(overview,'查看权利要求覆盖范围')).toHaveAttribute('title',/输入以外的结构/)
   await expect(overview).not.toContainText('输入以外的结构')
   await expect(overview).not.toContainText(/已核|已核完|额外结构|4 \/ 4 组/)
@@ -123,6 +124,8 @@ test('三种办公视口的双图、编号切换及权利要求覆盖范围快�
   await expect(dialog.getByRole('img')).toHaveAttribute('src',await example.getByRole('img').getAttribute('src'))
   await page.keyboard.press('Escape')
   await button(overview,'查看权利要求草稿').click()
+  await expect(page.locator('.draft-paper')).toBeVisible()
+  await expect(page.locator('.draft-inspector')).toBeHidden()
   await expect(page.getByRole('link',{name:'导出待核对稿 Word'})).toBeInViewport()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/取代基核对/}).click()
   await button(page,'稿件审核').click()

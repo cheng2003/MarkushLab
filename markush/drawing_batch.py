@@ -13,7 +13,8 @@ from .chemistry import (atom_variable_count, direct_bond_type, molecule, rebuild
                         serialize_draft_mol, split_linked_r_values)
 from .linked_positions import choose_cut_for_strategy, segment_fragment_units
 from .linked_review import chain_cut_end
-from .linked_solver import chain_sites, chain_split_plan, matches_before_chain_extension, verified_cut
+from .linked_solver import (chain_sites, chain_split_plan, matches_before_chain_extension,
+                            single_anchor_fragment, verified_cut)
 from .linked_topology import linked_r_chain, linked_r_components
 from .stage1_candidates import MAX_ROW_CHOICES
 from .stage1_mutations import combo_key, remap_ports
@@ -165,7 +166,6 @@ class BatchCuts:
 
     def _start(self, key, row, item, options):
         """Return unchanged terms, fixed near fragments and the remaining original tail."""
-        from .workspace_cut import _fragment
         if key in self.sources:
             src = self.sources[key]
             before = src["assignments"][key]
@@ -177,10 +177,10 @@ class BatchCuts:
             return ordinary,tuple(values[s] for s in self.sites[:len(old)]),values[self.sites[len(old)]]
         initial = item.get("unsplit")
         if initial:
-            fragment,ordinary = _fragment(initial,self.chain[0],False)
+            fragment, ordinary = single_anchor_fragment(initial,self.chain[0],False)
         else:
             # A supplemental direct link may have reopened a previously unique cut.
-            fragment,ordinary = _fragment(options[0],self.chain[0],self.chain)
+            fragment, ordinary = single_anchor_fragment(options[0],self.chain[0],self.chain)
         return combo_key(ordinary),(),Chem.MolToSmiles(fragment, isomericSmiles=True)
 
     def _tail_choices(self, row, ordinary, prefix, tail):

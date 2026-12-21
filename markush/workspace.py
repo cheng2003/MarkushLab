@@ -5,6 +5,7 @@ from fastapi import Depends, HTTPException
 from pydantic import Field
 
 from .contracts import Strict
+from .linked_r_batch import chain_advice_enabled
 from .stage1_api.selection import Choices, StructurePin
 from .storage import audit, decode, encode, enqueue, now, uid
 from .work import save_first_groups
@@ -91,7 +92,8 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
             state = access(db, project, user)
             batch = state["batch_id"]
             result = {"project": dict(state), "batch": None, "design": None, "cursor": None,
-                      "layering_enabled": layering_enabled_for(user)}
+                      "layering_enabled": layering_enabled_for(user),
+                      "chain_ai_auto": chain_advice_enabled(store.root)}
             if not batch:
                 return result
             source = scoped(db, "batches", project, batch)

@@ -14,7 +14,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
                                              onEditFigure, onEditLinked, linkedSplitPath, onRemoveSplit, wordPath, schemeLabel,
                                              comparing, totalCheck, alignment, chainAiJob, chainReport, onApplyChain,
                                              onSaveChainRepair, onToggleLimits, limitsPath, limitsBusy: editing, limitsEnabled,
-                                             continuationPath, onScopeRefresh, onScopeRunning, issueCount = 0, coreGroups = [], onReviewCore, initialPanel = null, foldPaper=false }) {
+                                             continuationPath, onScopeRefresh, onScopeRunning, issueCount = 0, coreGroups = [], onReviewCore, initialPanel = null, foldPaper=false, paperOpen=false }) {
   const [fragment, setFragment] = useState(null)
   const [removingSplitId, setRemovingSplitId] = useState(null)
   const [removeError, setRemoveError] = useState('')
@@ -62,10 +62,11 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     })
   }
   useImperativeHandle(navigationRef,()=>({
+    isPaperOpen() { return !!paperToggle.current?.open },
     showDocument() {
+      setPanel(null)
       if(paperToggle.current)paperToggle.current.open=true
-      const target=paperToggle.current||documentHead.current
-      target?.scrollIntoView({block:'start'})
+      requestAnimationFrame(()=>documentHead.current?.scrollIntoView({block:'start'}))
     },
     showScope() { if (scope) showInspector('scope') },
     showChecks() { showInspector('checks') },
@@ -362,7 +363,7 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         </span>)}
       </div>
     </div>}
-    {foldPaper?<details ref={paperToggle} className="draft-paper-fold">
+    {foldPaper?<details ref={paperToggle} open={paperOpen} className="draft-paper-fold">
       <summary>查看完整系统稿</summary>
       {onEditFigure&&<p className="muted">点片段图编辑，悬停可拆子位点。</p>}
       {paper}

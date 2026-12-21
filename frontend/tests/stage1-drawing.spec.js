@@ -1,4 +1,4 @@
-import {openProject,waitJob} from './fixtures/project.js'
+import {openProject,waitJob,openAdvanced,openSystemPaper,openScaffold,enableMockModelUI} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 const headers = {'X-Markush-Request':'1'}
@@ -114,11 +114,11 @@ async function batch(page,title,rows,auto=false) {
   const input = modal.getByLabel('整批通式 SMILES')
   async function open(core) {
     await page.reload()
-    const entry=button(page,'自定义通式并批量拆分')
-    const advanced=button(page,(await head())?'比较通式方案':'指定骨架拆分')
-    await expect(entry.or(advanced)).toBeVisible()
-    if(await advanced.isVisible())await advanced.click()
-    await entry.click()
+    if(await head()){
+      await openSystemPaper(page)
+      await openAdvanced(page)
+    }else await openScaffold(page)
+    await button(page,'自定义通式并批量拆分').click()
     await input.fill(core)
   }
   async function post(control,suffix) {
@@ -146,7 +146,7 @@ async function batch(page,title,rows,auto=false) {
     return plan
   }
   async function apply(plan) {
-    const {request,response} = await post(button(confirm,'确认保存新版本'),'/apply')
+    const {request,response} = await post(confirm.getByRole('button',{name:/^(确认保存新版本|按 \d+ 式保存)$/}),'/apply')
     expect(request).toMatchObject({
       preview_id:plan.response.preview_id, expected_head:plan.request.expected_head, confirmed:true,
     })
@@ -163,6 +163,7 @@ async function batch(page,title,rows,auto=false) {
 }
 
 test('图片识别等待中关闭编辑器，只中止本张图片并保留整批输入',async({page})=>{
+  await enableMockModelUI(page)
   const {head,modal,open,input}=await batch(page,'关闭图片识别',chainRows)
   await open(chain)
   await button(modal,'绘制通式').click()
@@ -331,7 +332,7 @@ test('填写 X 位后请求使用明示元素，修改通式后旧结果不能�
   await expect(modal.getByText(/多位用分号分隔，如 X1=CH\/N；X2=O\/S/)).toBeVisible()
   await atoms.fill('X1=CH/N X2=O/S')
   await button(modal,'预览批量拆分结果').click()
-  await expect(modal.getByRole('alert')).toContainText('多位用分号分隔')
+  await expect(modal.getByRole('alert')).toContainText('不同位置之间用分号')
   await page.screenshot({path:test.info().outputPath('atom-separator.png')})
   await atoms.fill('X1=C/Z')
   await button(modal,'预览批量拆分结果').click()
@@ -340,7 +341,7 @@ test('填写 X 位后请求使用明示元素，修改通式后旧结果不能�
   const {request,result} = await run()
   expect(request.atom_choices).toEqual({X1:['C','N']})
   expect(result.auto_ids.slice().sort()).toEqual(['A','B'])
-  await button(modal,'修改通式和偏好').click()
+  await button(modal,'拆分设置').click()
   await input.fill('N#Cc1ccc([*:12])cc1')
   await expect(results).toHaveCount(0)
   await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toHaveCount(0)
@@ -386,6 +387,7 @@ test('双相连首绘可统一选择位置，跨类切换保留逐类决定、�
   const first = result.families[0]
   const afterRing = result.position_choices.find(p=>p.id==='after_first_ring')
   const choice = first.options.findIndex(o=>o.key===afterRing.options_by_id.A)
+  await button(results,'查看或调整例外').click()
   await button(results,'采用拆分方式 '+(choice+1)+'（1 条）').click()
   await expect(positions.locator('option').filter({hasText:'与已选相符'})).not.toHaveCount(0)
   await expect(positions.locator('option').filter({hasText:'条与已选不同'})).not.toHaveCount(0)
@@ -418,15 +420,16 @@ test('默认导入分开报告手绘和沿用原组，重开后仍能定位去�
   const {open,run,results,preview,apply,confirm} = await batch(page,'手绘与全稿的分母',rows,true)
   await open(base('[*:7][*:9]'))
   await run()
-  const stats = '本图拟采用 1 / 4 · 结构还原 4 / 4 · 沿用原组 3 条'
+  const stats = '本图拟采用 1 / 4 · 整稿还原 4 / 4 · 未匹配中 1 条沿用原式 · 另有 2 条沿用原式'
   await expect(results.getByText(stats)).toBeVisible()
   const plan = await preview()
   await expect(confirm.locator('.drawing-metrics')).toContainText('本图拟采用 1 / 4')
-  await expect(confirm.locator('.drawing-metrics')).toContainText('结构还原 4 / 4')
-  await expect(confirm.locator('.drawing-summary summary')).toContainText('沿用原组 3 条')
+  await expect(confirm.locator('.drawing-metrics')).toContainText('整稿还原 4 / 4')
+  await expect(confirm.locator('.drawing-summary summary')).toContainText(/暂未匹配 1 条，均沿用原式.*另有 2 条沿用原式/)
   await apply(plan)
   await page.reload()
-  const saved = page.getByText('本图采用 1 / 4 · 沿用原组 3 条',{exact:true})
+  await openSystemPaper(page)
+  const saved = page.getByText('本图采用 1 / 4 · 未匹配中 1 条沿用原式 · 另有 2 条沿用原式',{exact:true})
   await saved.click()
   await expect(page.getByText('保存时可还原原分子 4 / 4')).toBeVisible()
   await expect(page.locator('.drawing-breakdown p').filter({hasText:'暂未匹配 · 沿用'})).toContainText('D')
@@ -495,6 +498,7 @@ test('后台只按需请求一次翻译，例外调整后迟到结果不填入�
   await expect(results).not.toContainText('迟到的模型返回')
   await expect(modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/})).toBeDisabled()
   await page.reload()
+  await openScaffold(page)
   await button(page,'自定义通式并批量拆分').click()
   await button(modal,'恢复上次通式和候选').click()
   await expect(results).toBeVisible()
@@ -510,7 +514,7 @@ test('图中位点显示名互换后按可见名称比较和展示取值',async 
   await preference.fill('R1为亚甲基')
   await run()
   await expect(button(modal,'确认保存拆分结果')).toHaveCount(0)
-  await button(modal,'修改通式和偏好').click()
+  await button(modal,'拆分设置').click()
   await preference.fill('R2为亚甲基，R1为甲氧基')
   await run()
   await expect(button(modal,'确认保存拆分结果')).toBeVisible()
@@ -531,15 +535,15 @@ test('暂存我的偏好和例外后跨标签恢复，重新检查，不恢复�
   await results.getByText(/^逐行排除例外/).click()
   await results.getByRole('checkbox',{name:'排除 B'}).check()
   await modal.getByLabel(/锁定本次选择/).check()
-  await button(modal,'暂存并关闭').click()
+  await button(modal,'暂存并退出').click()
   await expect(modal).toHaveCount(0)
   expect(await head()).toBeNull()
   const other=await page.context().newPage()
   try {
     await other.goto(page.url())
-    // Another browser worker may have created a newer project for this account.
-    await other.getByRole('option',{name:'手绘暂存与恢复',exact:true}).click()
-    await expect(other.getByRole('heading',{name:'手绘暂存与恢复',exact:true})).toBeVisible()
+    await button(other,'切换项目').click()
+    await other.getByRole('dialog',{name:'切换项目'}).getByText('手绘暂存与恢复',{exact:true}).click()
+    await openScaffold(other)
     await button(other,'自定义通式并批量拆分').click()
     await expect(other.getByText(/暂存逐条选择 1 条，排除 1 条/)).toBeVisible()
     await button(other,'恢复暂存的选择').click()
@@ -549,9 +553,9 @@ test('暂存我的偏好和例外后跨标签恢复，重新检查，不恢复�
     await open('')
     await button(modal,'恢复暂存的选择').click()
     await expect(results).toContainText('已排除 1 条')
-    await button(other,'暂存并关闭').click()
+    await button(other,'暂存并退出').click()
     await expect(other.getByRole('dialog',{name:'自定义通式并批量拆分'})).toHaveCount(0)
-    await button(modal,'暂存并关闭').click()
+    await button(modal,'暂存并退出').click()
     await expect(modal).toContainText('另一窗口已暂存新选择')
     const plan=await preview()
     expect(plan.request).toMatchObject({excluded_ids:['B'],lock:false,instruction:text})
@@ -622,7 +626,7 @@ test('单独暂不采用在批量设置切分位置和暂存恢复之后仍有�
   await results.getByLabel('单独调整 A').selectOption('')
   await results.getByLabel('批量设置切分位置').selectOption(result.position_choices[0].id)
   await expect(results).toContainText('已明确暂不采用 1 条')
-  await button(modal,'暂存并关闭').click()
+  await button(modal,'暂存并退出').click()
   await expect(modal).toHaveCount(0)
   await open('')
   await button(modal,'恢复暂存的选择').click()
@@ -680,7 +684,7 @@ test('首绘同时保存前检查已列组合，明确选择后只生成一个�
   const plan=await preview()
   const checkbox=confirm.getByRole('checkbox',{name:/限制变量组合/})
   await expect(checkbox).not.toBeChecked()
-  await expect(confirm).toContainText('清单外结构 6 个')
+  await expect(confirm).toContainText(/额外结构.*共发现 6 个/)
   await checkbox.check()
   await button(confirm,'返回修改').click()
   expect(await head()).toBeNull()
@@ -713,6 +717,7 @@ test('大域续算支持暂停、刷新和恢复且不改正文',async ({page})=
   const resume=button(page,'继续核算权利要求覆盖范围')
   async function visit() {
     await page.reload()
+    await openSystemPaper(page)
     await page.getByRole('button',{name:/^权利要求覆盖范围/}).first().click()
     await expect(resume).toBeVisible()
   }
@@ -805,7 +810,7 @@ test('首绘补位失败可退回，补位成功也不外发或替换原图的�
   await consent.check()
   await run()
   const probe=button(results,'补入 R1 重新预览')
-  await button(modal,'修改通式和偏好').click()
+  await button(modal,'拆分设置').click()
   await expect(consent).not.toBeChecked()
   await page.route('**/drawing',route=>route.fulfill({status:503,json:{detail:'未完成补位'}}),{times:1})
   await probe.click()
@@ -819,7 +824,7 @@ test('首绘补位失败可退回，补位成功也不外发或替换原图的�
   },{times:1})
   await probe.click()
   await expect(results).toContainText('自动匹配 2 条')
-  await button(modal,'修改通式和偏好').click()
+  await button(modal,'拆分设置').click()
   await expect(consent).not.toBeChecked()
   await open('')
   await button(modal,'恢复上次通式和候选').click()
@@ -946,7 +951,7 @@ test('输入改动撤销与同任务复算恢复本轮选择和排除，但不�
   await results.getByText(/^逐行排除例外/).click()
   await results.getByRole('checkbox',{name:'排除 C'}).check()
   await modal.getByLabel('锁定本次选择的 1 条分配结果').check()
-  await button(modal,'修改通式和偏好').click()
+  await button(modal,'拆分设置').click()
   await preference.fill('。')
   await expect(results).toHaveCount(0)
   await preference.fill('')
@@ -954,7 +959,7 @@ test('输入改动撤销与同任务复算恢复本轮选择和排除，但不�
   await expect(a).toHaveValue(choice)
   await expect(results).toContainText('已排除 1 条')
   await expect(modal.getByLabel('锁定本次选择的 1 条分配结果')).not.toBeChecked()
-  await button(modal,'修改通式和偏好').click()
+  await button(modal,'拆分设置').click()
   await input.fill('c1cccc')
   await button(modal,'撤销修改并恢复选择').click()
   await expect(results).toBeVisible()
@@ -996,7 +1001,7 @@ test('首绘 X 建议在本机重试并回原图，只有确认后才保存',asy
   await retry.click()
   expect((await job).request().postDataJSON().atom_choices).toEqual({X1:['CH','N']})
   await expect(results).toContainText('自动匹配 2 条')
-  await button(modal,'修改通式和偏好').click()
+  await button(modal,'拆分设置').click()
   await modal.getByText('原子变量 X（选填）',{exact:true}).click()
   await expect(modal.getByLabel('X 位取值')).toHaveValue('X1=CH/N')
   await button(modal,'返回原通式').click()
@@ -1019,9 +1024,10 @@ test('恢复暂存不自动拆分示例，主动重选后才复验其余分子',
   await input.selectOption(choice)
   const advice=results.getByRole('region',{name:'核对拆分示例'})
   await expect(advice).toContainText('另外 2 条')
-  await button(modal,'暂存并关闭').click()
+  await button(modal,'暂存并退出').click()
   await expect(modal).toHaveCount(0)
   await page.reload()
+  await openScaffold(page)
   await button(page,'自定义通式并批量拆分').first().click()
   const requests=[]
   page.on('request',r=>{if (r.url().endsWith('/drawing/compare')) requests.push(r.postDataJSON())})

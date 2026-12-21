@@ -234,7 +234,6 @@ export function AutoTools({workspace,showGroupSelect,groups,index,setIndex,drawi
   const invalid=batch.records.length-batch.valid
   return <>
     <DesignTargets workspace={workspace} choice={choice}/>
-    {pending(design)&&<Busy>{design.progress||'正在计算候选…'}</Busy>}
     {design?.status==='done'&&<>
       {!!invalid&&<small className="v2-warn">另有 {invalid} 条输入异常，未计入有效分子或对照。</small>}
       {!single&&<>

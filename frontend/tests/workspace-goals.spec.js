@@ -252,7 +252,7 @@ test('未完整匹配才继续单图搜索，合并重复候选，切到分组�
   await expect(button(page,'延长本批单一通式搜索')).toBeVisible({timeout:30000})
   expect(requests.map(r=>r.goal)).toEqual(['balanced','single'])
   expect(requests.every(r=>r.intensity==='standard'&&r.expected_head===null)).toBe(true)
-  await expect(page.locator('.ds-targets')).toContainText('仅匹配部分输入')
+  await expect(page.locator('.ds-targets')).toContainText('单图只覆盖部分输入。切到「系列分组」可整套核对，已分配 4 / 4 条。')
   await checkSingle(page)
   await expect(cards(page)).toHaveCount(3)
   await expect(cards(page).first()).toHaveAttribute('aria-pressed','true')
@@ -474,5 +474,33 @@ test('整批回拼证据优先，等价位点折叠后只核对真正的分歧',
   const result=page.locator('.drawing-results')
   await expect(result).toContainText('自动匹配 64 条',{timeout:45000})
   await expect(result).toContainText('待选拆分方式 2 条')
+  await check()
+})
+
+
+test('单图只能覆盖部分输入时，列出整套分组的有效编号并集',async({page},info)=>{
+  const check=await prepare(page,info)
+  await button(page,'生成候选通式').click()
+  await checkSingle(page)
+  await page.route('**/workspace',async route=>{
+    const response=await route.fetch()
+    const data=await response.json()
+    const ids=data.batch.records.filter(row=>!row.problems.length).map(row=>row.id)
+    for(const task of [data.design,...Object.values(data.design_runs||{})]){
+      const shelf=task?.result?.shelf
+      if(!shelf?.options?.length)continue
+      const item=shelf.options[0]
+      const matched=ids.slice(0,1)
+      const unresolved=ids.slice(1).map(id=>({id,code:'template_mismatch',reason:'未匹配'}))
+      Object.assign(shelf,{status:'partial',options:[{...item,verified:matched,matched,
+        rank:[2,-1,-1],equivalent:[],ambiguous:[],unresolved}]})
+    }
+    await route.fulfill({response,json:data})
+  })
+  await page.reload()
+  await expect(page.locator('.ds-targets')).toContainText('已分配 8 / 8 条')
+  await goal(page,'series').check()
+  await expect(button(page,'核对整套分组')).toBeVisible()
+  await expect(page.locator('.v2-side').last()).toContainText('整套已分配 8 条')
   await check()
 })

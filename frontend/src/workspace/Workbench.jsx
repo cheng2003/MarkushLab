@@ -285,7 +285,7 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
     </div>}
     <ProjectDrawing drawingRef={drawing} {...{root,batch,version}} actor={workspace.actor} onDismiss={()=>setDismissals(n=>n+1)}
       saveIdea={(jobId,expectedHead)=><SaveIdea key={jobId} {...{jobId,expectedHead}} path={root+'/batches/'+batch.id}/>}
-      openEditor={openEditor} onSaved={(_,options)=>refresh(options?.openDocument?'document':'check')} disabled={locked} autoAdvice={false}/>
+      openEditor={openEditor} onSaved={(_,options)=>refresh(options?.openDocument?'document':'check')} disabled={locked} autoAdvice={workspace.state.chain_ai_auto}/>
     </>}
     {dialog==='merge'&&!locked&&<MergeDialog workspace={workspace} onClose={closeDialog}/>}
     {dialog==='rename'&&savedControl.current&&!locked&&<RenameVariable workspace={workspace}

@@ -183,3 +183,31 @@ def test_unseen_controls_do_not_become_a_whole_claim():
                 for terms in choices:
                     assert rebuild(group["core"], terms, x_sites=atom_variable_count(group),
                                    atom_choices=group.get("atom_choices")) == keys[key]
+
+
+def test_continued_preview_shares_alignment_time_without_certifying_timeouts(monkeypatch):
+    from types import SimpleNamespace
+    from markush import total_formula as engine
+
+    rows = samples("CC", "CCC", "CCN", "CCO", "CCF", "CCBr", "CCl", "CCI")
+    mols = [engine.molecule(row["key"]) for row in rows]
+    start = engine.reference_alignment(rows, mols, 0)
+    reference = start["reference_id"]
+    todo = [r["id"] for r in rows if r["id"] != reference]
+    previous = dict(reference_id=reference, rows={todo[-1]: [[[0, 0]]]}, not_started=todo[:-1])
+    now = [0.]
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    windows = []
+
+    def slow_pair(_pair, params):
+        end = params.ProgressCallback.deadline
+        windows.append(end-now[0])
+        now[0] = end + .001
+        return SimpleNamespace(canceled=True, smartsString="")
+
+    monkeypatch.setattr(engine.rdFMCS, "FindMCS", slow_pair)
+    result = engine.reference_alignment(rows, mols, .25, previous=previous, preview=True)
+    assert result["reused"] == 1 and result["states"].count("matched") == 1
+    assert result["states"].count("timeout") == len(windows) == len(todo)-1
+    assert min(windows) > 0 and now[0] < .25
+    assert not any(result["maps"][i] for i, status in enumerate(result["states"]) if status == "timeout")

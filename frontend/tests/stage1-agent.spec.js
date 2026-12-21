@@ -1,9 +1,11 @@
+import {openProject,openSystemPaper,enableMockModelUI} from './fixtures/project.js'
 import { test, expect } from '@playwright/test'
 import { coreEdit } from './stage1-actions.js'
 
 const HEADERS = { 'X-Markush-Request': '1' }
 
 test('推荐取代基拆分方案显示服务端阶段，Esc 只停止对应的只读预览',async({page},info)=>{
+  await enableMockModelUI(page)
   const hints=[]
   await page.route('**/api/ai/prepare/*',async route=>{
     const request=route.request()
@@ -110,15 +112,7 @@ test('WorkBuddy 结构授权仅用于本次比较，后续请求默认不携带�
 })
 
 async function createChainProject(page, name) {
-  await page.goto('/')
-  await page.getByLabel('账号', { exact: true }).fill('browser-test')
-  await page.getByLabel('密码', { exact: true }).fill(process.env.MARKUSH_BROWSER_PASSWORD)
-  await page.getByRole('button', { name: '登录', exact: true }).click()
-  await page.getByRole('button', { name: '新建项目', exact: true }).last().click()
-  await page.getByLabel('项目名称', { exact: true }).fill(name)
-  await page.getByRole('button', { name: '创建项目', exact: true }).click()
-  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
-  const project = await page.getByRole('option', { name, exact: true }).getAttribute('data-project')
+  const project = await openProject(page,name)
   const root = '/api/projects/' + project
   const upload = await page.request.post(root + '/imports', {
     headers: HEADERS,
@@ -201,6 +195,7 @@ async function openComparison(page, name, modelReport) {
   })
 
   await page.reload()
+  await openSystemPaper(page)
   await page.getByRole('region', { name: /基础.*权利要求草稿/ })
     .getByRole('button', { name: '批量处理切分', exact: true }).click()
   const dialog = page.getByRole('dialog')

@@ -1,4 +1,4 @@
-import {openProject,downloadWord} from './fixtures/project.js'
+import {openProject,downloadWord,openSystemPaper} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 const headers = {'X-Markush-Request':'1'}
@@ -14,8 +14,7 @@ const csv = [
 
 async function reopen(page) {
   await page.reload()
-  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await page.getByRole('button',{name:'比较通式方案',exact:true}).click()
+  await openSystemPaper(page)
 }
 
 async function openDraft(page, name, children, {write_combination_limits}={}) {
@@ -83,7 +82,8 @@ test('取消可选限定时预览提示仍保留从属项的配对，保存后�
   for (const pair of crossed) await expect(dialog).toContainText(pair)
   await dialog.getByRole('button',{name:'取消限定并生成新版本'}).click()
   await expect(dialog).toBeHidden()
-  await page.getByRole('button',{name:'比较通式方案',exact:true}).click()
+  await expect(draft).toBeHidden()
+  await openSystemPaper(page)
   await expect(lines).toHaveText([...independent, dependent(2), r1, r2, pairing, ...crossed])
 })
 
@@ -92,7 +92,7 @@ test('仅审核依据与当前核验结果一致的已保存版本显示已确�
   const pending = draft.getByRole('link',{name:'导出待核对稿 Word'})
   await expect(pending).toBeVisible()
   await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
-  await expect(draft.getByRole('group',{name:'逐项覆盖范围'})).toHaveCount(0)
+  await expect(draft.getByRole('group',{name:'逐项覆盖范围'})).toContainText('权利要求 1 · 命中 4 / 4')
   const {stage1_assessment} = await (await page.request.get(path)).json()
   const review = await page.request.post(path+'/review',{headers,data:{
     expected_result_digest:stage1_assessment.current.result_digest,

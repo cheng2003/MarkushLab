@@ -13,11 +13,20 @@ from .stage1_mutations import combo_key
 def free_permutations(group):
     """Only unnamed, terminal, single-bond R sites at the very same achiral atom."""
     if group.get("combinations") is not None or any(
-            group.get(k) for k in ("sub_definitions", "partial_evidence", "pins")):
+            group.get(k) for k in ("sub_definitions", "partial_evidence")):
         return []
     core = molecule(group["core"])
     if not core or chain_length_sites(core):
         return []
+    # These pins have already been projected onto the accepted drawing by
+    # structure_locks.validate. A real scaffold atom does not bind all of its
+    # neighbours. A selected R port itself must keep its value in every orbit.
+    pinned = set()
+    for pin in group.get("pins") or ():
+        if (pin.get("core") != group["core"] or not pin.get("atoms")
+                or not set(pin["atoms"]) <= set(range(core.GetNumAtoms()))):
+            return []
+        pinned.update(pin["atoms"])
     siblings = defaultdict(list)
     sites = set()
     for atom in core.GetAtoms():
@@ -35,7 +44,7 @@ def free_permutations(group):
                 any(b.GetBondDir() != Chem.BondDir.NONE or b.GetStereo() != Chem.BondStereo.STEREONONE
                     for b in root.GetBonds())):
             continue
-        if atom.GetBonds()[0].GetBondType() == Chem.BondType.SINGLE:
+        if atom.GetIdx() not in pinned and atom.GetBonds()[0].GetBondType() == Chem.BondType.SINGLE:
             siblings[root.GetIdx()].append(tag)
     sets = [sorted(s) for s in siblings.values() if len(s) > 1]
     if not sets or prod(factorial(len(s)) for s in sets) > 48:
@@ -90,7 +99,7 @@ def _projected(row, group, parts):
         t["alignment"] in ("unique", "equivalent", "not_applicable") for t in checked["terms"])
 
 
-def collapse(group, records, auto, pending, *, protected=(), preferred=None):
+def collapse(group, records, auto, pending, *, protected=(), preferred=None, require_match=False):
     """Reduce only complete enumerations. Input options have passed solve_rows' rebuild check."""
     maps = free_permutations(group) if pending else []
     folded = []
@@ -108,6 +117,8 @@ def collapse(group, records, auto, pending, *, protected=(), preferred=None):
             choices = {combo_key(parts): parts for parts in opts}
             original = (preferred or {}).get(key)
             preserved = combo_key(original) if original else None
+            if require_match and preserved not in choices:
+                continue
             representatives = []
             while choices:
                 token = preserved if preserved in choices else min(choices)

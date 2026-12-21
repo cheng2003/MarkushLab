@@ -93,7 +93,8 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
   const [data,setData]=useState(null)
   const [snapshot,setSnapshot]=useState(null)
   const [error,setError]=useState('')
-  const [message,setMessage]=useState(null)
+  const [message,setMessage]=useState(()=>workspace.decision?.receipt
+    ?{type:'good',text:workspace.decision.receipt}:null)
   const [editing,setEditing]=useState(null)
   const [restore,setRestore]=useState(null)
   const [saving,setSaving]=useState(false)
@@ -155,7 +156,9 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
   },[onLogout])
   async function saved(result,note,position){
     if(!live.current)return
-    if(position&&position.action)workspace.keepDecision(result.revision_id,{...position,note})
+    if(position?.action||tool==='rules'){
+      workspace.keepReview(result.revision_id,position?.action?{...position,note}:{...position,receipt:note})
+    }
     setMessage({type:'good',text:note||'已另存新版本，正在重新核算。'})
     await sync()
   }
@@ -233,7 +236,7 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
       initialLine={old?null:workspace.decision?.line??workspace.cursor?.line} decision={workspace.decision} onSaved={saved}/></div>}
     {restore&&<Modal title="恢复历史版本" pending={saving} onClose={()=>{if(!saving)setRestore(null)}}>
       <div className="dialog-form"><p>将「{versionLabel(restore.target,new Map(data.versions.map(v=>[v.id,v])))}」的结构和规则恢复为新版本，重新核算。当前稿会保留。</p><p>{versionStamp(restore.target,data.versions)} · {reviewLabel(restore.target)}</p>
-        {restore.target.stage===1&&<><p>默认一并恢复该版本的人工正文，保留当前锁定。与新核算结果冲突的文字会单列待核对。</p>
+        {restore.target.stage===1&&<><p>拆分示例和排除记录随历史稿恢复，保留当前锁定。默认恢复历史稿的人工正文，冲突文字会单列待核对。</p>
         <label><input type="checkbox" checked={!!restore.keep} onChange={e=>setRestore({...restore,keep:e.target.checked})}/> 改为沿用当前版本的人工正文</label></>}
       {restore.error&&<div role="alert" className="alert error">{restore.error}</div>}
         <div className="modal-footer"><button className="button secondary" disabled={saving} onClick={()=>setRestore(null)}>取消</button>

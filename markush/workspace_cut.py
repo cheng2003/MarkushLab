@@ -5,13 +5,14 @@ from typing import Literal
 
 from fastapi import Depends, HTTPException
 from pydantic import Field, StrictInt
-from rdkit import Chem, rdBase
+from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
 
 from .chemistry import (atom_variable_count, core_site_labels, linked_r_layout, molecule,
                         rebuild, validated_formula_smiles)
 from .contracts import Revision, Strict
 from .linked_topology import cut_bond_pair
+from .linked_solver import single_anchor_fragment
 from .linked_r_batch import split_connection, chain_sites, split_fragments
 from .workspace_advice import can_advise
 from .workspace_agent import advise, features, guard
@@ -83,42 +84,6 @@ def _connection(group, slot):
     return new_core, split_connection(molecule(new_core)), False
 
 
-def _fragment(parts, edge, linked):
-    if linked:
-        pair = [next((p for p in parts if p.startswith(site + "=")), None)
-                for site in chain_sites(linked)]
-        if not all(pair):
-            raise ValueError("没有完整的相连取值。")
-        combined = molecule(pair[0].split("=", 1)[1])
-        for part in pair[1:]:
-            combined = Chem.CombineMols(combined, molecule(part.split("=", 1)[1]))
-        with rdBase.BlockLogs():
-            joined = Chem.molzip(combined)
-            if Chem.SanitizeMol(joined, catchErrors=True):
-                raise ValueError("原切口不能无损合并。")
-            fragment = molecule(Chem.MolToSmiles(Chem.RemoveHs(joined)))
-        ordinary = [s for s in parts if s not in pair]
-    else:
-        matches = []
-        for part in parts:
-            if "=" in part and part.startswith("X"):
-                continue
-            mol = molecule(part)
-            if mol is None:
-                continue
-            ports = [a.GetAtomMapNum() for a in mol.GetAtoms() if not a.GetAtomicNum()]
-            if ports == [edge.anchor]:
-                matches.append((part, mol))
-        if len(matches) != 1:
-            raise ValueError("请选择单个独立片段。联合成环或多端片段不能按单端拆分。")
-        term, fragment = matches[0]
-        ordinary = [s for s in parts if s != term]
-    if not fragment or len(Chem.GetMolFrags(fragment)) != 1 or [
-            a.GetAtomMapNum() for a in fragment.GetAtoms() if not a.GetAtomicNum()] != [edge.anchor]:
-        raise ValueError("片段的连接端不完整。")
-    return fragment, ordinary
-
-
 def _options(fragment, edge):
     for bond in fragment.GetBonds():
         if (bond.IsInRing() or bond.GetBondType() != Chem.BondType.SINGLE
@@ -185,7 +150,7 @@ def _proposal(rules, group, records, prior, key, body, protections, config, frag
         if body.scope == "one" and identifier != key:
             continue
         try:
-            other, ordinary = _fragment(parts, edge, linked)
+            other, ordinary = single_anchor_fragment(parts, edge, linked)
             identical = Chem.MolToSmiles(other) == source
             if body.scope == "identical" and not identical:
                 continue
@@ -297,7 +262,7 @@ def install_cuts(api, edits, current):
         if not group or not key or key not in group["assignments"] or key not in prior["verified_ids"]:
             raise ValueError("请选择已验证还原的取代基。")
         config = _connection(group, body.slot)
-        fragment, _ = _fragment(group["assignments"][key], *config[1:])
+        fragment, _ = single_anchor_fragment(group["assignments"][key], *config[1:])
         if isinstance(body, Cut) and body.basis is not None and body.basis != _basis(fragment, body, revision):
             raise HTTPException(409, "片段依据已变化，请重新打开切口图。")
         return source, rules, records, prior, group, key, config, fragment

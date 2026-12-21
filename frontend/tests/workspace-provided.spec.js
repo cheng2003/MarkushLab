@@ -126,6 +126,10 @@ test('首稿 · 代表分子和自动候选取消画布后保留起点，不建�
   const {issues,head}=await begin(page,info,'ID,SMILES\n1,COc1ccc(F)cc1\n2,CCOc1ccc(F)cc1\n3,CCCOc1ccc(F)cc1\n')
   await page.keyboard.press('Escape')
   const editor=dialog(page,'绘制整批通式')
+  const writes=[]
+  page.on('request',r=>{
+    if(r.method()==='PUT'&&r.url().endsWith('/workspace/canvases'))writes.push(r.url())
+  })
   for(const [mode,action] of [['从代表分子开始','在 2 上框选母核'],['全自动生成','编辑候选通式']]){
     await button(page,mode).click()
     if(mode==='从代表分子开始')await button(page,'查看分子 2').click()
@@ -138,6 +142,7 @@ test('首稿 · 代表分子和自动候选取消画布后保留起点，不建�
     await expect(button(page,mode)).toHaveAttribute('aria-pressed','true')
     await expect(button(page,action)).toBeEnabled()
     if(mode==='从代表分子开始')await expect(button(page,'查看分子 2')).toHaveAttribute('aria-pressed','true')
+    expect(writes).toEqual([])
     expect(await head()).toBeNull()
   }
   expect(issues).toEqual([])
@@ -364,6 +369,7 @@ test('已有通式 · 点键示教、锁定、撤销预览和恢复旧稿',async
   await button(page,'查看整稿').click()
   await expect(page.getByText('历史稿 · 只读')).toBeVisible()
   await button(page,'按此版恢复为新版本').click()
+  await expect(page.getByRole('dialog',{name:'恢复历史版本'})).toContainText('拆分示例和排除记录随历史稿恢复，保留当前锁定')
   await button(page,'确认恢复').click()
   await expect(matrix(page)).toBeVisible()
   await expect(button(page,'核对 003 R1 手绘通式 1')).toBeVisible()
