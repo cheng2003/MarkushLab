@@ -13,7 +13,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = ("README.md", "SPEC.md", "requirements.txt", "requirements-dev.txt", "requirements-xlsx.txt")
-RUNTIME_SCRIPTS = ("embed_chemdraw.ps1", "pdf_ocr.ps1", "setup-offline.ps1", "start.ps1")
+RUNTIME_SCRIPTS = ("embed_chemdraw.ps1", "pdf_ocr.ps1", "setup-offline.ps1", "start.ps1",
+                   "workspace-runtime.ps1", "start-release.ps1")
 RUNTIME_DOCS = ("offline-deployment.md",)
 SDK_FILES = ("query.mjs", "chain-session.mjs", "package.json", "package-lock.json")
 DEFAULT_XLSX_WHEELS = ROOT / "dist" / "xlsx-wheels"

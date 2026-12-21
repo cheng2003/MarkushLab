@@ -33,3 +33,15 @@
     .\.venv\Scripts\python.exe -m markush restore D:\MarkushLabBackup\snapshot.zip D:\MarkushLabRestore
 
 恢复后，用 `-DataDirectory D:\MarkushLabRestore` 启动并核对项目和原件。
+
+## 本机账号版的工作台 AI
+
+普通启动使用 `scripts/start.ps1`。已准备好 active 或 rollback 快照的本机版本使用 `scripts/start-release.ps1`。两条路径共用 `scripts/workspace-runtime.ps1`，由当前 Windows 账号加载已加密的 WorkBuddy 凭据。显式进程配置优先。请勿将明文密钥写入脚本、命令行、日志或发布包。离线模式不会加载保存的凭据。
+
+本机 127.0.0.1 的 8765 账号服务默认启用代表分子评议和变量归属建议，关闭合并和示例建议。保留四项独立开关。若切换版本，先在当前服务仍运行时执行下列第一条命令。预检会加载待发布的程序，检查开关、密钥、Node.js 和 SDK，不请求模型。预检通过、备份完成且没有任务后，停止原服务，再执行后两条。
+
+    .\scripts\start-release.ps1 -ReleaseRoot $ReleaseRoot -CheckOnly
+    .\scripts\start-release.ps1 -ReleaseRoot $ReleaseRoot
+    .\scripts\start-release.ps1 -ReleaseRoot $ReleaseRoot -VerifyRunning
+
+`$ReleaseRoot` 是包含 `active\markush_local_app.py`、`active\markush` 和 `active\ui` 的发布目录。回退时为每条命令加 `-Version rollback`。不要直接运行 Uvicorn 跳过凭据加载。若无法通过检查，先核对实际运行的 Windows 账号、凭据和依赖。上线后的核验会对照本次启动日志、对应进程和健康接口。密钥到期、额度不足和外部网络故障仍需通过实际业务调用发现。

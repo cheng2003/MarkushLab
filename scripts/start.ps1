@@ -29,35 +29,10 @@ if ($MailboxLogin) { $LaunchArgs += '--mailbox-login' }
 foreach ($domain in $MailboxDomain) { $LaunchArgs += @('--mailbox-domain', $domain) }
 foreach ($address in $AdminEmail) { $LaunchArgs += @('--admin-email', $address) }
 $OriginalDeepSeekKey = $env:DEEPSEEK_API_KEY
-$OriginalWorkBuddyKey = $env:WORKBUDDY_API_KEY
-$OriginalLayering = $env:MARKUSH_ENABLE_LAYERING
-# Preserve explicit overrides. Only the local account service opts in by default.
-$WorkspaceDefaults = @{
-    MARKUSH_WORKSPACE_AGENT_REPRESENTATIVES = '1'
-    MARKUSH_WORKSPACE_AGENT_ASSIGNMENTS = '1'
-    MARKUSH_WORKSPACE_AGENT_MERGE = '0'
-    MARKUSH_WORKSPACE_AGENT_EXAMPLES = '0'
-}
-$Defaulted = @()
 $LocalAccounts = $ListenAddress -eq '127.0.0.1' -and $Port -eq 8765 -and !$LocalPreview -and !$LocalTlsProxy -and !$MailboxLogin -and !$Certificate -and !$SkipModelKeys
+. (Join-Path $PSScriptRoot 'workspace-runtime.ps1')
 Push-Location -LiteralPath $AppRoot
 try {
-    if (!$OriginalLayering) {
-        $env:MARKUSH_ENABLE_LAYERING = 'admin'
-    }
-    if (!$SkipModelKeys -and !$OriginalWorkBuddyKey) {
-        $WorkBuddyKeyPath = Join-Path $env:LOCALAPPDATA 'MarkushLab\workbuddy-api.clixml'
-        if (Test-Path -LiteralPath $WorkBuddyKeyPath -PathType Leaf) {
-            try {
-                $WorkBuddyKey = Import-Clixml -LiteralPath $WorkBuddyKeyPath
-                if ($WorkBuddyKey -is [System.Security.SecureString]) {
-                    $env:WORKBUDDY_API_KEY = [System.Net.NetworkCredential]::new('', $WorkBuddyKey).Password
-                }
-            } catch {
-                Write-Warning 'WorkBuddy API is unavailable. Check the saved credential for this Windows account.'
-            }
-        }
-    }
     if (!$SkipModelKeys -and ($LocalPreview -or ($MailboxLogin -and $ListenAddress -eq '127.0.0.1')) -and !$OriginalDeepSeekKey) {
         $DeepSeekKeyPath = Join-Path $env:LOCALAPPDATA 'MarkushLab\deepseek-dev.clixml'
         if (Test-Path -LiteralPath $DeepSeekKeyPath -PathType Leaf) {
@@ -71,23 +46,11 @@ try {
             }
         }
     }
-    if ($LocalAccounts) {
-        foreach ($name in $WorkspaceDefaults.Keys) {
-            if ($null -eq [Environment]::GetEnvironmentVariable($name, 'Process')) {
-                [Environment]::SetEnvironmentVariable($name, $WorkspaceDefaults[$name], 'Process')
-                $Defaulted += $name
-            }
-        }
+    Invoke-MarkushWorkspaceRuntime -LocalAccounts:$LocalAccounts -LocalOnly:$SkipModelKeys -Action {
+        & $Runtime @LaunchArgs
     }
-    & $Runtime @LaunchArgs
     exit $LASTEXITCODE
 } finally {
-    foreach ($name in $Defaulted) {
-        [Environment]::SetEnvironmentVariable($name, $null, 'Process')
-    }
     $env:DEEPSEEK_API_KEY = $OriginalDeepSeekKey
-    $env:WORKBUDDY_API_KEY = $OriginalWorkBuddyKey
-    $env:MARKUSH_ENABLE_LAYERING = $OriginalLayering
     Pop-Location
 }
-
