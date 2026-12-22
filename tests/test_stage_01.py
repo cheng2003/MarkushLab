@@ -794,7 +794,12 @@ def test_draft_gives_complex_fragment_more_room_in_word():
     word = Document(io.BytesIO(draft_docx({"name": "样例"}, {"id": "1", "stage": 1}, rules, {}, [])))
     pictures = {shape._inline.docPr.get("descr"): shape for shape in word.inline_shapes}
     small, large = pictures[simple["label"]], pictures[detailed["label"]]
-    assert small.width.inches == pytest.approx(0.92, abs=0.01)
+    # The compact structure now occupies its ink bounds at the common scale.
+    from markush.export import render_structure_png
+    _, pixels, _ = render_structure_png(molecule(compact), 680, 360, monochrome=True,
+                                        substituent=True, inline_fragment=True)
+    assert 0.25 < small.width.inches < 0.92
+    assert small.width.inches == pytest.approx(pixels / 300, abs=0.001)
     assert large.width.inches > 1.5 * small.width.inches
     assert large.height.inches > small.height.inches
 

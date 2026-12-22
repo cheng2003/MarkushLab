@@ -9,37 +9,40 @@ export function toggle(set, key) {
   return next
 }
 
-function Exceptions({ids, excluded, undo, onExclude}) {
-  const count = ids.filter(id=>excluded.has(id)&&!undo.has(id)).length
-  return <details className="drawing-exceptions">
-    <summary>逐行排除例外{count>0&&'（已排除 '+count+' 条）'}</summary>
-    <div className="drawing-checks">{ids.map(id=><label key={id}>
-      <input type="checkbox" checked={excluded.has(id)&&!undo.has(id)} disabled={undo.has(id)}
-        onChange={()=>onExclude(id)}/>排除 {id}
-    </label>)}</div>
-  </details>
+function Exception({id,excluded,undo,onExclude,previous}) {
+  if(undo.has(id))return null
+  return <div className="form-strip">
+    <button type="button" className="button secondary small" onClick={()=>onExclude(id)}>
+      {excluded.has(id)?'取消排除':'本通式不采用此分子'} · {id}
+    </button>
+    <small>{excluded.has(id)?'已排除。':'排除后，'}{previous?'原有分配将保留，未分配的编号回到待分配。':'此编号将回到待分配。'}</small>
+  </div>
 }
 
-export function AutomaticMatches({labels, assignments, records, ids, excluded, undo, onExclude, allMatched}) {
-  const [sample,setSample] = useState(ids[0])
-  return <details className="drawing-list">
-    <summary>{allMatched?'查看匹配结构与排除例外':'自动匹配的编号（'+ids.length+'）'}</summary>
-    <div className="drawing-sample">
-      <Mol compact monochrome smiles={records.get(sample)?.key} alt={'分子 '+sample}/>
-      <div>
-        <Field label="查看自动匹配结果"><select value={sample} onChange={e=>setSample(e.target.value)}>
-          {ids.map(id=><option key={id}>{id}</option>)}
-        </select></Field>
-        <div className="drawing-terms">
-          {assignments?.[sample]?.map((term,i)=><Fragment labels={labels} key={i} term={term}/>)}
-        </div>
+export function AutomaticMatches({labels,rings,variants,assignments,records,ids,excluded,undo,onExclude,previous}) {
+  const [query,setQuery]=useState('')
+  const held=ids.filter(id=>excluded.has(id))
+  const sample=query.trim()||ids[0]
+  const index=ids.indexOf(sample)
+  return <section className="drawing-list" aria-label="按编号查询匹配结果">
+      <div className="form-strip">
+        <Field label="查看自动匹配结果"><input type="search" placeholder={ids[0]} value={query} onChange={e=>setQuery(e.target.value)}/></Field>
+        <button type="button" className="text-button" disabled={index<1} onClick={()=>setQuery(ids[index-1])}>上一条</button>
+        <button type="button" className="text-button" disabled={index<0||index===ids.length-1} onClick={()=>setQuery(ids[index+1])}>下一条</button>
+        {held.length>0&&<button type="button" className="text-button" onClick={()=>setQuery(held[(held.indexOf(sample)+1)%held.length])}>查看已排除</button>}
       </div>
-    </div>
-    <Exceptions {...{ids,excluded,undo,onExclude}}/>
-  </details>
+      {index<0?<p>自动匹配中没有该编号，请核对完整编号。</p>:<>
+        <div className="drawing-sample">
+          <Mol compact monochrome smiles={records.get(sample)?.key} alt={'分子 '+sample}/>
+          <div><strong>编号 {sample}</strong><div className="drawing-terms">
+            {assignments?.[sample]?.map((term,i)=><Fragment {...{labels,rings,term}} ring={variants?.[sample]?.[term]} key={i}/>)}
+          </div></div>
+        </div>
+        <Exception id={sample} {...{excluded,undo,onExclude,previous}}/>
+      </>}
+  </section>
 }
 
-// Only the presentation is paged. Selections, exceptions and scope still cover the entire batch.
 export function FamilyReview({families,...props}) {
   const {remaining,resumeAt}=props
   const [index,setIndex]=useState(()=>Math.max(0,families.findIndex(f=>f.ids.some(id=>remaining.has(id)))))
@@ -150,7 +153,7 @@ function bridgeLabels(family,labels){
   return names.every(Boolean)&&new Set(names).size===names.length?names:[]
 }
 
-export function DrawingFamily({labels, family, index, initiallyOpen, compact, initialSample, records, choices, excluded, undo, onChoose, onExclude, untouched, remaining, resumeAt, setResumeAt}) {
+export function DrawingFamily({labels,rings,previous:hasPrevious, family, index, initiallyOpen, compact, initialSample, records, choices, excluded, undo, onChoose, onExclude, untouched, remaining, resumeAt, setResumeAt}) {
   const [open,setOpen] = useState(initiallyOpen)
   const [sample,setSample] = useState(initialSample||family.ids[0])
   const [highlight,setHighlight] = useState(0)
@@ -221,10 +224,7 @@ export function DrawingFamily({labels, family, index, initiallyOpen, compact, in
           </Field>}
         </div>
       </div>
-      <Exceptions {...{excluded,undo}} ids={family.ids} onExclude={id=>{
-        if (!available.length) viewSample(id)
-        onExclude(id)
-      }}/>
+      <Exception id={sample} previous={hasPrevious} {...{excluded,undo,onExclude}}/>
       {!editable&&available.length>0&&<p role="status">
         {sample} 已{undo.has(sample)?'撤回':'排除'}，请切换分子后再调整拆分方式。
         <button type="button" className="text-button" onClick={()=>viewSample(available[0])}>切换到 {available[0]}</button>
@@ -273,7 +273,7 @@ export function DrawingFamily({labels, family, index, initiallyOpen, compact, in
             <div className="drawing-terms">
               {bySite(option.assignments[sample]).map((term,i)=>
                 <div key={i} className={differs(term)?'drawing-difference':'drawing-common'}>
-                  <Fragment labels={labels} term={term}/>
+                  <Fragment {...{labels,rings,term}}/>
                 </div>)}
             </div>
             {selected.length>0 && <details><summary>本次采用的编号</summary>{selected.join('、')}</details>}

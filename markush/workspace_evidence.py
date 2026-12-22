@@ -38,10 +38,47 @@ def carry_deferred(db, project, rules, records, outcome, source):
     from .stage1_drawing import drawing_key
     signatures = {drawing_key(g) for g in rules["groups"]}
     return {key: entry for key, entry in current.items() if missing.get(key) == entry["line"] and
-            (entry.get("formula") in signatures or (not entry.get("formula") and source))}
+            (entry.get("formula") in signatures or (not entry.get("formula") and source)
+             or entry.get("disposition") in ("excluded", "undo"))}
 
 
-def checked_with_evidence(db, project, revision, rules, result):
+def current_exceptions(deferred, history, rules, records):
+    """Reattach only proven drawing aliases. Old exclusions never block a new formula."""
+    from .stage1_drawing import drawing_key, excluded_drawings
+    signatures = {drawing_key(g) for g in rules["groups"]}
+    current = dict(deferred)
+    for row in records:
+        key = row["id"]
+        entry = current.get(key, {})
+        if row["problems"] or (entry and entry.get("disposition") not in ("excluded", "undo")):
+            continue
+        original = entry.get("formula")
+        if original in signatures:
+            continue
+        decision = history.get(key, {})
+        blocked = excluded_drawings(decision)
+        if not entry and not blocked:
+            continue
+        # Older versions may have discarded the deferred record on an edit.
+        # A surviving, unique exception must be backed by the drawing history.
+        if entry.get("disposition") != "undo" and blocked:
+            aliases = next((set(a) for a in decision.get("exclusion_aliases", ()) if original in a),
+                           {original} if original else blocked)
+            matches = signatures & aliases & blocked
+            if matches:
+                current[key] = dict(line=row["line"], disposition="excluded",
+                                    formula=next(iter(matches)) if len(matches) == 1 else None)
+                continue
+        current[key] = dict(line=row["line"], disposition="unmatched", code="former_drawing",
+                            reason="原通式已移出或修改，此编号在当前方案中尚未分配。请返回通式设计重新匹配。")
+    return current
+
+
+def checked_with_evidence(db, project, revision, rules, result, records):
     if not result.get("unassigned_ids"):
         return result
-    return {**result, "deferred": deferred_for(db, project, rules["batch_id"], revision)}
+    from .stage1_drawing import history_for
+    missing = set(result["unassigned_ids"])
+    deferred = deferred_for(db, project, rules["batch_id"], revision)
+    return {**result, "deferred": current_exceptions(deferred, history_for(db, revision), rules,
+                                                      (r for r in records if r["id"] in missing))}

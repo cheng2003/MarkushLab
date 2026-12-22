@@ -2,7 +2,7 @@
 import re
 from functools import lru_cache
 from itertools import combinations
-from math import atan2, cos, hypot, pi, sin
+from math import atan2, cos, hypot, isfinite, pi, sin
 from rdkit import Chem
 from rdkit.Chem import rdCoordGen, rdDepictor
 from rdkit.Chem.Draw import rdMolDraw2D
@@ -134,6 +134,44 @@ def substituent_variable_label(atom):
     return ""
 
 
+def _balance_bridged_layout(mol):
+    """Try a second 2D layout for highly distorted polycycles. Only move coordinates."""
+    n = mol.GetNumAtoms()
+    if (mol.GetNumBonds() <= n or n > 200 or len(Chem.GetMolFrags(mol)) != 1
+            or any(a.GetChiralTag() for a in mol.GetAtoms())
+            or any(b.GetStereo() or b.GetBondDir() for b in mol.GetBonds())):
+        return
+
+    bonds = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()]
+
+    def measure(conf):
+        points = [conf.GetAtomPosition(i) for i in range(n)]
+        lengths = [points[i].Distance(points[j]) for i, j in bonds]
+        mean = sum(lengths) / len(lengths)
+        if not isfinite(mean) or mean < 1e-6:
+            return None
+        return points, mean, max(abs(d / mean - 1) for d in lengths)
+
+    original = measure(mol.GetConformer())
+    if not original or original[2] < 0.25:
+        return
+    alternative = Chem.Mol(mol)
+    alternative.RemoveAllConformers()
+    try:
+        rdCoordGen.AddCoords(alternative)
+        layout = measure(alternative.GetConformer())
+    except (RuntimeError, ValueError):
+        return
+    if not layout or layout[2] >= min(original[2], 0.22):
+        return
+    points, mean, _ = layout
+    if any(a.Distance(b) < 0.35 * mean for a, b in combinations(points, 2)):
+        return
+    conf = mol.GetConformer()
+    for i, point in enumerate(points):
+        conf.SetAtomPosition(i, point * (1.5 / mean))
+
+
 def prepare_substituent_depiction(mol):
     depiction = Chem.Mol(mol)
     attachments = sorted((atom.GetAtomMapNum(), atom.GetIdx(), atom.GetNeighbors()[0].GetIdx())
@@ -146,6 +184,7 @@ def prepare_substituent_depiction(mol):
     for _, index, _ in attachments:
         depiction.GetAtomWithIdx(index).SetIsotope(0)
     rdDepictor.Compute2DCoords(depiction)
+    _balance_bridged_layout(depiction)
     if len(attachments) > 1:
         conformer = depiction.GetConformer()
         cuts = []

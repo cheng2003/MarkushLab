@@ -58,7 +58,7 @@ function useTotalResponse(path, job) {
   return job?.status==='done'&&response?.id===job.id&&response.path===path ? response : null
 }
 
-export default function StructureTools({ project,mode,direct,data,initialLine,decision,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onSaved:commit,onLayering,afterReview,onRestore }) {
+export default function StructureTools({ project,mode,drawingMode,actor,direct,data,initialLine,decision,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onSaved:commit,onLayering,afterReview,onRestore }) {
   const root='/projects/'+project
   const navigationRef=useRef(null)
   const differencesRef=useRef(null)
@@ -505,9 +505,11 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
               {version ? (stage1Structure ? '编辑通式与组合规则' : '编辑规则') : '手动生成草稿'}
             </button>
           )}
-          {mode==='rules'&&canDraw&&<section aria-label="整批手绘">
+          {/* The full manual form also edits saved group assignments and locks.
+              Never offer it over an automatic or representative candidate. */}
+          {mode==='rules'&&canDraw&&(!version||!drawingMode||drawingMode==='provided')&&<section aria-label="整批手绘">
             <button type="button" className="button secondary small" disabled={drawingDisabled}
-              onClick={()=>drawingRef.current?.openBlank()}><Pencil size={15}/>自定义通式并批量拆分</button>
+              onClick={()=>drawingRef.current?.openBlank()}><Pencil size={15}/>自定义通式并批量提取取代基</button>
           </section>}
         </div>
   )
@@ -570,13 +572,13 @@ export default function StructureTools({ project,mode,direct,data,initialLine,de
         reason={programTotal?.model_reason}
         canViewLocal={Boolean(programResponse?.result?.draft)} onPreview={previewStage1Scheme} refresh={refresh}/>}
     {stage1Structure&&!old&&!!version?.structure_locks?.length&&
-      <p className="notice">已锁定 {version.structure_locks.length} 处骨架，可在「自定义通式并批量拆分」查看或解除。</p>}
+      <p className="notice">已锁定 {version.structure_locks.length} 处骨架{!version.revision.reviewed_at&&(drawingMode?'，可在「通式设计」中管理骨架锁':'，可在「自定义通式并批量提取取代基」查看或解除')}。</p>}
     {mode==='rules'&&stage1Structure&&!old&&assistedResponse?.result?.designs?.length>0&&
       <ModelDesignChoices result={assistedResponse.result} onPreview={previewDesign}
         disabled={switchingScheme||versionSwitching} onEdit={canDraw&&!batchAction&&!stage1CoverageBusy?editDesign:null}/>}
     <section className="panel workspace-panel" aria-label="结构与权利要求">
       {/* Incoming comparisons can replace the toolbar while the user is drawing. */}
-      {canDraw&&<ProjectDrawing {...{root,batch,version,drawingRef,openEditor}} onSaved={result=>onSaved(result)}
+      {canDraw&&<ProjectDrawing mode={drawingMode} resumeActor={actor} {...{root,batch,version,drawingRef,openEditor}} onSaved={result=>onSaved(result)}
         autoAdvice={data.chain_ai_auto} initialFormula={followUp?.formula} disabled={drawingDisabled}/>}
       {batchTask?.kind==='scaffolds'&&<ActionStatus floating>正在提交骨架生成任务…</ActionStatus>}
       {batchTask?.kind==='assignments'&&<ActionStatus floating>正在更新 {batchTask.count} 条分子拆分结果…</ActionStatus>}

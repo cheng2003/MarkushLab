@@ -244,11 +244,59 @@ def _draw_ring_labels(image, layout, names):
         canvas.text(center, name, font=font, fill="black")
 
 
+# One physical scale for a concrete fragment in both image and OLE runs.
+# RDKit's default 1.5-unit bond becomes 66 pixels (15.84 pt at 300 dpi).
+_FRAGMENT_SCALE = 44
+_FRAGMENT_DPI = 300
+
+
+def _fragment_canvas(mol):
+    from .chemistry import prepare_substituent_depiction
+    layout, _ = prepare_substituent_depiction(mol)
+    coords = layout.GetConformer().GetPositions()
+    spans = coords.max(axis=0) - coords.min(axis=0)
+    size = tuple(int((span * _FRAGMENT_SCALE + 200) / 0.66) for span in spans[:2])
+    if max(size) > 14000 or size[0] * size[1] > 18000000:
+        raise DraftRenderingError("取代基尺寸过大，请单独导出结构并核对。")
+    return size
+
+
+class FragmentNeedsRow(DraftRenderingError):
+    """Caller may retry in a full table row before adding the image or object."""
+
+
+def fragment_inches(pixels, paragraph, height=None):
+    # Table columns reserve space for the original numbers and counts.
+    cell = paragraph._parent
+    # Scale the complete figure, never crop a branch or split a molecule.
+    natural = min(pixels / _FRAGMENT_DPI, 5.45)
+    if height:
+        natural = min(natural, 7.5 * pixels / height)
+    if hasattr(cell, "_tc") and cell.width and natural > cell.width.inches - 0.22:
+        raise FragmentNeedsRow("取代基过宽，需要在来源表中单独占一行。")
+    return natural
+
+
+def fragment_bond_points(points_per_pixel):
+    return 1.5 * _FRAGMENT_SCALE * points_per_pixel
+
+
+def _fixed_fragment(drawer):
+    options = drawer.drawOptions()
+    options.fixedBondLength = _FRAGMENT_SCALE
+    options.fixedFontSize = 36
+    options.bondLineWidth = 2.8
+
+
 def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, substituent=False,
-                         inline_fragment=False, legend=""):
+                         inline_fragment=False, legend="", atom_pixels=None):
+    if inline_fragment:
+        width, height = _fragment_canvas(mol)
     legend_lines = legend.splitlines()
     drawing_height = height - (10 + 24 * len(legend_lines)) if legend_lines else height
     drawer = rdMolDraw2D.MolDraw2DCairo(width, drawing_height)
+    if inline_fragment:
+        _fixed_fragment(drawer)
     raw = _draw_structure(drawer, mol, monochrome, x_sites, substituent)
     names = ring_labels(mol)
     if not (monochrome or legend or inline_fragment or names):
@@ -258,6 +306,8 @@ def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, sub
         image = source.convert("L") if monochrome or legend else source.copy()
         if names:
             reference = rdMolDraw2D.MolDraw2DSVG(width, drawing_height)
+            if inline_fragment:
+                _fixed_fragment(reference)
             layout = _draw_structure(reference, Chem.Mol(mol), monochrome, x_sites, substituent)
             for index in names:
                 if (reference.GetDrawCoords(index) - drawer.GetDrawCoords(index)).Length() > 0.1:
@@ -273,9 +323,17 @@ def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, sub
             image = combined
         if inline_fragment:
             bounds = ImageChops.invert(image.convert("L")).getbbox()
-            if bounds:
-                _, top, _, bottom = bounds
-                image = image.crop((0, max(0, top - 5), width, min(height, bottom + 5)))
+            if not bounds:
+                raise DraftRenderingError("取代基未能绘制，已停止导出。")
+            left, top, right, bottom = bounds
+            if min(left, top, width-right, height-bottom) < 2:
+                raise DraftRenderingError("取代基可能超出图像边界，已停止导出。")
+            x0, y0 = max(0, left-10), max(0, top-10)
+            image = image.crop((x0, y0, min(width, right+10), min(height, bottom+10)))
+            if atom_pixels is not None:
+                for index in range(mol.GetNumAtoms()):
+                    point = drawer.GetDrawCoords(index)
+                    atom_pixels.append((point.x-x0, point.y-y0))
         final_width, final_height = image.size
         image.save(prepared, format="PNG")
     return prepared.getvalue(), final_width, final_height
@@ -284,10 +342,12 @@ def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, sub
 def add_structure_image(doc, mol, width, height, inches, *, monochrome=False, x_sites=0, substituent=False,
                         paragraph=None, legend="", description=""):
     inline_fragment = substituent and paragraph is not None
-    raw, _, _ = render_structure_png(
+    raw, pixels, pixel_height = render_structure_png(
         mol, width, height, monochrome=monochrome, x_sites=x_sites, substituent=substituent,
         inline_fragment=inline_fragment, legend=legend,
     )
+    if inline_fragment:
+        inches = fragment_inches(pixels, paragraph, pixel_height)
     picture = io.BytesIO(raw)
     if paragraph is None:
         paragraph = doc.add_paragraph()
@@ -1686,17 +1746,12 @@ def add_claim_definition(doc, block, figures, draw, variable_pattern):
         formatting.first_line_indent = Pt(WORD_FONT_SIZE * 2)
         if role not in {"summary-lead", "claim"}:
             formatting.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-    section = doc.sections[-1]
-    row_width = (section.page_width - section.left_margin - section.right_margin) / Inches(1) - indent - 0.12
     parts = block.get("display_parts", [{"text": block["text"]}])
     if role in {"limit", "choice", "subchoice"}:
         formatting.keep_together = sum(len(p.get("structures", ())) for p in parts) <= 12
-    occupied = 0
     for part in parts:
         if "text" in part:
             add_word_text(paragraph, part["text"], variable_pattern)
-            # Estimate the lead text so the first pictures can share its line.
-            occupied += sum(1 if ord(char) > 127 else 0.55 for char in part["text"]) * WORD_FONT_SIZE / 72
             continue
         for entry in part["structures"]:
             figure = figures[entry["label"]]
@@ -1704,13 +1759,8 @@ def add_claim_definition(doc, block, figures, draw, variable_pattern):
             if fragment is None:
                 raise DraftRenderingError(f"Word 正文的{figure['label']}结构式有误，无法导出。")
             inches, width, height = claim_fragment_size(fragment, figure["size"])
-            space = inches + 0.17
-            if part["multiline"] and occupied and occupied + space > row_width:
-                paragraph.add_run().add_break()
-                occupied = 0
             draw(doc, fragment, width, height, inches, monochrome=True, substituent=True,
                  paragraph=paragraph, description=figure["label"])
-            occupied += space
             if entry["separator"]:
                 paragraph.add_run(entry["separator"])
     return paragraph

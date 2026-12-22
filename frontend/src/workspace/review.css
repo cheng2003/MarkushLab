@@ -37,7 +37,7 @@
 .ws-pill:hover:not(:disabled),.ws-source>button:hover:not(:disabled) {background:#ebf7f2;color:#075a48;border-color:#6db097}
 .ws-pill[aria-pressed=true] {background:#dff3ea;color:#064f3e;border-color:#096852;box-shadow:inset 0 0 0 1px #096852}
 .ws-checkbar {margin-bottom:9px;gap:6px}
-.ws-checkbar .v2-modebar {margin:0;flex:0 1 300px;min-width:230px}
+.ws-checkbar .v2-modebar {margin:0;flex:0 1 auto;min-width:230px}
 .ws-checkbar .v2-modebar button {padding:5px 8px;font-size:12.5px;white-space:nowrap}
 .ws-checkbar .v2-stats {display:flex;align-items:center;gap:6px;margin-right:auto;padding:5px 10px;font-size:12.5px;cursor:default}
 .ws-layout {display:grid;grid-template-columns:minmax(0,1fr) clamp(330px,29vw,500px);gap:14px;height:max(505px,calc(100dvh - 254px))}
@@ -187,3 +187,16 @@ button.ws-part[aria-pressed=true],button.ws-part:hover {border-color:#09725c}
 .ws-member-list {align-content:start}
 .ws-member-list label {display:inline-flex;align-items:center;gap:4px}
 .ws-member-list label:has(:checked) .ws-pill {border-color:#14815d}
+
+.ws-formulas {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr));gap:12px}
+.ws-formulas>button {display:grid;grid-template-rows:auto 150px auto;align-items:center;text-align:left;color:inherit;background:white;border:1px solid var(--rim);border-radius:10px;padding:12px;cursor:pointer;gap:5px;min-width:0}
+.ws-formulas>button>span {display:flex;align-items:center;justify-content:space-between;gap:6px;overflow-wrap:anywhere}
+.ws-formulas .mol,.ws-formulas .mol img {width:100%;height:100%;object-fit:contain;min-height:0}
+.ws-formulas>button:hover,.ws-formulas>button[aria-pressed=true] {border-color:var(--pine);box-shadow:inset 0 0 0 1px var(--pine);background:#f2faf7}
+.ws-formulas>button>span small {color:var(--pine);white-space:nowrap;font-weight:600}
+.ws-organize .modal-footer>span {margin-right:auto;overflow-wrap:anywhere}
+
+.ws-organize-summary {display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.ws-organize-summary>.mol {width:210px;max-width:100%;height:116px}
+.ws-organize-summary>div:last-child {min-width:165px;overflow-wrap:anywhere;flex:1}
+.ws-organize-details .ws-impact {padding:12px 0}

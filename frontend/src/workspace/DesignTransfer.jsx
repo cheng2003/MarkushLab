@@ -28,7 +28,7 @@ export function DesignTransfer({plan,choice,choices,comparison,workspace,group})
     [...new Set([first,...linesOf(exceptions),...linesOf(extra),...linesOf(members)].filter(Boolean))].slice(0,count)
   const source=choice?choice.name:extra.length?'跨组比较':group.name
   const label=exceptions.length?'对比待处理分子（'+exceptions.length+' 条）':
-    useExisting?'比较已选代表分子':choice?'比较已匹配代表分子':extra.length?'比较跨组代表分子':'比较当前组代表分子'
+    useExisting?'对齐已选代表分子':extra.length?'跨组对齐代表分子':'用这组分子对齐'
   const selected=rows.find(r=>r.line===lines[0])
   const send=()=>comparison.transfer({lines,source,transferLines:linesOf(exceptions),useExisting})
   return <section className="ds-transfer" aria-label="转入代表分子">

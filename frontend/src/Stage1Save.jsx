@@ -84,8 +84,7 @@ export function SaveImpact({ item, drawing=false, firstDraft=false }) {
     !(key==='scope' && (extras || !item.scope_complete)))
   return <>
     {(!firstDraft||!drawing)&&(!drawing||item.before!==item.after||item.lost.length>0)&&<b className={item.lost.length || !item.after ? 'core-loss' : ''}>还原一致 {item.before} → {item.after} / {item.total}</b>}
-    {!drawing&&<span>草稿已覆盖 {item.scope_covered} / {item.total}{!item.scope_complete && ' · 范围尚未核完'}</span>}
-    {drawing&&!item.scope_complete&&<strong className="v2-warn">组合范围尚未核完</strong>}
+    {!drawing&&item.scope_covered!=null&&(item.scope_complete||item.scope_lost?.length>0)&&<span>草稿已覆盖 {item.scope_covered} / {item.total}{!item.scope_complete && ' · 范围尚未核完'}</span>}
     {item.manuscript&&<details open={!!item.manuscript.affected.length}>
       <summary>保留人工文字 {item.manuscript.preserved} 段 · 需核对 {item.manuscript.affected.length} 段</summary>
       {item.manuscript.affected.map(p=><div key={p.key}><p>原人工段落　{p.previous}</p>

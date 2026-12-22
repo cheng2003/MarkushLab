@@ -25,7 +25,8 @@ def display_value(value, degree=None):
 
 
 def _entry(line, key, term, text, order, direction):
-    return (line, key, term_key(term["term"]), term["kind"], tuple(term["sites"]), text or "", tuple(order), direction)
+    entry = (line, key, term_key(term["term"]), term["kind"], tuple(term["sites"]), text or "", tuple(order), direction)
+    return entry + (encode(term["ring"]),) if term.get("ring") else entry
 
 
 def source_index(checked, groups):
@@ -33,12 +34,18 @@ def source_index(checked, groups):
     from .chemistry import linked_r_layout
     layout = {g["name"]: (core_site_labels(molecule(g["core"])), linked_r_layout(molecule(g["core"])))
               for g in groups}
+    from .joint_values import source_ring
+    rules = {g["name"]: g for g in groups}
+    cores = {g["name"]: molecule(g["core"]) for g in groups}
     by_site = defaultdict(list)
     for row in checked["validation"]["rows"]:
         for assignment in row["assignments"]:
             for term in assignment["terms"]:
                 if term["kind"] == "unresolved":
                     continue
+                if ring := source_ring(cores[assignment["group"]], term["term"],
+                                       rules[assignment["group"]], checked, row["id"]):
+                    term = dict(term, ring=ring)
                 entry = _entry(row["line"], row["id"], term, value_text(term), *_directions(term, *layout[assignment["group"]]))
                 for slot in dict.fromkeys(term["slots"]):
                     by_site[(assignment["group"], slot)].append(entry)
@@ -145,7 +152,7 @@ def assess_final(view, covered):
         affected.update(lines)
     results = Counter()
     for row in view["rows"]:
-        if row["status"] != "verified":
+        if row["status"] not in ("verified", "skipped"):
             status = "结构或位置待核对"
         elif row["line"] in conflicts:
             status = "人工范围与实际值不一致，" + "，".join(conflicts[row["line"]])

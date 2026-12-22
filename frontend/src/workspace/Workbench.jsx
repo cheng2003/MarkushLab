@@ -3,12 +3,11 @@ import {CandidateNote,DraftTools,FormulaEdit,PanelButtons,useBoard} from './Desi
 import RenameVariable from './RenameVariable'
 import MergeDialog from './MergeDialog'
 import React, {Suspense, useEffect, useRef, useState} from 'react'
-import {ArrowRight, Check, ChevronLeft, ChevronRight, Maximize, Focus,
+import {Check, FileInput, ChevronLeft, ChevronRight, Maximize, Focus,
   PencilLine, ScanLine, Search, Sparkles, ZoomIn, ZoomOut} from 'lucide-react'
 import {Busy, Modal, Mol} from '../common'
 import {issueName} from '../api'
 import {ProjectDrawing} from '../BatchDrawing'
-import {FormulaIntake,HistoryPicker} from './FormulaIntake'
 import DrawingRecovery from './DrawingRecovery'
 import VariableReview from './VariableReview'
 import {Comparison, RepresentativeTools, useRepresentatives} from './Representatives'
@@ -26,7 +25,7 @@ const modes = [
   ['auto','全自动生成','仅需清单，生成一式或分组',Sparkles],
 ]
 
-function InputList({batch,row,navigate,review,search,summary,onOptions}){
+function InputList({batch,row,navigate,review,search,summary,switcher}){
   const {query,setQuery,filter,setFilter}=search
   const statuses=new Map(review?.rows.map(r=>[r.line,r.status]))
   const items=batch.records.filter(item=>{
@@ -34,15 +33,15 @@ function InputList({batch,row,navigate,review,search,summary,onOptions}){
     const status=statuses.get(item.line)
     if(filter==='issue')return item.problems.length
     if(!review||filter==='all')return true
-    return filter==='out'?status==='unassigned':!['verified','invalid','unassigned'].includes(status)
+    return filter==='out'?status==='unassigned':!['verified','skipped','invalid','unassigned'].includes(status)
   })
   const list=useRef()
   useEffect(()=>{
     list.current?.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'})
   },[row.line,query,filter])
   return <aside className="v2-panel v2-list">
+    {switcher}
     <div className="v2-row"><h3>原始化合物</h3>{(query||filter!=='all')&&<span className="v2-meta">找到 {items.length} / {batch.records.length} 条</span>}</div>
-    {onOptions&&<button className="text-button" onClick={onOptions}>返回比较方案</button>}
     {summary}
     <label className="v2-search"><Search size={16}/><input type="search" aria-label="精确搜索编号" value={query}
       onChange={e=>setQuery(e.target.value)} placeholder="按原编号精确查找"
@@ -136,19 +135,20 @@ function ToDesign({workspace}) {
     <button className="button primary" onClick={()=>workspace.navigate({step:'design'})}>返回通式设计</button></div>
 }
 
-export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorErrorBoundary}}) {
+export function Bench({workspace,actions,summary,drawing,locked,onImportFormula,tools:{StructureEditor,EditorErrorBoundary}}) {
   const {root,state:{version,batch,design},navigate,cursor,busy,refresh}=workspace
   const [editor,setEditor]=useState(null)
   const [dismissals,setDismissals]=useState(0)
-  const [query,setQuery]=useState('')
-  const [filter,setFilter]=useState('all')
+  const [search,setSearch]=useState({})
 
   const board=useBoard(workspace)
   const [dialog,setDialog]=useState('')
-  const drawing=useRef()
-  const {designVisit}=workspace
+  const {designVisit,designMode:mode}=workspace
   const checking=cursor.step==='check'
-  const mode=version&&designVisit?.mode!==cursor.mode?'provided':cursor.mode
+  const {query='',filter='all'}=search[mode]||{}
+  const updateSearch=patch=>setSearch(prev=>({...prev,[mode]:{...prev[mode],...patch}}))
+  const setQuery=query=>updateSearch({query})
+  const setFilter=filter=>updateSearch({filter})
   const representative=mode==='representative'
   const automatic=mode==='auto'
   const currentView=!!version&&(!automatic&&!representative||board.peek)
@@ -167,7 +167,6 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
   const group=checking?null:currentView?saved:automatic?candidate:null
   const compare=automatic&&design?.status==='done'&&!currentView
   const ready=version?.job.status==='done'
-  const locked=busy||!batch.valid||!!(version&&(!ready||version.revision.reviewed_at||version.revision.stage!==1))
   const editCurrent=currentView&&saved&&!locked?()=>{
     if(document.fullscreenElement?.matches('.v2-structure'))document.exitFullscreen().catch(()=>{})
     drawing.current.openCanvas(null,saved)
@@ -180,7 +179,10 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
   })
   const closeDialog=()=>setDialog('')
   const selected=savedControl.data?.rows.find(r=>r.line===row.line)
-  const showInputs=()=>{board.setInputs(true);board.toggle('left',false)}
+  const switcher=compare&&<div className="ds-switch" role="group" aria-label="左侧列表">
+    <button aria-pressed={!board.inputs} onClick={()=>board.setInputs(false)}>候选通式</button>
+    <button aria-pressed={board.inputs} onClick={()=>board.setInputs(true)}>化合物</button>
+  </div>
   function selectRow(change){
     if(compare&&!choices.single&&change.line!=null){
       const r=batch.records.find(r=>r.line===change.line)
@@ -190,10 +192,12 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
     navigate(change)
   }
 
+  const recovery=!board.peek&&<DrawingRecovery key={[mode,batch.id,revisionId,dismissals].join('/')}
+    {...{workspace,drawing,locked,mode}}/>
   const cancelEditor=()=>{editor?.options?.onCanvasCancel?.();setEditor(null)}
   const openEditor=(value,onSave,options)=>setEditor({value,onSave,options,
     draft:options?.batchChoices&&globalThis.crypto?.randomUUID?{
-      path:root+'/batches/'+batch.id+'/workspace/canvases',head:revisionId||null,editor:crypto.randomUUID()
+      path:root+'/batches/'+batch.id+'/workspace/canvases',head:revisionId||null,mode,editor:crypto.randomUUID()
     }:undefined})
   return <>
     {/* Imported structures and cut diagrams include a white background. Map
@@ -206,11 +210,8 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
     {checking?(ready?<VariableReview key={revisionId} {...{workspace,openEditor,actions}}/>:
       <section className="v2-panel v2-review">{actions}<ToDesign workspace={workspace}/></section>):<>
     <div className="v2-design-bar"><div className="v2-modebar v2-modes" role="group" aria-label="通式设计模式">
-      {modes.map(([id,name,hint,Icon])=>{
-        const label=version&&id==='provided'?'当前稿通式':name
-        const desc=version&&id==='provided'?'查看、编辑或导入通式':
-          version&&id==='representative'?'选择母核，重新设计通式':hint
-        const active=(currentView?'provided':mode)===id
+      {modes.map(([id,label,desc,Icon])=>{
+        const active=mode===id
         return <button key={id} aria-label={label} aria-pressed={active} disabled={busy}
         title={label+'：'+desc}
         onClick={()=>{board.reset();comparison.handoff&&id!=='representative'?comparison.leaveTransfer(id):navigate({mode:id})}}>
@@ -222,13 +223,13 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
       {representative&&comparison.handoff&&<button className="ds-return" disabled={busy}
         onClick={()=>comparison.leaveTransfer()}>返回原自动方案</button>}
     </div>
-      <Ideas {...{workspace,drawing,locked}}/>
+      <Ideas {...{workspace,drawing,locked}} onCanvasChange={()=>setDismissals(n=>n+1)}/>
       {actions}
     </div>
-    {comparison.shown?<Comparison {...{batch,row,drawing,locked,comparison}}/>:<div className={board.className}>
-      {compare&&!board.inputs?<DesignList {...{workspace,groups,index,choices}} onInputs={showInputs}/>:
+    {comparison.shown?<Comparison {...{batch,row,drawing,locked,comparison,recovery}}/>:<div className={board.className}>
+      {compare&&!board.inputs?<DesignList {...{workspace,groups,index,choices,switcher}}/>:
         <InputList {...{row,batch,summary}} navigate={selectRow} review={compare?null:savedControl.data}
-          onOptions={compare?()=>board.setInputs(false):null} search={{query,setQuery,filter,setFilter}}/>}
+          switcher={switcher} search={{query,setQuery,filter,setFilter}}/>}
       <StructureView {...{row,group,batch,workspace,board}} navigate={selectRow} control={currentView?savedControl:null}>
         <div className="v2-caption">
           {row.problems.length?row.problems.map(k=>issueName[k]||k).join('，'):
@@ -238,14 +239,20 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
             group?'候选预览':
             null}
           {ready&&(automatic||representative)&&<button className="text-button" onClick={()=>{board.togglePeek();board.toggle('right',false)}}>
-            {currentView?'返回'+(automatic?'自动方案':'代表分子'):'查看当前稿通式'}</button>}
+            {currentView?'返回'+(automatic?'自动方案':'代表分子'):'查看当前稿'}</button>}
         </div>
-        <DraftTools {...{workspace,locked}} group={currentView?saved:null} onEdit={editCurrent} merge={()=>setDialog('merge')}/>
+        <DraftTools {...{workspace,locked}} group={currentView?saved:null} onEdit={editCurrent}
+          onLocks={()=>drawing.current.openBlank()} merge={()=>setDialog('merge')}/>
       </StructureView>
-      <aside className="v2-panel v2-side vb-side" key={currentView?'saved':cursor.mode}>
+      <aside className="v2-panel v2-side vb-side" key={mode+(board.peek?'-saved':'')}>
           {!!row.problems.length&&<button className="button secondary small" onClick={()=>navigate({step:'import',line:row.line})}>
             源文件第 {row.line} 行 · 查看输入清单</button>}
-          <DrawingRecovery key={[batch.id,revisionId,dismissals].join('/')} {...{workspace,drawing,locked}} compact={!currentView&&(automatic||representative)}/>
+          {mode==='provided'&&<div className="vb-intake">
+            <button className={'button '+(editCurrent?'secondary':'primary')} disabled={locked} onClick={onImportFormula}>
+              <FileInput size={16}/>导入或粘贴通式</button>
+            <button className="button secondary" disabled={locked} onClick={drawBlank}><PencilLine size={16}/>绘制通式</button>
+          </div>}
+          {recovery}
           {automatic&&!currentView?<AutoTools showGroupSelect={board.panels.left||board.inputs||groups.length>6} key={workspace.state.slot} {...{workspace,groups,index,setIndex,drawing,locked,choices,comparison}}/>:representative&&!currentView?
             <RepresentativeTools {...{row,batch,navigate,drawing,locked,comparison}}/>:<>
               {editCurrent&&<FormulaEdit onEdit={editCurrent}/>}
@@ -253,42 +260,23 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
                 onRename={()=>setDialog('rename')} onRules={()=>workspace.open('variables',null,1,saved.name)}/>}
               {currentView&&!saved&&<p>此行未分配到通式，画布显示原始输入。</p>}
               {currentView&&!locked&&!savedControl.columns.length&&<button className="text-button"
-                onClick={()=>workspace.open('variables',null,1,saved?.name)}>高级变量设置</button>}
+                onClick={()=>workspace.open('variables',null,1,saved?.name)}>设置变量规则</button>}
               {currentView&&saved?.attachment&&<div className="ws-config">
                 <strong>可变连接位点 · 主图位置 {saved.attachment.landing.join('、')}</strong>
                 <small>当前显示该编号的具体连接图。等价位置只显示一个代表。</small>
                 <button className="text-button" disabled={locked} onClick={()=>drawing.current.openFormula({...saved,pickPositions:true})}>查看主图和可变连接位点</button>
               </div>}
               {currentView&&saved&&<button className="button secondary" disabled={locked} onClick={()=>drawing.current.openFormula(saved,true)}>按原图重新匹配</button>}
-              {version?<details className="v2-replace" onKeyDown={e=>{
-                if(e.key==='Escape'&&e.currentTarget.open&&!e.target.closest('[role=dialog]')){
-                  e.currentTarget.open=false
-                  e.currentTarget.querySelector('summary').focus()
-                }
-              }}>
-                <summary>换通式</summary>
-                <FormulaIntake key={revisionId} drawing={drawing} locked={locked} secondary/>
-                <button className="button secondary" disabled={locked} onClick={e=>{
-                  e.currentTarget.closest('details').open=false
-                  drawBlank()
-                }}><PencilLine size={16}/>从空白开始绘制</button>
-                <HistoryPicker workspace={workspace} disabled={busy} onUse={locked?null:g=>drawing.current.openFormula(g)}/>
-              </details>:<>
-                <FormulaIntake key={batch.id} drawing={drawing} locked={locked}/>
-                <button className="button secondary" disabled={locked} onClick={drawBlank}><PencilLine size={16}/>绘制通式</button>
-                <details className="v2-replace"><summary>高级设置</summary>
-                  <button className="text-button" disabled={locked} onClick={()=>workspace.open('scaffold')}>指定骨架拆分</button>
-                  <HistoryPicker workspace={workspace} disabled={busy} onUse={locked?null:g=>drawing.current.openFormula(g)}/>
-                </details>
-              </>}
+              {!version&&<details className="v2-replace"><summary>高级设置</summary>
+                <button className="text-button" disabled={locked} onClick={()=>workspace.open('scaffold')}>指定骨架拆分</button>
+              </details>}
             </>}
           {version?.revision.reviewed_at&&<p>已审核版本只读。另存可编辑基础稿后可继续调整。</p>}
           {!batch.valid&&<p role="alert">请检查清单，当前没有可计算的输入。</p>}
-          {version&&<div className="v2-lower"><CurrentStatus workspace={workspace}/>
-            <button className={editCurrent?'button secondary':'button primary'} onClick={()=>navigate({step:'check'})}>核对取代基 <ArrowRight size={16}/></button></div>}
+          {version&&<div className="v2-lower"><CurrentStatus workspace={workspace}/></div>}
       </aside>
     </div>}
-    <ProjectDrawing drawingRef={drawing} {...{root,batch,version}} actor={workspace.actor} onDismiss={()=>setDismissals(n=>n+1)}
+    <ProjectDrawing drawingRef={drawing} {...{root,batch,version,mode}} actor={workspace.actor} onDismiss={()=>setDismissals(n=>n+1)}
       saveIdea={(jobId,expectedHead)=><SaveIdea key={jobId} {...{jobId,expectedHead}} path={root+'/batches/'+batch.id}/>}
       openEditor={openEditor} onSaved={(_,options)=>refresh(options?.openDocument?'document':'check')} disabled={locked} autoAdvice={workspace.state.chain_ai_auto}/>
     </>}
@@ -306,7 +294,7 @@ export function Bench({workspace,actions,summary,tools:{StructureEditor,EditorEr
 export function Review({workspace,actions}) {
   const {state:{batch,version},root,cursor,navigate}=workspace
   const [scopeGroup,setScopeGroup]=useState(null)
-  const scopeView=cursor.step==='scope'
+  const scopeView=cursor.step==='scope'&&workspace.state.layering_enabled===true
   const [editing,setEditing]=useState(false)
   const [running,setRunning]=useState(false)
   const path=root+'/revisions/'+version?.revision.id

@@ -159,8 +159,11 @@ def test_two_ends_of_one_ring_are_not_independent_ports():
     rows = samples("N#Cc1cc(F)c(NC(=O)C2COCC2)cc1Cl")
     group = {"core": "N#Cc1cc(F)c(NC(=O)C([*:1])[*:2])cc1Cl"}
     summary, _, pending = evaluate(group, rows)
-    assert summary["verified"] == summary["ambiguous"] == ["a0"]
-    assert len(pending["a0"]["options"]) == 2 and not summary["equivalent"]
+    # A free reversal of the same path closes the same ring on this achiral atom.
+    assert summary["verified"] == summary["equivalent"] == ["a0"]
+    assert not summary["ambiguous"] and not pending
+    from markush.site_equivalence import exchange_targets
+    assert not exchange_targets(group, ["C(C[*:2])OC[*:1]"])
 
 
 def test_unseen_controls_do_not_become_a_whole_claim():

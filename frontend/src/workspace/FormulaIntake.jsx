@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react'
-import {Download, FileInput, History} from 'lucide-react'
+import {Download, FileInput} from 'lucide-react'
 import {api} from '../api'
 import {Busy, Modal, Mol} from '../common'
 import {atomChoices, atomText} from '../drawingInput'
@@ -47,8 +47,9 @@ function Clipboard({onRead,onChange,busy,text,setText}) {
   </div>
 }
 
-export function FormulaIntake({drawing,locked,secondary=false}) {
-  const [open,setOpen]=useState(false)
+// Keep the form mounted at batch level. Files, structures and unsubmitted
+// instructions remain in memory and never enter browser storage.
+export function FormulaIntake({drawing,locked,open,setOpen}) {
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const [preview,setPreview]=useState(null)
@@ -80,8 +81,8 @@ export function FormulaIntake({drawing,locked,secondary=false}) {
     finally{setBusy(false)}
   }
   function reset() {if(preview)setChanged(true);setSiteModes({});setResolved(null);setProblem('');setPreview(null);setError('');setFocus(null);setIgnoreMaps(false)}
-  function show(value) {
-    reset();setChanged(false);setSource(null);setText('');setAtoms('');setInstruction('');setOpen(value)
+  function clear() {
+    reset();setChanged(false);setSource(null);setText('');setAtoms('');setInstruction('')
   }
   function loadFile(file) {
     if(!file||busy)return
@@ -119,10 +120,10 @@ export function FormulaIntake({drawing,locked,secondary=false}) {
       instruction:instruction.trim()}
     if(match==='sites'){
       drawing.current.openFormula({...formula,pickPositions:true})
-      show(false)
+      setOpen(false)
     }else if(match){
       drawing.current.openFormula(formula,true)
-      show(false)
+      setOpen(false)
     }else{
       // Keep the original file, its site decisions and preferences until the
       // canvas either submits its own structure or returns to this intake.
@@ -130,10 +131,8 @@ export function FormulaIntake({drawing,locked,secondary=false}) {
       drawing.current.openCanvas(null,formula,[],()=>setOpen(true))
     }
   }
-  return <>
-    <button className={'button '+(secondary?'secondary':'primary')} disabled={locked} onClick={()=>show(true)}>
-      <FileInput size={16}/>导入或粘贴通式</button>
-    {open&&<Modal wide title="载入已有通式" pending={busy} onClose={()=>{if(!busy)show(false)}}>
+  if(!open)return null
+  return <Modal wide title="载入已有通式" pending={busy} onClose={()=>{if(!busy)setOpen(false)}}>
       <div className="ws-intake">
         <section><h3>从 ChemDraw 或文件载入</h3>
           <input ref={input} hidden aria-label="选择通式文件" type="file" accept=".cdx,.cdxml,.mol,.smi,.smiles,.txt"
@@ -146,6 +145,7 @@ export function FormulaIntake({drawing,locked,secondary=false}) {
             }}>
             <FileInput/><strong>{source?.name||'选择或拖入一张通式'}</strong><span>CDX · CDXML · MOL · SMILES，最大 1 MB</span>
           </button>
+          {(source||text||instruction||atoms)&&<button type="button" className="text-button" disabled={busy} onClick={clear}>清空本次输入</button>}
           <Clipboard onRead={loadFile} onChange={()=>{setSource(null);reset()}} {...{busy,text,setText}}/>
           <details className="ws-advanced" ref={advanced}>
             <summary>高级设置 · X 位取值与拆分要求</summary>
@@ -206,25 +206,22 @@ export function FormulaIntake({drawing,locked,secondary=false}) {
               <div className="ws-buttons">
                 <button className="button secondary" disabled={blocked} onClick={()=>accept(false)}>先修改通式</button>
                 <button className="button secondary" disabled={blocked} onClick={()=>accept('sites')}>设置可变连接位点</button>
-                <button className="button primary" disabled={blocked} onClick={()=>accept(true)}>匹配全部化合物</button>
+                <button className="button primary" disabled={blocked} onClick={()=>accept(true)}>预览匹配结果</button>
               </div>
             </>:changed&&<p role="status">输入已修改，请重新识别并预览。</p>}
         </section>
       </div>
-    </Modal>}
-  </>
+    </Modal>
 }
 
-export function HistoryPicker({workspace,onUse,disabled}) {
+export function HistoryPicker({workspace,onUse,onClose}) {
   const {root,state:{batch,version}}=workspace
-  const [open,setOpen]=useState(false)
   const [versions,setVersions]=useState([])
   const [selected,setSelected]=useState('')
   const [detail,setDetail]=useState(null)
   const [error,setError]=useState('')
   const active=version?.revision.id
   useEffect(()=>{
-    if(!open) return
     const controller=new AbortController()
     const {signal}=controller
     api(root,{signal}).then(data=>{
@@ -235,9 +232,9 @@ export function HistoryPicker({workspace,onUse,disabled}) {
       setSelected(list.find(v=>v.id!==active)?.id||active||'')
     }).catch(e=>{if(!signal.aborted)setError(e.message)})
     return ()=>controller.abort()
-  },[open,root,batch.id,active])
+  },[root,batch.id,active])
   useEffect(()=>{
-    if(!selected||!open) return
+    if(!selected) return
     const controller=new AbortController()
     const {signal}=controller
     setDetail(null)
@@ -247,13 +244,9 @@ export function HistoryPicker({workspace,onUse,disabled}) {
       setDetail(data.revision)
     }).catch(e=>{if(!signal.aborted)setError(e.message)})
     return ()=>controller.abort()
-  },[selected,open,root,batch.id])
+  },[selected,root,batch.id])
   if(!active) return null
-  return <>
-    <button className="button secondary small" disabled={disabled} onClick={()=>{
-      setError('');setVersions([]);setSelected('');setDetail(null);setOpen(true)
-    }}><History size={15}/>复用历史通式</button>
-    {open&&<Modal wide title="本批历史通式" onClose={()=>setOpen(false)}>
+  return <Modal wide title="本批历史通式" onClose={onClose}>
       <div className="ws-history">
         {error&&<p role="alert" className="field-error">{error}</p>}
         {!!versions.length&&<select aria-label="选择历史版本" value={selected}
@@ -271,12 +264,11 @@ export function HistoryPicker({workspace,onUse,disabled}) {
               <a className="button secondary small" href={'/api/structure/cdxml?'+new URLSearchParams({
                 smiles:group.core,x_sites:String(group.x_sites||Number(!!group.x1))})}><Download size={14}/>CDXML</a>
               {onUse&&<button className="button secondary small" disabled={!!version.revision.reviewed_at}
-                onClick={()=>{setOpen(false);onUse(group)}}>仅载入此图</button>}
+                onClick={()=>{onClose();onUse(group)}}>仅载入此图</button>}
             </div>
           </section>)}
         </div>
         {active!==selected&&<button className="button secondary" onClick={()=>workspace.open('approval',selected)}>查看整稿</button>}</>:!error&&<Busy>正在读取历史版本…</Busy>}
       </div>
-    </Modal>}
-  </>
+    </Modal>
 }

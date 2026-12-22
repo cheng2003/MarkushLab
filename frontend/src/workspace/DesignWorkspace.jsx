@@ -1,4 +1,5 @@
 import { reviewLabel } from './status'
+import {stored,remember} from './writingOptions'
 import React, {useCallback, useEffect, useRef, useState} from 'react'
 import {ArrowRight, CirclePlus, Download, History,
   Hexagon, UploadCloud} from 'lucide-react'
@@ -9,6 +10,7 @@ import RevisionActions from './RevisionActions'
 import {useWorkspace} from './useWorkspace'
 import {useSelectedEvidence} from './useSelectedEvidence'
 import {Bench, Review} from './Workbench'
+import {FormulaIntake, HistoryPicker} from './FormulaIntake'
 import {DraftAccess, SystemDraft} from './DraftAccess'
 import {AccountMenu,ProjectMenu,ProjectPicker} from './ProjectMenu'
 import StageNavigation,{StageTabs,draftNames,useStageNavigation} from './StageNavigation'
@@ -75,7 +77,7 @@ function Inputs({batch,navigate,header,line}) {
   return <section className="v2-panel v2-inputs">
     <div className="v2-row"><div><h2>输入清单</h2><p>{batch.filename} · <InputSummary batch={batch}/></p></div>
       {chosen&&<button className="button secondary" onClick={()=>navigate({line:chosen.line,mode:'representative',step:'design'})}>用 {chosen.id} 作代表分子</button>}
-      <button className="button primary" onClick={()=>navigate({step:'design'})}>进入通式设计<ArrowRight size={16}/></button></div>
+    </div>
     {controls&&<div className="input-find">
       <input type="search" aria-label="查找输入编号" placeholder="精确查编号" value={query} onChange={e=>setQuery(e.target.value)}/>
       {checks.map(c=><button type="button" key={c.key} className="ws-pill" aria-pressed={filter===c.key}
@@ -103,7 +105,7 @@ function WorkspaceHeader({header,user,state,route,open,onDelete,onLogout,manager
       choose={id=>id===project&&problem?refresh():choose(id)}/>}
     {!project&&<button className="v2-plain v2-add" aria-label="新建项目" title="新建项目" disabled={!projects||locked}
       onClick={adding}><CirclePlus size={17}/><span>新建项目</span></button>}
-    <StageTabs stage={route.stage} state={state} onStage={onStage} loading={!projects||!!project&&!state}/>
+    <StageTabs stage={route.preparing?2:route.stage} state={state} onStage={onStage} loading={!projects||!!project&&!state}/>
     {state&&<>
       <button className="v2-plain v2-history" title="版本记录" aria-label="版本记录"
         onClick={()=>open('history')}><History size={16}/><span>版本记录</span></button>
@@ -147,21 +149,39 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
     setVisitedMap(prev=>({...prev,[visitKey]:next}))
     try{sessionStorage.setItem(visitKey,JSON.stringify(next))}catch{}
   },[visitKey,basic,tool,step])
-  // The saved cursor remembers a design method, not a request to replace the
-  // current formula with a candidate. Redesign is local to this visit and head.
-  const [designVisit,setDesignVisit]=useState(null)
-  const visit=designVisit?.head===revision?.id&&step==='design'&&!tool?designVisit:null
-  useEffect(()=>{
-    if(step!=='design'||tool||designVisit?.head!==revision?.id)setDesignVisit(null)
-  },[step,tool,revision?.id,designVisit])
+  // Keep per-mode navigation private to this tab. The project cursor still
+  // serializes the active step, including explicit jumps from review/import.
+  const designKey=JSON.stringify(['design-positions',user.id,id,batch?.id])
+  const [positions,setPositions]=useState(null)
+  const saved=positions?.key===designKey?positions:stored(designKey,{})
+  const visit=step==='design'&&saved.visit?.head===revision?.id?saved.visit:null
+  const designMode=revision&&step==='design'&&visit?.mode!==workspace.cursor?.mode?'provided':workspace.cursor?.mode||'provided'
+  // Keep unsubmitted files and parsed input in the batch's mounted form. No
+  // structure, filename or free text belongs in the saved navigation cursor.
+  const drawing=useRef()
+  const [designDialog,setDesignDialog]=useState('')
+  const locked=busy||!batch?.valid||!!(revision&&(
+    state.version.job.status!=='done'||revision.reviewed_at||revision.stage!==1))
+  const manual=basic&&!tool&&step==='design'&&designMode==='provided'
+  useEffect(()=>{setDesignDialog('')},[user.id,id,batch?.id,manual])
   const viewing=basic&&!!draftId&&!tool&&draftId===revision?.id&&!!state?.version?.stage1_draft
   function open(...args){setDraftId(null);route.open(...args)}
-  function changeStep(change){
-    if(revision&&(change.step||change.mode)){
-      setDesignVisit((change.step||step)==='design'
-        ?{head:revision.id,mode:change.mode,line:change.line}:null)
-    }else if(revision&&step==='design'&&change.line!=null){
-      setDesignVisit({...visit,head:revision.id,line:change.line})
+  function changeStep(change,{temporary=false}={}){
+    if(batch&&(change.step||step)==='design'){
+      // A newly adopted revision opens on its actual structure. Revisiting
+      // another mode restores its own last molecule unless a row was requested.
+      const mode=change.mode||(change.step&&revision?'provided':
+        revision?visit?.mode||'provided':workspace.cursor.mode)
+      const lines={...saved.lines}
+      if(change.line!=null&&!temporary)lines[mode]=change.line
+      const line=change.line??lines[mode]??null
+      // Returning from the review table should show a saved structure even
+      // if the last manually inspected row was an unmatched exception.
+      const entry=change.step&&!change.mode&&revision&&change.line==null
+      if(change.mode||change.step)change={...change,mode,line}
+      const next={key:designKey,lines,visit:{head:revision?.id,mode,line:entry?null:line}}
+      remember(designKey,next)
+      setPositions(next)
     }
     if(change.step)reviewTarget.current=change.step==='check'&&change.line!=null?{revision:revision?.id,line:change.line}:null
     setDraftId(null)
@@ -180,16 +200,16 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
     }catch(e){e.status===401?onLogout():setCopyError(e.message)}
     finally{setCopying(false)}
   }
-  const projectWorkspace={...workspace,designVisit:visit,reviewTarget,decision:route.decision,keepReview:route.keepReview,actor:user.id,modelEnabled:!user.local_only,
+  const projectWorkspace={...workspace,designMode,designVisit:visit,reviewTarget,decision:route.decision,keepReview:route.keepReview,actor:user.id,modelEnabled:!user.local_only,
     mergeAgent:!user.local_only&&user.workspace_agents?.merge===true,onLogout,open,navigate:changeStep}
   const loading=!header.projects||id&&!state&&!problem
-  const compact=basic&&!tool&&['check','scope','document'].includes(step)
   const actions=<div className="pj-actions">
-    {basic&&batch&&!tool&&<DraftAccess workspace={projectWorkspace} viewing={viewing} compact={compact}
+    {basic&&batch&&!tool&&<DraftAccess workspace={projectWorkspace} viewing={viewing}
+      onHistory={manual?()=>setDesignDialog('history'):null}
       onView={()=>setDraftId(viewing?null:revision.id)}/>}
     {basic&&stage===1&&!revision.reviewed_at&&<RevisionActions workspace={projectWorkspace} close={()=>open()}/>}
     {basic&&stage===1&&revision.reviewed_at&&<button className="button secondary small" title="在基础通式阶段另存可编辑的基础稿" onClick={askCopy}>另存可编辑基础稿</button>}
-    {compact&&revision&&<button className="button secondary small" onClick={()=>open('approval')}>稿件审核</button>}
+    {basic&&!tool&&revision&&step==='document'&&<button className="button secondary small" onClick={()=>open('approval')}>稿件审核</button>}
     {revision&&!basic&&!route.inHistory&&<span className={revision.reviewed_with_differences?'v2-warn':'v2-meta'}>
       {stage===route.stage?'当前':'来源'}{draftNames[stage]}{revision.reviewed_at?' · '+reviewLabel(revision,state.version.job?.result):''}
     </span>}
@@ -202,8 +222,7 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
     {layering&&!selected&&['approval','history'].includes(tool)&&
       <button className="button secondary small" onClick={()=>open('opinions')}>审核意见</button>}
   </div>
-  const summary=batch&&<button className="text-button v2-summary" aria-label="查看输入清单"
-    onClick={()=>changeStep({step:'import'})}><InputSummary batch={batch}/><span>查看清单</span></button>
+  const summary=batch&&<div className="v2-summary"><InputSummary batch={batch}/></div>
   return <>
     <WorkspaceHeader {...{header,user,state,route,open,onDelete,onLogout,manager,refresh,busy,problem}}
       onStage={next=>{setDraftId(null);route.switchStage(next)}}/>
@@ -223,8 +242,13 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
         </React.Suspense>:
         !batch?<ImportPanel project={id} onImport={onImport} busy={importing}/>:
         step==='import'?<Inputs line={workspace.cursor?.line} batch={batch} navigate={changeStep} header={header}/>:
-        step==='design'||step==='check'?<Bench key={batch.id} workspace={projectWorkspace} {...{tools,actions,summary}}/>:<Review workspace={projectWorkspace} actions={actions}/>}
+        step==='design'||step==='check'?<Bench key={batch.id} workspace={projectWorkspace} {...{tools,actions,summary,drawing,locked}}
+          onImportFormula={()=>setDesignDialog('intake')}/>:<Review workspace={projectWorkspace} actions={actions}/>}
       </div>
+      {batch&&<FormulaIntake key={JSON.stringify([user.id,id,batch.id])} {...{drawing,locked}}
+        open={manual&&designDialog==='intake'} setOpen={value=>setDesignDialog(value?'intake':'')}/>}
+      {manual&&designDialog==='history'&&<HistoryPicker workspace={projectWorkspace}
+        onClose={()=>setDesignDialog('')} onUse={locked?null:g=>drawing.current.openFormula(g)}/>}
       {copy&&<Modal title="另存可编辑基础稿" onClose={()=>{if(!copying)setCopy(null)}} pending={copying}>
         <div className="dialog-form">
           <p>将复制当前基础稿的通式、取值和规则，保留已锁定的归属并重新核算。新版本仍是基础稿，需要重新审核。原稿和审核记录将保留。</p>

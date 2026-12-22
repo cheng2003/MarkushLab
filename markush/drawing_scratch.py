@@ -1,5 +1,7 @@
 """Private, explicitly saved selections. No revision, teaching, model permission or approval."""
-from .contracts import DrawingScratch
+from typing import get_args
+
+from .contracts import DesignMode, DrawingScratch
 from .stage1_changes import Stage1Conflict
 from .stage1_decisions import decisions_for
 from .stage1_drawing import catalog_version, drawing_context, history_for
@@ -62,14 +64,39 @@ def _saved_job(db, saved, job_id):
         return job
 
 
-def read(db,project,actor,batch,head):
-    saved = _get(db, (project,actor,batch,head or ""))
+def _slot(head, mode):
+    # parent_id is a private key, not a revision FK. Keep old manual keys intact.
+    # Actual head checks, job identities and selections always use the real ID.
+    parent = head or ""
+    return parent if mode == "provided" else f"{parent}:{mode}"
+
+
+def read(db,project,actor,batch,head,mode="provided"):
+    saved = _get(db, (project,actor,batch,_slot(head, mode)))
     if not saved:
         return {"draft":None,"token":None}
     body = decode(saved["body"])
     if body["expected_head"]!=head or not _saved_job(db,saved,body["job_id"]):
         body = None
     return dict(draft=body,token=saved["token"],created=saved["created"])
+
+
+def previous_formula(db, project, actor, batch, mode):
+    """Recover only the chemical input of this actor's latest older scratch."""
+    row = db.execute("""SELECT * FROM stage1_drawing_scratch
+        WHERE project_id=? AND actor=? AND batch_id=?
+          AND parent_id=coalesce(json_extract(body,'$.expected_head'),'') || ?
+        ORDER BY created DESC, rowid DESC LIMIT 1""",
+        (project, actor, batch, _slot(None, mode))).fetchone()
+    if not row:
+        return None
+    body = decode(row["body"])
+    job = _saved_job(db, row, body["job_id"])
+    if not job:
+        return None
+    payload = decode(job["payload"])
+    if payload["expected_head"] == body["expected_head"] and job["request_key"] == job_key(batch, payload):
+        return dict(group=payload["formula"], pins=payload.get("pins", []), created=row["created"])
 
 
 def _check_choices(body, trial):
@@ -86,8 +113,8 @@ def _check_choices(body, trial):
         raise Stage1Conflict("暂存的选择与本次试算不符。")
 
 
-def write(db,project,actor,batch,body,trial,drawing_digest):
-    key = (project,actor,batch,body.expected_head or "")
+def write(db,project,actor,batch,body,trial,drawing_digest,mode="provided"):
+    key = (project,actor,batch,_slot(body.expected_head, mode))
     saved = _get(db,key)
     if (saved["token"] if saved else None)!=body.previous_token:
         raise Stage1Conflict("另一窗口已暂存新选择。当前选择仍在这里，请先核对，未覆盖另一窗口。")
@@ -107,8 +134,14 @@ def _store(db, key, body, drawing_digest):
 
 def inherit_title_edit(db, project, actor, batch, parent, revision, records):
     """Only this editor's private draft, across a direct, title-only save."""
-    saved = _get(db, (project, actor, batch, parent))
-    destination = (project, actor, batch, revision)
+    rebound_jobs = {}
+    for mode in get_args(DesignMode):
+        _inherit_slot(db, project, actor, batch, parent, revision, records, mode, rebound_jobs)
+
+
+def _inherit_slot(db, project, actor, batch, parent, revision, records, mode, rebound_jobs):
+    saved = _get(db, (project, actor, batch, _slot(parent, mode)))
+    destination = (project, actor, batch, _slot(revision, mode))
     if not saved or _get(db, destination):
         return
     rows = {r["id"]:r["data"] for r in db.execute(
@@ -155,9 +188,13 @@ def inherit_title_edit(db, project, actor, batch, parent, revision, records):
     # Bind the exact cached result to the new revision without mutating the old
     # task or copying its approvals, private token or coverage disposition.
     key = job_key(batch, rebound)
-    if db.execute("SELECT 1 FROM jobs WHERE project_id=? AND request_key=?", (project,key)).fetchone():
-        return
-    job_id = enqueue(db, project, "stage1_draw", batch, rebound, key)
-    db.execute("UPDATE jobs SET status='done',progress='已完成',result=? WHERE id=?", (job["result"],job_id))
+    # Two modes may share the same immutable calculation, never their selections.
+    job_id = rebound_jobs.get((key, body.job_id))
+    if not job_id:
+        if db.execute("SELECT 1 FROM jobs WHERE project_id=? AND request_key=?", (project,key)).fetchone():
+            return
+        job_id = enqueue(db, project, "stage1_draw", batch, rebound, key)
+        db.execute("UPDATE jobs SET status='done',progress='已完成',result=? WHERE id=?", (job["result"],job_id))
+        rebound_jobs[key, body.job_id] = job_id
     draft = body.model_copy(update=dict(expected_head=revision, job_id=job_id))
     _store(db, destination, draft, fingerprint(encode(rebound)+":"+job["result"]))

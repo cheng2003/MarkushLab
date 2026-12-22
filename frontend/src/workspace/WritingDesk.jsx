@@ -1,11 +1,11 @@
 import { downloadWordFile } from '../wordDownload'
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, Download, FileText, History, Layers } from 'lucide-react'
+import { Check, Download, FileText, History, Layers } from 'lucide-react'
 import { api } from '../api'
 import { Busy, Modal } from '../common'
 import RenameVariable from './RenameVariable'
 import './writing.css'
-import { draftKey, includedBlocks, labels, scoped, stored, remember } from './writingOptions'
+import { draftKey, includedBlocks, isLayerSection, labels, scoped, stored, remember } from './writingOptions'
 import { ChangeText, Navigator, ExportSettings, ScopeSummary } from './WritingControls'
 import { Values, ScopeDesk, Paper } from './WritingPaper'
 
@@ -40,7 +40,7 @@ function EditorDesk({desk}){
       </div>
       {settings?<ExportSettings desk={desk}/>:active&&<>
         <Values key={active.key} desk={desk} column={active}/>
-        <button className="text-button" onClick={()=>desk.workspace.navigate({step:'scope'})}>编辑分层和上位定义</button>
+        {!desk.view.reviewed&&<button className="text-button" onClick={()=>desk.workspace.open('limits',null,1,active.group)}>修改允许组合</button>}
       </>}
     </aside>
   </div>
@@ -69,7 +69,11 @@ function WorkspaceContent({actions,workspace,path,view,setView,scopeView,inspect
   const variables=picks||view.variables.map(c=>c.key)
   const selected=view.variables.filter(c=>variables.includes(c.key))
   const variableName=c=>[Object.keys(view.engine.structures).length>1&&view.engine.structures[c.group]?.label,c.label].filter(Boolean).join(' · ')
-  const sections=parts||[...new Set(['figures','definition',...view.blocks.filter(b=>b.manual).map(b=>b.section)])]
+  const canEdit=block=>!isLayerSection(block.section)||scopeView
+  const available=section=>!isLayerSection(section)||workspace.state.layering_enabled||
+    view.blocks.some(b=>b.section===section&&(b.manual||b.conflict))
+  const choices=parts||[...new Set(['figures','definition',...view.blocks.filter(b=>b.manual).map(b=>b.section)])]
+  const sections=choices.filter(available)
   const oneValue=sections.length===1&&sections[0]==='actual'&&selected.length===1
   const manual=view.blocks.filter(b=>b.manual)
   const hasConditions=view.engine.body.some(b=>b.role==='intro'&&b.fragment_edit?.read_only)
@@ -141,17 +145,16 @@ function WorkspaceContent({actions,workspace,path,view,setView,scopeView,inspect
         (mode==='chemdraw'?' · ChemDraw 对象请在桌面端验证编辑保存。':' · 结构图为图片。'))
     })
   }
-  const desk={workspace,variableName,view,path,scopeView,hasEdits,active,busy,download,anchor:target.anchor,locate,trace,settings,setSettings,paper,format,setFormat,
+  const desk={workspace,canEdit,available,variableName,view,path,scopeView,hasEdits,active,busy,download,anchor:target.anchor,locate,trace,settings,setSettings,paper,format,setFormat,
     variables,selected,sections,selectSections,selectVariables:keys=>{setPicks(keys);setNotice('')},save,
     edit:(block,initial)=>setDialog({block,initial}),rename:column=>setDialog({column})}
   return <>
     <div className="v2-row wd-bar">
-      <h2>{scopeView?<><Layers size={18}/>范围概括</>:<><FileText size={18}/>正文与导出</>}</h2>
+      <h2>{scopeView?<><Layers size={18}/>分层撰写 · 范围概括</>:<><FileText size={18}/>正文与导出</>}</h2>
       <div className="wd-controls">
         {actions}
         {view.history.length>1&&<button className="button secondary small" onClick={()=>setDialog({history:true})}><History size={14}/>文字历史</button>}
-        {scopeView?<><button className="button secondary small wd-inspect" onClick={()=>inspect.current?.showScope()}>组合范围</button>
-          <button className="button primary small" onClick={()=>navigate({step:'document'})}>正文与导出 <ArrowRight size={15}/></button></>:<>
+        {scopeView?<button className="button secondary small wd-inspect" onClick={()=>inspect.current?.showScope()}>组合范围</button>:<>
           <a className="button primary small" href="#export-document" aria-disabled={busy} onClick={download}>
             <Download size={15}/>{busy?'正在生成 Word…':oneValue?'导出 '+variableName(selected[0])+' 定义 Word':hasEdits?'导出编辑稿 Word':sections.length===1&&sections[0]==='audit'?'导出正文核对表 Word':'导出待核对稿 Word'}</a></>}
       </div>
@@ -182,7 +185,16 @@ function WorkspaceContent({actions,workspace,path,view,setView,scopeView,inspect
     {view.orphans.map(item=><div key={item.key} className="wd-alert">旧版人工段落已失去对应结构，保留在历史中。{item.text}
       <button className="text-button" onClick={()=>execute(()=>save('/edit',{key:item.key,action:'discard'}))}>确认仅留在历史中</button></div>)}
     {scopeView?<ScopeDesk desk={desk}/>:<EditorDesk desk={desk}/>}
-    {dialog?.block&&<ChangeText desk={desk} block={dialog.block} initial={dialog.initial} onClose={()=>setDialog(null)}/>}
+    {dialog?.block&&!canEdit(dialog.block)&&<Modal title="范围定义" onClose={()=>setDialog(null)}>
+      <div className="wd-form"><p>{dialog.block.text}</p>
+        {dialog.block.conflict&&<><b>旧版人工文字</b><p>{dialog.block.conflict.text}</p>
+          <button className="button secondary" disabled={busy||view.reviewed} onClick={()=>execute(async()=>{
+            await save('/edit',{key:dialog.block.key,action:'reset'});setDialog(null)
+          })}>采用系统原文</button></>}
+        <small>范围定义在「分层撰写」中编辑。</small>
+      </div>
+    </Modal>}
+    {dialog?.block&&canEdit(dialog.block)&&<ChangeText desk={desk} block={dialog.block} initial={dialog.initial} onClose={()=>setDialog(null)}/>}
     {dialog?.column&&<RenameVariable workspace={workspace} column={dialog.column}
       path={path.replace(/manuscript$/,'variables')} onClose={()=>setDialog(null)}/>}
     {dialog?.history&&<Modal title="文字历史" onClose={()=>setDialog(null)} pending={busy}><div className="wd-form">

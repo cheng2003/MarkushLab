@@ -1,4 +1,4 @@
-import {openProject,importDraft,openAdvanced} from './fixtures/project.js'
+import {openDraftAction,openProject,importDraft,openAdvanced} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 const button=(root,name)=>root.getByRole('button',{name,exact:true})
@@ -44,7 +44,7 @@ test('操作等待提示区分本机与模型，失败后可重试，导出后�
     await route.fulfill({response,json:{...await response.json(),ai_available:true}})
   },{times:1})
   await button(modal,'预览批量拆分结果').click()
-  await modal.getByText('比较整批拆分方式',{exact:true}).click()
+  await modal.getByText('比较取代基提取方式',{exact:true}).click()
   const local=button(modal,'本地算法比较')
   const ai=button(modal,'AI 多轮分析')
   const compare='**/drawing/compare'
@@ -128,7 +128,7 @@ test('三种办公视口的双图、编号切换及权利要求覆盖范围快�
   await expect(page.locator('.draft-inspector')).toBeHidden()
   await expect(page.getByRole('link',{name:'导出待核对稿 Word'})).toBeInViewport()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/取代基核对/}).click()
-  await button(page,'稿件审核').click()
+  await openDraftAction(page,'稿件审核')
   await button(page,'带差异确认').click()
   await expect(dialog).toContainText('发现 1 个额外结构')
   await expect(dialog).toContainText('不能直接续算')

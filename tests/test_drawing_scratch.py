@@ -32,6 +32,11 @@ def test_draft_is_not_teaching_or_authorization_and_rejects_late_writes(project_
     save(client,path,dict(body,selections=[chosen]))
     assert good(client.get(url))==dict(token=None,draft=None)
     assert client.post(url,json=dict(draft,previous_token=second)).status_code==409
+    recovered = good(client.get(url+"?include_previous=true"))
+    assert not recovered["draft"] and not recovered["token"]
+    assert set(recovered["previous"]) == {"group", "pins", "created"}
+    assert recovered["previous"]["group"]["core"] == t["core"]
+    assert good(client.get(url+"?include_previous=true&mode=auto"))["previous"] is None
 
 
 def test_enlarged_cut_catalog_does_not_reuse_a_cached_v8_trial(project_client,monkeypatch):
@@ -75,6 +80,15 @@ def test_title_only_rebinds_private_draft_to_identical_current_job(project_clien
     from markush.storage import decode
 
     client, root, path, rules, draft, token, selection = _pending(project_client)
+    for mode in ("representative", "auto"):
+        url = path+"/draft?mode="+mode
+        assert good(client.get(url)) == dict(token=None, draft=None)
+        assert client.post(url, json=dict(draft, previous_token=token)).status_code == 409
+        good(client.post(url, json=dict(draft, instruction=mode)))
+        assert good(client.get(url))["draft"]["instruction"] == mode
+        assert good(client.get(path+"/draft"))["token"] == token
+    assert client.get(path+"/draft?mode=other").status_code == 422
+    assert client.post(path+"/draft?mode=other", json=draft).status_code == 422
     saved = good(client.post(root+"/revisions", json=rules))
     new = saved["revision_id"]
     assert "drawing_summary" not in wait_job(client,root,saved["job_id"])
@@ -83,6 +97,10 @@ def test_title_only_rebinds_private_draft_to_identical_current_job(project_clien
     body, trial = start(client,root,path,new)
     assert body["job_id"]!=draft["job_id"]
     assert recovered["draft"]=={**draft,**body}
+    for mode in ("representative", "auto"):
+        other = good(client.get(path+"/draft?mode="+mode))
+        assert other["draft"] == {**draft, **body, "instruction":mode}
+        assert other["token"] != recovered["token"]
     assert trial["protected_ids"]==["A"] and trial["excluded_ids"]==["C"]
     with client.app.state.store.connection() as db:
         payload = decode(db.execute("SELECT payload FROM jobs WHERE id=?", (body["job_id"],)).fetchone()[0])

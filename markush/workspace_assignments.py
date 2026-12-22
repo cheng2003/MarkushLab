@@ -13,13 +13,18 @@ from .stage1_mutations import combo_key, term_key
 from .storage import encode, fingerprint
 from .workspace_advice import can_advise
 from .workspace_agent import advise, features, guard
-from .workspace_evidence import deferred_for
+from .workspace_evidence import current_exceptions, deferred_for
 from .workspace_review import value_text
 
 
 class Target(Strict):
     line: int = Field(ge=1, strict=True)
     group: str = Field(min_length=1, max_length=100)
+
+
+class RowAction(Target):
+    operation: str = Field(pattern=r"^(swap|excluded|undo)$")
+    pair: list[StrictInt] = Field(default_factory=list, max_length=2)
 
 
 class Choice(Target):
@@ -124,6 +129,69 @@ def install_assignments(api, edits, current):
         source, *_, choices = context(project, revision, body, user)
         return advise(_facts(choices, body.line), guard(edits, project, revision, user, source), feature="assignments",
                       task="比较同一分子的多种变量归属")
+
+    @api.post(path+"/row-preview")
+    def row_preview(project: str, revision: str, body: RowAction, user=Depends(current)):
+        from .site_equivalence import _projected, _rank, exchange_targets, free_permutations
+        source, rules, records, prior, _ = edits.snapshot(project, revision, user)
+        if source.reviewed_at:
+            raise HTTPException(409, "已审核的版本请先创建可编辑副本。")
+        with edits.store.connection() as db:
+            history = history_for(db, revision)
+            decisions = decisions_for(db, revision)
+            deferred = deferred_for(db, project, rules["batch_id"], revision)
+        row = next((r for r in records if r["line"] == body.line and not r["problems"]), None)
+        group = next((g for g in rules["groups"] if g["name"] == body.group), None)
+        if (not row or not group or not _eligible(group) or group.get("attachment") or group.get("positions")
+                or sum(same_formula(g, group) for g in rules["groups"]) != 1
+                or row["id"] in drawing_context(rules, decisions, history)["protected"]):
+            raise HTTPException(409, "该行有保护设置或无法唯一定位通式，请核对当前版本。")
+        key = row["id"]
+        existing = group["assignments"].get(key)
+        entry = current_exceptions(deferred, history, rules, [row]).get(key, {})
+        swap = body.operation == "swap"
+        if swap:
+            maps = free_permutations(group)
+            target = exchange_targets(group, existing, maps, include_closures=True).get(tuple(body.pair)) if existing else None
+            if not target or key not in prior["verified_ids"] or not _projected(row, group, existing):
+                raise HTTPException(409, "只能交换已还原且不受限制的同原子取代基或成环连接端。")
+        elif (body.pair or any(key in g["assignments"] for g in rules["groups"])
+              or entry.get("line") != row["line"] or entry.get("formula") != drawing_key(group)
+              or entry.get("disposition") != body.operation):
+            raise HTTPException(409, "此行的排除或撤回记录已变化，请刷新核对表。")
+        trial = catalog(dict(formula=_formula(group), records=[row], history=history, protected=[],
+                             pins=group.get("pins"), expected_head=revision if swap else None))
+        trial["protected_ids"] = [r["id"] for r in records if r["id"] != key]
+        selections = []
+        if swap:
+            opts = [(f, o, o["assignments"][key]) for f in trial["families"] for o in f["options"]
+                    if key in o["assignments"]]
+            matches = [(f, o, parts) for f, o, parts in opts if combo_key(parts) == target]
+            if (len(matches) != 1 or not any(combo_key(p) == combo_key(existing) for _, _, p in opts)
+                    or not _projected(row, group, matches[0][2])):
+                raise HTTPException(409, "无法同时复现原取值与交换后的取值，已保留原分配。")
+            family, choice, parts = matches[0]
+            selections.append(DrawingChoice(family=family["key"], option=choice["key"], ids=[key]))
+            label = "交换 R%d、R%d" % tuple(body.pair)
+            if _rank(parts, maps) < _rank(existing, maps):
+                label += "（恢复默认顺序）"
+        else:
+            if (key in trial["excluded_ids"]) != (body.operation == "excluded"):
+                raise HTTPException(409, "排除记录与当前图不一致，请从通式设计重新预览。")
+            label = "取消排除" if body.operation == "excluded" else "撤回后重新匹配"
+        request = DrawingPreview(job_id="workspace", expected_head=revision, selections=selections, excluded_ids=[])
+        plan = trial_plan(rules["batch_id"], rules, records, prior, history, decisions, trial, request,
+                          rematch=body.operation == "undo")
+        summary = plan["summary"]
+        applied = set(summary["applied_ids"])
+        if summary["lost"] or applied - {key} or (swap and applied != {key}):
+            raise HTTPException(409, "有其他编号受影响，请重新核对。")
+        if not applied:
+            label += " · " + ("有多个选择，保存后请确认切法" if trial["families"] else "本次仍未匹配")
+        plan["rules"]["reason"] = f"{key} · {label}"
+        owner = edits.commits.owner(project, revision, user, "changes")
+        ticket = edits.commits.put(owner, source, "revision.workspace_assignment", {"strict": plan})
+        return dict(ticket, explanation=label)
 
     @api.post(path+"/preview")
     def preview(project: str, revision: str, body: Choice, user=Depends(current)):

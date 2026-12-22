@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {Sparkles} from 'lucide-react'
 import {api} from './api'
+import {Mol} from './common'
 import './NetworkCheck.css'
 
 const kind = {bridge:'独立连接基',chain:'连续变量',terminal:'末端取代基',detached:'缺少骨架端点',ring:'环内变量',atom:'原子变量'}
@@ -31,9 +32,6 @@ export function NetworkCheck({check,active,focus,enabled,path,jobId,expectedHead
   const chain=groups.filter(g=>g.kind==='chain').length
   const bridges=groups.filter(g=>g.kind==='bridge').length
   const last=advice?.steps?.at(-1)
-  const selected=groups[active]
-  const bonds={SINGLE:'单键',DOUBLE:'双键',TRIPLE:'三键',AROMATIC:'芳香键'}
-  const bondTypes=[...new Set(selected?.ports?.map(p=>bonds[p.order]).filter(Boolean))]
   return <details className="network-check" open={blocked||failed?true:undefined}
       onToggle={e=>{if(!e.currentTarget.open)focus(null)}}>
     <summary>{blocked?'请检查通式连接':'连接检查'} · {check.count+check.x_count} 个变量
@@ -41,12 +39,10 @@ export function NetworkCheck({check,active,focus,enabled,path,jobId,expectedHead
     {blocked&&<p className="drawing-risk" role="alert">{blocked}</p>}
     <div className="network-choices">
       {groups.map((g,i)=><button type="button" className="chip" aria-pressed={active===i}
-          key={i} onClick={()=>focus(active===i?null:i)}>
-        <strong>{g.labels.join('、')}</strong> {kind[g.kind]}
-        {!!g.anchors&&g.kind!=='terminal'&&<> · {g.anchors} 个骨架端</>}{g.aromatic?' · 芳香环':g.ring?' · 环内':''}
+          key={i} aria-description={kind[g.kind]} onClick={()=>focus(active===i?null:i)}>
+        <strong title={kind[g.kind]}>{g.labels.join('、')}</strong>
       </button>)}
     </div>
-    {!!bondTypes.length&&<p className="muted">高亮位置涉及{bondTypes.join('、')}。</p>}
     {check.strategy&&<p>{check.strategy} · 新增唯一解 {check.added||0} 条，保存前请核对归属。</p>}
     {enabled&&<div className="network-advice">
       {waiting?<button type="button" className="text-button" onClick={()=>running.current?.abort()}>正在分析连接，停止等待</button>:
@@ -63,18 +59,39 @@ export function NetworkCheck({check,active,focus,enabled,path,jobId,expectedHead
   </details>
 }
 
-export function PendingList({items,retained,blocked}){
+function FailedGroup({group,records,blocked}) {
+  const [limit,more]=useState(6)
+  const {items,reason,retained}=group
+  const timedOut=['timeout','search_limited','mapping_limit','calculation_failed'].includes(items[0].code)
+  return <section>
+    <strong>{retained?'沿用原分配 · ':''}{reason}（{items.length}）</strong>
+    <p>{blocked?'请先修正通式中的连接。':timedOut?'本次计算未完成，可重新预览。':'请对照原始结构检查固定骨架和外接位置。'}</p>
+    <div className="network-grid">
+      {items.slice(0,limit).map(item=>{
+        const row=records.get(item.id)
+        return <div key={item.id}>
+          <b>{item.id}</b>
+          {row?.key?<Mol compact smiles={row.raw||row.key} alt={'未匹配结构 '+item.id}/>:<small>原表第 {row?.line} 行 · 无可用结构</small>}
+          {item.kept?.length>0&&<small>沿用 {item.kept.join('、')}</small>}
+        </div>
+      })}
+    </div>
+    {items.length>limit&&<button type="button" className="text-button" onClick={()=>more(limit+12)}>继续查看 · 还有 {items.length-limit} 条</button>}
+  </section>
+}
+
+export function PendingList({items,retained,blocked,records,summary}){
   const groups=new Map()
+  const preserved=new Map(summary?.rows.map(r=>[r.id,r.retained]))
   for(const item of items){
-    const reason=item.reason||'请核对连接方式'
-    if(!groups.has(reason))groups.set(reason,[])
-    groups.get(reason).push(item.id)
+    const reason=item.reason||'暂未定位到具体原因'
+    const kept=preserved.get(item.id)
+    const key=JSON.stringify([item.code,reason,kept])
+    if(!groups.has(key))groups.set(key,{reason,items:[],retained:!!kept?.length})
+    groups.get(key).items.push({...item,kept})
   }
-  return <details className="drawing-list">
-    <summary>{blocked?'受通式影响的编号':retained?'新式未匹配，沿用原式的编号':'尚无可用拆分方式'}（{items.length}）</summary>
-    {[...groups].map(([reason,ids])=><div key={reason}>
-      {!blocked&&<p>{reason}</p>}
-      <p className="network-ids">{ids.join('、')}</p>
-    </div>)}
+  return <details className="drawing-list" open={!blocked}>
+    <summary>{blocked?'受通式影响的编号':retained?'新式未匹配，沿用原式的编号':'未匹配的结构与原因'}（{items.length}）</summary>
+    {[...groups].map(([key,group])=><FailedGroup key={key} {...{group,records,blocked}}/>)}
   </details>
 }

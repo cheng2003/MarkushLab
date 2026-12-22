@@ -116,6 +116,10 @@ def install_delivery(api, store, worker, current, assessments, working_copy, che
             if assessment:
                 if assessment.summary["reassessed"] and not body.expected_result_digest:
                     raise HTTPException(409, "旧版核验已重新计算，请先查看当前复评结果再确认。")
+                if body.stereo_generation is not None:
+                    from .workspace_review import stereo_preference
+                    if stereo_preference(db, project, version["batch_id"])["generation"] != body.stereo_generation:
+                        raise HTTPException(409, "本批构型提醒已变化，请重新打开审核窗口。")
                 serial, manual = check_review_text(db, project, version, body)
                 if manual:
                     acknowledged = True

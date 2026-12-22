@@ -369,7 +369,7 @@ def catalog_version(formula):
     core = molecule(formula.get("core"))
     from .site_equivalence import free_permutations
     if core and free_permutations(formula):
-        version = f"{version}.ports1"
+        version = f"{version}.ports4"
     if core and atom_variable_count(formula) and multi_anchor_ports(core):
         version = f"{version}.anchor1"
     if core:
@@ -459,13 +459,17 @@ def catalog(payload):
                     undoable.append(key)
     available = set(auto) | {k for family in families for k in family["ids"]}
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
+    from .joint_values import trial_rings, trial_stereo_rings
+    rings = trial_rings(group, auto, families)
+    variants = trial_stereo_rings(group, auto, rings, inputs) if rings else {}
     labels = site_names(group["core"])
     summarize(network, undecided)
     return {**group, **({"network":network} if network else {}),
             **({"pins": payload["pins"]} if payload.get("pins") else {}),
             **({"batch_cuts":batch.menu(families, labels)} if batch else {}),
             "previous_batch_ids":[k for k in undoable if payload["history"][k].get("batch_source")],
-            "site_labels":labels, "auto":auto, "auto_ids":list(auto), "families":families, "excluded_ids":excluded,
+            **({"stereo_rings": variants} if variants else {}),
+            "site_labels":labels, "rings":rings, "auto":auto, "auto_ids":[r["id"] for r in active if r["id"] in auto], "families":families, "excluded_ids":excluded,
             "position_choices":positions, "cut_ids":[k for k,item in undecided.items() if item.get("unsplit") or item.get("inner_link")],
             "reviewed_cut_ids":[k for k,item in undecided.items() if item.get("reviewed_cut")],
             "protected_ids":[r["id"] for r in rows if r["id"] in protected and not r["problems"]],
@@ -626,14 +630,14 @@ def _allocation(parts, trial):
     return "，".join(result)
 
 
-def trial_plan(batch, previous, records, prior, history, decisions, trial, body):
+def trial_plan(batch, previous, records, prior, history, decisions, trial, body, *, rematch=False):
     """In-memory comparison. Saving always rechecks the current revision independently."""
-    plan = make_plan(batch, previous, records, prior, history, trial, body, decisions=decisions)
+    plan = make_plan(batch, previous, records, prior, history, trial, body, decisions=decisions, rematch=rematch)
     check_plan_constraints(previous, plan, decisions)
     return plan
 
 
-def make_plan(batch, previous, records, prior, history, trial, body, *, decisions=(), limit_pairs=False):
+def make_plan(batch, previous, records, prior, history, trial, body, *, decisions=(), limit_pairs=False, rematch=False):
     from .work import calculate
 
     if body.scope_option:
@@ -644,7 +648,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
         from .drawing_alternatives import scope_plan
         return scope_plan(batch, previous, records, prior, history, decisions, trial, body)
 
-    applied, manual, excluded, undo = resolve_choices(trial, body)
+    applied, manual, excluded, undo = resolve_choices(trial, body, allow_empty=rematch)
     released = set(trial["excluded_ids"]) - excluded - undo
     formula = _formula(trial)
     signature = drawing_key(formula)

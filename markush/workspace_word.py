@@ -14,6 +14,7 @@ from .export import (add_claim_definition, add_structure_image, add_word_text,
 from .upper_layering import option_values
 from .workspace_word_audit import save_checked
 from .workspace_proof import verify_columns
+from .joint_values import display_columns
 
 
 def verify_package(data, expected, paragraphs):
@@ -41,6 +42,14 @@ def render(view, sections, columns, blocks, *, editable=False):
     figures = {f["label"]: f for f in engine["fragments"]}
     pattern = draft_word_variables(engine, figures.values(), engine["body"])
     by_key = {c["key"]: c for c in columns}
+    # A user may select only one of the two source variables. Validate
+    # its partner too, then include the closure once in the selection.
+    if any(v.get("ring") for c in columns for v in c["values"]):
+        verify_columns(view["variables"])
+        shown = [c for c in display_columns(view["variables"]) if c["key"] in by_key or
+                 any(c["key"].split("/")[0]+"/"+slot in by_key for slot in c.get("slots", ()))]
+    else:
+        shown = columns
     texts = {b["source"]: b for b in blocks if b["section"] == "definition"}
     doc = Document()
     doc.core_properties.title = "化合物通式及实施方案（待核对稿）"
@@ -122,7 +131,7 @@ def render(view, sections, columns, blocks, *, editable=False):
                 p.add_run(number)
                 text += number
             elif i:
-                sep = "或" if i == len(column["values"])-1 else "、"
+                sep = "、"
                 p.add_run(sep)
                 text += sep
             if value["display"]:
@@ -130,7 +139,7 @@ def render(view, sections, columns, blocks, *, editable=False):
                 text += value["display"]
             else:
                 tag = ("附表 " if index else "") + f"{column['key']}#{value['id']}"
-                picture(value["value"], tag, p=p)
+                picture(value.get("ring", {}).get("figure", value["value"]), tag, p=p)
                 text += tag
             if value["direction"] and (not common or i == len(column["values"])-1):
                 note = value["direction"]
@@ -167,9 +176,10 @@ def render(view, sections, columns, blocks, *, editable=False):
 
     if sections & {"preferred", "layers", "actual"}:
         doc.add_heading("优选实施方案" if sections & {"preferred", "layers"} else "具体取代基", level=1)
-        for column in columns:
+        visible = {c["key"]: c for c in shown}
+        for column in columns + [c for c in shown if c.get("joint")]:
             subset = [b for b in blocks if b["section"] in {"preferred", "layers"} and column["key"] == b["columns"][0]]
-            if not subset and "actual" not in sections:
+            if not subset and ("actual" not in sections or column["key"] not in visible):
                 continue
             variable_heading(column)
             for kind in ("layers", "preferred"):
@@ -179,8 +189,8 @@ def render(view, sections, columns, blocks, *, editable=False):
                     text_line(block["text"])
                     if kind == "layers":
                         layered(block, column)
-            if "actual" in sections:
-                actual(column)
+            if "actual" in sections and column["key"] in visible:
+                actual(visible[column["key"]])
     if "audit" in sections:
         if sections != {"audit"}:
             doc.add_page_break()
@@ -188,6 +198,8 @@ def render(view, sections, columns, blocks, *, editable=False):
         check = view["check"]
         extra = check["extra"] if check["extra"] is not None else check["examples"]
         note = "" if check["complete"] else "组合范围尚未核完。"
+        if check.get("skipped"):
+            note += f"已跳过构型提醒 {check['skipped']} 条，原始构型未指定。"
         if extra:
             minimum = "" if check["complete"] and check["extra"] is not None else "至少"
             note += f"基础稿还覆盖清单外结构{minimum} {extra} 个。"
@@ -204,15 +216,15 @@ def render(view, sections, columns, blocks, *, editable=False):
                           "该计数针对整稿。上位、分层和优选段落的实质修改需另行复核，单选内容不代表整稿覆盖。")
         # References use review order, which can differ from claim order. Make
         # this appendix self-contained even when no claim sections are selected.
-        if any(c["values"] for c in columns):
+        if any(c["values"] for c in shown):
             doc.add_heading("实际取值索引", level=2)
-            for column in columns:
+            for column in shown:
                 if column["values"]:
                     variable_heading(column)
                     actual(column, index=True)
         if any(row.get("input_centers") for row in view["rows"]):
             doc.add_paragraph("原始手性按各编号的具体结构标注。原子序号从 1 开始，按导入结构解析后的顺序排列。")
-        audit_labels = {"verified": "还原一致", "review": "待核对", "invalid": "输入异常",
+        audit_labels = {"verified": "还原一致", "skipped": "已跳过构型提醒", "review": "待核对", "invalid": "输入异常",
                         "ambiguous": "多种归属待确认", "unconfirmed": "切口待确认",
                         "excluded": "已排除或撤回", "incomplete": "未核完", "unassigned": "未匹配", "unverified": "还原待核对"}
         table = doc.add_table(rows=1, cols=4)
@@ -221,8 +233,9 @@ def render(view, sections, columns, blocks, *, editable=False):
             cell.text = title
         for row in view["rows"]:
             refs = [engine["structures"][c["group"]]["label"]+" "+c["label"]+f"（{n+1}）"
-                    for c in columns for n, value in enumerate(c["values"]) if row["line"] in value["lines"]]
-            status = audit_labels.get(row["status"], "待核对")
+                    for c in shown for n, value in enumerate(c["values"]) if row["line"] in value["lines"]]
+            status = {"undo": "已撤回", "excluded": "已排除"}.get(
+                row.get("disposition"), audit_labels.get(row["status"], "待核对"))
             note = "，".join([status, row["wording"], *filter(None, row["reasons"])])
             if row.get("input_centers"):
                 note += "。原始手性 " + row["input_centers"]

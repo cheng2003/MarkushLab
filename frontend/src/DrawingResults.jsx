@@ -39,7 +39,7 @@ function DrawingComparison({path,trial,records,base,menu,busy,setBusy,onPick}) {
   const proposal = option?.proposal
   const ids = proposal?.picks.flatMap(p=>p.ids) || []
   return <section className="drawing-family">
-    <ComparisonControls title="比较整批拆分方式" available={trial.available} busy={!!busy}
+    <ComparisonControls title="比较取代基提取方式" available={trial.available} busy={!!busy}
       onCompare={(mode,include)=>{
         if (mode!=='local'&&trial.advice?.pending) trial.advice.discard()
         compare(mode,include)
@@ -114,6 +114,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   // batch suggestion only becomes a new lesson after a direct selection.
   const [examples,setExamples] = useState(()=>new Map(resume ? [] :
     undoable.filter(id=>taught.has(id)&&!result.previous_batch_ids?.includes(id)).map(id=>[id,taught.get(id)])))
+  const [lookup,setLookup]=useState(false)
   const [expanded,setExpanded] = useState(false)
   const [excluded,setExcluded] = useState(()=>new Set(resume?.excluded_ids||result.excluded_ids))
   const [undo,setUndo] = useState(()=>new Set(resume?.undo_ids))
@@ -216,7 +217,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const single = suggestedCut(advice)
   const suggestedCount = (advice?.combined || single)?.ids.length
   const partial=firstDraft&&remaining.size>0
-  const draftLabel=count<records.length?'先按 '+count+' 条创建基础稿':'创建基础稿'
+  const draftLabel=count<records.length?'批量提取取代基并建稿（'+count+' 条）':'批量提取取代基并建稿'
   const ready = !partial&&unchanged&&trial.report?.preview_id
   const [resumeAt,setResumeAt]=useState(null)
   function continueChoices(){
@@ -329,12 +330,12 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     : useLimited?(firstDraft&&count<records.length?'按 '+count+' 条限定组合并建稿':'确认按已列组合保存')
     : firstDraft?draftLabel:chosenPlan?.formula_view?.groups.length>1&&chosenPlan.formula_view.before.count!==chosenPlan.formula_view.groups.length?'按 '+chosenPlan.formula_view.groups.length+' 式保存':'确认保存新版本'
 
-  const familyProps={labels:result.site_labels,records:byId,choices,excluded,undo,untouched,remaining,
+  const familyProps={rings:result.rings,previous:!!expectedHead,labels:result.site_labels,records:byId,choices,excluded,undo,untouched,remaining,
     onChoose:choose,onExclude:exclude,resumeAt,setResumeAt}
   const shared=<SharedDecisions items={trial.report?.shared} {...{untouched,choices,available,unchanged,transfer}} onPick={applyCompared}/>
   const sharedCount=new Set(trial.report?.shared?.flatMap(q=>q.ids.filter(untouched))).size
   const batchActions=[sharedCount?'共同归属 '+sharedCount+' 条':'',positions.length&&!positionPanel?'按位置选择':'',
-    menu.length?'比较整批拆分方式':''].filter(Boolean).join(' · ')
+    menu.length?'比较取代基提取方式':''].filter(Boolean).join(' · ')
   const positionChoices=positions.length>0&&<div className={positionPanel?'drawing-position-panel':'drawing-family'}>
         <PositionChoices {...{positions,position,matching,individual,available}} preselected={individual===initial}
           prominent={positionPanel} onChange={selectPosition}/>
@@ -352,7 +353,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const review=unchanged&&<DrawingReview compact={compact} context={context} report={trial.report} advice={busy&&advice?.pending?null:advice} single={single} anchor={adviceAnchor}
         onPick={applyCompared} onScope={check}/>
   return <>
-    <section className={'drawing-results'+(compact?' drawing-many':'')} aria-label="批量拆分结果">
+    <section className={'drawing-results'+(compact?' drawing-many':'')} aria-label="匹配结果">
       {!!result.pins?.length&&<p role="status">确认保存时，将为本次采用的分子锁定 {result.pins.length} 处骨架。</p>}
       <div className={'drawing-sample drawing-overview'+(expanded?' expanded':'')}>
         <div className="drawing-core">
@@ -368,6 +369,8 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
             {count>0&&!(unchanged&&trial.report?.drawing_summary)&&<strong>本图已选 {count} / {records.length} 条{complete&&!ready&&'，待核验'}</strong>}
             {batchCount>0&&<span>批选 {batchCount} 条{reused>0&&' · 沿用 '+reused+' 条'}{adjusted>0&&' · 单独调整 '+adjusted+' 条'}</span>}
             {!retainedOnly&&count>manual&&<span>自动匹配 {count-manual} 条</span>}
+            {auto.length>0&&<button type="button" className="text-button" aria-expanded={lookup}
+              onClick={()=>setLookup(!lookup)}>{lookup?'收起编号查询':'按编号查看'}</button>}
             {!!protectedIds.length&&<span>受保护 {protectedIds.length} 条</span>}
             {!!heldBack.length&&<span>暂不采用 {heldBack.length} 条</span>}
           </div>
@@ -379,6 +382,8 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
           {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
         </div>
       </div>
+      {lookup&&auto.length>0&&<AutomaticMatches rings={result.rings} variants={result.stereo_rings} previous={!!expectedHead} labels={result.site_labels} assignments={result.auto} records={byId} ids={auto}
+        excluded={excluded} undo={undo} onExclude={exclude}/>}
       {network&&<NetworkCheck check={network} active={networkFocus} focus={setNetworkFocus}
         enabled={unchanged&&trial.report?.network_ai} failed={!auto.length&&!families.length}
         path={path} jobId={jobId} expectedHead={expectedHead} retry={unchanged&&retryNetwork}/>}
@@ -442,14 +447,12 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
           </div>
         </div>
       </div>)}
-      {auto.length>0&&<AutomaticMatches allMatched={auto.length===records.length&&count===auto.length} labels={result.site_labels} assignments={result.auto} records={byId} ids={auto}
-        excluded={excluded} undo={undo} onExclude={exclude}/>}
       {protectedIds.length>0&&<details className="drawing-list">
         <summary>受保护，保留原拆分结果（{protectedIds.length}）</summary>
         {protectedIds.join('、')}
         <p>已锁定的编号如需修改，请先在分子追溯中解锁。</p>
       </details>}
-      {unmatched.length>0&&<PendingList items={unmatched} retained={retainedOnly} blocked={network?.blocked}/>}
+      {unmatched.length>0&&<PendingList records={byId} summary={trial.report?.drawing_summary} items={unmatched} retained={retainedOnly} blocked={network?.blocked}/>}
       {invalid.length>0&&<details className="drawing-list">
         <summary>导入异常（{invalid.length}）</summary>
         {invalid.map(({id,line,problems})=><p key={line}>第 {line} 行{id&&' · '+id} · {problems.map(k=>issueName[k]||k).join('、')}</p>)}
@@ -508,7 +511,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
           {firstDraft?draftLabel:actor?'确认保存新版本':'确认保存拆分结果'}</button>}
       </div>
     </div>
-    {preview&&<DecisionDialog title="确认整批拆分" className="drawing-confirm" busy={!!busy} pending={busy} onBack={()=>setPreview(null)}>
+    {preview&&<DecisionDialog title="批量提取取代基" className="drawing-confirm" busy={!!busy} pending={busy} onBack={()=>setPreview(null)}>
       <div className="core-options"><section>
         {!!chosenPlan.pinned_count&&<strong>同时固定选中骨架 {chosenPlan.pinned_count} 处，后续改稿将核对其原子与连接。</strong>}
         {preview.strict.scope_label&&<strong>整批将改为{preview.strict.scope_label}</strong>}

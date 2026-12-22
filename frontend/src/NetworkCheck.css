@@ -6,3 +6,7 @@
 .network-advice small {color:#506467;line-height:1.5}
 .network-check p {margin:8px 0;line-height:1.6}
 .network-ids {overflow-wrap:anywhere;font-size:13px}
+
+.network-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr));gap:10px;margin:10px 0}
+.network-grid>div {background:white;border:1px solid #dce5e5;padding:8px;border-radius:8px}
+.network-grid img,.network-grid svg {width:100%;height:110px;object-fit:contain}

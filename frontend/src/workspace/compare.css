@@ -53,6 +53,7 @@
 .rv-target{cursor:pointer}.rv-target:hover circle:last-of-type,.rv-target:focus circle:last-of-type{stroke:#097361}
 .rv-inspector fieldset{border:0;margin:0;padding:0}
 .rv-inspector .button{justify-content:center}
+.rv-recovery:not(:empty){display:grid;gap:8px;margin-bottom:12px}
 .rv-inspector fieldset:disabled{opacity:.55}
 .rv-pill,.rv-choice button{background:white;font:inherit;font-size:12px;font-weight:600;border:1px solid #bfd4cd;color:#274c45;padding:5px 10px;border-radius:7px;transition:background .15s,border-color .15s,color .15s}
 .rv-pill:hover:not(:disabled),.rv-choice button:hover:not(:disabled){background:#edf8f3;border-color:#6cb097;color:var(--pine)}

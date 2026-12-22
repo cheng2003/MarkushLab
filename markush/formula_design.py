@@ -541,6 +541,25 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
                 -stats["extra"] if stats["complete"] else 0, *geometry[4:])
         audited.append((rank, {**cand, "kind": kind}, option))
     audited.sort(key=lambda x: x[0], reverse=True)
+    # A newly resolvable same-anchor closure must not displace an equally
+    # exact named terminal ring in automatic design. Keep both in comparison.
+    if audited and audited[0][1]["kind"] == "literal":
+        from .joint_values import shared_ring
+        _, first, entry = audited[0]
+        base = entry["summary"]
+        group = first["group"]
+        if base["clean"] and base["complete"] and not base["extra"] and group["assignments"]:
+            core = molecule(group["core"])
+            if all(len(parts) == 1 and shared_ring(core, parts[0])
+                   for parts in group["assignments"].values()):
+                for i, (_, candidate, alternative) in enumerate(audited[1:], 1):
+                    stats = alternative["summary"]
+                    if (candidate["kind"] == "ring_choice" and stats["clean"] and stats["complete"]
+                            and not stats["extra"] and stats["verified"] == base["verified"]
+                            and stats["largest_ring"] >= base["largest_ring"]
+                            and candidate["group"]["assignments"].keys() == group["assignments"].keys()):
+                        audited.insert(0, audited.pop(i))
+                        break
     prefer_shared_ring(audited, len({r["key"] for r in records}))
     prefer_reviewable_macrocycle(audited)
     if audited:

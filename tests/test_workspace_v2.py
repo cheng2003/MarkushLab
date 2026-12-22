@@ -80,6 +80,14 @@ def test_recoverable_canvas_is_private_ordered_and_never_runs_a_trial(lab):
     for _ in range(6):
         assert client.put(url, json={**data, "editor": str(uuid4())}).is_success
     assert len(client.get(url).json()) == 5
+    for mode in ("auto", "representative"):
+        editor = str(uuid4())
+        assert client.put(url, json={**data, "mode":mode, "editor":editor}).is_success
+        assert client.put(url, json={**data, "editor":editor, "sequence":3}).status_code == 409
+        assert [r["editor"] for r in client.get(url+"?mode="+mode).json()] == [editor]
+    assert len(client.get(url+"?mode=provided").json()) == 5
+    assert len(client.get(url).json()) == 7
+    assert client.get(url+"?mode=other").status_code == 422
     post(client, "/api/login", json=dict(username="writer", password=key))
     assert client.get(url).json() == items
     assert not client.get(root).json()["jobs"] and not client.get(root).json()["versions"]

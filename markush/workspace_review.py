@@ -8,6 +8,7 @@ from zipfile import ZipFile
 
 from defusedxml import ElementTree
 from docx import Document
+from docx.shared import Inches
 from fastapi import Depends, File, Form, HTTPException, UploadFile
 from pydantic import Field, TypeAdapter, ValidationError
 from rdkit.Chem.Draw import rdMolDraw2D
@@ -19,7 +20,7 @@ from .chemistry import (CUSTOM_VAR_LABEL, CHAIN_LENGTH_LABEL, atom_variable_coun
                         molecule, validated_formula_smiles)
 from .chemdraw import EditableFigures, word_available
 from .contracts import Strict
-from .export import (_direction_note, _linked_figure_order, add_structure_image,
+from .export import (FragmentNeedsRow, _direction_note, _linked_figure_order, add_structure_image,
                      add_word_text, word_variable_pattern)
 from .stage1_commit import completed_coverage, fingerprint
 from .stage1_decisions import decisions_for
@@ -34,6 +35,12 @@ from .workspace_word_audit import save_checked
 from .workspace_proof import bind_sources, verify_columns
 from .workspace_evidence import checked_with_evidence, _pending
 from .stage1_drawing import drawing_key
+from .joint_values import display_review, source_ring
+
+
+class Organize(Strict):
+    group: str = Field(min_length=1, max_length=100)
+    only: bool = Field(strict=True)
 
 
 class Rename(Strict):
@@ -42,10 +49,22 @@ class Rename(Strict):
     label: str = Field(min_length=1, max_length=12)
 
 
+class StereoPreference(Strict):
+    generation: int = Field(ge=0, strict=True)
+    skip: bool = Field(strict=True)
+
+
+def stereo_preference(db, project, batch):
+    row = db.execute("""SELECT generation,skip FROM workspace_stereo_preferences
+                        WHERE project_id=? AND batch_id=?""", (project, batch)).fetchone()
+    return dict(generation=row[0], skip=bool(row[1])) if row else dict(generation=0, skip=False)
+
+
 class Selection(Strict):
     digest: str = Field(min_length=1, max_length=100)
     variables: list[str] = Field(min_length=1, max_length=1000)
     editable: bool = False
+    actual: bool = False
 
 
 SPECIAL = {"absent": "条件性不存在", "hydrogen": "氢", "single_bond": "单键直连",
@@ -87,17 +106,30 @@ def review_data(records, rules, result, decisions):
     reasons = defaultdict(list)
     for issue in report["issues"]:
         reasons[issue.get("line")].append(issue["reason"])
+    retained = {}
+    verified = set(result["verified_ids"])
     for item in result.get("drawing_summary", {}).get("rows", []):
+        trace = traces.get(item["line"], {})
+        if (item["status"] == "unmatched" and item.get("retained") and trace.get("id") == item["id"]
+                and item["id"] in verified and trace.get("status") == "rebuilt"
+                and set(item["retained"]) == {a["group"] for a in trace["assignments"]}):
+            # An unsuccessful trial against a different formula is history only.
+            # Validation issues and the input's own warnings are still assessed.
+            retained[item["line"]] = item["retained"]
+            continue
         if item.get("review") or item["status"] == "unmatched":
             reasons[item["line"]].append(item.get("reason") or "存在多个切分选择，请确认。")
     deferred = result.get("deferred", _pending(result.get("drawing_summary")))
     locked = {d["line"] for d in decisions if d["kind"] == "lock"}
-    verified = set(result["verified_ids"])
     groups, columns, values, rows = {}, {}, {}, []
-    directions, signatures, required = {}, {}, {}
+    from .site_equivalence import _rank, exchange_targets, free_permutations
+    exchange_maps = {}
+    directions, signatures, required, cores = {}, {}, {}, {}
     for i, group in enumerate(rules["groups"]):
         groups[group["name"]] = i
         core = molecule(group["core"])
+        exchange_maps[i] = free_permutations(group)
+        cores[i] = core
         directions[i] = core_site_labels(core), linked_r_layout(core)
         labels = {f"R{n}": label for n, label in directions[i][0].items()}
         labels.update({f"X{n+1}": f"X{n+1}" for n in range(atom_variable_count(group))})
@@ -129,7 +161,7 @@ def review_data(records, rules, result, decisions):
                 errors.append("有多种可还原的变量归属，请比较切口后确认。" if status == "ambiguous" else "仍需确认切分位置。")
         elif disposition in ("excluded", "undo"):
             status = "excluded"
-            errors.append("已手动排除或撤回，重新匹配前保留原操作。")
+            errors.append("已手动排除，未参与本次提取。" if disposition == "excluded" else "已撤回之前的拆分选择。")
         elif code in ("search_limited", "calculation_failed", "prior_unresolved", "mapping_limit", "timeout",
                       "ambiguous_assignment", "stereo_missing", "ambiguous_chain_length"):
             status = "incomplete"
@@ -148,9 +180,24 @@ def review_data(records, rules, result, decisions):
                    candidates=info.get("choices", 0), code=code, groups=[a["group"] for a in trace["assignments"]],
                    candidate_groups=[name for name, key in signatures.items()
                                      if info and (not info.get("formula") or info["formula"] == key)])
+        if line in retained:
+            row["retained"] = retained[line]
         if identifier in result.get("input_chirality", {}) and identifier in verified:
             from .input_chirality import input_center_labels
             row["input_centers"] = input_center_labels(record) or "按原分子保留"
+        if status == "excluded":
+            row["disposition"] = disposition
+            row["recoverable"] = bool(info.get("formula")) and len(row["candidate_groups"]) == 1
+            if not row["recoverable"]:
+                row["reasons"].append("无法唯一定位原通式。请返回通式设计，选择适用的通式重新预览并核对该编号。")
+        if row["rebuilt"] and not row["locked"] and len(row["groups"]) == 1 and status in ("verified", "review"):
+            number = groups[row["groups"][0]]
+            group = rules["groups"][number]
+            if pairs := exchange_targets(group, group["assignments"].get(identifier, []), exchange_maps[number], include_closures=True):
+                row["swaps"] = list(pairs)
+                maps = exchange_maps[number]
+                original = _rank(group["assignments"][identifier], maps)
+                row["restores"] = [pair for pair, parts in pairs.items() if _rank(parts, maps) < original]
         rows.append(row)
         for assignment in trace["assignments"]:
             number = groups[assignment["group"]]
@@ -159,18 +206,22 @@ def review_data(records, rules, result, decisions):
                 if not term["slots"] or set(term["slots"])-required[number] or term["kind"] == "unresolved":
                     row["unplaced"].append(dict(group=assignment["group"], term=term["term"]))
                     continue
+                ring = source_ring(cores[number], term["term"], rules["groups"][number],
+                                   result, identifier, expected=record["key"] if row["rebuilt"] else None)
                 for slot in dict.fromkeys(term["slots"]):
                     seen.add(slot)
                     key = f"{number}/{slot}"
                     if key not in columns:
                         continue
-                    value_key = key, term_key(term["term"])
+                    value_key = key, term_key(term["term"]), encode(ring) if ring else None
                     if value_key not in values:
                         order, note = _directions(term, *directions[number])
                         entry = dict(id=len(values), kind=term["kind"], term=term["term"], value=term["value"],
                                      order=order, direction=note,
                                      text=value_text(term),
                                      sites=term["sites"], lines=[], pending=[], ids=[])
+                        if ring:
+                            entry["ring"] = ring
                         values[value_key] = entry
                         columns[key]["values"].append(entry)
                     value = values[value_key]
@@ -191,24 +242,36 @@ def review_data(records, rules, result, decisions):
             if row["status"] == "verified":
                 row["status"] = "review"
             row["reasons"].append("存在未定位的片段或缺失的变量取值，已保留可识别部分。")
+    # This preference affects triage only. Never change the raw record,
+    # validation, stereochemical evidence, or approval of the revision.
+    preference = result.get("stereo_preference", dict(generation=0, skip=False))
+    for row, record in zip(rows, records, strict=True):
+        if (row["status"] == "review" and row["rebuilt"] and not row["reasons"]
+                and record.get("warnings") == ["unspecified_stereo"]):
+            row["stereo_only"] = True
+            if preference["skip"]:
+                row["status"] = "skipped"
     # Mark pending occurrences only after all terms of the row have been checked.
     by_line = {r["line"]: r for r in rows}
     for v in values.values():
-        v["pending"] = [by_line[n]["id"] for n in v["lines"] if by_line[n]["status"] != "verified"]
+        v["pending"] = [by_line[n]["id"] for n in v["lines"] if by_line[n]["status"] not in ("verified", "skipped")]
     counts = {status: sum(r["status"] == status for r in rows) for status in
-              ("verified", "ambiguous", "unconfirmed", "review", "unverified", "invalid", "unassigned", "incomplete", "excluded")}
+              ("verified", "skipped", "ambiguous", "unconfirmed", "review", "unverified", "invalid", "unassigned", "incomplete", "excluded")}
     diagrams = [dict(name=name, assigned=sum(name in r["groups"] for r in rows),
                      confirmed=sum(name in r["groups"] and r["status"] == "verified" for r in rows),
                      fixed=not required[n]) for name, n in groups.items()]
-    snapshot = dict(rows=rows, variables=list(columns.values()), counts=counts, diagrams=diagrams)
+    snapshot = dict(rows=rows, variables=list(columns.values()), counts=counts, diagrams=diagrams,
+                    stereo_preference=preference)
     return {**snapshot, "digest": fingerprint(encode(snapshot))}
 
 
-def _document(selected, pending, draw):
+def _document(selected, pending, draw, *, actual=False, centers=(), skipped=()):
     doc = Document()
     doc.sections[0].header.paragraphs[0].add_run("待核对稿 · 变量取值")
-    doc.add_heading("取代基来源表", 0)
+    doc.add_heading("具体取代基" if actual else "取代基来源表", 0)
     doc.add_paragraph(f"共选 {len(selected)} 个变量。整批待核对 {pending} 条。仅列当前稿已分配的实际取值。")
+    if skipped:
+        doc.add_paragraph(f"已跳过构型提醒 {len(skipped)} 条（原始构型未指定）" + "，编号 " + "、".join(skipped))
     pattern = word_variable_pattern({column["label"] for column in selected})
     expected, count = [], 0
     for column in selected:
@@ -220,36 +283,81 @@ def _document(selected, pending, draw):
         if not column["values"]:
             doc.add_paragraph("无已分配取值。")
             continue
+        if actual:
+            paragraph = doc.add_paragraph()
+            for i, item in enumerate(column["values"]):
+                if i:
+                    paragraph.add_run("、")
+                if item["text"]:
+                    paragraph.add_run(item["text"])
+                    continue
+                description = f"{column['key']}#{item['id']}"
+                draw(doc, molecule(item.get("ring", {}).get("figure", item["value"])), 680, 360, 1.45,
+                     monochrome=True, substituent=True, paragraph=paragraph, description=description)
+                if item["direction"] and not column.get("joint"):
+                    paragraph.add_run(item["direction"])
+                count += 1
+                expected.append(description)
+            if column.get("joint"):
+                notes = dict.fromkeys(item["direction"] for item in column["values"])
+                if len(notes) == 1:
+                    doc.add_paragraph(next(iter(notes)))
+                else:
+                    for i, item in enumerate(column["values"], 1):
+                        doc.add_paragraph(f"第 {i} 项 · " + item["direction"])
+                for item in column["values"]:
+                    if item["ring"].get("stereo"):
+                        doc.add_paragraph("、".join(item["ids"]) + " · 共享中心 (" + item["ring"]["stereo"] + ")")
+            continue
         table = doc.add_table(rows=1, cols=3)
         table.style = "Table Grid"
+        table.autofit = False
+        for col, width in zip(table.columns, (3.6, 0.8, 1.6)):
+            col.width = Inches(width)
+            col.cells[0].width = Inches(width)
         for cell, title in zip(table.rows[0].cells, ["完整取值", "出现次数", "原始编号"]):
             cell.text = title
         for item in column["values"]:
             cells = table.add_row().cells
+            wide = False
             if item["text"]:
                 cells[0].text = item["text"]
             else:
-                mol = molecule(item["value"])
+                mol = molecule(item.get("ring", {}).get("figure", item["value"]))
                 if not mol:
                     raise ValueError("存在无法绘制的片段，请核对后再导出。")
                 description = f"{column['key']}#{item['id']}"
-                draw(doc, mol, 740, 360, 1.8, monochrome=True, substituent=True,
-                     paragraph=cells[0].paragraphs[0], description=description)
+                def fragment(cell):
+                    draw(doc, mol, 740, 360, 1.8, monochrome=True, substituent=True,
+                         paragraph=cell.paragraphs[0], description=description)
+                try:
+                    fragment(cells[0])
+                except FragmentNeedsRow:
+                    wide = True
+                    fragment(cells[0].merge(cells[2]))
                 count += 1
                 expected.append(description)
             if item["direction"]:
                 cells[0].add_paragraph(item["direction"])
-            if len(item["sites"]) > 1:
+            if len(item["sites"]) > 1 and not column.get("joint"):
                 cells[0].add_paragraph("联合连接，作为完整片段保留")
-            cells[1].text = str(len(item["lines"]))
-            cells[2].text = "、".join(item["ids"])
+            if wide:
+                cells[0].add_paragraph(f"出现 {len(item['lines'])} 次 · 原始编号 " + "、".join(item["ids"]))
+            else:
+                cells[1].text = str(len(item["lines"]))
+                cells[2].text = "、".join(item["ids"])
             if item["pending"]:
                 cells[2].add_paragraph("待核对 " + "、".join(item["pending"]))
+    if centers:
+        doc.add_heading("原始手性（按导入结构的原子序号）", level=1)
+        for identifier, detail in centers:
+            doc.add_paragraph(identifier + " · " + detail)
     return save_checked(doc), expected, count
 
 
 def variable_word(snapshot, body):
     verify_columns(snapshot["variables"])
+    snapshot = display_review(snapshot)
     if body.digest != snapshot["digest"]:
         raise HTTPException(409, "取代基清单已更新，请重新预览。")
     selected = [c for c in snapshot["variables"] if c["key"] in body.variables]
@@ -259,17 +367,21 @@ def variable_word(snapshot, body):
     formulas = (g for g in snapshot.get("diagrams", []) if not g["fixed"])
     labels = {g["name"]: f"式（I-{i}）" for i, g in enumerate(formulas, 1)}
     selected = [dict(c, formula_label=labels.get(c["group"])) for c in selected]
-    pending = sum(r["status"] != "verified" for r in snapshot["rows"])
+    skipped = [r["id"] for r in snapshot["rows"] if r["status"] == "skipped"]
+    pending = sum(r["status"] != "verified" for r in snapshot["rows"]) - len(skipped)
     figures = sum(not item["text"] for c in selected for item in c["values"])
+    lines = {line for c in selected for v in c["values"] for line in v["lines"]}
+    centers = [(r["id"], r["input_centers"]) for r in snapshot["rows"]
+               if r["line"] in lines and r.get("input_centers")]
     if body.editable and figures:
         if not word_available():
             raise HTTPException(409, "本机不具备可编辑对象导出条件，可改选图片版 Word。")
         objects = EditableFigures()
-        data, _, count = _document(selected, pending, objects.draw)
+        data, _, count = _document(selected, pending, objects.draw, actual=body.actual, centers=centers, skipped=skipped)
         if len(objects.files) != count or count != figures:
             raise ValueError("结构对象数目不一致，已停止导出。")
         return objects.embed(data), "chemdraw"
-    data, expected, count = _document(selected, pending, add_structure_image)
+    data, expected, count = _document(selected, pending, add_structure_image, actual=body.actual, centers=centers, skipped=skipped)
     with ZipFile(BytesIO(data)) as archive:
         tree = ElementTree.fromstring(archive.read("word/document.xml"))
         descriptions = [node.get("descr") for node in tree.iter() if node.tag.endswith("}docPr")]
@@ -292,8 +404,10 @@ def read_review_basis(db, project, revision, row, assessments, scoped):
     job = completed_coverage(db, project, revision)
     checked = assessments.read(db, row, job, records).result
     rules = decode(row["data"])
-    checked = checked_with_evidence(db, project, revision, rules, checked)
-    return decode(records), rules, checked, decisions_for(db, revision)
+    records = decode(records)
+    checked = checked_with_evidence(db, project, revision, rules, checked, records)
+    checked = dict(checked, stereo_preference=stereo_preference(db, project, row["batch_id"]))
+    return records, rules, checked, decisions_for(db, revision)
 
 
 def bound_review(records, rules, checked, decisions):
@@ -364,7 +478,80 @@ def install_review(api, edits, current, access, scoped, word_attachment):
 
     @api.get(path)
     def variables(project: str, revision: str, user=Depends(current)):
-        return read(project, revision, user)
+        return display_review(read(project, revision, user))
+
+    @api.put(path+"/stereo")
+    def set_stereo(project: str, revision: str, body: StereoPreference, user=Depends(current)):
+        with store.connection(write=True) as db:
+            row = current_base(db, project, revision, user, access, scoped, "当前基础稿已更新，请刷新后重试。")
+            batch = row["batch_id"]
+            if row["reviewed_at"]:
+                raise HTTPException(409, "此稿已审核，请建立新版本后调整构型提醒。")
+            if stereo_preference(db, project, batch)["generation"] != body.generation:
+                raise HTTPException(409, "本批构型提醒已由其他窗口调整，请刷新后重试。")
+            db.execute("""INSERT INTO workspace_stereo_preferences(project_id,batch_id,generation,skip)
+                          VALUES(?,?,?,?) ON CONFLICT(project_id,batch_id)
+                          DO UPDATE SET generation=excluded.generation,skip=excluded.skip""",
+                       (project, batch, body.generation+1, body.skip))
+            audit(db, project, user["id"], "batch.skip_stereo" if body.skip else "batch.restore_stereo", batch)
+        return display_review(read(project, revision, user))
+
+    @api.post(path+"/organize")
+    def organize(project: str, revision: str, body: Organize, user=Depends(current)):
+        from .stage1_drawing import _eligible, _formula, catalog, drawing_context, history_for
+        source, rules, records, prior, _ = edits.snapshot(project, revision, user)
+        if source.reviewed_at or len(rules["groups"]) < 2:
+            raise HTTPException(409, "只能整理未审核的多通式稿。")
+        with store.connection() as db:
+            decisions = decisions_for(db, revision)
+            history = history_for(db, revision)
+        protected = set(drawing_context(rules, decisions, history)["protected"])
+        draft = deepcopy(rules)
+        keep, remove = [], []
+        for group in draft["groups"]:
+            (keep if (group["name"] == body.group) == body.only else remove).append(group)
+        if not keep or not remove:
+            raise HTTPException(409, "请重新选择当前稿中的一张通式。")
+        if any(not _eligible(g) or g.get("attachment") or g.get("partial_evidence") for g in remove):
+            raise HTTPException(409, "移出项含组合限制、联动位置或独立定义，请先在原稿中处理。")
+        affected = {k for g in remove for k in g["assignments"]}
+        if affected.intersection(protected):
+            raise HTTPException(409, "移出项含已锁定或受保护的分配，请先核对对应编号。")
+        orphan = affected - {k for g in keep for k in g["assignments"]}
+        rows = [r for r in records if r["id"] in orphan and not r["problems"]]
+        # Only unique, independently verified assignments may be transferred.
+        # Do not reinterpret lessons, deferred choices, or constrained formulas.
+        hits = defaultdict(list)
+        unresolved = set()
+        for group in keep:
+            if not _eligible(group) or group.get("attachment") or group.get("partial_evidence"):
+                unresolved.update(orphan)
+                continue
+            trial = catalog(dict(formula=_formula(group), records=rows, history=history,
+                                 protected=[], expected_head=revision, check_cut_preference=True))
+            for key, parts in trial["auto"].items():
+                if key not in history:
+                    hits[key].append((group, parts))
+            unresolved.update(k for family in trial["families"] for k in family["ids"])
+            unresolved.update(p["id"] for p in trial["pending"] if p["code"] in
+                              ("timeout", "mapping_limit", "calculation_failed", "search_limited", "drawing_blocked"))
+        moved = {}
+        for key, options in hits.items():
+            if len(options) == 1 and key not in unresolved:
+                group, parts = options[0]
+                group["assignments"][key] = parts
+                moved[key] = group["name"]
+        names = [g["name"] for g in remove]
+        draft.update(parent_id=revision, reason="整理通式，移出 " + "、".join(names)[:180],
+                     groups=keep, scheme="unique" if len(keep)==1 else "grouped")
+        result = calculate(records, draft, [], lambda _: None, alignment=edit_alignment(rules, draft, prior))
+        if not set(moved) <= set(result["verified_ids"]):
+            raise HTTPException(409, "移交的分子未能全部还原，请先核对对应通式。")
+        impact = summarize_change(rules, draft, prior, result, len(records), force=True, records=records)
+        owner = edits.commits.owner(project, revision, user, "changes")
+        preview = edits.commits.put(owner, source, "revision.workspace_organize", {
+            "strict": dict(summary=impact, rules=draft, outcome=result)})
+        return {**preview, "removed": names, "transferred": moved, "unassigned": sorted(orphan-set(moved))}
 
     @api.post(path+"/rename")
     def rename(project: str, revision: str, body: Rename, user=Depends(current)):

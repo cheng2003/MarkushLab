@@ -157,13 +157,16 @@ def drawing_router(edits, worker, current, local_trials):
 
     @api.get("/api/projects/{project}/batches/{batch}/drawing/draft")
     def read_drawing_draft(project: str, batch: str, candidate: str | None = Query(None, max_length=64),
+                           mode: c.DesignMode = "provided", include_previous: bool = False,
                            user=Depends(current)):
-        from ..drawing_scratch import read
+        from ..drawing_scratch import previous_formula, read
         with store.connection() as db:
             proj = access(db,project,user)
             if proj["batch_id"] != batch:
                 raise HTTPException(409, "已切换批次，请重新加载。")
-            saved = read(db, project, user["id"], batch, proj["head_id"])
+            saved = read(db, project, user["id"], batch, proj["head_id"], mode)
+            if include_previous and proj["head_id"] and not saved["token"]:
+                saved["previous"] = previous_formula(db, project, user["id"], batch, mode)
             if candidate:
                 # Return metadata only. Resume still validates the full job and its source.
                 row = db.execute("""SELECT id,created,status FROM jobs
@@ -175,7 +178,8 @@ def drawing_router(edits, worker, current, local_trials):
             return saved
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/draft")
-    def save_drawing_draft(project: str, batch: str, body: c.DrawingScratch, user=Depends(current)):
+    def save_drawing_draft(project: str, batch: str, body: c.DrawingScratch,
+                           mode: c.DesignMode = "provided", user=Depends(current)):
         from ..drawing_scratch import write
         source, *_, trial = drawing_snapshot(project,batch,body,user)
         with store.connection(write=True) as db:
@@ -188,7 +192,7 @@ def drawing_router(edits, worker, current, local_trials):
             if (job["status"]!="done" or not job["result"]
                     or fingerprint(job["payload"]+":"+job["result"])!=source.drawing_digest):
                 raise HTTPException(409, "预览依据已更新，请重新核对。")
-            return write(db,project,user["id"],batch,body,trial,source.drawing_digest)
+            return write(db,project,user["id"],batch,body,trial,source.drawing_digest,mode)
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/illustrate")
     def illustrate_drawing(project: str, batch: str, body: c.DrawingIllustration, user=Depends(current)):

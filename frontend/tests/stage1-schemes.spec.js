@@ -1,5 +1,5 @@
 import {expect,test} from '@playwright/test'
-import {openProject,downloadWord,waitJob} from './fixtures/project.js'
+import {openDraftAction,openProject,downloadWord,waitJob} from './fixtures/project.js'
 
 test.skip(process.env.MARKUSH_LOCAL_ONLY!=='1','Isolated workspace only')
 const button=(scope,name)=>scope.getByRole('button',{name,exact:true})
@@ -34,7 +34,7 @@ test('高级设置指定骨架，取消不写稿，手动保存首稿只建一�
   await button(draft,'保存基础稿并核算').click()
   await expect(draft).toBeHidden()
   await expect.poll(async()=>(await state()).versions.length).toBe(1)
-  await button(page,'比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
   const original=page.getByRole('button',{name:/^查看结构原图 /}).first()
   await original.click()
   const picture=page.getByRole('dialog',{name:/单一通式.*原图/})
@@ -58,7 +58,7 @@ test('双端桥接的单一候选与已存分组各自导出，切换回原稿�
   await waitJob(page,root,job_id)
   await page.reload()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await button(page,'比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
   const unique=page.getByRole('article',{name:'单一通式'})
   await button(unique,'尝试生成单一通式').click()
   const preview=async(name,endpoint,filename)=>{
@@ -84,7 +84,7 @@ test('双端桥接的单一候选与已存分组各自导出，切换回原稿�
   await expect.poll(async()=>(await state()).versions.length).toBe(2)
   const current=(await state()).project.head_id
   expect(current).not.toBe(revision_id)
-  await button(page,'比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
   const back=await preview('分组通式',path+'/word','grouped')
   expect((await state()).project.head_id).toBe(current)
   await back.click()

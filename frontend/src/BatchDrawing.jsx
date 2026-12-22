@@ -11,10 +11,10 @@ export function ProjectDrawing({batch, version, ...actions}) {
     structureLocks={version?.structure_locks}/>
 }
 
-export default function BatchDrawing({root,batchId,revisionId,records,formulas,openEditor,onSaved,disabled,autoAdvice,initialFormula,drawingRef,saveIdea,structureLocks,actor,onDismiss}) {
+export default function BatchDrawing({root,batchId,revisionId,records,formulas,openEditor,onSaved,disabled,autoAdvice,initialFormula,drawingRef,saveIdea,structureLocks,actor,resumeActor=actor,onDismiss,mode='provided'}) {
   const [opened,setOpened] = useState(null)
   const expectedHead = revisionId || null
-  const source = JSON.stringify([root,batchId,expectedHead])
+  const source = JSON.stringify([root,batchId,expectedHead,mode])
   const blocked = disabled||!batchId||!records?.length
   const close = ()=>{
     setOpened(current=>current===opened ? null : current)
@@ -38,7 +38,7 @@ export default function BatchDrawing({root,batchId,revisionId,records,formulas,o
   }),[blocked,source])
   return <>
     {opened?.source===source&&<DrawingDialog key={source} selectedFormula={opened.group} canvas={opened.canvas}
-      {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice,initialFormula,saveIdea,structureLocks,actor}} onClose={close}
+      {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice,initialFormula,saveIdea,structureLocks,actor,resumeActor,mode}} onClose={close}
       onSaved={async (result,options)=>{close();await onSaved(result,options)}}/>}
   </>
 }

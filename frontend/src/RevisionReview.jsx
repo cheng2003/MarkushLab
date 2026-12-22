@@ -1,15 +1,29 @@
 import { missingLabel } from './workspace/status'
-import React from 'react'
+import React,{useEffect,useState} from 'react'
 import { api } from './api'
 import { Modal, Field } from './common'
 import { scopeWarnings } from './Stage1Overview'
 
 export function RevisionReview({dialog,setDialog,staleReview,version,root,run,refresh,onLayering,afterReview,
   source,outcome,report,savedDraft,retainedStereo}) {
+  const checkStereo=version?.revision.stage===1&&retainedStereo.length>0&&!staleReview
+  const [stereo,setStereo]=useState(null)
+  useEffect(()=>{
+    if(!checkStereo)return
+    const controller=new AbortController()
+    api(root+'/revisions/'+dialog.baseId+'/workspace/variables',{signal:controller.signal})
+      .then(data=>{if(!controller.signal.aborted)setStereo({
+        skipped:data.counts.skipped,generation:data.stereo_preference.generation,
+      })})
+      .catch(e=>{if(!controller.signal.aborted)setStereo({error:e.message})})
+    return ()=>controller.abort()
+  },[checkStereo,root,dialog.baseId])
+  const waiting=checkStereo&&(!stereo||!!stereo.error)
+  const remaining=retainedStereo.length-(stereo?.skipped||0)
   const destination=afterReview?'现有技术对照':version?.revision.stage===1&&onLayering?'分层撰写':''
   return <Modal title={dialog.differences?'带差异确认基础稿':'记录人工复核'} pending={dialog.saving&&'正在记录复核结果…'} onClose={()=>{if (!dialog.saving) setDialog(null)}}><form className="dialog-form" onSubmit={e=>{
     e.preventDefault()
-    if (dialog.saving||staleReview) return
+    if (dialog.saving||staleReview||waiting) return
     const form=new FormData(e.currentTarget)
     const note=form.get('note')
     const acknowledge_differences=Boolean(dialog.differences && form.get('acknowledge_differences'))
@@ -17,7 +31,7 @@ export function RevisionReview({dialog,setDialog,staleReview,version,root,run,re
     run(async()=>{
       try {
         await api(root+'/revisions/'+dialog.baseId+'/review',{method:'POST',
-          body:{note,acknowledge_differences,expected_result_digest:dialog.resultDigest,manuscript_serial:version.manuscript?.serial}})
+          body:{note,acknowledge_differences,expected_result_digest:dialog.resultDigest,manuscript_serial:version.manuscript?.serial,stereo_generation:stereo?.generation}})
       } catch (error) {
         setDialog({...dialog,error:error.message})
         throw error
@@ -47,7 +61,9 @@ export function RevisionReview({dialog,setDialog,staleReview,version,root,run,re
       <input type="checkbox" name="acknowledge_differences" required/>
       <span>已知悉以上差异，继续确认本版本</span>
     </label>}
-    {!!retainedStereo.length&&<p>本版有 {retainedStereo.length} 个分子未标明手性/顺反构型，已按原样纳入，请核对后确认。</p>}
+    {waiting&&<p role="status">{stereo?.error||'正在核对本批构型提醒…'}</p>}
+    {stereo?.skipped>0&&<p>本批已跳过构型提醒 {stereo.skipped} 条，原始构型仍为未指定。</p>}
+    {!waiting&&remaining>0&&<p>本版有 {remaining} 个分子未标明手性/顺反构型，已按原样纳入，请核对后确认。</p>}
     <Field label={version?.revision.stage===3?'复核依据或处理结论':'复核说明（选填）'}><textarea name="note" rows={4} required={version?.revision.stage===3}/></Field>
-  <button className="button primary" disabled={staleReview||dialog.saving}>{dialog.saving?'正在确认…':destination?'确认并进入'+destination:'确认版本'}</button></form></Modal>
+  <button className="button primary" disabled={staleReview||dialog.saving||waiting}>{dialog.saving?'正在确认…':destination?'确认并进入'+destination:'确认版本'}</button></form></Modal>
 }

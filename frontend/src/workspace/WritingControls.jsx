@@ -53,9 +53,11 @@ export function ScopeSummary({view,openScope,running,batch}){
     <span>输入编号 {summary.inputs} 条{batch&&<> · 有效结构去重后 {batch.unique} 种</>}</span>
     <span>整稿还原 <b>{summary.restored??'—'} / {summary.inputs}</b></span>
     <span>系统正文覆盖 <b>{summary.covered??'—'} / {summary.inputs}</b></span>
+    {view.check.skipped>0&&<span>已跳过构型提醒 {view.check.skipped} 条</span>}
     {excluded>0&&<span>已排除或撤回 {excluded} 条</span>}
     {pending!==0&&<span className="v2-warn">输入待核对 {pending??'—'} 条</span>}
-    {(!!(view.check.extra||view.check.examples)||!summary.complete||running)&&
+    {!openScope&&!!(view.check.extra||view.check.examples)&&<span className="v2-warn">{extras}</span>}
+    {openScope&&(!!(view.check.extra||view.check.examples)||!summary.complete||running)&&
       <button type="button" className="text-button ws-scope-note" onClick={openScope}>
         {!!(view.check.extra||view.check.examples)&&extras}
         {(!summary.complete||running)&&<> {!!(view.check.extra||view.check.examples)&&' · '}{running?'核算中':'组合范围尚未核完'}</>} ›
@@ -80,7 +82,7 @@ export function Navigator({desk}){
     </div>)}
     {!view.variables.length&&<small>本稿只有固定结构。</small>}
     <div className="wd-notes">
-      {!desk.scopeView&&<ScopeSummary view={view} batch={desk.workspace.state.batch} openScope={()=>desk.workspace.navigate({step:'scope'})}/>}
+      {!desk.scopeView&&<ScopeSummary view={view} batch={desk.workspace.state.batch}/>}
       {!!conflicts.length&&<strong className="v2-warn">人工范围与实际值不一致 · {conflicts.length} 条</strong>}
       {final.pending>0&&<details open={conflicts.length>0}>
         <summary>{textOnly?'文字改动涉及 '+affected+' 条待复核':'正文待复核 '+final.pending+' 条'}</summary>
@@ -136,7 +138,7 @@ export function ExportSettings({desk}){
       <button className="text-button" onClick={()=>{selectSections(['actual']);selectVariables([desk.active.key])}}
         disabled={!desk.active}>仅选 {desk.active&&desk.variableName(desk.active)} 实际取值</button></div>
     <div className="wd-options">
-      {Object.entries(labels).map(([key,title])=><label key={key}>
+      {Object.entries(labels).filter(([key])=>desk.available(key)).map(([key,title])=><label key={key}>
         <input type="checkbox" checked={sections.includes(key)} disabled={!pickable(key)}
           onChange={()=>selectSections(toggle(sections,key))}/>{title}</label>)}
     </div>

@@ -15,7 +15,7 @@ from rdkit.Chem import rdDepictor
 
 from .chemistry import (FRAGMENT_CUT_FRACTION, atom_variable_positions, linked_scaffold_notes,
                         prepare_formula_layout, prepare_substituent_depiction, site_display_name)
-from .export import render_structure_png
+from .export import fragment_bond_points, fragment_inches, render_structure_png
 
 
 CHEMDRAW_PROGRAM_IDS = (
@@ -59,7 +59,7 @@ CDX_PROP_TEXT = 0x0700
 CDX_PROP_BOND_LENGTH = 0x0805
 CDX_PROP_CURVE_POINTS = 0x0A23
 
-CDX_NODE_TYPES = {"Unspecified": 0, "Element": 1, "GenericNickname": 7}
+CDX_NODE_TYPES = {"Unspecified": 0, "Element": 1, "GenericNickname": 7, "ExternalConnectionPoint": 12}
 CDX_ENHANCED_STEREO_TYPES = {"Unspecified": 0, "None": 1, "Absolute": 2, "Or": 3, "And": 4}
 CDX_RADICAL_MAP = {
     "None": 0,
@@ -114,7 +114,7 @@ OLE_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationsh
 OLE_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.oleObject"
 
 
-def cdxml(mol, *, x_sites=0, substituent=False, legend=""):
+def cdxml(mol, *, x_sites=0, substituent=False, legend="", anonymous_cuts=False, inline_frame=None):
     """Export an editable drawing with the same variable and connection marks as the draft."""
     depiction = Chem.Mol(mol)
     if substituent:
@@ -132,6 +132,16 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend=""):
     if len(nodes) != depiction.GetNumAtoms():
         raise ValueError("结构无法转换成 ChemDraw 图。")
     atom_nodes = dict(zip(range(len(nodes)), nodes, strict=True))
+    units = None
+    if inline_frame:
+        # Use the actual cropped preview positions for the editable drawing.
+        # Both renderers preserve the input atom order and y-down orientation.
+        pixels, width, height, units = inline_frame
+        for node, (x, y) in zip(nodes, pixels, strict=True):
+            if not (0 <= x <= width and 0 <= y <= height):
+                raise ValueError("取代基连接点超出预览边界，请核对结构。")
+            node.set("p", f"{x*units:.2f} {y*units:.2f}")
+        document.set("BondLength", f"{fragment_bond_points(units):.3f}")
     coords = {node.get("id"): tuple(map(float, node.get("p").split())) for node in nodes}
     next_id = max(int(element.get("id")) for element in document.iter() if element.get("id")) + 1
     new_points = []
@@ -165,20 +175,32 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend=""):
         # Preserve the bond references and position, never the seed's hydrogen count.
         identity, position = dummy.get("id"), dummy.get("p")
         dummy.clear()
-        dummy.attrib.update(id=identity, p=position, NodeType="GenericNickname",
-                            GenericNickname=display, Element="0")
-        label(display, x, y, parent=dummy)
+        dummy.attrib.update(id=identity, p=position, Element="0")
+        if anonymous_cuts and index in cut_indices:
+            # Keep an actual non-carbon attachment with no nickname or text run.
+            dummy.set("NodeType", "ExternalConnectionPoint")
+        else:
+            dummy.attrib.update(NodeType="GenericNickname", GenericNickname=display)
+            label(display, x, y, parent=dummy)
         if index not in cut_indices:
             continue
         neighbor_id = atom_nodes[atom.GetNeighbors()[0].GetIdx()].get("id")
         nx, ny = coords[neighbor_id]
         mark = ET.SubElement(page, "curve", id=str(next_id))
         next_id += 1
-        cut_curves.append((mark, _cut_curve_points(nx, ny, x - nx, y - ny)))
+        cut_curves.append((mark, _cut_curve_points(nx, ny, x - nx, y - ny, units)))
     if not substituent:
         for index, text in linked_scaffold_notes(depiction).items():
             x, y = coords[atom_nodes[index].get("id")]
             label(text, x - 5, y + 13)
+
+    if inline_frame:
+        for curve, coordinates in cut_curves:
+            curve.set("CurvePoints", " ".join(f"{x:.2f} {y:.2f}" for x, y in coordinates))
+        bounds = f"0 0 {width*units:.2f} {height*units:.2f}"
+        page.set("BoundingBox", bounds)
+        document.set("BoundingBox", bounds)
+        return ET.tostring(document, encoding="utf-8", xml_declaration=True)
 
     # RDKit may center structures at negative coordinates or use a sentinel for
     # a single atom. Move the complete drawing onto an ordinary positive page.
@@ -231,9 +253,17 @@ def _check_variable_nodes(mol, x_sites, data):
             raise ValueError(f"ChemDraw 图的 {name} 标号或连接位置与通式不一致。")
 
 
-def _cut_curve_points(nx, ny, dx, dy):
+def _cut_curve_points(nx, ny, dx, dy, units=None):
     """Build the cut as an open Bézier graphic, without adding atoms or bonds."""
     cx, cy = nx + FRAGMENT_CUT_FRACTION * dx, ny + FRAGMENT_CUT_FRACTION * dy
+    if units:
+        # Match the 14-pixel half width of draw_substituent without changing
+        # the bond itself (which may be a wedge or a double bond).
+        length = (dx*dx + dy*dy)**0.5
+        if not length:
+            raise ValueError("无法绘制长度为零的连接键。")
+        scale = min(1., 14 * units / (0.4 * length))
+        dx, dy = dx*scale, dy*scale
     points = []
     for index in range(5):
         anchor = -0.4 + 0.2 * index
@@ -462,6 +492,10 @@ def _verify_drawing(cdx, data):
                 if value is None or int.from_bytes(props[code], "little", signed=signed) != int(value):
                     raise ValueError(error)
 
+        if node.get("BoundingBox") and props.get(CDX_PROP_BOUNDING_BOX) != _cdx_rect(node.get("BoundingBox")):
+            raise ValueError(error)
+        if node.get("BondLength"):
+            number(CDX_PROP_BOND_LENGTH, _cdx_coord(node.get("BondLength")))
         if node.get("p"):
             x, y = map(float, node.get("p").split())
             if struct.unpack("<ii", props[CDX_PROP_2D_POSITION]) != (round(y * 65536), round(x * 65536)):
@@ -834,14 +868,19 @@ class EditableFigures:
         # on the image path rather than substituting a number or a fixed atom.
         if any(not atom.GetAtomicNum() and not site_display_name(atom).isascii() for atom in mol.GetAtoms()):
             raise ValueError("含中文变量名的通式请使用图片版 Word。")
-        data = cdxml(mol, x_sites=x_sites, substituent=substituent, legend=legend)
-        if x_sites:
-            _check_variable_nodes(mol, x_sites, data)
         inline_fragment = substituent and paragraph is not None
+        atom_pixels = [] if inline_fragment and not legend else None
         preview_png, px_w, px_h = render_structure_png(
             mol, width, height, monochrome=monochrome, x_sites=x_sites, substituent=substituent,
-            inline_fragment=inline_fragment, legend=legend,
+            inline_fragment=inline_fragment, legend=legend, atom_pixels=atom_pixels,
         )
+        if inline_fragment:
+            inches = fragment_inches(px_w, paragraph, px_h)
+        data = cdxml(mol, x_sites=x_sites, substituent=substituent, legend=legend,
+                     anonymous_cuts=substituent,
+                     inline_frame=(atom_pixels, px_w, px_h, inches*72/px_w) if atom_pixels else None)
+        if x_sites:
+            _check_variable_nodes(mol, x_sites, data)
         width_pt = inches * 72.0
         height_pt = width_pt * (px_h / px_w) if px_w else inches * 72.0 * height / width
         marker = f"{self.marker_prefix}{len(self.files) + 1:04d}__"

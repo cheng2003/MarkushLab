@@ -122,6 +122,7 @@ export function useWorkspace(id, onLogout, actor) {
       // Pick a landing step only at load. A first visit can still navigate before
       // the server has acknowledged the user's first saved position.
       if (next?.generation===0 && version?.revision.stage>1) next.step='scope'
+      if(next?.step==='scope'&&version?.revision.stage===1&&!data.layering_enabled)next.step='check'
       // A refresh can finish after a newer step has already been saved.
       // Keep that cursor and its generation together, only for the same draft.
       const moved = pendingWrites!==writes.current && current.current &&
@@ -140,8 +141,9 @@ export function useWorkspace(id, onLogout, actor) {
       const {design,design_runs,...rest}=data
       setState({...rest,version,readSerial:serial,slot,designs:{balanced:design,...design_runs}})
       setProblem('')
+      if(recovered?.step==='scope'&&version?.revision.stage===1&&!data.layering_enabled)recovered.step='check'
       if (recovered) navigate(recovered)
-      else if (step&&!moved) navigate({step})
+      else if (step&&!moved) navigate({step:step==='scope'&&version?.revision.stage===1&&!data.layering_enabled?'check':step})
       return true
     } catch(error) {
       if (serial!==request.current)return

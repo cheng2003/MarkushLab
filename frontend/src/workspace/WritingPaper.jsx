@@ -44,9 +44,9 @@ function Paragraph({desk,block}){
   return <div className={'wd-paragraph'+(block.conflict?' conflict':'')+(desk.anchor===block.key?' wd-anchor':'')} data-block={block.key}>
     <div className="wd-para-tools">
       {(block.manual||block.conflict)&&<small>{block.conflict?'结构已变 · 需选择':'人工修改'}</small>}
-      <button className="wd-edit" disabled={desk.view.reviewed}
+      {(desk.canEdit(block)||block.conflict)&&<button className="wd-edit" disabled={desk.view.reviewed}
         aria-label={block.section==='maximum'&&!block.conflict?'编辑上位定义':(block.conflict?'比较冲突':'编辑')+' · '+labels[block.section]} onClick={()=>desk.edit(block)}>
-        <PenLine size={13}/>{block.conflict?'比较冲突':block.section==='maximum'?'编辑上位定义':'编辑'}</button>
+        <PenLine size={13}/>{block.conflict?'比较冲突':block.section==='maximum'?'编辑上位定义':'编辑'}</button>}
     </div>
     <p><RichText {...{block,desk}}/></p>
     {block.nested!=null&&column&&<Nested entry={column.nested[block.nested]}/>}
@@ -96,10 +96,10 @@ export function Values({desk,column}){
     <div className="wd-values">
       {values.map(({item,index})=><div key={item.id}>
         <button className="wd-value" onClick={()=>desk.trace(column,item.lines[id?item.ids.indexOf(id):0])} title="返回取代基核对并调整结构">
-          {item.text?<b>{item.text}</b>:<Mol compact smiles={item.value} substituent alt={'实际取值 '+(index+1)}/>}
+          {item.text?<b>{item.text}</b>:<Mol compact smiles={item.ring?.figure||item.value} substituent alt={'实际取值 '+(index+1)}/>}
           <small>{item.display&&!item.text?item.display+' · ':''}{item.lines.length} 条来源{item.pending.length?' · 待核对':''}</small>
         </button>
-        {item.direction&&<small>{item.direction}</small>}
+        {item.ring?<small>{item.ring.label} · {item.ring_note}</small>:item.direction&&<small>{item.direction}</small>}
         <div className="wd-source">
           {item.lines.map((line,n)=>(!id||item.ids[n]===id)&&<button key={line+':'+n} className="text-button"
             onClick={()=>desk.trace(column,line)} title={'查看原始行 '+line}>{item.ids[n]}</button>)}
@@ -153,14 +153,17 @@ export function ScopeDesk({desk}){
 function ActualParagraph({column,index=false}){
   const sameDirection=column.values.every(v=>v.direction===column.values[0]?.direction)
   return <p className="wd-literal"><VariableName value={column.label}/>{index?'  ':'选自'}{column.values.map((v,i)=><React.Fragment key={v.id}>
-    {index?'（'+(i+1)+'）':i?(i===column.values.length-1?'或':'、'):''}
-    {v.display||<span className="wd-inline"><Mol compact substituent monochrome smiles={v.value} alt={'具体取代基 '+(i+1)}/></span>}
+    {index?'（'+(i+1)+'）':i?'、':''}
+    {v.display||<span className="wd-inline"><Mol compact substituent monochrome smiles={v.ring?.figure||v.value} alt={'具体取代基 '+(i+1)}/></span>}
     {v.direction&&(!sameDirection||i===column.values.length-1)&&(v.direction.startsWith('（')?v.direction:'（'+v.direction+'）')}
   </React.Fragment>)}。</p>
 }
 
 export function Paper({desk}){
   const {view,sections,selected}=desk
+  const keys=new Set(selected.map(c=>c.key))
+  const shown=view.actual_columns?.filter(c=>c.members.some(k=>keys.has(k)))||selected
+  const actual=new Map(shown.map(c=>[c.key,c]))
   const engine=view.engine
   const textByKey=new Map(view.blocks.map(b=>[b.key,b]))
   const has=key=>sections.includes(key)
@@ -193,24 +196,24 @@ export function Paper({desk}){
       {paragraphs.filter(b=>b.section==='maximum').map(b=><React.Fragment key={b.key}>
         <h4>{cap(selected.find(c=>b.columns.includes(c.key)))}</h4><Paragraph block={b} desk={desk}/></React.Fragment>)}
       {(has('preferred')||has('layers')||has('actual'))&&<h2>{has('preferred')||has('layers')?'优选实施方案':'具体取代基'}</h2>}
-      {selected.map(c=>{
+      {[...selected,...shown.filter(c=>!keys.has(c.key))].map(c=>{
         const items=paragraphs.filter(b=>b.columns[0]===c.key&&b.section!=='maximum')
-        if(!items.length&&!has('actual'))return null
+        if(!items.length&&!(has('actual')&&actual.has(c.key)))return null
         return <React.Fragment key={c.key}><h4 data-block={'actual:'+c.key}>{cap(c)}</h4>
           {items.map(b=><Paragraph key={b.key} block={b} desk={desk}/>)}
-          {has('actual')&&<ActualParagraph column={c}/>}</React.Fragment>
+          {has('actual')&&actual.has(c.key)&&<ActualParagraph column={actual.get(c.key)}/>}</React.Fragment>
       })}
       {has('audit')&&<div className="wd-appendix">
         <h2>附表 · 核对结果及结构来源</h2>
         <small>另页列出全部 {view.rows.length} 条输入，其中 {view.check.pending} 条待核对。</small>
-        {selected.some(c=>c.values.length>0)&&<h3>实际取值索引</h3>}
-        {selected.filter(c=>c.values.length>0).map(c=><div key={c.key}><h4>{cap(c)}</h4>
+        {shown.some(c=>c.values.length>0)&&<h3>实际取值索引</h3>}
+        {shown.filter(c=>c.values.length>0).map(c=><div key={c.key}><h4>{cap(c)}</h4>
           <ActualParagraph column={c} index/></div>)}
         <table><thead><tr><th>行号</th><th>编号</th><th>基础稿</th><th>实际取值序号</th></tr></thead>
           <tbody>{view.rows.map(row=><tr key={row.line}><td>{row.line}</td><td>{row.id}</td>
-            <td>{[{verified:'还原一致',ambiguous:'拆分方式待确认',unconfirmed:'切口待确认',excluded:'已排除或撤回',incomplete:'未核完',unassigned:'未匹配',unverified:'还原待核对',invalid:'输入异常'}[row.status]||'待核对',
+            <td>{[{undo:'已撤回',excluded:'已排除'}[row.disposition]||{verified:'还原一致',ambiguous:'拆分方式待确认',unconfirmed:'切口待确认',excluded:'已排除或撤回',incomplete:'未核完',unassigned:'未匹配',unverified:'还原待核对',invalid:'输入异常'}[row.status]||'待核对',
               row.wording,...row.reasons.filter(Boolean)].join('，')}</td>
-            <td>{selected.flatMap(c=>c.values.map((v,i)=>v.lines.includes(row.line)?cap(c)+'（'+(i+1)+'）':null)).filter(Boolean).join('、')||'—'}</td>
+            <td>{shown.flatMap(c=>c.values.map((v,i)=>v.lines.includes(row.line)?cap(c)+'（'+(i+1)+'）':null)).filter(Boolean).join('、')||'—'}</td>
           </tr>)}</tbody></table>
       </div>}
       {!sections.length&&<p>请在右侧勾选需要导出的内容。</p>}

@@ -1,4 +1,4 @@
-import {openProject,importDraft,openAdvanced,openSystemPaper,openScaffold,expandSystemPaper,enableMockModelUI,openNewProject,openApproval} from './fixtures/project.js'
+import {openDraftAction,openProject,importDraft,openAdvanced,openSystemPaper,openScaffold,expandSystemPaper,enableMockModelUI,openNewProject,openApproval} from './fixtures/project.js'
 import { test, expect } from '@playwright/test'
 import { coreEdit } from './stage1-actions.js'
 import { randomUUID } from 'node:crypto'
@@ -113,7 +113,7 @@ test('可在原项目加载时新建项目，并可确认删除已有草稿的�
   await action('创建基础稿').click()
   await expect(page.getByRole('table',{name:'取代基结构矩阵'})).toBeVisible()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await action('比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
   await expect(coverageCount(page)).toHaveText('3 / 3')
   await expect(importer).toHaveCount(0)
   await expect(page.getByRole('button',{name:'导入新批次',exact:true})).toHaveCount(0)
@@ -156,7 +156,7 @@ test('浏览器中编辑结构、核算并导出草稿', async ({ page }, testIn
   await openApproval(page)
   await expect(page.getByRole('button',{name:'带差异确认',exact:true})).toBeEnabled()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await page.getByRole('button',{name:'比较通式方案',exact:true}).click()
+  await openDraftAction(page,'当前稿的其他方案')
   await openFullRules(page)
   const draft = page.getByRole('dialog', {name:'编辑基础 Markush规则',exact:true})
   await draft.getByText('比较候选通式',{exact:true}).click()
@@ -2800,5 +2800,5 @@ test('按原片段自动归纳三层，返回不改稿，确认一次另存并�
 
 async function compareSavedSchemes(page) {
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await page.getByRole('button',{name:'比较通式方案',exact:true}).click()
+  await openDraftAction(page,'当前稿的其他方案')
 }

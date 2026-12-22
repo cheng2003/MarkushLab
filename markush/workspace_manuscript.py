@@ -18,7 +18,7 @@ from .generalization import generalize_rules, load_rule_config
 from .workspace_advice import can_advise, request_advice
 from .storage import saved_manuscript, audit, decode, encode, fingerprint, now
 from .upper_layering import complete_definitions, upper_candidates
-from .workspace_review import bound_review, current_base, read_review_basis
+from .workspace_review import bound_review, current_base, read_review_basis, stereo_preference
 from .workspace_proof import assess_final, display_value
 
 SECTIONS = ("figures", "definition", "actual", "layers", "maximum", "preferred", "audit")
@@ -210,11 +210,26 @@ def projection(data, rules, checked, config):
                  covered=len(scope.get("covered_ids", [])),
                  complete=bool(scope.get("complete")) and not scope.get("work_limited"),
                  extra=scope.get("extra_count"), examples=len(scope.get("extra_examples") or []),
-                 pending=sum(r["status"] != "verified" for r in data["rows"]),
+                 pending=sum(r["status"] not in ("verified", "skipped") for r in data["rows"]),
+                 skipped=data["counts"]["skipped"],
                  text_audit=claims["text_audit"], review=scope.get("review", []))
     output = dict(data, blocks=blocks, manifest=manifest, engine={**draft, **claims}, check=check,
                   generalization=generation["summary"], notes=notes, word_available=word_available(),
                   agent=can_advise("examples"))
+    if any(v.get("ring") for c in columns for v in c["values"]):
+        from .joint_values import display_columns, ring_note
+        for column in columns:
+            for value in column["values"]:
+                if value.get("ring"):
+                    value["ring_note"] = ring_note(value["ring"])
+        # The editor and text anchors retain real ports. Preview and Word use
+        # the same joint rendering, including when one source slot is selected.
+        output["actual_columns"] = [
+            dict(key=c["key"], group=c["group"], label=c["label"],
+                 members=[c["key"].split("/")[0]+"/"+slot for slot in c.get("slots", [c["slot"]])],
+                 values=[{k: v[k] for k in ("id", "lines", "display", "value", "direction", "ring") if k in v}
+                         for v in c["values"]])
+            for c in display_columns(columns)]
     return output
 
 
@@ -382,6 +397,8 @@ def install_manuscript(api, edits, current, access, scoped, word_attachment):
         current_version = current_row(db, project, revision, user)
         if writing and current_version["reviewed_at"]:
             raise HTTPException(409, "此稿已审核，请建立新版本后再编辑正文。")
+        if stereo_preference(db, project, view["batch"]) != view["stereo_preference"]:
+            raise HTTPException(409, "本批构型提醒已调整，请重新读取。")
         if saved_manuscript(db, project, view["batch"], revision)[0] != view["serial"]:
             raise HTTPException(409, "另一窗口刚刚保存了正文，请先重新读取。")
         return True

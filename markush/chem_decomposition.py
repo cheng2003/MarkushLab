@@ -267,6 +267,11 @@ def _ring_query(bare, sites):
     return query.GetMol() if changed else None
 
 
+# A uniquely aligned, explicitly numbered terminal port has no label
+# optimisation across molecules. Bound RDKit's accumulated search state.
+_SINGLE_PORT_BLOCK = 32
+
+
 def decompose(records, core_text, name="系列", selected_ids=None, *, collect_choices=False, join=rebuild):
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:
@@ -308,7 +313,14 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
     options.onlyMatchAtRGroups = bool(explicit)
     options.substructMatchParams.useChirality = True
     engine = rgd.RGroupDecomposition(core, options)
-    accepted = []
+    independent = (collect_choices and len(explicit) == 1 and len(Chem.GetMolFrags(core)) == 1
+                   and not any(a.GetAtomMapNum() and a.GetAtomicNum() for a in core.GetAtoms()))
+    accepted, pieces = [], []
+
+    def finish_block():
+        if not engine.Process():
+            raise ValueError("R 位分解失败或超时，可缩小分组后重试。")
+        pieces.extend(engine.GetRGroupsAsRows())
     pending = []
     bare = Chem.DeleteSubstructs(core, Chem.MolFromSmarts("[#0]"))
     anchor_indexes = {atom.GetIdx(): index for index, atom in enumerate(a for a in core.GetAtoms() if a.GetAtomicNum())}
@@ -352,7 +364,9 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
             distinct = {(frozenset(order), tuple(ranks[order[index]] for index, _ in site_indexes))
                         for order in matches}
             if not matches and len(orders) < 128:
-                pending.append(mismatch(row["id"], mol, "结构外接键与已定义 R 位不一致。"))
+                reason = ("未找到完整固定骨架，请核对母核中的固定原子和键型。"
+                          if collect_choices and not orders else "结构外接键与已定义 R 位不一致。")
+                pending.append(mismatch(row["id"], mol, reason))
                 continue
             choices = []
             repeated = len(set(site_indexes)) != len(site_indexes)
@@ -398,19 +412,22 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
                                 **({"alignments":examples[:4]} if collect_choices and len(examples)>1 else {}),
                                 **({"candidate_groups":choices} if choices else {})})
                 continue
+        if independent and len(accepted)-len(pieces) >= _SINGLE_PORT_BLOCK:
+            finish_block()
+            engine = rgd.RGroupDecomposition(core, options)
         if engine.Add(mol) < 0:
             pending.append(mismatch(row["id"], mol, "无法匹配候选骨架或已标注 R 位。"))
             continue
         accepted.append(row)
     if not accepted and not resolved:
         return {"groups": [], "pending": pending}
-    if accepted and not engine.Process():
-        raise ValueError("R 位分解失败或超时，可缩小分组后重试。")
+    if len(accepted) > len(pieces):
+        finish_block()
     result = {}
     if resolved:
         result[canonical] = {"name": f"{name} 1", "core":canonical, "assignments":resolved, "combinations":None}
     custom_labels = core_site_labels(core)
-    for row, parts in zip(accepted, engine.GetRGroupsAsRows() if accepted else (), strict=True):
+    for row, parts in zip(accepted, pieces, strict=True):
         part_core = parts["Core"]
         if custom_labels:
             for atom in part_core.GetAtoms():

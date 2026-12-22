@@ -32,17 +32,23 @@ export function FormulaEdit({onEdit}){
   return <button className="button primary" onClick={onEdit}><PencilLine size={16}/>编辑当前通式</button>
 }
 
-export function DraftTools({workspace,group,locked,onEdit,merge}){
+import Organize from './Organize'
+
+export function DraftTools({workspace,group,locked,onEdit,merge,onLocks}){
   const {version}=workspace.state
   if(!version)return null
-  const groups=version.revision.data.groups
-  return <div className="vb-tools">
+  const canMerge=version.revision.data.groups.length>1&&!locked
+  const lockCount=version.structure_locks?.length||0
+  const hasActions=canMerge||lockCount>0
+  if(!hasActions&&!onEdit)return null
+  return <div className={'vb-tools'+(hasActions?'':' vb-edit-only')}>
     {!group&&<span className="v2-meta">当前稿</span>}
-    {!!version.structure_locks?.length&&<span className="v2-meta">已锁定 {version.structure_locks.length} 处骨架</span>}
+    {lockCount>0&&(locked?<span className="v2-meta">已锁定 {lockCount} 处骨架</span>:
+      <button className="text-button" onClick={onLocks}>管理骨架锁（{lockCount}）</button>)}
     {onEdit&&<button className="button primary small vb-compact-edit"
       onClick={onEdit}>编辑当前通式</button>}
-    <button className="text-button" onClick={()=>workspace.open('rules')}>比较通式方案</button>
-    {groups.length>1&&!locked&&<button className="text-button" onClick={merge}>合并通式</button>}
+    {canMerge&&<Organize key={version.revision.id} {...{workspace,group}}/>}
+    {canMerge&&<button className="text-button" onClick={merge}>合并通式</button>}
   </div>
 }
 

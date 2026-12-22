@@ -216,6 +216,8 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
       {!primary&&<button className="v2-plain" onClick={old?()=>loadHead(null):close}><ArrowLeft size={16}/>{filter==='sources'?'返回对照':old||filter?'返回当前稿':'返回工作步骤'}</button>}
       <h2>{primary?({reference:tool==='layers'?'参考专利与本案依据':'对照材料',analysis:'差异分析',
         scope:tool==='layers'?'分层与上位概括':'修订建议与复核'}[phase]||titles[tool]):tool==='draft'&&version?draftNames[version.revision.stage]+'正文与导出':titles[tool]}</h2>
+      {primary&&tool==='layers'&&phase==='scope'&&data?.layering_enabled&&version?.revision.stage===1&&!old&&
+        <button className="button secondary small" onClick={()=>{close();workspace.refresh('scope')}}>查看基础稿范围概括</button>}
       {old&&<Badge tone="warn">历史稿 · 只读</Badge>}
       {old&&version&&version.revision.batch_id===data?.batch?.id&&
         <button className="button secondary small" onClick={()=>requestRestore(version.revision)}>{version.revision.stage===1?'按此版恢复为新版本':'恢复为此版本'}</button>}
@@ -232,6 +234,7 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
     :tool==='layers'?<Layering {...shared}/>
     :tool==='prior'?<PriorArt {...shared}/>
     :<div className="stage1-main pj-chemistry"><StructureTools {...shared} mode={tool==='scaffold'?'rules':tool}
+      drawingMode={workspace.designMode} actor={workspace.actor}
       direct={['variables','limits'].includes(tool)?{group,close,title:titles[tool]}:null}
       initialLine={old?null:workspace.decision?.line??workspace.cursor?.line} decision={workspace.decision} onSaved={saved}/></div>}
     {restore&&<Modal title="恢复历史版本" pending={saving} onClose={()=>{if(!saving)setRestore(null)}}>

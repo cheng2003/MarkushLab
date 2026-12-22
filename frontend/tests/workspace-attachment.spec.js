@@ -1,3 +1,4 @@
+import {openSavedDraft} from './fixtures/saved-draft.js'
 import {test,expect} from '@playwright/test'
 import {beginProvided,recognizeFormula} from './fixtures/workspace-import.js'
 import {downloadWord} from './fixtures/project.js'
@@ -160,7 +161,7 @@ test('主图两端选位、逐图核对、保存、Word 和重载',async({page},
   await expect(actual.getByAltText('实际连接图')).toBeVisible()
   expect(await head()).toBeNull()
   await btn(page,'检查保存影响').click()
-  const confirm=page.getByRole('dialog',{name:'确认整批拆分'})
+  const confirm=page.getByRole('dialog',{name:'批量提取取代基'})
   await expect(confirm).toContainText('按 3 张具体图保存')
   await confirm.getByRole('button',{name:/创建基础稿|确认.*保存|建稿/}).last().click()
   await expect.poll(head).toBeTruthy()
@@ -172,7 +173,7 @@ test('主图两端选位、逐图核对、保存、Word 和重载',async({page},
   await page.getByText(/查看实际连接图 · 主图位置/).click()
   await expect(page.getByAltText('该编号的具体连接图')).toBeVisible()
   await page.screenshot({path:info.outputPath('matrix.png')})
-  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/正文与导出/}).click()
+  await openSavedDraft(page)
   await expect(page.locator('.wd-paper')).toContainText('连接位置以该式所示为准',{timeout:25000})
   const word=await downloadWord(page,page.getByRole('link',{name:'导出待核对稿 Word'}))
   await word.saveAs(info.outputPath('positions.docx'))
@@ -218,7 +219,7 @@ test('等价落点合并，氢的不同归属可以批选、撤销和重做',asy
   await btn(plans,'重做批选').click()
   await expect(actual).toContainText('已选 2 种连接图')
   await btn(page,'检查保存影响').click()
-  await expect(page.getByRole('dialog',{name:'确认整批拆分'})).toContainText('按 2 张具体图保存')
+  await expect(page.getByRole('dialog',{name:'批量提取取代基'})).toContainText('按 2 张具体图保存')
   expect(await head()).toBeNull()
   expect(issues).toEqual([])
 })

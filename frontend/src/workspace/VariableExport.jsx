@@ -2,7 +2,7 @@ import { downloadWordFile } from '../wordDownload'
 import React,{useState} from 'react'
 import {Busy,Modal} from '../common'
 
-export default function VariableExport({data,references,initial,path,onClose}) {
+export default function VariableExport({data,references,initial,path,onClose,skipped=0,actual=false}) {
   const {variables,rows,digest}=data
   const [keys,setKeys]=useState(initial?[initial]:variables.map(v=>v.key))
   const [editable,setEditable]=useState(true)
@@ -11,15 +11,15 @@ export default function VariableExport({data,references,initial,path,onClose}) {
   const [notice,setNotice]=useState('')
   const selected=variables.filter(v=>keys.includes(v.key))
   const name=c=>[references.get(c.group),c.label].filter(Boolean).join(' · ')
-  const affected=rows.filter(r=>r.status!=='verified')
+  const affected=rows.filter(r=>!['verified','skipped'].includes(r.status))
   const count=selected.reduce((n,col)=>n+col.values.length,0)
   const choose=next=>{setKeys(next);setError('');setNotice('')}
   async function download() {
     setError('');setNotice('');setBusy(true)
     try {
       const format=await downloadWordFile('/api'+path+'/word',{
-        body:{digest,variables:keys,editable},
-        filename:mode=>'取代基来源表-'+(selected.length===1?
+        body:{digest,variables:keys,editable,actual},
+        filename:mode=>(actual?'具体取代基-':'取代基来源表-')+(selected.length===1?
           ((references.get(selected[0].group)||'式（I-1）')+'-'+selected[0].label).replace(/[\\/:*?"<>|]/g,'_'):selected.length+'个变量')+'-'+(mode==='chemdraw'?'ChemDraw':'图文')+'.docx',
         failure:'文件生成失败，请刷新后再试。',missingFormat:'无法确认导出格式。',
       })
@@ -27,7 +27,7 @@ export default function VariableExport({data,references,initial,path,onClose}) {
     } catch(e) {setError(e.message)}
     finally {setBusy(false)}
   }
-  return <Modal title="导出取代基来源表" pending={busy} onClose={()=>{if(!busy)onClose()}}>
+  return <Modal title={actual?'导出具体取代基':'导出取代基来源表'} pending={busy} onClose={()=>{if(!busy)onClose()}}>
     <div className="ws-export">
       {variables.length>1&&<div className="v2-row"><button className="text-button" disabled={busy}
         onClick={()=>choose(keys.length===variables.length?[]:variables.map(v=>v.key))}>
@@ -41,9 +41,10 @@ export default function VariableExport({data,references,initial,path,onClose}) {
           const pending=new Set(c.values.flatMap(v=>v.pending)).size
           return pending>0&&<span key={c.key} className="v2-warn">{name(c)} · {pending} 条待核对</span>
         })}
+        {skipped>0&&<small>本批已跳过 {skipped} 条构型提醒，Word 将单列这些编号。</small>}
         {affected.length>0&&<p className="v2-warn">整批仍有 {affected.length} 条待核对。未分配的行不计入取值。</p>}
         {selected.some(c=>c.values.some(v=>v.sites.length>1))&&<p>多端联合片段会保留完整结构及连接端。</p>}
-        <small>按本批全部取值导出，含次数及来源编号，不受列表筛选影响。</small>
+        <small>{actual?'按变量去重排列全部取值，不受列表筛选影响。':'按本批全部取值导出，含次数及来源编号，不受列表筛选影响。'}</small>
       </div>
       <label><input type="checkbox" checked={editable} disabled={busy} onChange={e=>{setEditable(e.target.checked);choose(keys)}}/>
         使用 ChemDraw 对象（需本机支持）</label>
@@ -52,7 +53,7 @@ export default function VariableExport({data,references,initial,path,onClose}) {
       <div className="modal-footer">
         <button className="button secondary" disabled={busy} onClick={onClose}>返回核对</button>
         <button className="button primary" disabled={!keys.length||busy} onClick={download}>
-          {busy?<Busy>正在生成…</Busy>:'下载来源表 Word（'+selected.length+' 个变量）'}</button>
+          {busy?<Busy>正在生成…</Busy>:(actual?'下载具体取代基 Word（':'下载来源表 Word（')+selected.length+' 个变量）'}</button>
       </div>
     </div>
   </Modal>

@@ -95,7 +95,7 @@ export function SavedPanel({control,row,onRename,onRules,locked}){
     </>}
     {!locked&&<div className="ws-buttons">
       {current?.slot.startsWith('R')&&<button className="text-button" onClick={onRename}>变量改名</button>}
-      <button className="text-button" onClick={onRules}>高级变量设置</button>
+      <button className="text-button" onClick={onRules}>设置变量规则</button>
     </div>}
   </section>
 }

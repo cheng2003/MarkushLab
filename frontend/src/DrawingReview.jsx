@@ -343,9 +343,8 @@ export default function DrawingReview({report,advice,single,anchor,onPick,onScop
           <p key={reason}>第 {families.join('、')} 类（{count} 条） · {reason}</p>)}
       </details>}
     </div>}
-    {report.drawing_summary&&(!preflight.scope_complete||preflight.extra_count>0)&&<p className="ws-scope-note">
-      {!preflight.scope_complete&&'组合范围尚未核完'}
-      {preflight.extra_count>0&&(preflight.scope_complete?'清单外结构 ':' · 清单外结构至少 ')+preflight.extra_count+' 个'}
+    {report.drawing_summary&&preflight.extra_count>0&&<p className="ws-scope-note">
+      {(preflight.scope_complete?'清单外结构 ':'清单外结构至少 ')+preflight.extra_count+' 个'}
     </p>}
     {preflight.preference_review&&<p className="field-error">偏好待确认 · {preflight.preference_review}</p>}
     {preflight.blocked_reasons?.map((s,i)=><p className="field-error" key={i}>{s}</p>)}

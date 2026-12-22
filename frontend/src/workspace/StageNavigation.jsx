@@ -12,8 +12,7 @@ const writingSteps={
   2:[['reference','参考专利'],['scope','分层与上位概括'],['document','分层稿正文与导出']],
   3:[['reference','对照材料'],['analysis','差异分析'],['scope','修订建议'],['document','修订稿正文与导出']],
 }
-const basicSteps=[['import','导入化合物'],['design','通式设计'],['check','取代基核对'],
-  ['scope','范围概括'],['document','正文与导出']]
+const basicSteps=[['import','导入化合物'],['design','通式设计'],['check','取代基核对'],['document','正文与导出']]
 
 function prerequisite(stage,state){
   const revision=state?.version?.revision
@@ -100,7 +99,8 @@ export function useStageNavigation(workspace,storageKey){
       (auxiliary.includes(tool)&&panel?.from===name?panel.returnPhase:
         name==='layers'&&tool==='opinions'?'scope':undefined):undefined
     remember({tool:name,selected:target,group,stage:nextStage,phase,from:target&&tool==='history'?panel?.from:null})
-    if(!target&&nextStage===current&&batch&&stepFor[name]!==step)navigate({step:stepFor[name]})
+    const destination=name==='limits'&&current===1&&step==='document'?'document':stepFor[name]
+    if(!target&&nextStage===current&&batch&&destination!==step)navigate({step:destination})
   }
   function switchStage(next){
     if(prerequisite(next,state)){setRequested(next);return}
@@ -111,6 +111,7 @@ export function useStageNavigation(workspace,storageKey){
       open(mainTools[next])
     }else{
       remember(null)
+      if(current===1&&step==='scope')navigate({step:'check'})
       if(current>1&&step!=='scope')navigate({step:'scope'})
     }
   }
@@ -126,7 +127,9 @@ export function useStageNavigation(workspace,storageKey){
     remember({tool:'approval',stage:current,approvalTarget:requested})
     if(step!=='check')navigate({step:'check'})
   }
-  return {stage,step:activeStep,tool,decision,keepReview,openApproval,approvalTarget:panel?.approvalTarget,setProgress,progress:progress?.head===head&&progress?.stage===stage?progress:null,group:panel?.group,selected,filter,blocked,reason,inHistory,open,close,switchStage,changeStep,
+  // An unapproved source may be prepared here, but never enters the layered workflow.
+  const preparing=stage===1&&!tool&&step==='scope'&&!!state?.layering_enabled
+  return {stage,preparing,step:activeStep,tool,decision,keepReview,openApproval,approvalTarget:panel?.approvalTarget,setProgress,progress:progress?.head===head&&progress?.stage===stage?progress:null,group:panel?.group,selected,filter,blocked,reason,inHistory,open,close,switchStage,changeStep,
     primary:!inHistory&&primaryView}
 }
 
@@ -137,7 +140,7 @@ function completed(state){
   const reviewed=!!version?.revision?.reviewed_at
   const passed=validation?.status==='verified'&&result.verified_ids?.length===batch?.records.length&&
     !validation.issues?.length&&!result.alignment?.review_ids?.length&&!result.alignment?.unassessed_ids?.length&&
-    !result.drawing_summary?.rows?.some(r=>r.review||r.status==='unmatched')&&
+    !result.drawing_summary?.rows?.some(r=>r.review||(r.status==='unmatched'&&!r.retained?.length))&&
     !batch?.records.some(r=>r.warnings?.length||r.problems.length)
   const scope=result?.draft_scope
   const scopePassed=!!scope&&!scopeWarnings(scope)&&!!result.exact
@@ -190,16 +193,20 @@ export default function StageNavigation({state,route,onStep,visited,onOpenApprov
   const activeIndex=steps.findIndex(([key])=>key===activeStep)
   // A visible step can be explored before it is actionable.
   const next=route.tool==='approval'||(stage===1&&activeStep==='check'&&!autoReady.check&&!revision?.reviewed_at)?-1:steps.findIndex(([id],i)=>{
-    if(i<=activeIndex||done[id]||needs(id))return false
+    if(activeIndex<0||i<=activeIndex||done[id]||needs(id))return false
     if(stage===2)return id!=='scope'||done.reference
     if(stage===3)return id==='scope'?done.analysis:id==='document'&&ready
     return true
   })
-  const unlockHint=stage===1?(!state?.batch?'先导入化合物解锁后续步骤':!revision?'保存基础稿后可进入核对、范围与导出':''):
+  const unlockHint=stage===1?(!state?.batch?'先导入化合物解锁后续步骤':!revision?'保存基础稿后可核对并导出取代基':''):
     !ready?'保存'+draftNames[stage]+'后可核对与导出':''
   const canJumpApproval=!!(reason&&!blocked&&onOpenApproval&&revision&&!revision.reviewed_at&&state?.layering_enabled)
   return <>
-    {!inHistory&&!blocked&&<nav className="v2-steps" aria-label="工作步骤">
+    {route.preparing&&<div className="v2-reason">
+      <button className="button secondary small" onClick={()=>onStep({step:'check'})}>返回基础通式</button>
+      <span>当前查看基础稿的范围定义。{revision?.reviewed_at?'已审核，仅供查看。':'保存文字会更新基础稿，审核后才能生成分层稿。'}</span>
+    </div>}
+    {!route.preparing&&!inHistory&&!blocked&&<nav className="v2-steps" aria-label="工作步骤">
       {steps.map(([id,title],i)=>{
         const hint=needs(id)
         const active=activeStep===id
@@ -212,7 +219,8 @@ export default function StageNavigation({state,route,onStep,visited,onOpenApprov
             aria-current={active?'step':undefined} className={active?'here':done[id]?'done':i===next?'next':''}
             onClick={()=>onStep({step:id})}>
             <span className="v2-step-badge">{!active&&done[id]?<Check size={12}/>:hint?<LockKeyhole size={11}/>:i+1}</span>
-            {title}
+            {id==='import'&&state?.batch?'输入清单':title}
+            {stage===1&&i===next&&<small className="v2-step-tag forward" aria-hidden="true">下一步</small>}
             {pendingHuman&&i!==next&&<small className="v2-step-tag pending">待核对</small>}
           </button>
         </React.Fragment>
@@ -221,6 +229,7 @@ export default function StageNavigation({state,route,onStep,visited,onOpenApprov
     </nav>}
     {reason&&!blocked&&<div className="v2-reason" role="status">
       <span>{reason}</span>
+      {canJumpApproval&&stage===1&&<button className="button secondary small" onClick={()=>onStep({step:'scope'})}>准备分层范围草稿</button>}
       {canJumpApproval&&<button className="button secondary small" onClick={onOpenApproval}>前往稿件审核</button>}
     </div>}
   </>

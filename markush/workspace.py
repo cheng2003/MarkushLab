@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import Depends, HTTPException
 from pydantic import Field
 
-from .contracts import Strict
+from .contracts import DesignMode, Strict
 from .linked_r_batch import chain_advice_enabled
 from .stage1_api.selection import Choices, StructurePin
 from .storage import audit, decode, encode, enqueue, now, uid
@@ -14,10 +14,18 @@ from .workspace_runs import DesignRequest, identities, identify, read_runs, slot
 
 class Cursor(Strict):
     step: Literal["import", "design", "check", "scope", "document"]
-    mode: Literal["provided", "representative", "auto"]
+    mode: DesignMode
     line: int | None = Field(default=None, strict=True, ge=1)
     expected_head: str | None
     generation: int = Field(ge=0, strict=True)
+
+
+class ArchiveDrawing(Strict):
+    identifier: str = Field(min_length=1, max_length=80)
+    canvas: bool = Field(strict=True)
+    archived: bool = Field(strict=True)
+    stamp: float = Field(gt=0)
+    sequence: int | None = Field(default=None, strict=True, ge=1)
 
 
 class SaveIdea(Strict):
@@ -27,6 +35,7 @@ class SaveIdea(Strict):
 
 
 class CanvasDraft(Strict):
+    mode: DesignMode = "provided"
     editor: str = Field(pattern=r"^[a-f0-9-]{36}$")
     sequence: int = Field(strict=True, ge=1, le=2_147_483_647)
     expected_head: str | None
@@ -49,6 +58,10 @@ def initialize(store):
             actor TEXT NOT NULL REFERENCES users(id),
             generation INTEGER NOT NULL, step TEXT NOT NULL, mode TEXT NOT NULL, line INTEGER,
             PRIMARY KEY(project_id,batch_id,actor))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS workspace_stereo_preferences(
+            project_id TEXT NOT NULL REFERENCES projects(id), batch_id TEXT NOT NULL REFERENCES batches(id),
+            generation INTEGER NOT NULL, skip INTEGER NOT NULL CHECK(skip IN (0, 1)),
+            PRIMARY KEY(project_id,batch_id))""")
         db.execute("""CREATE TABLE IF NOT EXISTS workspace_canvases(
             project_id TEXT NOT NULL REFERENCES projects(id), batch_id TEXT NOT NULL REFERENCES batches(id),
             actor TEXT NOT NULL REFERENCES users(id), editor TEXT NOT NULL, sequence INTEGER NOT NULL,
@@ -141,13 +154,14 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
     canvases = "/api/projects/{project}/batches/{batch}/workspace/canvases"
 
     @api.get(canvases)
-    def list_canvases(project: str, batch: str, user=Depends(current)):
+    def list_canvases(project: str, batch: str, mode: DesignMode | None = None, user=Depends(current)):
         with store.connection() as db:
             db.execute("BEGIN")
             state = active(db, project, batch, user)
             items = db.execute("""SELECT * FROM workspace_canvases WHERE project_id=? AND batch_id=? AND actor=?
-                                  ORDER BY updated DESC, rowid DESC LIMIT 5""", (project, batch, user["id"]))
-            return [dict(editor=row["editor"], updated=row["updated"], stale=state["head_id"] != row["basis"],
+                                  AND (? IS NULL OR (coalesce(json_extract(snapshot,'$.mode'),'provided')=? AND json_extract(snapshot,'$.archived') IS NOT 1))
+                                  ORDER BY updated DESC, rowid DESC LIMIT 15""", (project, batch, user["id"], mode, mode))
+            return [dict(editor=row["editor"], updated=row["updated"], sequence=row["sequence"], stale=state["head_id"] != row["basis"],
                          **decode(row["snapshot"])) for row in items]
 
     @api.put(canvases)
@@ -173,14 +187,16 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
                 (project_id,batch_id,actor,editor,sequence,basis,updated,snapshot)
                 VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(project_id,batch_id,actor,editor) DO UPDATE
                 SET sequence=excluded.sequence,updated=excluded.updated,snapshot=excluded.snapshot
-                WHERE workspace_canvases.sequence<excluded.sequence AND workspace_canvases.basis IS excluded.basis""",
-                (*owner, body.editor, body.sequence, body.expected_head, now(), encode(dict(group=group, pins=pins))))
+                WHERE workspace_canvases.sequence<excluded.sequence AND workspace_canvases.basis IS excluded.basis
+                AND coalesce(json_extract(workspace_canvases.snapshot,'$.mode'),'provided')=json_extract(excluded.snapshot,'$.mode')""",
+                (*owner, body.editor, body.sequence, body.expected_head, now(), encode(dict(group=group, pins=pins, mode=body.mode))))
             if not changed.rowcount:
                 raise HTTPException(409, "暂存已有更新，已忽略较早的请求。")
-            # Keep five distinct editing sessions. Explicitly named ideas and revisions are never rotated.
+            # Keep five distinct editing sessions per mode, including legacy manual canvases. Explicitly named ideas and revisions are never rotated.
             db.execute("""DELETE FROM workspace_canvases WHERE rowid IN (
                           SELECT rowid FROM workspace_canvases WHERE project_id=? AND batch_id=? AND actor=?
-                          ORDER BY updated DESC, rowid DESC LIMIT -1 OFFSET 5)""", owner)
+                          AND coalesce(json_extract(snapshot,'$.mode'),'provided')=?
+                          ORDER BY updated DESC, rowid DESC LIMIT -1 OFFSET 5)""", (*owner,body.mode))
         return {"sequence": body.sequence}
 
     ideas = "/api/projects/{project}/batches/{batch}/workspace/ideas"
@@ -195,6 +211,32 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
                               (project, batch, user["id"]))
             return [dict(id=row["id"], name=row["name"], created=row["created"],
                          stale=row["basis"] != state["head_id"], **decode(row["snapshot"])) for row in rows]
+
+    @api.post("/api/projects/{project}/batches/{batch}/workspace/archive")
+    def archive(project: str, batch: str, body: ArchiveDrawing, user=Depends(current)):
+        with store.connection(write=True) as db:
+            active(db, project, batch, user)
+            if body.canvas:
+                table, key, stamp = "workspace_canvases", "editor", "updated"
+            else:
+                table, key, stamp = "workspace_ideas", "id", "created"
+            where = f"project_id=? AND batch_id=? AND actor=? AND {key}=? AND {stamp}=?"
+            params = project, batch, user["id"], body.identifier, body.stamp
+            if body.canvas:
+                where += " AND sequence=?"
+                params += (body.sequence,)
+            saved = db.execute(f"SELECT snapshot FROM {table} WHERE {where}", params).fetchone()
+            if not saved:
+                raise HTTPException(409, "个人画布或备选已更新，请重新打开。")
+            snapshot = decode(saved["snapshot"])
+            if body.archived:
+                snapshot["archived"] = True
+            else:
+                snapshot.pop("archived", None)
+            db.execute(f"UPDATE {table} SET snapshot=? WHERE {where}", (encode(snapshot), *params))
+            audit(db, project, user["id"], "workspace.archive" if body.archived else "workspace.restore",
+                  body.identifier)
+        return {"archived": body.archived}
 
     @api.post(ideas)
     def save_idea(project: str, batch: str, body: SaveIdea, user=Depends(current)):

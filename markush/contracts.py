@@ -3,6 +3,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+DesignMode = Literal["provided", "representative", "auto"]
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -549,6 +552,7 @@ class PublishGuidance(Strict):
 
 class Review(Strict):
     manuscript_serial: int | None = Field(None, ge=0, strict=True)
+    stereo_generation: int | None = Field(None, ge=0, strict=True)
     expected_result_digest: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
     note: str = Field("", max_length=1800)
     acknowledge_differences: bool = False

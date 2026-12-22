@@ -100,15 +100,15 @@ function SingleCard({item,selected,choose,valid,improves}){
   </button>
 }
 
-export function DesignList({workspace,groups,index,choices,onInputs}) {
+export function DesignList({workspace,groups,index,choices,switcher}) {
   const {state:{batch,design}}=workspace
   const {choice,options,choose,single,setIndex}=choices
   const remaining=options.filter(item=>item!==choice)
   const better=Math.max(0,...remaining.map(item=>item.matched.length))
   const shelf=design.result.shelf
   return <aside className="v2-panel v2-side ds-list">
-    <div className="v2-row"><h3><GitCompareArrows size={16}/>{single?'单一通式':'系列分组 · '+groups.length}</h3>
-      <button className="text-button" onClick={onInputs}>查看化合物</button></div>
+    {switcher}
+    <h3><GitCompareArrows size={16}/>{single?'单一通式':'系列分组 · '+groups.length}</h3>
     {single?<>{choice?<SingleCard item={choice} selected choose={choose} valid={batch.valid}/>:
       <small>本轮暂无单一通式候选。</small>}
       {!!remaining.length&&<details className="ds-more">
@@ -259,7 +259,7 @@ export function AutoTools({workspace,showGroupSelect,groups,index,setIndex,drawi
       {view&&<>
         {choice&&<button className="button primary" disabled={locked}
           onClick={()=>{choices.remember({});drawing.current.openFormula(view,true)}}>
-          {searching?'预览当前方案 · '+choice.ambiguous.length+' 条待选':'预览整批拆分'} <ArrowRight size={15}/></button>}
+          {searching?'预览当前方案 · '+choice.ambiguous.length+' 条待选':'预览匹配结果'} <ArrowRight size={15}/></button>}
         <button className="button secondary" disabled={locked} onClick={()=>{if(choice)choices.remember({});drawing.current.openCanvas(null,view)}}>
           <PencilLine size={16}/>编辑候选通式</button>
         <DesignTransfer key={choice?.id||index} {...{plan,choice,choices,comparison,workspace}} group={view}/>

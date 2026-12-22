@@ -1,4 +1,4 @@
-import {openProject,importDraft} from './fixtures/project.js'
+import {openDraftAction,openProject,importDraft} from './fixtures/project.js'
 import {test, expect} from '@playwright/test'
 
 const headers = {'X-Markush-Request':'1'}
@@ -87,7 +87,7 @@ test('由矩阵及片段定位原图并返回原入口，区分甲基与氟的�
   expect(saved.ok()).toBe(true)
   await page.reload()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await button(page,'比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
   await chip(page,'甲基').click()
   await expectAtoms(image(page,'P1'),raw,[6],[5,6])
   await chip(page,'氟').click()
@@ -154,7 +154,7 @@ test('复杂取值保留片段图和连接端点，失败行定位后重试仅�
     route=>route.fulfill({status:503,json:{detail:'临时中断'}}),{times:1})
   await page.reload()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await button(page,'比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
   const quick=chip(page,'R1')
   const thumb=quick.getByRole('img',{name:'片段结构'})
   await expect(quick).toHaveAttribute('title',fragment)
@@ -206,7 +206,7 @@ test('相连 R 位按原值绘图，等价位置仅允许分别查看', async ({
   expect(saved.ok()).toBe(true)
   await page.reload()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await button(page,'比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
   const quick=chip(page,'R1')
   await expect(quick).toHaveAttribute('title','R1='+fragment)
   await expect(quick).toBeDisabled()

@@ -33,7 +33,7 @@
 .v2-steps .v2-step-tag {font-size:10.5px;font-weight:650;color:var(--pine);background:#d9f0e6;border-radius:4px;padding:1px 5px}
 .v2-steps .v2-step-tag.pending {color:#8a5514;background:#fdf0d8}
 .v2-steps-hint {display:inline-flex;align-items:center;gap:5px;margin-left:8px;font-size:11.5px;color:#516b66;background:#eaf1ee;border-radius:999px;padding:3px 9px;white-space:nowrap;cursor:default}
-.v2-summary {font-size:12px;text-align:left;white-space:normal;line-height:1.55;width:100%;justify-content:flex-start}
+.v2-summary {color:#526c64;font-size:12px;line-height:1.55}
 .v2-summary .v2-input-stats>span {display:block}
 .v2-summary .v2-input-stats>span+span {font-weight:400;color:#526c64}
 .v2-inputs .v2-input-stats>span+span::before {content:" · "}
@@ -218,10 +218,13 @@
 
 .v2-caption,.vb-tools {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px 12px}
 .vb-tools {padding-top:9px;border-top:1px solid var(--rim)}
-.vb-tools .vb-compact-edit {display:none}
+.vb-tools .vb-compact-edit,.vb-tools.vb-edit-only {display:none}
+.v2-structure:fullscreen .vb-edit-only {display:flex}
 .v2-structure:fullscreen .vb-compact-edit {display:inline-flex}
 .v2-structure:fullscreen+.vb-side {display:none}
 .vb-side {gap:11px;padding:16px}
+.vb-intake {display:flex;gap:7px;flex-wrap:wrap}
+.vb-intake .button {flex:1 0 auto;justify-content:center;padding-inline:9px;font-size:13px}
 .vb-side .vf-panel {border-bottom:1px solid var(--rim);padding-bottom:12px}
 .vf-items .vf-value {width:100%}
 .vf-items .vf-current,.vf-ids [aria-pressed=true] {background:#e9f6f1;border-color:#5fa98e}
@@ -235,6 +238,7 @@
   .v2-grid.hide-right {grid-template-columns:clamp(228px,19vw,325px) minmax(0,1fr)}
   .v2-grid.hide-left.hide-right {grid-template-columns:minmax(0,1fr)}
   .hide-left>.v2-list,.hide-left>.ds-list,.hide-right>.vb-side {display:none}
+  .hide-right .vb-edit-only {display:flex}
   .hide-right .vb-compact-edit {display:inline-flex}
 }
 @media(max-width:930px){.vb-toggle {display:none}}
@@ -244,7 +248,14 @@
 /* Current location and the next action must remain visually distinct. */
 .v2-steps .here,.ws-checkbar .v2-modebar button[aria-pressed=true] {background:#e3f5ed;color:var(--pine-deep);border-color:var(--pine);box-shadow:inset 0 0 0 1px var(--pine)}
 .v2-steps .here .v2-step-badge {background:var(--pine);color:white;border-color:var(--pine)}
-.v2-steps .next {background:#fff;border-color:#9dbeb2}
+.v2-steps .next {background:#fff;border-color:#76ad9a}
+.v2-steps .forward {background:#e7f5ef;color:#0c664f;font-size:11px}
+@media(max-width:930px){
+  .v2-main>.v2-steps {position:sticky;top:0;z-index:11;background:#f5f9f7;flex-wrap:wrap;justify-content:center;overflow:visible}
+  .v2-steps button {padding:5px 7px;gap:4px;font-size:12px}
+  .v2-steps-arrow {display:none}
+  .v2-steps-hint {margin-left:0}
+}
 .v2-steps button:focus-visible,.ws-more button:focus-visible,.v2-modebar button:focus-visible {outline:3px solid #45a883;outline-offset:2px}
 .ws-advanced>summary {cursor:pointer;color:var(--pine);font-size:13px;font-weight:600;padding:7px 0}
 .rv-focus {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:13px}
@@ -269,8 +280,6 @@
 .wd-side .input-find input[type=search] {min-width:120px;flex:1}
 .wd-side .wd-values {flex:1 0 auto;align-content:start}
 
-.v2-summary {display:flex;justify-content:space-between;align-items:center;gap:6px}
-.v2-summary>span:last-child {flex-shrink:0;text-decoration:underline;text-underline-offset:3px}
 .v2-replace summary,.cut-row details summary,.custom-var-presets summary {cursor:pointer;color:#176c58;font-weight:600}
 .v2-replace>button {width:100%;margin-top:8px}
 .v2-replace {font-size:13px;padding:8px 0}

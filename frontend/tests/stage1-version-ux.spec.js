@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import {createProject as create} from './fixtures/project.js'
+import {openApproval,createProject as create} from './fixtures/project.js'
 import { confirmChange } from './stage1-actions.js'
 
 const headers = { 'X-Markush-Request':'1' }
@@ -147,7 +147,7 @@ test('恢复历史版已保存但读取项目失败时，显示回执并避免�
   await expect(draftOf(page)).toHaveCount(0)
   await expect(button(page,'确认恢复')).toHaveCount(0)
   await button(notice,'重试').click()
-  await button(page,'稿件审核').click()
+  await openApproval(page)
   await expect(page.locator('.revision-identity, .revision-review')).toHaveCount(0)
   await expect(draftOf(page).getByRole('link',{name:/^导出.*Word$/})).toHaveAttribute('href',new RegExp(revision_id+'/word'))
   const after=await (await page.request.get(root)).json()

@@ -1,3 +1,4 @@
+import {openSavedDraft} from './fixtures/saved-draft.js'
 import {beginProvided as begin} from './fixtures/workspace-import.js'
 import {test,expect} from '@playwright/test'
 import {readFile} from 'node:fs/promises'
@@ -11,14 +12,14 @@ const input=(page,name)=>page.getByLabel(name,{exact:true})
 const matrix=page=>page.getByRole('table',{name:'取代基结构矩阵'})
 
 async function match(page) {
-  await button(page,'匹配全部化合物').click()
-  const save=button(page,'创建基础稿')
+  await button(page,'预览匹配结果').click()
+  const save=button(page,'批量提取取代基并建稿')
   const check=button(page,'检查保存影响')
   await expect(save.or(check).first()).toBeVisible()
   if(await save.isVisible())await save.click()
   else {
     await check.click()
-    await button(page,'创建基础稿').click()
+    await button(page,'批量提取取代基并建稿').click()
   }
   await expect(matrix(page)).toBeVisible()
 }
@@ -35,7 +36,7 @@ test('八条同批从六条唯一还原补入 X，保留待确认编号并完成
   inputs.push('Fc1cccc(OCCC(C)(C)COc2cccc(F)c2)c1','COc1nc(F)ccc1')
   const {issues,head}=await begin(page,info,'ID,SMILES\n'+inputs.map((s,i)=>'D'+(i+1)+','+s).join('\n')+'\n')
   await supply(page,'[*:1]Oc1cc(F)ccc1')
-  await button(page,'匹配全部化合物').click()
+  await button(page,'预览匹配结果').click()
   await expect(page.locator('.drawing-totals')).toContainText('自动匹配 6 条')
   await expect(page.locator('.drawing-totals')).toContainText('暂未匹配 1 条')
   await expect(page.getByText(/可新增 D8/)).toContainText('D7')
@@ -44,7 +45,7 @@ test('八条同批从六条唯一还原补入 X，保留待确认编号并完成
   await expect(page.locator('.drawing-totals')).toContainText('自动匹配 7 条')
   expect(await head()).toBeNull()
   await page.getByRole('button',{name:/^(查看|检查)保存影响$/}).click()
-  await button(page,'先按 7 条创建基础稿').click()
+  await button(page,'批量提取取代基并建稿（7 条）').click()
   await expect(matrix(page)).toBeVisible()
   await button(page,'拆分方式待确认 1').click()
   await expect(matrix(page).locator('tbody tr')).toContainText('D7')
@@ -62,7 +63,7 @@ test('从正文查看原编号、改名回到来源段落，手改定义独立�
   const {issues}=await begin(page,info,'ID,SMILES\nS1,COc1ccc(F)cc1\nS2,CCOc1ccc(F)cc1\n')
   await supply(page,'[*:1]Oc1ccc(F)cc1')
   await match(page)
-  await step(page,'正文与导出').click()
+  await openSavedDraft(page)
   await button(page,'查看 R1 实际取值').first().click()
   await page.locator('.wd-source button').filter({hasText:'S2'}).click()
   await expect(button(page,'返回正文原位置')).toBeVisible()
@@ -99,7 +100,7 @@ test('在原位确认原子标签，按 O 与 S 整批匹配',async({page},info)
   const {issues,head}=await begin(page,info,'ID,SMILES\nA,Fc1ccc(OCC)cc1\nB,Fc1ccc(SCC)cc1\n')
   await supply(page,'Fc1ccc([Y1]C[R1])cc1')
   await input(page,'变量含义').selectOption('hetero')
-  await expect(button(page,'匹配全部化合物')).toBeDisabled()
+  await expect(button(page,'预览匹配结果')).toBeDisabled()
   await button(page,'核验 1 处变量设置').click()
   await expect(page.getByText('Y1 → X1')).toBeVisible()
   await page.screenshot({path:info.outputPath('sites.png')})

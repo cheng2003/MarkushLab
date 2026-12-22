@@ -1,4 +1,4 @@
-import {openProject,importDraft,waitJob,openAdvanced,openSystemPaper} from './fixtures/project.js'
+import {openDraftAction,openProject,importDraft,waitJob,openAdvanced,openSystemPaper} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 test.use({viewport:{width:1366,height:768}})
@@ -87,7 +87,7 @@ test('首屏单一手绘入口，成稿通过时保留待选和例外，历史�
   await waitJob(page,'/api/projects/'+project,job_id)
   await page.reload()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await button(page,'比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
   await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible()
   await expect(report).toHaveCount(0)
   await expect(page.getByText(reminder)).toHaveCount(0)
@@ -100,7 +100,7 @@ test('首屏单一手绘入口，成稿通过时保留待选和例外，历史�
   await expect(back).toHaveCount(0)
   await button(page,'返回当前稿').click()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await button(page,'比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
   await openAdvanced(page)
   await entry.click()
   await expect(button(modal,'继续核对 手绘通式 1')).toHaveCount(0)

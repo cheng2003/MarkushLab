@@ -1,4 +1,4 @@
-import {openProject,importDraft,downloadWord} from './fixtures/project.js'
+import {openDraftAction,openProject,importDraft,downloadWord} from './fixtures/project.js'
 import { test, expect } from '@playwright/test'
 import { join } from 'node:path'
 import { pdf } from './fixtures/pdf.js'
@@ -64,7 +64,7 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   await impact.getByRole('button',{name:'确认并保存待核对稿'}).click()
   await expect(base).toBeHidden()
   await step(page,'取代基核对').click()
-  await action(page,'稿件审核').click()
+  await openDraftAction(page,'稿件审核')
   const core=page.locator('.structure-smiles').filter({hasText:'骨架 SMILES'})
   await core.getByText('骨架 SMILES',{exact:true}).click()
   await expect(core.getByText('c1cc([*:2])cc([*:1])n1',{exact:true})).toBeVisible()
@@ -78,7 +78,7 @@ test('Stage 2 · 从 CSV 基础稿到分层建议、采纳和 Word', async ({pag
   await expect(step(page,'正文与导出')).toBeDisabled()
   await action(page,'基础通式').click()
   await step(page,'取代基核对').click()
-  await action(page,'稿件审核').click()
+  await openDraftAction(page,'稿件审核')
   await expect(page.getByText('IP 已确认',{exact:true})).toBeVisible()
   const [baseWord]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:/^导出.*Word$/}).click()])
   await baseWord.saveAs(testInfo.outputPath('基础稿回读.docx'))

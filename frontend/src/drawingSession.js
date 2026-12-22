@@ -5,7 +5,16 @@ import { pending, poll, readJob } from './workspace/tasks'
 import { atomChoices, atomText, groupAtoms } from './drawingInput'
 import { usePreviewTicket } from './Stage1Save'
 
-export function useDrawingScratch({path,expectedHead,busy,setBusy,setError,onClose}) {
+// Older clients used a single manual slot. Keep that URL and key readable.
+export const draftUrl = (path,mode,job,includePrevious=false) => {
+  const query=new URLSearchParams()
+  if(mode&&mode!=='provided')query.set('mode',mode)
+  if(job)query.set('candidate',job)
+  if(includePrevious)query.set('include_previous','true')
+  return path+'/draft'+(query.size?'?'+query:'')
+}
+
+export function useDrawingScratch({path,expectedHead,mode,busy,setBusy,setError,onClose}) {
   const [scratch,setScratch] = useState(null)
   const [closing,setClosing] = useState(null)
   const [overwrite,setOverwrite] = useState(null)
@@ -35,10 +44,10 @@ export function useDrawingScratch({path,expectedHead,busy,setBusy,setError,onClo
     setError('')
     setStashError('')
     try {
-      const saved=await api(path+'/draft',{method:'POST',body:{...draft,previous_token:scratch.token}})
+      const saved=await api(draftUrl(path,mode),{method:'POST',body:{...draft,previous_token:scratch.token}})
       // Only show counts for this exact scratch. Do not persist structures or choices here.
       try{
-        sessionStorage.setItem('drawing-counts:'+path,JSON.stringify({token:saved.token,waiting:state.waiting,count:state.selectedCount}))
+        sessionStorage.setItem('drawing-counts:'+draftUrl(path,mode),JSON.stringify({token:saved.token,waiting:state.waiting,count:state.selectedCount}))
       }catch{/* Session storage may be disabled. */}
       onClose()
     } catch (e) {
@@ -49,11 +58,11 @@ export function useDrawingScratch({path,expectedHead,busy,setBusy,setError,onClo
 
   useEffect(()=>{
     let active=true
-    api(path+'/draft').then(saved=>{
+    api(draftUrl(path,mode)).then(saved=>{
       if (active) setScratch(!saved.draft||saved.draft.expected_head===expectedHead?saved:{unavailable:true})
     }).catch(()=>{ if (active) setScratch({unavailable:true}) })
     return ()=>{active=false}
-  },[path,expectedHead])
+  },[path,expectedHead,mode])
 
   return {scratch,closing,setClosing,overwrite,setOverwrite,stashError,setStashError,saveProgress}
 }
@@ -62,17 +71,17 @@ export function localSelection(state) {
   return {...state.draft,fromScratch:state.fromScratch,local:true}
 }
 
-export const drawingResumeKey = (root,batchId,expectedHead,actor) =>
-  JSON.stringify(['drawing',root,batchId,expectedHead,...(actor?[actor]:[])])
+export const drawingResumeKey = (root,batchId,expectedHead,actor,mode) =>
+  JSON.stringify(['drawing',root,batchId,expectedHead,...(actor?[actor]:[]),...(mode&&mode!=='provided'?[mode]:[])])
 
-export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,records,selectedFormula,canvas,setBusy,setError,actor}) {
+export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,records,selectedFormula,canvas,setBusy,setError,actor,mode}) {
   const [instruction,setInstruction] = useState(selectedFormula?.instruction||'')
   const pendingAdvice = useRef(null)
   useEffect(()=>()=>pendingAdvice.current?.abort(),[])
   const [allowAdvice,setAllowAdvice] = useState(false)
   const adviceJob=useRef(null)
   // Persist an opaque job reference for this tab. Do not cache structures, free text or transfer consent.
-  const resumeKey = drawingResumeKey(root,batchId,expectedHead,actor)
+  const resumeKey = drawingResumeKey(root,batchId,expectedHead,actor,mode)
   const [resumeId,setResumeId] = useState(()=>{
     try { return sessionStorage.getItem(resumeKey) } catch { return null }
   })
@@ -97,7 +106,7 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
       const job = await readJob(root,jobId,'stage1_draw',batchId,signal)
       if (signal.aborted) return
       if (pending(job)) return true
-      if (job.status!=='done'||!job.result) throw new Error(job.error || '整批拆分未完成。')
+      if (job.status!=='done'||!job.result) throw new Error(job.error || '批量提取取代基未完成。')
       const base = {expected_head:expectedHead,job_id:jobId}
       // The server fingerprints the batch, version, base revision and formula in the job.
       // A different job or different preference must not silently inherit option keys.
@@ -208,7 +217,7 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
         ...(pending?.length?{pins:pending}:{}),
         ...(instruction.trim()?{check_cut_preference:true}:{}),
       }})
-      if (!job.job_id) throw new Error('未收到整批拆分任务编号，请重新预览。')
+      if (!job.job_id) throw new Error('未收到批量提取取代基任务编号，请重新预览。')
       if (fromEditor) setTrial(null)
       setRestored(null)
       setResuming(false)

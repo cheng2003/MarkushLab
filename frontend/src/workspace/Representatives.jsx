@@ -41,7 +41,7 @@ export function useRepresentatives(workspace,enabled) {
     const context={before,source,line:cursor.line,head,job:workspace.state.design.id}
     setPrefs({...(useExisting?before:{count}),lines:next,open:true,handoff:context,transferLines})
     setError('');setResult(null)
-    workspace.navigate({mode:'representative',line:next[0]})
+    workspace.navigate({mode:'representative',line:next[0]},{temporary:true})
   }
   function leaveTransfer(mode='auto'){
     if(!handoff)return
@@ -50,7 +50,7 @@ export function useRepresentatives(workspace,enabled) {
     setResult(head===handoff.head?originalTrial.current:null)
     originalTrial.current=null
     setError('')
-    workspace.navigate({mode,line:handoff.line})
+    workspace.navigate(mode==='auto'?{mode,line:handoff.line}:{mode})
   }
   useEffect(()=>{
     if(handoff&&(head!==handoff.head||cursor.mode!=='representative'||workspace.state.design?.id!==handoff.job)){
@@ -86,16 +86,17 @@ export function useRepresentatives(workspace,enabled) {
     try {sessionStorage.setItem(storage,JSON.stringify(prefs))} catch { /* memory only */ }
   },[storage,prefs])
   useEffect(()=>{
-    if(!active)return
+    if(!active||rec?.requested===count)return
     const ctl=new AbortController()
     setRec(null)
     api(base+'?count='+count,{signal:ctl.signal}).then(data=>{
-      if(!ctl.signal.aborted)setRec(data)
+      if(!ctl.signal.aborted)setRec({...data,requested:count})
     }).catch(e=>{if(!ctl.signal.aborted)setError(e.message)})
     return ()=>ctl.abort()
   },[active,base,count])
   useEffect(()=>{
-    if(!shown)return
+    // A tab switch keeps the alignment and any trial on this exact basis.
+    if(!shown||view?.sign===sign)return
     const ctl=new AbortController()
     setError('');setView(null);setWaiting('正在计算共同结构与对应位置…')
     api(base+'/align',{method:'POST',body:payload,signal:ctl.signal}).then(data=>{
@@ -105,10 +106,10 @@ export function useRepresentatives(workspace,enabled) {
       }
     }).catch(e=>{if(!ctl.signal.aborted)setError(e.message)})
       .finally(()=>{if(!ctl.signal.aborted)setWaiting('')})
-    return ()=>{ctl.abort();setWaiting('')}
+    return ()=>{ctl.abort();if(!tryRequest.current)setWaiting('')}
   },[shown,base,sign])
   const {selected=[],lock=[],flexible=[]}=prefs
-  useEffect(()=>()=>{tryRequest.current?.abort()},[shown,sign])
+  useEffect(()=>()=>{tryRequest.current?.abort()},[sign,cursor.step])
   async function run(operation,useModel=false,values={}) {
     if(!view||waiting||view.sign!==sign)return
     const ctl=new AbortController()
@@ -124,9 +125,12 @@ export function useRepresentatives(workspace,enabled) {
     } catch(e) {if(!ctl.signal.aborted)setError(e.message)}
     finally {if(tryRequest.current===ctl){tryRequest.current=null;setWaiting('')}}
   }
-  return {rec,lines,prefs,count,view:view?.sign===sign?view:null,shown,update,select,selected,lock,flexible,
+  // A proposal choice belongs to this trial. A new trial starts fresh, and
+  // going back to the preceding trial restores the exact choice.
+  const rememberProposal=patch=>setResult(prior=>prior&&{...prior,panel:{...prior.panel,...patch}})
+  return {rec,lines,prefs,count,rememberProposal,view:view?.sign===sign?view:null,shown,update,select,selected,lock,flexible,
     result:result?.sign===sign?result:null,waiting,error,run,stop,trying:!!tryRequest.current,
-    version,handoff,transfer,leaveTransfer,locate:line=>workspace.navigate({line}),back:()=>{setError('');setResult(result.previous)}}
+    version,handoff,transfer,leaveTransfer,locate:line=>workspace.navigate({line},{temporary:!!handoff}),back:()=>{setError('');setResult(result.previous)}}
 }
 
 export function RepresentativeTools({row,batch,navigate,drawing,locked,comparison}) {
@@ -234,10 +238,8 @@ function Graph({item,reference,active,comparison,overlay,hoverRing,setHoverRing}
 }
 
 function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
-  const [dismissed,setDismissed]=useState([])
-  const [picked,setPicked]=useState(null)
-  const [tip,setTip]=useState(null)
-  const [all,setAll]=useState(false)
+  const {dismissed=[],picked,tip,all=false}=result.panel||{}
+  const remember=comparison.rememberProposal
   const options=result.proposals.filter(o=>!dismissed.includes(o.id))
   const agent=result.agent
   const current=options.find(o=>o.id===picked)||options.find(o=>o.id===agent?.action)||options[0]
@@ -249,8 +251,8 @@ function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
   const parent=result.proposals.find(o=>o.id===current?.parent)
   const visible=all?options:options.slice(0,3)
   if(current&&!visible.includes(current))visible.push(current)
-  const choose=id=>{setDismissed(list=>list.filter(item=>item!==id));setPicked(id);setTip(null)}
-  const revisit=id=>{choose(id);setTip(tip||current)}
+  const choose=(id,origin=null)=>remember({dismissed:dismissed.filter(item=>item!==id),picked:id,tip:origin})
+  const revisit=id=>choose(id,tip||current)
   return <section className="rv-review" aria-label="整批变量试算">
     <div className="v2-row"><h3>整批试算 · {total} 条输入</h3>
       {!partial&&!narrow&&<button className="text-button" onClick={()=>comparison.update({})}>取消试算</button>}</div>
@@ -259,11 +261,11 @@ function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
     {result.read_only&&<p className="v2-warn">只读对照 · {result.read_only}</p>}
     {agent&&<p className="rv-ai">{agent.warning||<>AI 建议先核对带星标的方案。{agent.reason}</>}</p>}
     {agent?.previous&&<p>已验证后续动作 {agent.next}，保留上一步还原的分子，新增 {asList(agent.gained)}。
-      <button className="text-button" onClick={()=>{setDismissed([]);setPicked(agent.previous)}}>对照前一步</button></p>}
+      <button className="text-button" onClick={()=>remember({dismissed:[],picked:agent.previous})}>对照前一步</button></p>}
     {agent?.followup_warning&&<p className="v2-warn">{agent.followup_warning}</p>}
     {agent?.trace?.length>1&&<details open><summary>逐轮核对</summary>{agent.trace.map(t=>
       <p key={t.turn}>第 {t.turn} 轮 · {t.move} · 新增 {asList(t.gained)} · 待处理 {t.remaining} 条
-        <button className="text-button" onClick={()=>{setDismissed([]);setPicked(t.action)}}>查看此轮</button></p>)}</details>}
+        <button className="text-button" onClick={()=>remember({dismissed:[],picked:t.action})}>查看此轮</button></p>)}</details>}
     {agent?.stopped&&<p className="v2-warn">后续动作 {agent.next} 未采用。{agent.stopped}</p>}
     {!!result.invalid.length&&<p className="v2-warn">输入异常行 {asList(result.invalid)}，未计入匹配。</p>}
     {result.limited&&<p className="v2-warn">达到搜索上限，仅列出已算完的候选。</p>}
@@ -274,13 +276,13 @@ function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
     </details>}
     {!options.length&&!dismissed.length&&!result.boundary?.options.length&&
       <p>没有可用建议。可保留选区并指定切口，或返回画布调整。</p>}
-    {dismissed.length>0&&<button className="text-button" onClick={()=>setDismissed([])}>显示已略过的 {dismissed.length} 项</button>}
+    {dismissed.length>0&&<button className="text-button" onClick={()=>remember({dismissed:[]})}>显示已略过的 {dismissed.length} 项</button>}
     {current&&<>
       <div className="rv-choice">
         {visible.map(o=><button key={o.id} aria-pressed={o===current} onClick={()=>choose(o.id)}>
           {agent?.action===o.id?'★ ':''}{options.indexOf(o)+1} · {o.operation==='refine'?o.labels.join(' + '):codes[o.operation]} <b>{o.matched.length}/{total}</b>
         </button>)}
-        {options.length>3&&<button onClick={()=>setAll(!all)}>{all?'收起':'全部 '+options.length+' 项'}</button>}
+        {options.length>3&&<button onClick={()=>remember({all:!all})}>{all?'收起':'全部 '+options.length+' 项'}</button>}
       </div>
       <TrialStats current={current}/>
       <div className="rv-pair">
@@ -302,13 +304,13 @@ function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
         {(partial||narrow)&&<button className={'button small '+(narrow?'primary':'secondary')} onClick={()=>comparison.update(needsCore&&!comparison.lock.length?{selected:[]}:{})}>{needsCore&&!comparison.lock.length?'重新选母核':'返回调整母核'}</button>}
         <button className={'button '+(partial||narrow?'secondary':'primary')} disabled={locked||!!result.read_only||!usable}
           onClick={()=>drawing.current.openFormula({...current.group,name:'代表分子试算'},true,current.pins)}>{partial?'预览可拆分的 '+usable+' 条':'带入整批匹配'}</button>
-        <button className="text-button" onClick={()=>{setTip(null);setDismissed([...dismissed,current.id])}}>略过此项</button>
+        <button className="text-button" onClick={()=>remember({tip:null,dismissed:[...dismissed,current.id]})}>略过此项</button>
       </div>
     </>}
   </section>
 }
 
-export function Comparison({comparison,batch,drawing,locked,row}) {
+export function Comparison({comparison,batch,drawing,locked,row,recovery}) {
   const {rec,lines,view,waiting,selected,lock,flexible,prefs,select,update,error,run,result}=comparison
   const [rounds,setRounds]=useState(1)
   const reference=view?.views[0]
@@ -384,6 +386,7 @@ export function Comparison({comparison,batch,drawing,locked,row}) {
       </div>
     </section>
     <aside className="v2-panel rv-inspector" ref={right}>
+      <div className="rv-recovery">{recovery}</div>
       {waiting&&<Busy>{waiting}</Busy>}
       {waiting&&comparison.trying&&<button className="text-button" onClick={comparison.stop}>停止等待，保留选区</button>}
       {error&&<p role="alert">{error}</p>}

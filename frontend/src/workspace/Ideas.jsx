@@ -31,15 +31,19 @@ export function SaveIdea({jobId,path,expectedHead}){
   </div>
 }
 
-export function Ideas({workspace,drawing,locked}){
+export function Ideas({workspace,drawing,locked,onCanvasChange}){
   const [open,setOpen]=useState(false)
-  const [list,setList]=useState(null)
-  const [canvases,setCanvases]=useState([])
+  const [all,setList]=useState(null)
+  const [archived,setArchived]=useState(false)
+  const [updating,setUpdating]=useState(false)
+  const list=all?.filter(item=>!!item.archived===archived)
+  const [drawings,setCanvases]=useState([])
+  const canvases=drawings.filter(item=>!!item.archived===archived)
   const [error,setError]=useState('')
   const [baseline,setBaseline]=useState('')
   const {root,state:{batch}}=workspace
   async function show(){
-    setList(null);setError('');setCanvases([]);setOpen(true)
+    setArchived(false);setList(null);setError('');setCanvases([]);setOpen(true)
     try{
       const basis=root+'/batches/'+batch.id+'/workspace/'
       const [data,drafts]=await Promise.all([api(basis+'ideas'),api(basis+'canvases')])
@@ -48,14 +52,29 @@ export function Ideas({workspace,drawing,locked}){
       setBaseline(data[0]?.id)
     }catch(e){setError(e.message)}
   }
-  const first=list?.find(o=>o.id===baseline)
+  const first=list?.find(o=>o.id===baseline)||list?.[0]
+  function archiveButton(item,canvas=false){
+    return <button className="text-button" disabled={updating} onClick={async()=>{
+      setUpdating(true);setError('')
+      try {
+        await api(root+'/batches/'+batch.id+'/workspace/archive',{method:'POST',body:{
+          identifier:canvas?item.editor:item.id,canvas,sequence:item.sequence,archived:!archived,stamp:canvas?item.updated:item.created}})
+        const update=canvas?setCanvases:setList
+        update(items=>items.map(i=>i===item?{...i,archived:!archived}:i))
+        if(canvas)onCanvasChange?.()
+      }catch(e){setError(e.message)}
+      finally{setUpdating(false)}
+    }}>{archived?'恢复到个人备选':'移入归档'}</button>
+  }
   return <>
     <button className="v2-plain id-open" title="恢复暂存画布或比较已保存的个人备选" onClick={show}><FolderOpen size={16}/>个人备选</button>
     {open&&createPortal(<Modal wide title="个人备选" onClose={()=>setOpen(false)}>
       <div className="id-library">
         <p>这里仅显示你在本批次暂存的画布和另存的方案。载入方案会重新匹配，不改动项目稿，也不沿用审核结果或 AI 授权。</p>
-        {error?<p role="alert">{error}</p>:!list?<Busy>正在读取个人备选…</Busy>:!list.length?<p>这一批还没有已命名的个人备选。</p>:<>
-          <label>比较基准 <select value={baseline} onChange={e=>setBaseline(e.target.value)}>
+        <button className="text-button" disabled={updating} onClick={()=>setArchived(!archived)}>
+          {archived?'返回个人备选':'查看归档（'+[...all||[],...drawings].filter(i=>i.archived).length+'）'}</button>
+        {error?<p role="alert">{error}</p>:!list?<Busy>正在读取个人备选…</Busy>:!list.length?<p>{archived?'没有已归档的命名方案。':'这一批还没有已命名的个人备选。'}</p>:<>
+          <label>比较基准 <select value={first?.id} onChange={e=>setBaseline(e.target.value)}>
             {list.map(item=><option value={item.id} key={item.id}>{item.name}</option>)}
           </select></label>
           <div className="id-cards">
@@ -74,20 +93,20 @@ export function Ideas({workspace,drawing,locked}){
                 </details>
                 <button className="button secondary" disabled={locked} onClick={()=>{
                   setOpen(false);drawing.current.openFormula({...item.group,name:item.name},true,item.pins)
-                }}>载入并重新匹配</button>
+                }}>载入并重新匹配</button>{archiveButton(item)}
               </section>
             })}
           </div>
         </>}
         {canvases.length>0&&<details className="id-autosaves" open={!list?.length}>
           <summary>自动暂存的画布 · {canvases.length}</summary>
-          <p>保留最近五次编辑中可读取的通式和待锁定选区。恢复后需重新试算，当前稿不会改变。</p>
+          <p>每种模式各保留最近五次编辑，含已归档的暂存。恢复后需重新试算，当前稿不会改变。</p>
           <div className="id-cards">{canvases.map(item=><section key={item.editor} className="v2-panel">
-            <small>{new Date(item.updated*1000).toLocaleString()} · {item.stale?'基于旧稿':'尚未试算'}</small>
+            <small>{{provided:'我已有通式',representative:'从代表分子开始',auto:'全自动生成'}[item.mode||'provided']} · {new Date(item.updated*1000).toLocaleString()} · {item.stale?'基于旧稿':'尚未试算'}</small>
             <Mol smiles={item.group.core} xSites={item.group.x_sites} alt="自动暂存的通式"/>
             <button className="button secondary" disabled={locked} onClick={()=>{
               setOpen(false);drawing.current.openCanvas(null,item.group,item.pins)
-            }}>恢复到画布</button>
+            }}>恢复到画布</button>{archiveButton(item,true)}
           </section>)}</div>
         </details>}
       </div>

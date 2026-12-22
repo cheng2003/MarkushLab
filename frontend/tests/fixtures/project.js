@@ -39,6 +39,11 @@ export async function openProject(page,title) {
   return createProject(page,title)
 }
 
+export async function openDraftAction(page,name) {
+  await button(page,'稿件操作').click()
+  await button(page,name).click()
+}
+
 // Only for tests starting from an existing draft. Tests of adoption use individual clicks.
 export async function importDraft(page,file) {
   await page.getByLabel('导入清单').setInputFiles(file)
@@ -49,13 +54,13 @@ export async function importDraft(page,file) {
   await button(page,'创建基础稿').click()
   await expect(page.getByRole('table',{name:'取代基结构矩阵'})).toBeVisible({timeout:45000})
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await button(page,'比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
 }
 
 // Open the saved system manuscript, including its editable figures, from the workspace.
 export async function openSystemPaper(page) {
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await button(page,'比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
   await expandSystemPaper(page)
 }
 
@@ -69,7 +74,7 @@ export async function expandSystemPaper(page) {
 
 export async function openApproval(page){
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/取代基核对/}).click()
-  await page.getByRole('button',{name:'稿件审核',exact:true}).click()
+  await openDraftAction(page,'稿件审核')
 }
 
 export async function openAdvanced(page) {

@@ -1,3 +1,4 @@
+import {openSavedDraft} from './fixtures/saved-draft.js'
 import {test,expect} from '@playwright/test'
 import {beginProvided} from './fixtures/workspace-import.js'
 import {downloadWord} from './fixtures/project.js'
@@ -13,7 +14,7 @@ async function begin(page,info){
   await button(page,'绘制通式').click()
   const editor=page.getByRole('dialog',{name:'新画通式'})
   const canvas=editor.getByTestId('canvas')
-  await expect(button(editor,'按此通式预览拆分')).toBeEnabled({timeout:45000})
+  await expect(button(editor,'预览匹配结果')).toBeEnabled({timeout:45000})
   await button(editor,'通过 SMILES 载入结构').click()
   await editor.getByLabel('结构 SMILES',{exact:true}).fill('FC1=C(Cl)C=C(Br)[*:7]=C1')
   await button(editor,'载入画布').click()
@@ -45,7 +46,7 @@ async function preview(page,info,state,labels){
   const {editor,head,issues}=state
   await page.screenshot({path:info.outputPath('canvas.png')})
   const response=page.waitForResponse(r=>r.url().endsWith('/structure/molfile-to-smiles'))
-  await button(editor,'按此通式预览拆分').click()
+  await button(editor,'预览匹配结果').click()
   expect((await response).status()).toBe(200)
   await expect(page.locator('.drawing-totals')).toContainText('自动匹配 3 条',{timeout:35000})
   const box=page.locator('.network-check')
@@ -53,13 +54,13 @@ async function preview(page,info,state,labels){
   for(const label of labels)await expect(box).toContainText(label)
   await page.screenshot({path:info.outputPath('preview.png')})
   expect(await head()).toBeNull()
-  if(!await button(page,'创建基础稿').isVisible())await button(page,'检查保存影响').click()
-  await button(page,'创建基础稿').click()
+  if(!await button(page,'批量提取取代基并建稿').isVisible())await button(page,'检查保存影响').click()
+  await button(page,'批量提取取代基并建稿').click()
   const table=page.getByRole('table',{name:'取代基结构矩阵'})
   await expect(table).toBeVisible({timeout:30000})
   for(const label of labels)await expect(table.locator('thead')).toContainText(label)
   await page.reload()
-  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/正文与导出/}).click()
+  await openSavedDraft(page)
   await expect(page.locator('.wd-coverage')).toContainText('3 / 3',{timeout:35000})
   const word=await downloadWord(page,page.getByRole('link',{name:'导出待核对稿 Word'}))
   await word.saveAs(info.outputPath('ring.docx'))

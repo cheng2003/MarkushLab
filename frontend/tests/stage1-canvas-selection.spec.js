@@ -1,4 +1,4 @@
-import {openProject,importDraft,openAdvanced,openScaffold,expandSystemPaper} from './fixtures/project.js'
+import {openDraftAction,openProject,importDraft,openAdvanced,openScaffold,expandSystemPaper} from './fixtures/project.js'
 import { expect, test } from '@playwright/test'
 
 test.use({viewport:{width:1366,height:768}})
@@ -90,9 +90,7 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
     await button(other,'切换项目').click()
     await other.getByRole('dialog',{name:'切换项目'}).getByText('骨架锁 · 代表分子',{exact:true}).click()
     await other.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-    await button(other,'比较通式方案').click()
-    await openAdvanced(other)
-    await button(other,'自定义通式并批量拆分').click()
+    await button(other,'管理骨架锁（1）').click()
     await other.getByText('已锁定 1 处骨架',{exact:true}).click()
     const img=other.getByRole('img',{name:'骨架锁 1'})
     await expect.poll(()=>img.evaluate(node=>node.naturalWidth)).toBeGreaterThan(0)
@@ -102,7 +100,7 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
   }
   await page.reload()
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await button(page,'比较通式方案').click()
+  await openDraftAction(page,'当前稿的其他方案')
   await openAdvanced(page)
   await button(page,'自定义通式并批量拆分').click()
   await modal.getByText('已锁定 1 处骨架',{exact:true}).click()

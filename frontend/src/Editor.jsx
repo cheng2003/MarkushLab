@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
-import { fromAtomsAttrs, fromOneAtomDeletion, KetSerializer } from 'ketcher-core'
+import { fromAtomsAttrs, fromOneAtomDeletion, fromFragmentDeletion, KetSerializer } from 'ketcher-core'
 import { Editor } from 'ketcher-react'
 import { StandaloneStructServiceProvider } from 'ketcher-standalone'
 import { Focus, ImageIcon, ScanLine, Type } from 'lucide-react'
@@ -39,6 +39,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const [choices, setChoices] = useState(batchChoices)
   const xHistory=useRef(new WeakMap())
   const [removedX,setRemovedX]=useState(null)
+  const [cleared,setCleared]=useState(null)
   // Ketcher swaps the same AtomAttr data pair on undo/redo. Track only
   // actions that change the option list, never infer it from atom numbers.
   function rememberX(action,next){
@@ -240,6 +241,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     if (!ready || !ketcher) return
     const clearPreview = action => {
       setNameReview(null)
+      setCleared(null)
       canvasVersion.current++
       setRemovedX(null)
       for(const op of action?.operations||[]){
@@ -281,9 +283,13 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
         try{
           const molfile=await exportMolfileWithAliases(ketcher,customPortsRef.current)
           if(!fresh())return
-          if(!molfile||!ketcher.editor.struct().atoms.size)throw new Error('empty')
+          if(!ketcher.editor.struct().atoms.size){
+            setDraftStatus('画布已清空，原暂存仍保留')
+            return
+          }
+          if(!molfile)throw new Error('empty')
           await api(canvasDraft.path,{method:'PUT',body:{editor:canvasDraft.editor,sequence,
-            expected_head:canvasDraft.head,molfile,choices,pins}})
+            expected_head:canvasDraft.head,mode:canvasDraft.mode,molfile,choices,pins}})
           if(fresh()){
             savedDraftVersion.current=sequence
             setDraftStatus('已暂存到个人备选 · 尚未试算')
@@ -774,7 +780,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   async function save(pickPositions=false) {
     if (!ready || saving || previewing || corePlan || selection) return
     if (!isBatch && pins.length) {
-      setError('请先点「固定选中骨架并另存版本」，或取消待锁定的选区。如需同时修改结构和锁定，请使用「自定义通式并批量拆分」。')
+      setError('请先点「固定选中骨架并另存版本」，或取消待锁定的选区。如需同时修改结构和锁定，请使用「自定义通式并批量提取取代基」。')
       return
     }
     const version=canvasVersion.current
@@ -1179,6 +1185,17 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     </DecisionDialog>}
     <div className="modal-footer">
       {error&&<span className={'field-error'+(isBatch?' drawing-error':'')} role="alert">{error}</span>}
+      {isBatch&&cleared!==null&&<button type="button" className="button secondary small" disabled={!ready||saving||previewing}
+        onClick={()=>{if(cleared===canvasVersion.current)instance.current.editor.undo()}}>撤销清空</button>}
+      {isBatch&&cleared===null&&<button type="button" className="text-button" disabled={!ready||saving||previewing||!!selection}
+        onClick={()=>{
+          const editor=instance.current.editor
+          const atoms=[...editor.struct().atoms.keys()]
+          if(!atoms.length)return
+          editor.selection(null)
+          editor.update(fromFragmentDeletion(editor.render.ctab,{atoms}))
+          setCleared(canvasVersion.current)
+        }}>清空本次绘图</button>}
       {retrySavedCore&&<button type="button" className="button secondary" disabled={!ready||saving||previewing}
         onClick={retrySaved}>重算已保存的图</button>}
       {cdxmlUrl&&mode!=='split'&&<a className="button secondary" href={cdxmlUrl}>下载当前版本 CDXML</a>}

@@ -28,7 +28,7 @@ function RepresentativeInput({records, onDraw, replacing}) {
           </button>
         </div>
         <p>在画布上框选希望保留的结构，或点选一条键切分。
-          {replacing&&'点击「按此通式预览拆分」后才会替换当前通式和 X 位取值。'}</p>
+          {replacing&&'点击「预览匹配结果」后才会替换当前通式和 X 位取值。'}</p>
       </div>
     </div>}
   </details>
@@ -47,7 +47,7 @@ function choiceSummary(draft) {
     draft.position?'另有跨类位置选择':null].filter(Boolean).join('，')
 }
 
-export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula,saveIdea,structureLocks,canvas,actor}) {
+export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula,saveIdea,structureLocks,canvas,actor,resumeActor,mode}) {
   const panel = useRef(null)
   const [editing,setEditing] = useState(false)
   const [selecting,setSelecting] = useState(!!selectedFormula?.pickPositions)
@@ -60,9 +60,9 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
   const path = root+'/batches/'+batchId+'/drawing'
   const {core,setCore,atoms,setAtoms,pins,setPins,positions,setPositions,instruction,setInstruction,allowAdvice,setAllowAdvice,
     jobId,cancelMatch,progress,trial,setTrial,previous,original,setOriginal,run,change,resumeId,resume,recover} =
-    useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,records,selectedFormula,canvas,setBusy,setError,actor})
+    useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,records,selectedFormula,canvas,setBusy,setError,actor:resumeActor,mode})
   const {scratch,closing,setClosing,overwrite,setOverwrite,stashError,setStashError,saveProgress} =
-    useDrawingScratch({path,expectedHead,busy,setBusy,setError,onClose})
+    useDrawingScratch({path,expectedHead,mode,busy,setBusy,setError,onClose})
 
   useEffect(()=>{
     // Suppress only the key's native dismissal. Otherwise Edge closes the new
@@ -134,7 +134,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
         setInCanvas(false)
       },{
         title:actor&&currentGroup?'编辑当前通式':actor&&!sample&&!core.trim()?blankTitle:'绘制整批通式',formulaInput:true,formulaXSites:sites||null,
-        batchChoices:choices,representativeId:sample?.id,submitLabel:'按此通式预览拆分',
+        batchChoices:choices,representativeId:sample?.id,submitLabel:'预览匹配结果',
         batchPins:pins,lockGroup:currentGroup?.name,
         onCanvasCancel:()=>{
           setInCanvas(false)
@@ -184,7 +184,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
   // A direct canvas has no underlay. During a re-edit keep the unsubmitted
   // selections mounted, but relinquish the dialog and its keyboard handlers.
   if (inCanvas&&!trial) return null
-  return <Modal wide suspended={inCanvas} title={actor&&trial?"整批拆分预览":"自定义通式并批量拆分"} onClose={requestClose} pending={!closing&&!overwrite&&busy}>
+  return <Modal wide suspended={inCanvas} title={actor&&trial?"匹配结果预览":"自定义通式并批量提取取代基"} onClose={requestClose} pending={!closing&&!overwrite&&busy}>
     {actor&&jobId&&core&&<button type="button" className="text-button" onClick={requestClose}>停止等待并保留通式</button>}
     <fieldset ref={panel} className="batch-drawing" disabled={!!busy||disabled}>
       {selecting&&<AttachmentEditor {...{core,atoms,path,expectedHead}} rule={positions}
@@ -204,7 +204,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
       </div>}
       <div className="drawing-inputs" hidden={!!trial&&!editing} onChange={()=>setNeedsMatch(true)}>
       {actor&&needsMatch&&!busy&&!trial&&<p role="status">本次修改尚未重新匹配。项目稿保持不变。</p>}
-      <p>绘制、输入或选择通式，预览 {records.length} 个分子的拆分结果。确认保存前，当前草稿保持不变。</p>
+      <p>{resumeActor&&!actor&&<strong>{mode==='auto'?'全自动生成':mode==='representative'?'从代表分子开始':'我已有通式'} · </strong>}绘制、输入或选择通式，预览 {records.length} 个分子的拆分结果。确认保存前，当前草稿保持不变。</p>
       {!!structureLocks?.length&&<details className="drawing-pins">
         <summary>已锁定 {structureLocks.length} 处骨架</summary>
         <p>修改时须保留高亮选区。解除后可在新版本中调整，不会修改原稿。</p>
@@ -250,7 +250,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
         {(!actor||!trial)&&<button type="button" className="button secondary" onClick={()=>draw()}><Pencil size={15}/>绘制通式</button>}
         {!trial&&core.trim()&&<button type="button" className="button secondary" onClick={()=>setSelecting(true)}>
           {positions?'修改可变连接位点':'设置可变连接位点'}</button>}
-        <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或在画布中绘制':undefined} onClick={()=>run(core,!!original)}>预览批量拆分结果</button>
+        <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或在画布中绘制':undefined} onClick={()=>run(core,!!original)}>预览匹配结果</button>
       </div>
       <RepresentativeInput records={records} onDraw={draw} replacing={!!(core||atoms)}/>
       <Field label="拆分要求（选填）">
