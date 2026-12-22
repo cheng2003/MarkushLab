@@ -300,7 +300,10 @@ def evaluate(group, rows, *, unbound=True, constraints=None, pins=None):
     if unbound and pending:
         context = constraints or {}
         previous = context.get("previous")
-        protected = set(context.get("protected", ())) | context.get("history", {}).keys()
+        history = context.get("history", {})
+        protected = set(context.get("protected", ()))
+        if history:
+            protected.update(stage1_drawing._for_drawing(history, stage1_drawing.drawing_key(group)))
         preferred = (stage1_drawing.matching_assignments(group, previous["groups"], context)
                      if previous else None)
         bound = dict(group, pins=pins) if pins else group

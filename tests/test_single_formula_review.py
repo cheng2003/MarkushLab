@@ -7,7 +7,7 @@ from markush.chemistry import import_csv, rebuild
 from markush.formula_design import check_ownership
 from markush.site_equivalence import collapse, free_permutations
 from markush.stage1_candidates import solve_rows
-from markush.stage1_drawing import catalog
+from markush.stage1_drawing import catalog, drawing_key
 from markush.stage1_mutations import combo_key
 from markush.total_formula import propose_total_formula
 from markush.workspace_design import compare_designs, rank_option, search_budget
@@ -44,8 +44,8 @@ def test_free_port_permutations_rebuild_and_do_not_depend_on_hit_order(core, smi
 
 
 @pytest.mark.parametrize("condition", [
-    {"pins": [{"label": "fixed"}]}, {"expected_head": "head"}, {"protected": ["a0"]},
-    {"history": {"a0": {"chosen": ["protected"]}}},
+    {"pins": [{"label": "fixed"}]}, {"protected": ["a0"]},
+    {"history": {"a0": {"drawing": drawing_key(dict(core="NC([*:2])([*:8])O")), "chosen": ["protected"]}}},
 ])
 def test_manual_context_does_not_gain_automatic_choices(condition):
     group = dict(core="NC([*:2])([*:8])O")
@@ -66,14 +66,13 @@ def test_negative_controls_are_not_inferred_from_a_successful_rebuild():
     assert not free_permutations(dict(core="NC([*:1])([*:2])O", sub_definitions={"R1": {}}))
     assert not free_permutations(dict(core="NC([*:1])([*:2])O |$;;环A;;$|"))
     assert not free_permutations(dict(core="NC([*:1])([*:2])O |$;;R3a;;$|"))
-    # Both cuts now rebuild with the source tetrahedron. The drawing still
-    # cannot decide which branch belongs to R1, so never auto-fold the pair.
+    # The drawing leaves the centre unspecified. Only the R labels change.
     group = dict(core="NC([*:1])([*:2])O")
     rows = samples("N[C@](F)(Cl)O")
     stereo, auto, waiting = evaluate(group, rows)
-    assert not auto and not stereo["equivalent"] and stereo["ambiguous"] == ["a0"]
-    assert len(waiting["a0"]["options"]) == 2
-    for parts in waiting["a0"]["options"]:
+    assert stereo["equivalent"] == ["a0"] and not stereo["ambiguous"] and not waiting
+    assert rebuild(group["core"], auto["a0"], input_key=rows[0]["key"]) == rows[0]["key"]
+    for parts in solve_rows(group, rows)[1]["a0"]["options"]:
         assert rebuild(group["core"], parts, input_key=rows[0]["key"]) == rows[0]["key"]
     conflict, auto, _ = evaluate(dict(core="N[C@](F)([*:2])O"), samples("N[C@@](F)(Cl)O"))
     assert not auto and not conflict["verified"] and conflict["unresolved"]

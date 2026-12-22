@@ -60,7 +60,8 @@ def test_wrong_configuration_and_ambiguous_core_never_auto_fold():
     assert not ambiguous["auto"] and ambiguous["families"]
     # Independent branches at an unspecified centre do not form a joint value.
     independent = trial("NC([*:4])([*:5])O", ["N[C@](F)(Cl)O", "N[C@@](F)(Cl)O"])
-    assert not independent["auto"] and independent["families"]
+    assert independent["auto_ids"] == ["001", "002"] and not independent["families"]
+    assert independent["auto"]["001"] == independent["auto"]["002"]
 
 
 def test_missing_constraints_or_wrong_stereo_cannot_authorize_collapse():

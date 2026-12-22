@@ -19,7 +19,7 @@ from .chemistry import (
     rebuild_molecule,
 )
 from .fragment_split import child_ownership_query, trace_sub_definitions
-from .local_symmetry import equivalent_local_terms
+from .local_symmetry import equivalent_hydrogen_anchors, equivalent_local_terms
 from .partial_evidence import read_partial_evidence
 from .stage1_mutations import combo_key
 
@@ -127,7 +127,17 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None):
             and source.GetNumAtoms() == query.GetNumAtoms()
             and source.GetNumBonds() == query.GetNumBonds()):
         try:
-            equivalent_terms.update(equivalent_local_terms(source, joint_views, core_locations, limit))
+            # A newly added R=H may highlight either of two symmetric positions.
+            # No heavy atom, bond, other H or X ownership may change with it.
+            changing = [term for term, views in projections.items() if len(views) > 1]
+            term = changing[0]
+            if (len(changing) == 1 and term in hydrogen_anchors and not LINKED_R_VALUE.fullmatch(term)
+                    and all(not atoms and not bonds and len(ends) == 1
+                            for atoms, bonds, ends in projections[term])
+                    and equivalent_hydrogen_anchors(source, matches, query_indices[hydrogen_anchors[term]])):
+                equivalent_terms.add(term)
+            else:
+                equivalent_terms.update(equivalent_local_terms(source, joint_views, core_locations, limit))
         except (ValueError, RuntimeError, IndexError):
             # An unproved equivalence remains ambiguous.
             pass
@@ -258,7 +268,8 @@ def _trace_assignment(record, group):
             continue
         _record_position(entry, projections.get(entry["term"], ()), alignment)
         if entry["term"] in equivalent_terms and entry["alignment"] == "ambiguous":
-            entry.update(alignment="equivalent", equivalence_reason="local_branch")
+            reason = "symmetric_hydrogen" if entry["kind"] == "hydrogen" else "local_branch"
+            entry.update(alignment="equivalent", equivalence_reason=reason)
     if nested:
         _project_children(nested, terms, record.get("raw") or record["key"])
     return {**result, "status": "rebuilt"}

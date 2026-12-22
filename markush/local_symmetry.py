@@ -36,6 +36,25 @@ def _mapped_smiles(source, permutation):
     return Chem.MolToSmiles(copy, canonical=True, isomericSmiles=True)
 
 
+def equivalent_hydrogen_anchors(source, matches, anchor):
+    """Prove each location of a single implicit H by full, stereo-aware graph symmetry."""
+    if source.GetStereoGroups() or any(a.GetAtomMapNum() for a in source.GetAtoms()):
+        return False
+    initial = matches[0]
+    reference = _mapped_smiles(source, range(len(initial)))
+    seen = {initial[anchor]}
+    for match in matches[1:]:
+        if match[anchor] in seen:
+            continue
+        permutation = [None] * len(initial)
+        for old, new in zip(initial, match, strict=True):
+            permutation[old] = new
+        if _mapped_smiles(source, permutation) != reference:
+            return False
+        seen.add(match[anchor])
+    return len(seen) > 1
+
+
 def _branch_swap(source, anchor, left, right, reference):
     """Find a full-molecule stereochemistry-preserving swap, or fail closed."""
     if len(left) != len(right) or left & right:

@@ -184,3 +184,68 @@ def test_shared_center_with_an_extra_terminal_site():
         product = Chem.molzip(molecule(ring['figure']+'.'+outside))
         Chem.SanitizeMol(product)
         assert identity(product) == identity(molecule(expected))
+
+
+def test_bridge_common_terms_include_ordinary_sites_and_preserve_order_and_stereo():
+    from markush.chemistry import rebuild
+    from markush.site_equivalence import collapse
+    from markush.stage1_candidates import solve_rows
+    group = dict(core=normalize_markush_smiles("Fc1[n:1]c([*:1])ccc1C([*:4])([*:5])C1CC[*:13]CC1"),
+                 x_sites=1, atom_choices={"X1": ["CH", "N"]})
+    centers = ["C(C)", "C(C)(CC)", "C1(COCC1)", "[C@H](C)", "[C@@](C)(CC)", "C1(CC1)"]
+    values = [f"Fc1{a}c({r})ccc1{b}C1CC{c}CC1" for a in "nc" for r in ["Cl", "Br"]
+              for b in centers for c in "OS"]
+    records = import_csv(make_rows(values).encode(), retain_unspecified=True)
+    payload = dict(formula=group, records=records, history={}, protected=[])
+    result = catalog(payload)
+    assert len(result["auto"]) == len(values) and not result["families"]
+    assert catalog(dict(payload, records=records[::-1]))["auto"] == result["auto"]
+    for row in records:
+        parts = result["auto"][row["id"]]
+        assert rebuild(group["core"], parts, x_sites=1, atom_choices=group["atom_choices"],
+                       input_key=row["key"]) == row["key"]
+    auto, pending = solve_rows(group, records[:1])
+    common = pending["001"]["unsplit"]
+    assert "Cl[*:1]" in common
+    for invalid in ["Br[*:1]", "C[*:4]", "Cl[*:1]", "X1=CH", "R13=S([*:2])[*:3]"]:
+        pending["001"]["unsplit"] = [*common, invalid]
+        assert not collapse(group, records[:1], auto, pending)
+
+
+def test_expanded_formula_rechecks_symmetric_hydrogens_and_scopes_history():
+    from markush.stage1_drawing import drawing_key, drawing_context
+    from markush.workspace_proposals import evaluate
+    from markush.assignment_trace import input_assignment_trace
+    from test_drawing_rematch import retry
+    before = dict(core=normalize_markush_smiles("Nc1ccc(C([*:4])([*:5])C#N)cc1"))
+    after = dict(core=normalize_markush_smiles("Nc1ccc(C([*:4])([*:5])C#N)c([*:1])c1"))
+    records = import_csv(make_rows(["Nc1ccc(C(C)C#N)cc1", "Nc1ccc(C(CC)(C)C#N)cc1",
+                                    "Nc1ccc(C(CC)(C)C#N)c(Cl)c1"]).encode(), retain_unspecified=True)
+    original = retry(before, records, [])["auto"]
+    assert list(original) == ["001", "002"]
+    groups = [dict(before, assignments=original)]
+    old = drawing_key(before)
+    history = {"001": dict(excluded_drawings=[old]), "002": dict(drawing=old, chosen=original["002"])}
+    for prior in ({}, history):
+        trial = retry(after, records, groups, history=prior)
+        assert trial["auto_ids"] == ["001", "002", "003"] and not trial["families"]
+        assert "[H][*:1]" in trial["auto"]["001"] and "Cl[*:1]" in trial["auto"]["003"]
+        context = drawing_context(None, [], prior)
+        context["previous"] = dict(groups=groups)
+        assert evaluate(after, records, constraints=context)[1] == trial["auto"]
+    group = dict(after, name="expanded", assignments=trial["auto"])
+    terms = input_assignment_trace(records[0], dict(groups=[group]))["assignments"][0]["terms"]
+    h = next(t for t in terms if t["slots"] == ["R1"])
+    assert h["alignment"] == "equivalent" and h["mapping_count"] == 2
+    assert retry(before, records, groups, history=history)["excluded_ids"] == ["001"]
+    assert retry(after, records, groups, locked=["001"])["auto_ids"] == ["002", "003"]
+
+
+def test_label_blocks_only_its_own_pair():
+    records = import_csv(make_rows(["NC(C)(CC)OCCl", "N[C@](C)(CC)OCCl"]).encode(), retain_unspecified=True)
+    for label in ["R1a", "环A"]:
+        core = normalize_markush_smiles(f"NC([*:4])([*:5])OC[*:1] |$;;;;;;{label}$|")
+        packet = dict(formula=dict(core=core), records=records, history={}, protected=[])
+        assert catalog(packet)["auto_ids"] == ["001", "002"]
+        bound = normalize_markush_smiles(f"NC([*:4])([*:5])OC[*:1] |$;;{label};;;;$|")
+        assert not catalog(dict(packet, formula=dict(core=bound)))["auto"]

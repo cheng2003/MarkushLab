@@ -53,7 +53,11 @@ def test_rematch_does_not_guess_missing_changed_or_nonunique_ownership():
     assert [f["ids"] for f in trial["families"]] == [["a0"]]
     assert not retry(formula, rows, [before], pins=[{"label": "locked"}])["auto"]
     for changed in ("NC([*:3])([*:9])O", "NC([*:2])([*:8])S"):
-        assert not retry(formula, rows, [dict(before, core=changed)])["auto"]
+        # A different drawing starts afresh. Never copy a stale prior assignment.
+        actual = retry(formula, rows, [dict(before, core=changed)])
+        assert actual["protected_ids"] == ["a2"]
+        assert actual["auto"] == retry(formula, rows, [], locked=["a2"])["auto"]
+        assert actual["auto_ids"] == ["a0", "a1", "a3"]
     assert not retry(formula, rows, [dict(before, combinations=[])])["auto"]
 
 
@@ -143,7 +147,9 @@ def test_relabeling_an_independent_port_preserves_the_pair_only_with_a_proven_ma
     assert {key: combo_key(parts) for key, parts in trial["auto"].items()} == {
         key: combo_key(remap_terms(parts, mapping)) for key, parts in original.items()}
     for core in ("[*:14]COC([*:1])([*:9])N", "[*:14]COC([*:8])([*:3])N"):
-        assert not retry(dict(core=core), rows, prior)["auto"]
+        fresh = retry(dict(core=core), rows, [])
+        assert len(fresh["auto"]) == 2
+        assert retry(dict(core=core), rows, prior)["auto"] == fresh["auto"]
 
 
 def test_double_bond_port_can_recover_an_aromatic_ring_but_not_change_the_product():

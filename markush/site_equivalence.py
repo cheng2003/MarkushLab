@@ -34,12 +34,12 @@ def free_permutations(group):
             continue
         tag = atom.GetAtomMapNum()
         if (not tag or tag in sites or atom.GetIsotope()
-                or atom.GetFormalCharge() or custom_variable_label(atom)):
+                or atom.GetFormalCharge()):
             return []
         sites.add(tag)
         # A bridge elsewhere does not bind two free siblings. Its ordered
         # internal ports belong to a different namespace (R13=...).
-        if atom.GetDegree() != 1:
+        if atom.GetDegree() != 1 or custom_variable_label(atom):
             continue
         root = atom.GetNeighbors()[0]
         if not root.GetAtomicNum():
@@ -152,8 +152,8 @@ def _projected(row, group, parts):
         t["alignment"] in ("unique", "equivalent", "not_applicable") for t in checked["terms"])
 
 
-def _hydrogen_pair(core, root, parts, maps):
-    """One ordinary hydrogen and one independent substituent at an unlabelled carbon."""
+def _independent_pair(core, root, parts, maps):
+    """Two independent, complete single-port branches at an unlabelled carbon."""
     anchor = core.GetAtomWithIdx(root)
     ports = {a.GetAtomMapNum() for a in anchor.GetNeighbors()
              if not a.GetAtomicNum() and a.GetAtomMapNum() in maps[0]}
@@ -172,11 +172,11 @@ def _hydrogen_pair(core, root, parts, maps):
         if not mol.GetNumHeavyAtoms() and Chem.MolToSmiles(mol) != f"[H][*:{ends[0]}]":
             return False
         sizes.append(mol.GetNumHeavyAtoms())
-    return len(sizes) == 2 and min(sizes) == 0 < max(sizes)
+    return len(sizes) == 2 and max(sizes) > 0
 
 
 def _consistent_stereo(group, row, options, maps):
-    """A row-level tetrahedron is not evidence of two interchangeable branches.
+    """Keep row-specific tetrahedra when only the two free labels change.
 
     A closure is one observed value. Both orientations must yield the same
     labelled isomeric ring and the original product, including internal stereo.
@@ -190,10 +190,10 @@ def _consistent_stereo(group, row, options, maps):
     for parts in options:
         rings, centers = verified_closures(group, parts, row["id"], row["key"])
         closed = {ring["anchor"] for ring in rings.values()}
-        # Only a numbering convention for H / substituent. Each orientation
+        # The formula leaves this carbon unspecified. Each orientation
         # must independently reproduce this row with its own parity proof.
         independent = (centers & roots) - closed
-        if any(not _hydrogen_pair(core, i, parts, maps) for i in independent):
+        if any(not _independent_pair(core, i, parts, maps) for i in independent):
             return False
         signature = independent, sorted((r["anchor"], r["slots"], r["figure"], r.get("stereo", ""))
                                         for r in rings.values())
@@ -216,21 +216,20 @@ def collapse(group, records, auto, pending, *, protected=(), preferred=None, req
         if (key in protected or row["problems"] or item.get("code") != "ambiguous_assignment"
                 or len(opts) < 2 or len(item.get("alignments") or []) > 1 or item.get("candidates_truncated")):
             continue
-        if item.get("unsplit"):
-            # Every X choice and ordered bridge port must survive unchanged.
-            # Never fold an unresolved cut or a partial assignment into an orbit.
-            def fixed_terms(parts):
-                return combo_key(t for t in parts if is_atom_variable(t) or LINKED_R_VALUE.fullmatch(t))
-            fixed = fixed_terms(item["unsplit"])
-            if (not fixed or fixed != combo_key(item["unsplit"])
-                    or any(fixed_terms(option) != fixed for option in opts)):
-                continue
         try:
+            if item.get("unsplit"):
+                # A bridge solver reports the intersection of all solutions here,
+                # including ordinary terminal groups. A real uncut fragment is
+                # absent from the completed choices and must never authorize a fold.
+                common = Counter(combo_key(item["unsplit"]))
+                if any(not (parsed := _fragments(option, maps)) or
+                       not common <= Counter(parsed[0]) for option in opts):
+                    continue
             # Label order is fixed by the formula, never by input row or hit order.
             choices = {combo_key(parts): parts for parts in opts}
             original = (preferred or {}).get(key)
             preserved = combo_key(original) if original else None
-            if require_match and preserved not in choices:
+            if require_match and key in (preferred or {}) and preserved not in choices:
                 continue
             representatives = []
             while choices:

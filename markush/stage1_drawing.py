@@ -290,13 +290,19 @@ def matching_assignments(formula, groups, context):
     permutations = free_permutations(formula)
     if not permutations:
         return {}
+    # An unrelated or expanded drawing must prove its own assignments. Never
+    # transfer old values without a map, or treat absence of a map as a lock.
+    previous = {k: None for g in groups if g.get("pins") for k in g["assignments"]}
     candidates = [g for g in groups if _eligible(g) and not g.get("pins")]
     matches = [g for g in candidates if same_formula(g, formula)]
-    blocked = set(context.get("protected", ())) | context.get("history", {}).keys()
+    blocked = set(context.get("protected", ())) | previous.keys()
     if matches:
-        if len(matches) != 1:
-            return {}
-        return {k: parts for k, parts in matches[0]["assignments"].items() if k not in blocked and parts}
+        # Multiple identical destinations do not establish a unique owner.
+        for group in matches:
+            for key, parts in group["assignments"].items():
+                if key not in blocked:
+                    previous[key] = parts if len(matches) == 1 and parts else None
+        return previous
 
     # Other R numbers can change without invalidating an independent pair.
     # Keep every interchangeable port fixed. Never infer a correspondence
@@ -307,18 +313,18 @@ def matching_assignments(formula, groups, context):
         old = free_permutations(dict(group, partial_evidence={}))
         if old and old[0].keys() == fixed and (mapping := site_map(group, formula, fixed=fixed)):
             mapped.append((group, mapping))
-    if len(mapped) != 1:
-        return {}
-    source, mapping = mapped[0]
-    return {key: new for key, parts in source["assignments"].items()
-            if key not in blocked and parts and (new := remap_terms(parts, mapping))}
+    for source, mapping in mapped:
+        for key, parts in source["assignments"].items():
+            if key not in blocked:
+                previous[key] = remap_terms(parts, mapping) if len(mapped) == 1 and parts else None
+    return previous
 
 
 def fold_assignments(group, rows, auto, pending, *, existing, preferred, protected):
     """Use the same ownership proof for a representative trial and its drawing."""
     from .site_equivalence import collapse
-    if existing and not preferred:
-        return []
+    # A previous revision can contain other formulas or only part of this batch.
+    # Preserve known assignments, but new rows still qualify on their own evidence.
     return collapse(group, rows, auto, pending, protected=protected,
                     preferred=preferred, require_match=existing)
 
@@ -369,7 +375,7 @@ def catalog_version(formula):
     core = molecule(formula.get("core"))
     from .site_equivalence import free_permutations
     if core and free_permutations(formula):
-        version = f"{version}.ports4"
+        version = f"{version}.ports6"
     if core and atom_variable_count(formula) and multi_anchor_ports(core):
         version = f"{version}.anchor1"
     if core:
@@ -381,7 +387,7 @@ def catalog_version(formula):
     return version
 
 
-def catalog(payload):
+def catalog(payload, *, keep_equivalent_choices=False):
     group = payload["formula"]
     if group.get("positions"):
         from .position_matching import position_catalog
@@ -406,8 +412,9 @@ def catalog(payload):
                              for r in rows if r["problems"]]}
     auto, undecided = solve_checked(group, active, network, payload.get("network_strategy"), payload.get("network_focus"))
     bound = dict(group, pins=payload["pins"]) if payload.get("pins") else group
-    fold_assignments(bound, active, auto, undecided, existing=bool(payload.get("expected_head")),
-                     preferred=payload.get("matching_assignments"), protected=payload["history"])
+    if not keep_equivalent_choices:
+        fold_assignments(bound, active, auto, undecided, existing=bool(payload.get("expected_head")),
+                         preferred=payload.get("matching_assignments"), protected=history)
     reopened = None
     if history and auto:
         from .drawing_alternatives import reopen_scope_family

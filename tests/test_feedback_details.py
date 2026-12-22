@@ -135,3 +135,35 @@ def test_long_fragment_scales_once_without_losing_the_cut_or_atoms():
     native, = Chem.MolsFromCDXML(stream,params)
     assert native.GetNumAtoms() == 45 and native.GetNumBonds() == 44
     assert sum(not a.GetAtomicNum() for a in native.GetAtoms()) == 1
+
+
+def test_redraw_after_other_formula_assigns_new_siblings_and_preserves_coverage(lab):
+    client, root, _ = lab
+    values = ["COc1ccc(F)cc1", "NC(C)C#N", "NC(CC)(C)C#N", "NC1(COCC1)C#N",
+              "N[C@H](C)C#N", "N[C@](C)(CC)C#N", "N[C@@](C)(CC)C#N"]
+    batch = upload(client, root, make_rows(values)).json()["batch_id"]
+    first = append_drawing(client, root, batch, "[*:1]Oc1ccc(F)cc1")
+    second = append_drawing(client, root, batch, CORE, first)
+    base = root + "/revisions/" + second
+    view = client.get(base + "/workspace/variables").json()
+    assert all(r["rebuilt"] for r in view["rows"])
+    assert not view["counts"]["ambiguous"]
+    a, b = view["rows"][-2:]
+    assert a["input_centers"] != b["input_centers"]
+    assert a["swaps"] == b["swaps"] == [[4, 5]]
+    change = dict(line=a["line"], group=a["groups"][0], operation="swap", pair=[4, 5])
+    plan = post(client, base + "/workspace/assignments/row-preview", json=change)
+    saved = root + "/revisions/" + apply(client, base, plan)
+    rows = client.get(saved + "/workspace/variables").json()["rows"]
+    assert rows[-2]["restores"] == [[4, 5]]
+    assert [r.get("input_centers") for r in rows] == [r.get("input_centers") for r in view["rows"]]
+    assert all(r["rebuilt"] for r in rows)
+
+
+def test_partial_previous_drawing_preserves_existing_order_and_fills_new_rows():
+    results = trial(CORE, ["NC(C)C#N", "NC(CC)(C)C#N", "NC1(COCC1)C#N"],
+                    expected_head="old", matching_assignments={"001": ["C[*:4]", "[H][*:5]"]})
+    assert results["auto_ids"] == ["001", "002", "003"]
+    assert "C[*:4]" in results["auto"]["001"]
+    assert "C[*:4]" in results["auto"]["002"]
+    assert not results["families"]
