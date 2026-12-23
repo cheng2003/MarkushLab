@@ -32,7 +32,20 @@ def job_payload(formula, head, preference, rules_digest, records, context, *, pi
         if free_permutations(dict(formula, pins=pins)):
             payload["fold_unpinned"] = True
     if previous and head:
-        from .stage1_drawing import matching_assignments
+        from .stage1_drawing import matching_assignments, same_formula
+        if context.get("protected"):
+            owners = {}
+            for g in previous["groups"]:
+                for key, parts in g["assignments"].items():
+                    if key in context["protected"]:
+                        owners.setdefault(key, []).append((g, parts))
+            # An exact old cut can explain a lock. Never use it as a new assignment.
+            locked = {key: parts for key, items in owners.items() if len(items) == 1
+                      for g, parts in items if parts and not g.get("partial_evidence", {}).get(key)
+                      and not g.get("sub_definitions") and g.get("combinations") is None
+                      and same_formula(g, formula)}
+            if locked:
+                payload["fragment_locks"] = locked
         preferred = matching_assignments(formula, previous["groups"], context)
         if preferred:
             payload["matching_assignments"] = preferred
@@ -180,6 +193,9 @@ def _inherit_slot(db, project, actor, batch, parent, revision, records, mode, re
         trial = decode(job["result"])
         if trial.get("pins") != pins or any(trial[k]!=v for k,v in formula.items()):
             return
+        if body.fragment_picks or body.fragment_redo:
+            from .fragment_choices import build_book
+            trial["_fragment_book"] = build_book(payload, trial)
         _check_choices(body, trial)
     except (KeyError, TypeError, ValueError, AttributeError, RuntimeError, Stage1Conflict):
         # An obsolete scratch must not prevent saving the actual revision.

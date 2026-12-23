@@ -527,8 +527,12 @@ def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=())
 
 def batch_sources(trial, body):
     """Check provenance against server choices, including partial batches after overrides."""
+    fragment_sources = {}
+    if getattr(body, "fragment_picks", None) or getattr(body, "fragment_redo", None):
+        from .fragment_choices import validate
+        fragment_sources = validate(trial, body)
     if not body.batches and not body.learned_ids:
-        return {}
+        return fragment_sources
     plans = {p["id"]:p for p in trial.get("batch_cuts",{}).get("plans",())}
     picks = {k:p.option for p in body.selections for k in p.ids} if hasattr(body,"selections") else None
     # Learned suggestions are ordinary selections with a non-teaching marker.
@@ -537,7 +541,7 @@ def batch_sources(trial, body):
     learned = set(body.learned_ids)
     if len(learned) != len(body.learned_ids) or any(not selected.get(k) for k in learned):
         raise Stage1Conflict("批量填入的编号与选择不符，请重新核对。")
-    sources = {k:"按拆分规则批量填入" for k in sorted(learned)}
+    sources = {**fragment_sources, **{k:"按拆分规则批量填入" for k in sorted(learned)}}
     for batch in body.batches:
         plan = plans.get(batch.strategy)
         for key in batch.ids:
@@ -689,7 +693,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     if body.scope_option:
         if trial.get("positions"):
             raise Stage1Conflict("可变位点请按实际命中的连接图核对范围。")
-        if body.batches or body.learned_ids:
+        if body.batches or body.learned_ids or body.fragment_picks:
             raise Stage1Conflict("整批切法不能与另一种范围方案同时采用。")
         from .drawing_alternatives import scope_plan
         return scope_plan(batch, previous, records, prior, history, decisions, trial, body)
@@ -746,6 +750,9 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
         summary["requires_confirmation"] = True
     if sources:
         summary["drawing_summary"]["batch_sources"] = sources
+    if body.fragment_picks:
+        from .fragment_choices import provenance
+        summary["drawing_summary"]["fragment_picks"] = provenance(body, applied)
     reopened = trial.get("batch_cuts", {}).get("reopened", {})
     changes = []
     for family in trial["families"] if reopened else ():

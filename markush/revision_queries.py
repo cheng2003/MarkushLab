@@ -14,6 +14,9 @@ from .project_access import scoped
 
 def job_view(row, full=True):
     result = decode(row["result"]) if full else None
+    if result and row["kind"] == "stage1_draw":
+        # Per-source atom maps are available on the job's drawing-fragments route.
+        result.pop("_fragment_index", None)
     if result and row["kind"] == "scaffolds":
         result.get("shelf", {}).pop("_search", None)
     if result and row["kind"] in ("total_formula", stage1_assist.JOB_KIND):

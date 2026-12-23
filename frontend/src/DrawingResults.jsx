@@ -3,6 +3,7 @@ import { ZoomIn, ZoomOut } from 'lucide-react'
 import { useDrawingSave } from './useDrawingSave'
 import DrawingLesson from './DrawingLesson'
 import BatchCutPlans from './BatchCutPlans'
+import FragmentChoices, { useFragments } from './FragmentChoices'
 import { issueName } from './api'
 import { Field, Mol } from './common'
 import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
@@ -74,7 +75,9 @@ function sameChoices(left, right) {
     return a.every(id=>values.has(id))
   }
   const current = new Map(left.individual)
-  return JSON.stringify(left.batches||[])===JSON.stringify(right.batches||[]) &&
+  return JSON.stringify(left.fragment_picks||[])===JSON.stringify(right.fragment_picks||[]) &&
+    JSON.stringify(left.fragment_redo||[])===JSON.stringify(right.fragment_redo||[]) &&
+    JSON.stringify(left.batches||[])===JSON.stringify(right.batches||[]) &&
     same(left.learned_ids||[],right.learned_ids||[]) && left.position===right.position && same(left.excluded_ids,right.excluded_ids) &&
     same(left.undo_ids,right.undo_ids) && current.size===right.individual.length &&
     right.individual.every(([id,option])=>current.get(id)===option)
@@ -95,6 +98,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const unmatched=pending.filter(row=>row.code!=='invalid_input')
   const positions = result.position_choices || []
   const resume = trial.restored
+  const fragments = useFragments(path,jobId,expectedHead,trial.instruction,resume)
   const [position,setPosition] = useState(resume?.position||'')
   const [batches,setBatches] = useState(()=>resume?.batches||[])
   const [learned,setLearned] = useState(()=>new Set(resume?.learned_ids))
@@ -122,17 +126,18 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const byId = useMemo(()=>new Map(records.map(row=>[row.id,row])),[records])
   const available = id => !excluded.has(id)&&!undo.has(id)
   const rule = positions.find(p=>p.id===position)
-  const matching = p => Object.keys(p.options_by_id).filter(id=>available(id)&&!individual.has(id))
+  const matching = p => Object.keys(p.options_by_id).filter(id=>available(id)&&!individual.has(id)&&!fragments.reserved.has(id))
   const excludedIds = [...excluded].filter(id=>!undo.has(id))
   // Share the same precedence rules between rendering and a one-click preflight.
   // Individual decisions (including a deliberate deferral) always win.
   function resolvePosition(selected) {
     const affected = selected ? matching(selected) : []
     const choices = new Map(affected.map(id=>[id,selected.options_by_id[id]]))
+    for(const [id,option] of fragments.options)choices.set(id,option)
     const active = []
     for (const {strategy,ids} of batches) {
       const plan=plans.get(strategy)
-      const applied=ids.filter(id=>available(id)&&!individual.has(id)&&!choices.has(id)&&plan?.options_by_id[id])
+      const applied=ids.filter(id=>available(id)&&!individual.has(id)&&!fragments.reserved.has(id)&&!choices.has(id)&&plan?.options_by_id[id])
       if(applied.length)active.push({strategy,ids:applied})
       for(const id of applied)choices.set(id,plan.options_by_id[id])
     }
@@ -148,6 +153,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     }
     const manual = selections.reduce((sum,item)=>sum+item.ids.length,0)
     const selection = {selections,excluded_ids:excludedIds,undo_ids:[...undo],lock:lock&&manual>0,instruction:trial.instruction}
+    if(fragments.active)selection.fragment_picks=fragments.picks
     if(active.length)selection.batches=active
     const applied=[...learned].filter(available)
     if(applied.length)selection.learned_ids=applied
@@ -159,13 +165,13 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const undecided = id=>available(id)&&!choices.has(id)&&!individual.has(id)
   const remaining = new Set(families.flatMap(f=>f.ids.filter(undecided)))
   const [showCompleted,setShowCompleted]=useState(false)
-  const batchCount=(selection.batches||[]).reduce((n,b)=>n+b.ids.length,affected.length+(selection.learned_ids?.length||0))
+  const batchCount=(selection.batches||[]).reduce((n,b)=>n+b.ids.length,affected.length+fragments.options.size+(selection.learned_ids?.length||0))
   const reused=selections.reduce((n,item)=>n+item.ids.filter(id=>
     individual.has(id)&&initial.get(id)===item.option&&!examples.has(id)).length,0)
   const adjusted=manual-batchCount-reused
   const compact=families.length>8
   // For a small set keep the selected fragments and their adjustment controls visible.
-  const collapse=compact||affected.length>0||selection.batches?.length>0
+  const collapse=compact||affected.length>0||fragments.active||selection.batches?.length>0
   const complete=collapse&&batchCount>0&&!remaining.size&&!error&&!heldBack.length
   const released = result.excluded_ids.filter(id=>!excluded.has(id)&&!undo.has(id))
   const suggestions = new Map()
@@ -173,7 +179,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     if (core) suggestions.set(core,[...(suggestions.get(core)||[]),id])
   }
   const historical = new Set([...undoable,...result.excluded_ids])
-  const untouched = id=>available(id)&&!historical.has(id)&&!individual.has(id)&&!choices.has(id)
+  const untouched = id=>available(id)&&!historical.has(id)&&!individual.has(id)&&!choices.has(id)&&!fragments.reserved.has(id)
   const menu = []
   if (positions.length>=2 && Object.keys(positions[0].options_by_id).some(id=>
     untouched(id)&&positions.every(p=>Object.hasOwn(p.options_by_id,id)))) {
@@ -186,8 +192,8 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     }
   })
   const base = {expected_head:expectedHead,job_id:jobId,selections,excluded_ids:excludedIds,
-    undo_ids:[...undo],held_ids:[...individual.keys()],batches:selection.batches,learned_ids:selection.learned_ids}
-  const unchanged = !resume&&individual===initial&&!position&&!batches.length&&!undo.size&&!lock&&
+    undo_ids:[...undo],held_ids:[...new Set([...individual.keys(),...fragments.reserved])],batches:selection.batches,learned_ids:selection.learned_ids}
+  const unchanged = !fragments.active&&!resume&&individual===initial&&!position&&!batches.length&&!undo.size&&!lock&&
     excluded.size===result.excluded_ids.length&&result.excluded_ids.every(k=>excluded.has(k))
   const reportSummary=unchanged&&trial.report?.drawing_summary
   const retainedOnly=reportSummary&&unmatched.length>0&&reportSummary.retained===unmatched.length&&
@@ -228,7 +234,9 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     expected_head:expectedHead,job_id:jobId,instruction:trial.instruction,
     individual:[...individual],position,excluded_ids:[...excluded],undo_ids:[...undo],
     ...(batches.length?{batches}:{}),...(learned.size?{learned_ids:[...learned]}:{}),
-  }),[expectedHead,jobId,trial.instruction,individual,position,excluded,undo,batches,learned])
+    ...(fragments.active?{fragment_picks:fragments.picks}:{}),
+    ...(fragments.redo.length?{fragment_redo:fragments.redo}:{}),
+  }),[expectedHead,jobId,trial.instruction,individual,position,excluded,undo,batches,learned,fragments.picks,fragments.redo])
   // Opening a result, or restoring a saved draft, should not trigger a discard warning.
   const fromScratch = !!resume && (resume===scratch?.draft || !!resume.fromScratch)
   const baseline = fromScratch && scratch?.draft || {
@@ -243,12 +251,23 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     // Keep a shared position switchable. Never extend the server's picks to an
     // extra row, such as a previous teaching or an individually cleared decision.
     const shared = positions.find(p=>p.id===choice)
-    const proposed = new Map(picks.flatMap(p=>p.ids.map(id=>[id,p.option])))
+    const proposed = new Map()
+    for(const p of picks) {
+      const family=families.find(f=>f.key===p.family)
+      const option=family?.options.find(o=>o.key===p.option)
+      if(!option||!p.ids.length||p.ids.some(id=>!family.ids.includes(id)||!Object.hasOwn(option.assignments,id)||proposed.has(id))
+          ||new Set(p.ids).size!==p.ids.length) {
+        setError('建议与当前候选不符，请按原有候选核对。已选结果保持不变。')
+        return false
+      }
+      for(const id of p.ids)proposed.set(id,p.option)
+    }
+    fragments.forgetRedo([...proposed.keys()].filter(untouched))
     if (shared && matching(shared).length===proposed.size &&
         matching(shared).every(id=>proposed.get(id)===shared.options_by_id[id])) {
       setPosition(shared.id)
       setError('')
-      return
+      return true
     }
     const next = new Map(individual)
     const lessons = new Map(examples)
@@ -262,13 +281,15 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     setExamples(lessons)
     setIndividual(next)
     setError('')
+    return true
   }
 
   function fillLesson(plan) {
     // Store the source separately. Editing a filled row converts only that row to a human decision.
     const ids=plan.ids.filter(untouched)
     if (ids.length!==plan.ids.length) return
-    applyCompared(plan)
+    const proposed=new Set(plan.picks.flatMap(p=>p.ids))
+    if(ids.length!==proposed.size||ids.some(id=>!proposed.has(id))||!applyCompared(plan))return
     setLearned(new Set([...learned,...ids]))
     if(lessonAnchor.current)lessonAnchor.current.open=false
     setShowCompleted(false)
@@ -285,6 +306,11 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   }
 
   function choose(ids,option) {
+    if(ids.length>1&&fragments.active&&ids.some(id=>fragments.reserved.has(id)||individual.has(id))) {
+      setError('已有片段选择或单独调整。请按编号单独改选，或仅应用于未选的编号。')
+      return
+    }
+    fragments.detach(ids)
     const keep=new Set(learned)
     const next = new Map(individual)
     const lessons = new Map(examples)
@@ -302,6 +328,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     setError('')
   }
   function exclude(id) {
+    fragments.detach([id])
     setExcluded(toggle(excluded,id))
     setError('')
   }
@@ -318,7 +345,9 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     summary.applied===summary.total&&summary.verified===summary.total&&
     !summary.retained&&chosenPlan.scope_covered===summary.total
   function selectPosition(value) {
-    if(busy)return
+    if(busy||fragments.invalid)return
+    const applying=positions.find(p=>p.id===value)
+    if(applying)fragments.forgetRedo(matching(applying))
     setPosition(value)
     setError('')
     if(!positionPanel||!value)return
@@ -395,11 +424,19 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
         canAsk={trial.report?.lesson_ai} setBusy={setBusy} initial={trial.instruction} onApply={fillLesson} anchor={lessonAnchor}/>}
       {result.positions&&<AttachmentResults {...{result,choices,available}}/>}
       {positionPanel&&positionChoices}
+      {(families.length>0||fragments.active||fragments.redo.length>0||network?.groups?.length>0)&&
+        <FragmentChoices model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
+          setError('');setPreview(null);setShowCompleted(false)
+        }} held={id=>excluded.has(id)?'excluded':undo.has(id)?'undo':
+          individual.has(id)?(individual.get(id)?'manual':'held'):
+          choices.has(id)&&!fragments.reserved.has(id)?'adopted':''}
+          onReview={id=>{setShowCompleted(true);setResumeAt({id})}}/>}
       {!!plans.size&&<BatchCutPlans {...{plans,path,expectedHead,jobId,busy,untouched,remaining,batches,redo,available,choices}}
         data={result.batch_cuts} active={selection.batches||[]} examples={demonstrations} anchor={batchAnchor}
         onChange={(next,stack)=>{
           if(next.length>batches.length){
             const applied=new Set(next.at(-1).ids)
+            fragments.forgetRedo(applied)
             const unresolved=[...remaining].find(id=>!applied.has(id))
             if(unresolved)setResumeAt({id:unresolved})
           }
@@ -460,7 +497,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
       {undoable.length>0&&<details className="drawing-list">
         <summary>撤回上次的拆分示例并恢复原拆分结果{undo.size>0&&'（已选 '+undo.size+' 条）'}</summary>
         <div className="drawing-checks">{undoable.map(id=><label key={id}>
-          <input type="checkbox" checked={undo.has(id)} onChange={()=>{setUndo(toggle(undo,id));setError('')}}/>
+          <input type="checkbox" checked={undo.has(id)} onChange={()=>{fragments.detach([id]);setUndo(toggle(undo,id));setError('')}}/>
           撤回 {id}
         </label>)}</div>
       </details>}
@@ -506,7 +543,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
         {scratch&&<button type="button" className="button secondary" onClick={()=>saveProgress(progress.current)}
           title="只暂存到当前账号和基础稿，不提交版本，不锁定分配结果或保存模型授权">暂存并退出</button>}
         <button type="button" className={'button '+(ready&&!error?'secondary':'primary')}
-          disabled={!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length))} onClick={()=>check()}>{ready&&!error?'查看保存影响':error?'重新检查':!expectedHead&&unchanged&&trial.report?.refinements?.length?'检查当前 '+count+' 条':'检查保存影响'}</button>
+          disabled={fragments.invalid||(!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length)))} onClick={()=>check()}>{ready&&!error?'查看保存影响':error?'重新检查':!expectedHead&&unchanged&&trial.report?.refinements?.length?'检查当前 '+count+' 条':'检查保存影响'}</button>
         {ready&&!preview&&!error&&<button type="button" className="button primary" onClick={()=>save(true)}>
           {firstDraft?draftLabel:actor?'确认保存新版本':'确认保存拆分结果'}</button>}
       </div>

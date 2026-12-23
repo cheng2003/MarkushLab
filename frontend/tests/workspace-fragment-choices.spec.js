@@ -1,0 +1,172 @@
+import { expect, test } from '@playwright/test'
+import { beginProvided, recognizeFormula } from './fixtures/workspace-import.js'
+
+const button=(scope,name)=>scope.getByRole('button',{name,exact:true})
+const tails=['CCO','CCN','CCCl','CCBr','CCF','CCS','OCC','OCS','NCN','NCC','NCO','COC','CNC','CSC','OCO']
+const sides='Cl Br C CC CCC CCCC CCCCC C(C)C C(C)(C)C C#N O OC OCC OCCC N NC NCC N(C)C S SC C1CC1 C1CCC1 C1CCCC1 C1CCCCC1 C(=O)C C(=O)N C(=O)O'.split(' ')
+async function open(page,info,values,core='Fc1cc([*:1][*:2])ccc1[*:3]'){
+  const csv=['ID,SMILES',...values.map((v,i)=>String(i+1).padStart(3,'0')+','+v)].join('\n')
+  const context=await beginProvided(page,info,csv)
+  await recognizeFormula(page,core)
+  await button(page,'预览匹配结果').click()
+  const panel=page.getByRole('region',{name:'按完整片段选择'})
+  await button(panel,'按完整片段选择').click({timeout:90000})
+  await expect(panel.getByLabel('选择完整片段')).toBeVisible({timeout:60000})
+  const pick=n=>panel.locator('.fc-option').filter({hasText:'R1 '+n+' 个原子'}).getByRole('button',{name:/应用此切口/})
+  return {...context,panel,pick}
+}
+
+test('400 个分子以 15 次不同的片段决定完成首次匹配并保存',async({page},info)=>{
+  test.setTimeout(270000)
+  const values=sides.flatMap(s=>tails.map(t=>'Fc1cc('+t+')ccc1'+s)).slice(0,400)
+  const {issues,head,panel,pick}=await open(page,info,values)
+  await expect(panel.getByLabel('选择完整片段').locator('option')).toHaveCount(15)
+  const selected=new Set()
+  for(let i=0;i<15;i++){
+    const label=await panel.locator('select option:checked').textContent()
+    const n=Number(label.match(/示例 (\d+)/)[1])
+    expect(selected.has(n)).toBeFalsy()
+    selected.add(n)
+    if(!i){
+      await panel.scrollIntoViewIfNeeded()
+      await page.screenshot({path:info.outputPath('fragment-menu.png')})
+    }
+    await pick(n%2?1:2).click()
+    await expect(panel).toContainText('已选 '+(i+1)+' 种')
+  }
+  expect(selected.size).toBe(15)
+  await expect(panel).toContainText('已填入 400 条')
+  await expect(page.locator('.drawing-totals')).toContainText('本图已选 400 / 400')
+  await page.screenshot({path:info.outputPath('filled-400.png')})
+  const preflight=page.waitForResponse(r=>r.url().endsWith('/drawing/preview'),{timeout:100000})
+  await button(page,'检查保存影响').click()
+  const response=await preflight
+  expect(response.ok()).toBeTruthy()
+  const body=response.request().postDataJSON()
+  expect(body.fragment_picks).toHaveLength(15)
+  expect(new Set(body.fragment_picks.flatMap(p=>p.ids)).size).toBe(400)
+  const approved=(await response.json()).strict
+  expect(approved.drawing_summary.verified).toBe(400)
+  expect(approved.drawing_summary.fragment_picks).toEqual(body.fragment_picks)
+  expect(await head()).toBeNull()
+  const commit=page.waitForResponse(r=>r.url().endsWith('/drawing/apply'),{timeout:60000})
+  await button(page.getByRole('dialog',{name:'批量提取取代基'}),'批量提取取代基并建稿').click()
+  const saved=await commit
+  expect(saved.ok()).toBeTruthy()
+  const revision=(await saved.json()).revision_id
+  await page.reload()
+  expect(await head()).toBe(revision)
+  expect(issues).toEqual([])
+})
+
+test('按片段填入不会盖掉手选，撤销、暂存、刷新与重做保留单独例外',async({page},info)=>{
+  test.setTimeout(120000)
+  const values=sides.slice(0,12).map(s=>'Fc1cc(CCO)ccc1'+s)
+  const {issues,head,panel,pick}=await open(page,info,values)
+  await pick(2).click()
+  await expect(panel).toContainText('已填入 12 条')
+  await panel.locator('.fc-source summary').click()
+  await panel.getByRole('button',{name:/^001 /}).click()
+  // Separate R3 values make each family a singleton. Its option buttons apply to one ID.
+  const single=page.getByRole('button',{name:/^采用拆分方式 \d+（1 条）$/,pressed:false})
+  await expect(single).toHaveCount(1)
+  const other='O'+(await single.innerText()).match(/方式 (\d+)/)[1]
+  await single.click()
+  await expect(panel).toContainText('已填入 11 条')
+  await button(panel,'撤销上次片段选择').click()
+  await expect(page.locator('.drawing-totals')).toContainText('本图已选 1 / 12')
+  await expect(panel.locator('.fc-option').first()).toContainText('跳过 1 条')
+  await button(page,'暂存并退出').click()
+  await expect(panel).toHaveCount(0)
+  await page.reload()
+  await page.getByRole('button',{name:/^继续核对暂存的拆分/}).click()
+  await button(panel,'重做片段选择').click()
+  await expect(panel).toContainText('已填入 11 条')
+  await expect(page.locator('.drawing-totals')).toContainText('本图已选 12 / 12')
+  const event=page.waitForRequest(r=>r.url().endsWith('/drawing/preview'))
+  await button(page,'检查保存影响').click()
+  const body=(await event).postDataJSON()
+  expect(body.fragment_picks[0].ids).not.toContain('001')
+  expect(body.selections.find(p=>p.ids.includes('001')).option).toBe(other)
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
+test('关联片段还需联选时不提前填入整条分子',async({page},info)=>{
+  const {panel,issues,head}=await open(page,info,['FC(CCO)C(CCN)N','FC(CCO)C(CCO)N'],'FC([*:1][*:2])C([*:3][*:4])N')
+  await expect(panel.getByLabel('选择完整片段').locator('option')).toHaveCount(3)
+  await panel.locator('.fc-option').filter({hasText:'R1 2 个原子'}).getByRole('button',{name:/选择此切口/}).click()
+  await expect(panel).toContainText('已填入 0 条 · 需联选 2 条')
+  await expect(button(page,'检查保存影响')).toBeDisabled()
+  await panel.locator('.fc-option').filter({hasText:'R3 1 个原子'}).getByRole('button',{name:/应用此切口/}).click()
+  await expect(panel).toContainText('已填入 1 条 · 需联选 1 条')
+  await panel.locator('.fc-option').filter({hasText:'R3 2 个原子'}).getByRole('button',{name:/应用此切口/}).click()
+  await expect(panel).toContainText('已选 3 种 · 已填入 2 条')
+  await button(panel,'撤销上次片段选择').click()
+  await expect(panel).toContainText('已填入 1 条 · 需联选 1 条')
+  await button(panel,'重做片段选择').click()
+  const preflight=page.waitForResponse(r=>r.url().endsWith('/drawing/preview'))
+  await button(page,'检查保存影响').click()
+  const response=await preflight
+  expect(response.ok()).toBeTruthy()
+  expect((await response.json()).strict.drawing_summary.verified).toBe(2)
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
+test('先锁定 012 再批选相反切口，撤销不影响已锁定行',async({page},info)=>{
+  test.setTimeout(150000)
+  const values=sides.slice(0,12).map(s=>'Fc1cc(CCO)ccc1'+s)
+  const response=page.waitForResponse(r=>r.url().endsWith('/drawing/fragment-choices'))
+  const {panel,issues,head,pick}=await open(page,info,values)
+  const first=(await (await response).json()).fragments[0]
+  const selected=first.cuts.find(c=>c.segments[0].atoms.length===1).options_by_id['012'][0]
+  await panel.locator('.fc-source summary').click()
+  await panel.getByRole('button',{name:/^012 /}).click()
+  await button(page,'采用拆分方式 '+selected.slice(1)+'（1 条）').click({timeout:10000})
+  await page.getByRole('checkbox',{name:'锁定本次选择的 1 条分配结果'}).check({timeout:10000})
+  await button(page,'检查保存影响').click()
+  const commit=page.waitForResponse(r=>r.url().endsWith('/drawing/apply'))
+  await button(page.getByRole('dialog',{name:'批量提取取代基'}),'批量提取取代基并建稿（1 条）').click({timeout:10000})
+  const revision=(await (await commit).json()).revision_id
+  expect(await head()).toBe(revision)
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click({timeout:15000})
+  await button(page,'编辑当前通式').click({timeout:12000})
+  await button(page.getByRole('dialog',{name:'编辑当前通式'}),'预览匹配结果').click({timeout:30000})
+  await button(panel,'按完整片段选择').click({timeout:15000})
+  const item=panel.locator('.fc-option').filter({hasText:'R1 2 个原子'})
+  await expect(item).toContainText('可用 11 条 · 跳过 1 条')
+  await item.locator('summary').click()
+  await expect(item).toContainText(/锁定或受保护 1 条\s+012/)
+  await panel.screenshot({path:info.outputPath('protected-012.png')})
+  await pick(2).click()
+  await expect(panel).toContainText('已填入 11 条')
+  await button(panel,'撤销上次片段选择').click()
+  await expect(item).toContainText('可用 11 条 · 跳过 1 条')
+  await button(panel,'重做片段选择').click()
+  const check=page.waitForResponse(r=>r.url().endsWith('/drawing/preview'))
+  await button(page,'检查保存影响').click()
+  const result=await check
+  expect(result.ok()).toBeTruthy()
+  expect(result.request().postDataJSON().fragment_picks[0].ids).not.toContain('012')
+  expect((await result.json()).strict.drawing_summary.verified).toBe(12)
+  expect(await head()).toBe(revision)
+  expect(issues).toEqual([])
+})
+
+test('对称支链只排除无法唯一定位的切口，其余切法仍可一次用于两个编号',async({page},info)=>{
+  const values=['Cl','Br'].map(s=>'Fc1cc(C#CC(C)(C)O)ccc1'+s)
+  const {issues,head,panel,pick}=await open(page,info,values)
+  await expect(panel).toContainText('2 条另有对称切法')
+  await expect(panel.locator('.fc-option')).toHaveCount(2)
+  await expect(button(page,'检查保存影响')).toBeDisabled()
+  await pick(2).click()
+  await expect(panel).toContainText('已选 1 种 · 已填入 2 条')
+  const checking=page.waitForResponse(r=>r.url().endsWith('/drawing/preview'))
+  await button(page,'检查保存影响').click()
+  const result=await checking
+  expect(result.ok()).toBeTruthy()
+  expect((await result.json()).strict.drawing_summary.verified).toBe(2)
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})

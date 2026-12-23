@@ -89,7 +89,15 @@ class DrawingIllustration(DrawingAssist):
     options: list[str] = Field(min_length=1, max_length=3)
 
 
+class FragmentPick(Strict):
+    fragment: str = Field(pattern=r"^[0-9a-f]{32}$")
+    cut: str = Field(pattern=r"^[0-9a-f]{32}$")
+    ids: list[str] = Field(min_length=1, max_length=1000)
+
+
 class DrawingScratch(DrawingAssist):
+    fragment_picks: list[FragmentPick] = Field(default_factory=list, max_length=1000, exclude_if=lambda v: not v)
+    fragment_redo: list[FragmentPick] = Field(default_factory=list, max_length=1000, exclude_if=lambda v: not v)
     learned_ids: list[str] = Field(default_factory=list, max_length=1000, exclude_if=lambda ids: not ids)
     batches: list[DrawingBatch] = Field(default_factory=list, max_length=1000)
     previous_token: str | None = Field(None, max_length=80)
@@ -106,6 +114,7 @@ class DrawingChoice(Strict):
 
 
 class DrawingPreview(DrawingAssist):
+    fragment_picks: list[FragmentPick] = Field(default_factory=list, max_length=1000, exclude_if=lambda v: not v)
     learned_ids: list[str] = Field(default_factory=list, max_length=1000, exclude_if=lambda ids: not ids)
     batches: list[DrawingBatch] = Field(default_factory=list, max_length=1000)
     scope_option: Literal["direct","terminal_h"] | None = None

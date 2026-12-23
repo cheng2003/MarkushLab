@@ -1,5 +1,7 @@
 """Drawing jobs, private selections, comparisons and verified previews."""
+from collections import OrderedDict
 from dataclasses import replace
+from threading import Lock
 from typing import Literal
 from time import monotonic, perf_counter
 
@@ -56,6 +58,24 @@ def pin_trial(plan, trial):
 def drawing_router(edits, worker, current, local_trials):
     api = APIRouter()
     store, commits = edits.store, edits.commits
+    # Keep heavy, derived atom projections out of ordinary previews. A job's
+    # immutable payload + result digest is checked again before every use.
+    books, book_lock = OrderedDict(), Lock()
+
+    def fragment_book(source, payload, trial):
+        from ..fragment_choices import build_book
+        key = source.drawing_digest
+        with book_lock:
+            if key in books:
+                books.move_to_end(key)
+                return books[key]
+        book = build_book(payload, trial)
+        if len(encode(book)) < 4_000_000:
+            with book_lock:
+                books[key] = book
+                if len(books) > 4:
+                    books.popitem(last=False)
+        return book
 
     def drawing_source(project, batch, head, user):
         with store.connection() as db:
@@ -140,7 +160,7 @@ def drawing_router(edits, worker, current, local_trials):
     def draw_owner(project, batch, head, user):
         return commits.owner(project,head,user,"drawing" if head else "drawing_first",batch)
 
-    def drawing_snapshot(project,batch,body,user):
+    def drawing_snapshot(project,batch,body,user, *, fragments=False):
         source, previous, records, prior, history, decisions = drawing_source(project,batch,body.expected_head,user)
         with store.connection() as db:
             job = scoped(db,"jobs",project,body.job_id)
@@ -153,7 +173,19 @@ def drawing_router(edits, worker, current, local_trials):
                     or any(payload[k] != value for k,value in context.items())):
                 raise HTTPException(409, "拆分依据已更改，请重新预览。")
             source = replace(source, drawing_job=body.job_id, drawing_digest=fingerprint(job["payload"]+":"+job["result"]))
-        return source, previous, records, prior, history, decisions, decode(job["result"])
+        trial = decode(job["result"])
+        if fragments or getattr(body, "fragment_picks", None) or getattr(body, "fragment_redo", None):
+            trial["_fragment_book"] = fragment_book(source, payload, trial)
+        return source, previous, records, prior, history, decisions, trial
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/fragment-choices")
+    def fragment_choices(project: str, batch: str, body: c.DrawingAssist, user=Depends(current)):
+        from ..fragment_choices import menu
+        source, *_, trial = drawing_snapshot(project, batch, body, user, fragments=True)
+        result = menu(trial["_fragment_book"], trial, body.instruction)
+        if drawing_snapshot(project, batch, body, user)[0] != source:
+            raise HTTPException(409, "核验期间基础稿已变化，请重新预览。")
+        return result
 
     @api.get("/api/projects/{project}/batches/{batch}/drawing/draft")
     def read_drawing_draft(project: str, batch: str, candidate: str | None = Query(None, max_length=64),

@@ -706,6 +706,28 @@ def decompose_standalone(records, core_text, name="系列", selected_ids=None, *
                                    name=name, selected_ids=selected_ids, search=search)
 
 
+class _Connected(Exception):
+    """A placement admits at least one partition of its exterior networks."""
+
+
+def _connected_placements(mol, placements, spec, deadline, budget):
+    """Rule out impossible attachments before considering sibling permutations.
+
+    This is only a necessary condition. The normal solver still checks every
+    surviving cut and reconstructs it against the unmodified input.
+    """
+    def connected(*_):
+        raise _Connected()
+
+    result = []
+    for order in placements:
+        try:
+            _solve_placement(mol, "", connected, order, spec, deadline, budget)
+        except _Connected:
+            result.append(order)
+    return result
+
+
 def decompose_on_scaffold(records, canonical, core, layout, verify, *, name="系列", selected_ids=None, search=None):
     """Match a projected scaffold while verifying complete cuts on the original drawing."""
     spec = _prepare_core(core, layout)
@@ -742,8 +764,13 @@ def decompose_on_scaffold(records, canonical, core, layout, verify, *, name="系
             placements, search_limited = _find_placements(mol, spec, deadline)
             # Reversing a distant bridge can give several orders without
             # moving the scaffold atom set or any ordinary attachment.
-            fixed = search and len({(frozenset(p), tuple(p[i] for i in spec["ordinary_by_anchor"]))
-                                    for p in placements}) == 1
+            def fixed_ports():
+                return len({(frozenset(p), tuple(p[i] for i in spec["ordinary_by_anchor"]))
+                            for p in placements}) == 1
+
+            if search and not search_limited and len(placements) > 1 and chain_length_sites(core) and not fixed_ports():
+                placements = _connected_placements(mol, placements, spec, deadline, budget)
+            fixed = search and fixed_ports()
             for order in placements:
                 if time.monotonic() >= deadline:
                     raise _SearchLimited()

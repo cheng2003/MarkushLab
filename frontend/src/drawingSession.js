@@ -29,6 +29,8 @@ export function useDrawingScratch({path,expectedHead,mode,busy,setBusy,setError,
       saved.job_id!==draft.job_id ||
       (saved.instruction && saved.instruction!==draft.instruction) ||
       (saved.position && saved.position!==draft.position) ||
+      (saved.fragment_picks?.length && JSON.stringify(saved.fragment_picks)!==JSON.stringify(draft.fragment_picks)) ||
+      (saved.fragment_redo?.length && JSON.stringify(saved.fragment_redo)!==JSON.stringify(draft.fragment_redo)) ||
       (saved.batches?.length && JSON.stringify(saved.batches)!==JSON.stringify(draft.batches)) ||
       (saved.learned_ids?.length && JSON.stringify(saved.learned_ids)!==JSON.stringify(draft.learned_ids)) ||
       saved.individual.some(([id,value])=>byId.get(id)!==value) ||

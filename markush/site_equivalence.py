@@ -218,11 +218,18 @@ def exchange_targets(group, parts, maps=None, *, include_closures=False):
     return result
 
 
-def _projection(row, group, parts):
-    from .assignment_trace import input_assignment_trace
+def _projection(row, group, parts, proof=None):
+    from .assignment_trace import _trace_assignment, input_assignment_trace
     # Defined parent ports are fixed by _sibling_sets. Project the top-level
     # terms without attempting to select a nested definition for this preview.
     single = {**group, "name": "核对", "assignments": {row["id"]: parts}, "sub_definitions": []}
+    if proof is not None:
+        # The exact same product proves stereocentre recovery and atom
+        # ownership. _trace_assignment checks its isomeric identity first.
+        if row["problems"]:
+            return None
+        checked = _trace_assignment(row, single, rebuild_evidence=proof)
+        return checked["terms"] if checked["status"] == "rebuilt" and not checked["missing_sites"] else None
     result = input_assignment_trace(row, {"groups": [single]})
     if result["status"] != "rebuilt" or len(result["assignments"]) != 1:
         return None
@@ -366,10 +373,7 @@ def _bridge_choices(group, row, item, maps, preserved):
     placements, inherited = set(), set()
     for parts in opts:
         proof = {}
-        if rebuild(group["core"], parts, x_sites=atom_variable_count(group),
-                   atom_choices=group.get("atom_choices"), input_key=row["key"], evidence=proof) != row["key"]:
-            return None
-        projected = _projection(canonical, group, parts)
+        projected = _projection(canonical, group, parts, proof)
         if not projected or any(t["alignment"] != "unique" for t in projected if t["kind"] != "absent"):
             return None
         outside = {i for t in projected if t["kind"] not in ("atom", "absent") for i in t["atom_indices"]}

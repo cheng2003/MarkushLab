@@ -127,7 +127,7 @@ def validate_chain_terms(core, fragments):
 
 
 def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=None, trace=False,
-                     input_key=None, evidence=None):
+                     input_key=None, evidence=None, trace_ports=False):
     retain = bool(input_key and "@" in input_key)
     trace = trace or retain
     core = molecule(core_text)
@@ -239,6 +239,9 @@ def rebuild_molecule(core_text, fragments, *, x1=False, x_sites=0, atom_choices=
                 for atom in mol.GetAtoms():
                     if atom.GetAtomicNum():
                         atom.SetProp(ASSIGNMENT_TERM, term)
+                        if trace_ports:
+                            atom.SetProp("_fragment_ports", json.dumps(
+                                [a.GetAtomMapNum() for a in atom.GetNeighbors() if not a.GetAtomicNum()]))
             combined = Chem.CombineMols(combined, mol)
     if observed != required:
         mismatches = {site for site in required.keys() | observed.keys() if required[site] != observed[site]}

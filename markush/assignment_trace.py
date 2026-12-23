@@ -92,17 +92,24 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints
     # its incident bond labels and boundaries. Permutations within a CF3 group,
     # for example, then need only one projection. Never discard a different
     # term assignment, a hydrogen anchor, a direct bond or a partial embedding.
-    collapse = (len(matches) > 1 and not hydrogen_anchors and parent is None
+    collapse = (len(matches) > 1 and parent is None
                 and source.GetNumAtoms() == query.GetNumAtoms()
                 and source.GetNumBonds() == query.GetNumBonds()
                 and not any(b.HasProp(DIRECT_ASSIGNMENT_TERMS) for b in query.GetBonds()))
+    # Keep each labelled H's own attachment in the signature, even after
+    # RemoveHs. Equal ownership elsewhere cannot erase a change of anchor.
+    hydrogen_sites = [(term, query_indices[anchor]) for term, anchor in hydrogen_anchors.items()
+                      if anchor in query_indices]
+    edges = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx(),
+              json.loads(b.GetProp(DIRECT_ASSIGNMENT_TERMS)) if b.HasProp(DIRECT_ASSIGNMENT_TERMS) else ())
+             for b in query.GetBonds()]
     projected = set()
     for match in matches:
         if collapse:
             owner = [None] * len(match)
             for index, source_index in enumerate(match):
                 owner[source_index] = atom_terms[index]
-            signature = tuple(owner)
+            signature = tuple(owner), tuple(match[i] for _, i in hydrogen_sites)
             if signature in projected:
                 continue
             projected.add(signature)
@@ -110,14 +117,14 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints
         for index, term in enumerate(atom_terms):
             if term is not None:
                 atoms.setdefault(term, set()).add(match[index])
-        for bond in query.GetBonds():
-            begin, end = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
-            source_bond = source.GetBondBetweenAtoms(match[begin], match[end]).GetIdx()
-            if bond.HasProp(DIRECT_ASSIGNMENT_TERMS):
-                for term in json.loads(bond.GetProp(DIRECT_ASSIGNMENT_TERMS)):
-                    bonds.setdefault(term, set()).add(source_bond)
-                    attachments.setdefault(term, set()).update((match[begin], match[end]))
+        for begin, end, direct in edges:
             left, right = atom_terms[begin], atom_terms[end]
+            if left is None and right is None and not direct:
+                continue
+            source_bond = source.GetBondBetweenAtoms(match[begin], match[end]).GetIdx()
+            for term in direct:
+                bonds.setdefault(term, set()).add(source_bond)
+                attachments.setdefault(term, set()).update((match[begin], match[end]))
             if left is not None:
                 bonds.setdefault(left, set()).add(source_bond)
                 if left != right:
@@ -125,9 +132,8 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints
             if right is not None and left != right:
                 bonds.setdefault(right, set()).add(source_bond)
                 attachments.setdefault(right, set()).add(match[begin])
-        for term, anchor in hydrogen_anchors.items():
-            if anchor in query_indices:
-                attachments.setdefault(term, set()).add(match[query_indices[anchor]])
+        for term, index in hydrogen_sites:
+            attachments.setdefault(term, set()).add(match[index])
         view = {term: tuple(tuple(sorted(group.get(term, ()))) for group in (atoms, bonds, attachments))
                 for term in atoms.keys() | bonds.keys() | attachments.keys()}
         for term, position in view.items():
@@ -251,7 +257,7 @@ def _term_details(group, parts):
     return entries, missing, bool(chain_sites)
 
 
-def _trace_assignment(record, group):
+def _trace_assignment(record, group, *, rebuild_evidence=None):
     parts = group["assignments"][record["id"]]
     nested = trace_sub_definitions(group, parts) if group.get("sub_definitions") else []
     try:
@@ -266,7 +272,8 @@ def _trace_assignment(record, group):
         result["sub_definitions"] = nested
     try:
         product = rebuild_molecule(group["core"], parts, x_sites=atom_variable_count(group),
-                                   atom_choices=group.get("atom_choices"), trace=True, input_key=record["key"])
+                                   atom_choices=group.get("atom_choices"), trace=True, input_key=record["key"],
+                                   evidence=rebuild_evidence)
     except ValueError as error:
         return {**result, "status": "rebuild_failed", "reason": str(error)}
     if identity(product) != record["key"]:

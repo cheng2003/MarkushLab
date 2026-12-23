@@ -1,0 +1,313 @@
+"""Translate one physical cut into the verified whole-row options of a drawing.
+
+The catalog and atom indices live on the server. Only existing whole assignments
+can be selected. Another region narrows the same set, never splices terms.
+"""
+from collections import Counter, defaultdict
+
+from .assignment_trace import _trace_assignment
+from .chemistry import molecule
+from .cut_preferences import check_preference
+from .fragment_index import SCHEMA, fragment_index
+from .stage1_changes import Stage1Conflict
+from .stage1_mutations import combo_key
+from .storage import encode, fingerprint
+
+
+def _token(value):
+    return fingerprint(encode(value))[:32]
+
+
+def _mapped_source(f, mapping, row):
+    """Verify the stored inverse map, including each dummy's actual anchor."""
+    source = molecule(row.get("raw") or row["key"])
+    graph = molecule(f["structure"])
+    atoms, bonds = mapping["atom_map"], mapping["bond_map"]
+    ports = {p["port"]: p for p in mapping["ports"]}
+    if (not graph or not source or graph.GetNumAtoms() != len(atoms) or graph.GetNumBonds() != len(bonds)
+            or len(set(bonds)) != len(bonds) or len(ports) != len(mapping["ports"])):
+        return False
+    real = [i for i in atoms if i is not None]
+    if len(set(real)) != len(real) or len(real) + len(ports) != len(atoms):
+        return False
+    translated = list(atoms)
+    for atom in graph.GetAtoms():
+        i = atom.GetIdx()
+        if not atom.GetAtomicNum():
+            port = ports[atom.GetAtomMapNum()]
+            if (atoms[i] is not None or atom.GetDegree() != 1 or port["anchor"] in real or
+                    bonds[atom.GetBonds()[0].GetIdx()] != port["bond"]):
+                return False
+            translated[i] = port["anchor"]
+        else:
+            other = source.GetAtomWithIdx(atoms[i])
+            if (other.GetAtomicNum() != atom.GetAtomicNum() or other.GetIsotope() != atom.GetIsotope()
+                    or other.GetFormalCharge() != atom.GetFormalCharge()):
+                return False
+    for bond in graph.GetBonds():
+        actual = source.GetBondBetweenAtoms(translated[bond.GetBeginAtomIdx()], translated[bond.GetEndAtomIdx()])
+        if (not actual or actual.GetIdx() != bonds[bond.GetIdx()]
+                or (not actual.GetIsAromatic() and actual.GetBondType() != bond.GetBondType())):
+            return False
+    return True
+
+
+def _partition(f, mapping, sites, terms):
+    """Invert the canonical region's atom/bond maps for exactly one input."""
+    atoms = {a: i for i, a in enumerate(mapping["atom_map"]) if a is not None}
+    bonds = {b: i for i, b in enumerate(mapping["bond_map"])}
+    anchors = {p["anchor"] for p in mapping["ports"]}
+    graph = molecule(f["structure"])
+    chosen = [t for t in terms if set(sites).intersection(t["slots"])]
+    if (len(chosen) != len(sites) or any(len(t["slots"]) != 1 for t in chosen)
+            or {t["slots"][0] for t in chosen} != set(sites)):
+        return None
+    owners, segments = {}, []
+    for t in sorted(chosen, key=lambda term: sites.index(term["slots"][0])):
+        if t["alignment"] != "unique":
+            return None
+        indices = t["atom_indices"]
+        if (any(i in owners or i not in atoms for i in indices)
+                or not set(t["bond_indices"]) <= bonds.keys()
+                or not set(t["attachment_atoms"]) <= atoms.keys() | anchors):
+            return None
+        slot = t["slots"][0]
+        owners.update(dict.fromkeys(indices, slot))
+        segments.append(dict(site=slot, value=t["value"], kind=t["kind"],
+                             atoms=sorted(atoms[i] for i in indices),
+                             bonds=sorted(bonds[i] for i in t["bond_indices"])))
+    if owners.keys() != atoms.keys():
+        return None
+    # Require every boundary and every inner bond, including zero-length
+    # terms which can share the same physical bond.
+    local = {atoms[i]: slot for i, slot in owners.items()}
+    cuts = []
+    by_bond = defaultdict(set)
+    for segment in segments:
+        for i in segment["bonds"]:
+            by_bond[i].add(segment["site"])
+    for b in graph.GetBonds():
+        i = b.GetIdx()
+        ends = [b.GetBeginAtomIdx(), b.GetEndAtomIdx()]
+        occupied = {local[a] for a in ends if a in local}
+        if not occupied <= by_bond[i]:
+            return None
+        if len(by_bond[i]) > 1:
+            cuts.append(dict(bond=i, atoms=ends, order=str(b.GetBondType())))
+    # Segment values preserve explicit ports, stereo, direct bonds and H
+    # where a list of cut bond indices alone would lose chemical information.
+    partition = [(p["site"], p["kind"], p["atoms"], p["bonds"]) for p in segments]
+    key = _token([f["id"], partition, combo_key([t["term"] for t in chosen])])
+    return dict(id=key, bonds=cuts, segments=segments)
+
+
+def _status(row, trial):
+    key = row["id"]
+    if row.get("protected") or key in trial["protected_ids"]:
+        return "protected"
+    if row.get("excluded") or key in trial["excluded_ids"]:
+        return "excluded"
+    if row.get("previous_choice") or key in trial.get("undoable_ids", []):
+        return "previous"
+    if key in trial["auto"] or row["state"] == "verified":
+        return "adopted"
+    if row["state"] != "split_pending" or not row["choices"] or row.get("reason"):
+        return "review"
+    return "available"
+
+
+def _evaluate(row, formula, trial, parts, landing):
+    if landing:
+        formula = dict(formula, core=trial["landings"][landing]["core"])
+    single = dict(formula, name="核对", assignments={row["id"]: parts})
+    trace = _trace_assignment(row, single)
+    if trace["status"] != "rebuilt" or trace["missing_sites"]:
+        return None
+    return trace["terms"]
+
+
+def build_book(payload, trial):
+    """Build a local, read-only menu on demand. Never alter auto/choices."""
+    index = trial.get("_fragment_index")
+    if not index or index.get("schema") != SCHEMA:
+        index = fragment_index(payload, trial)
+    formula = payload["formula"]
+    rows = {r["id"]: r for r in payload["records"] if not r["problems"]}
+    families = {i: fam for fam in trial["families"] for i in fam["ids"]}
+    items, unresolved = [], []
+    # All cross-site choices for a given source use the same exact evidence.
+    traces = {}
+    frequency = Counter()
+
+    def collect(f, group):
+        cuts, sources = {}, []
+        for row in f["sources"]:
+            key = row["id"]
+            source = dict(id=key, line=row["line"], state=_status(row, trial))
+            sources.append(source)
+            if source["state"] not in ("available", "previous"):
+                continue
+            family = families.get(key)
+            if not family or key not in rows:
+                source["state"] = "review"
+                continue
+            try:
+                mapped = _mapped_source(f, row, rows[key])
+            except (ValueError, RuntimeError, KeyError, TypeError, IndexError, OverflowError):
+                mapped = False
+            if not mapped:
+                source["state"] = "mapping"
+                continue
+            candidates = []
+            # An equivalent branch may have several physical cuts. Count it
+            # towards search completeness, never offer it as a unique cut.
+            deferred, other_terms = set(), set()
+            problem = None
+            for opt in family["options"]:
+                if key not in opt["assignments"]:
+                    problem = "review"
+                    break
+                pair = key, opt["key"]
+                parts = opt["assignments"][key]
+                try:
+                    if row.get("landing") != opt.get("landing_id"):
+                        problem = "mapping"
+                        break
+                    if pair not in traces:
+                        traces[pair] = _evaluate(rows[key], formula, trial, parts, row.get("landing"))
+                    terms = traces[pair]
+                    if not terms:
+                        problem = "rebuild"
+                        break
+                    here = [t for t in terms if set(group["sites"]).intersection(t["slots"])]
+                    other_terms.add(tuple(sorted(t["term"] for t in terms if t not in here)))
+                    if (any(t["alignment"] == "equivalent" for t in here)
+                            and all(t["alignment"] in ("unique", "equivalent") for t in here)):
+                        deferred.add(tuple(sorted(t["term"] for t in here)))
+                        continue
+                    candidate = _partition(f, row, group["sites"], terms)
+                    if candidate is None:
+                        problem = "mapping"
+                        break
+                    candidates.append((candidate, opt, parts))
+                except (ValueError, RuntimeError, IndexError, KeyError, TypeError):
+                    problem = "rebuild"
+                    break
+            if deferred:
+                source["deferred"] = len(deferred)
+                # A different region could otherwise force a non-unique
+                # assignment by narrowing the row via a second choice.
+                if not candidates or len(other_terms) != 1:
+                    problem = problem or "mapping"
+            if problem or len({c["id"] for c, _, _ in candidates}) + len(deferred) != row["choices"]:
+                source["state"] = problem or "review"
+                continue
+            for candidate, opt, parts in candidates:
+                cut = cuts.setdefault(candidate["id"], dict(candidate, options_by_id={}, prior=0, sample=parts))
+                if source["state"] == "available":
+                    cut["options_by_id"].setdefault(key, []).append(opt["key"])
+                elif key in opt.get("suggested_ids", ()):
+                    cut["prior"] += 1
+        return dict(id=f["id"], sites=group["sites"], labels=group["labels"], structure=f["structure"],
+                    rows=sources, cuts=list(cuts.values()))
+
+    blocked = {r["id"]: "review" for g in index["groups"] for r in g["unresolved"]}
+    for group in index["groups"]:
+        if len(group["sites"]) < 2:
+            continue
+        for f in group["fragments"]:
+            if f["kind"] == "structure" and any(row["state"] != "verified" for row in f["sources"]):
+                items.append(collect(f, group))
+        for row in group["unresolved"]:
+            unresolved.append(dict(id=row["id"], sites=group["sites"], reason=row["reason"]))
+    # A cut can settle every variable in an option. Failure to establish
+    # another region on the same input must not be bypassed via this one.
+    for item in items:
+        for row in item["rows"]:
+            if row["state"] in ("review", "rebuild", "mapping"):
+                blocked[row["id"]] = row["state"]
+    for item in items:
+        for row in item["rows"]:
+            if row["state"] == "available" and row["id"] in blocked:
+                row["state"] = blocked[row["id"]]
+        for cut in item["cuts"]:
+            table = cut["options_by_id"]
+            for key in blocked.keys() & table.keys():
+                del table[key]
+            for seg in cut["segments"]:
+                frequency[seg["site"], seg["value"]] += len(table)
+    for item in items:
+        graph = molecule(item["structure"])
+        for cut in item["cuts"]:
+            cut["opens_ring"] = any(graph.GetBondWithIdx(b["bond"]).IsInRing() for b in cut["bonds"])
+            cut["reuse"] = sum(frequency[s["site"], s["value"]] for s in cut["segments"])
+    items.sort(key=lambda f: (-sum(r["state"] == "available" for r in f["rows"]), f["rows"][0]["line"]))
+    return dict(fragments=items, unresolved=unresolved)
+
+
+def menu(book, formula, instruction):
+    """Preferences only rank choices already supported by a local projection."""
+    fragments = []
+    for item in book["fragments"]:
+        cuts = []
+        for original in item["cuts"]:
+            cut = dict(original)
+            sample = cut.pop("sample")
+            preferred = None
+            if instruction:
+                preferred, _ = check_preference(instruction, formula["core"],
+                    dict(assignments={"example": sample}, classes=[formula]), atom_choices=formula.get("atom_choices"))
+            cuts.append(dict(cut, preference=preferred))
+        cuts.sort(key=lambda c: (c["preference"] is not True, c["preference"] is False, -c["prior"],
+                                  c["opens_ring"], -len(c["options_by_id"]), -c["reuse"], c["id"]))
+        fragments.append(dict(item, cuts=cuts))
+    return dict(fragments=fragments, unresolved=book["unresolved"])
+
+
+def resolve(book, picks):
+    """Intersect only existing full options. A remaining tie is not an assignment."""
+    options = {(item["id"], cut["id"]): cut["options_by_id"]
+               for item in book["fragments"] for cut in item["cuts"]}
+    seen, possible = set(), {}
+    for pick in picks:
+        fragment, cut, ids = pick["fragment"], pick["cut"], pick["ids"]
+        table = options.get((fragment, cut))
+        if (not table or fragment in seen or not ids or len(set(ids)) != len(ids)
+                or not set(ids) <= table.keys()):
+            raise Stage1Conflict("片段、切口或可用编号已变化，请重新核对。")
+        seen.add(fragment)
+        for key in ids:
+            overlap = set(table[key])
+            if key in possible:
+                overlap &= possible[key]
+            if not overlap:
+                raise Stage1Conflict("所选片段切口无法同时还原同一分子，请核对关联变量。")
+            possible[key] = overlap
+    return ({k: next(iter(v)) for k, v in possible.items() if len(v) == 1},
+            {k for k, v in possible.items() if len(v) > 1})
+
+
+def validate(trial, body):
+    picks = [p.model_dump() for p in body.fragment_picks]
+    redo = [p.model_dump() for p in getattr(body, "fragment_redo", ())]
+    book = trial.get("_fragment_book")
+    if book is None:
+        raise Stage1Conflict("片段依据已更新，请重新打开匹配结果。")
+    selected, waiting = resolve(book, picks)
+    blocked = set(body.excluded_ids) | set(body.undo_ids) | set(body.learned_ids)
+    blocked.update(k for batch in body.batches for k in batch.ids)
+    if hasattr(body, "individual"):
+        blocked.update(key for key, _ in body.individual)
+        resolve(book, picks + list(reversed(redo)))
+    else:
+        given = {k: choice.option for choice in body.selections for k in choice.ids}
+        if any(given.get(k) != v for k, v in selected.items()) or waiting & given.keys():
+            raise Stage1Conflict("按片段选择的切口与编号的实际取值不符，请重新检查。")
+    if blocked.intersection(k for p in picks + redo for k in p["ids"]):
+        raise Stage1Conflict("片段选择与人工例外、排除或其他选择冲突，请重新核对。")
+    return {k: "按完整片段选择" for k in selected}
+
+
+def provenance(body, applied):
+    return [dict(fragment=p.fragment, cut=p.cut, ids=[k for k in p.ids if k in applied])
+            for p in body.fragment_picks if any(k in applied for k in p.ids)]

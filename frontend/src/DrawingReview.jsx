@@ -68,6 +68,7 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
     if(!['automatic','selected'].includes(row.status))counts.set(row.status,(counts.get(row.status)||0)+1)
   }
   return <>
+    {!!summary.fragment_picks?.length&&<p>按完整片段选择 {summary.fragment_picks.length} 种，共采用 {new Set(summary.fragment_picks.flatMap(p=>p.ids)).size} 条。</p>}
     {plan&&<FormulaImpact view={plan.formula_view}/>}
     {!!summary.retained_chirality&&<p className="ws-scope-note">通式未限定的手性已按原分子保留，共 {summary.retained_chirality} 条。</p>}
     {!!summary.position_groups?.length&&<details className="drawing-summary">

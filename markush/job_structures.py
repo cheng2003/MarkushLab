@@ -131,7 +131,10 @@ def local_job(kind, payload, progress, calculate):
         from .drawing_diagnostics import DrawingResult, DrawingTrace
         trace = DrawingTrace(payload)
         result = catalog(payload, trace=trace)
-        return DrawingResult(result, trace.finish(result))
+        diagnostics = trace.finish(result)
+        from .fragment_index import fragment_index
+        result["_fragment_index"] = fragment_index(payload, result)
+        return DrawingResult(result, diagnostics)
     elif kind in {"decompose", "decompose_selection"}:
         result = decompose(payload["records"], payload["core"], selected_ids=payload["input_ids"])
         if kind == "decompose_selection":

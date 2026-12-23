@@ -140,6 +140,56 @@ def install_batches(api, store, worker, current):
             access(db, project, user)
             return job_view(scoped(db, "jobs", project, job))
 
+    @api.get("/api/projects/{project}/jobs/{job}/drawing-fragments")
+    def drawing_fragments(project: str, job: str, site: str | None = None, fragment: str | None = None,
+                          identifier: str | None = None, user=Depends(current)):
+        from .fragment_index import SCHEMA, fragment_index, select
+
+        with store.connection() as db:
+            current_project = access(db, project, user)
+            task = scoped(db, "jobs", project, job)
+            if task["kind"] != "stage1_draw":
+                raise HTTPException(404, "未找到手绘匹配任务。")
+            if task["status"] != "done":
+                raise HTTPException(409, "请等待手绘拆分完成。")
+            payload, trial = decode(task["payload"]), decode(task["result"])
+        index = trial.get("_fragment_index")
+        rebuilt = not index or index.get("schema") != SCHEMA
+        if rebuilt:
+            # Read old immutable evidence without recomputing the cuts or writing to the job.
+            index = fragment_index(payload, trial)
+        head = payload.get("expected_head")
+        stale = current_project["batch_id"] != task["target"] or current_project["head_id"] != head
+        return dict(project=project, batch=task["target"], job=job, revision=head, historical=stale,
+                    reconstructed=rebuilt, **select(index, site=site, fragment=fragment, identifier=identifier))
+
+    @api.get("/api/projects/{project}/revisions/{revision}/drawing-fragments")
+    def revision_fragments(project: str, revision: str, site: str | None = None, fragment: str | None = None,
+                           identifier: str | None = None, user=Depends(current)):
+        from .fragment_index import saved_index, select
+        from .stage1_decisions import decisions_for
+
+        with store.connection() as db:
+            current_project = access(db, project, user)
+            row = scoped(db, "revisions", project, revision)
+            if row["stage"] != 1:
+                raise HTTPException(409, "请从对应的基础稿核对取代基。")
+            rules = decode(row["data"])
+            records = decode(scoped(db, "batches", project, row["batch_id"])["records"])
+            decisions = decisions_for(db, revision)
+        locked = {item["id"] for item in decisions}
+        groups, assigned = [], set()
+        for group in rules["groups"]:
+            assigned.update(group["assignments"])
+            index = saved_index(group, records, locked)
+            groups.append(dict(name=group["name"], **select(index, site=site, fragment=fragment,
+                                                            identifier=identifier)))
+        return dict(project=project, batch=row["batch_id"], revision=revision, reconstructed=True,
+                    historical=current_project["head_id"] != revision, formulas=groups,
+                    inputs=len(records), assigned=sum(r["id"] in assigned for r in records),
+                    unassigned=[dict(id=r["id"], line=r["line"]) for r in records if r["id"] not in assigned
+                                and (not identifier or r["id"] == identifier)])
+
     @api.get("/api/projects/{project}/jobs/{job}/drawing-diagnostics")
     def drawing_diagnostics(project: str, job: str, line: int | None = None, user=Depends(current)):
         from .stage1_decisions import decisions_for
