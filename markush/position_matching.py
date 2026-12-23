@@ -64,14 +64,22 @@ def _collect(payload, rows, cases):
                 failures[key] = entry
             else:
                 misses.setdefault(key,entry)
+
+        def drawings(key, parts, option=None):
+            variants = result.get("stereo_rings", {}) if option is None else option.get("ring_variants", {})
+            overrides = variants.get(key, {})
+            return {t: overrides.get(t, result.get("rings", {}).get(t)) for t in parts
+                    if t in overrides or t in result.get("rings", {})}
+
         for key, parts in result["auto"].items():
-            hits[key].append((label,parts,True,[]))
+            hits[key].append((label,parts,True,[],drawings(key, parts)))
         for family in result["families"]:
             for key in family["ids"]:
                 if len(hits[key])>MAX_ROW_CHOICES:
                     continue
                 for option in family["options"]:
-                    hits[key].append((label,option["assignments"][key],False,strategies[key,option["key"]]))
+                    parts = option["assignments"][key]
+                    hits[key].append((label,parts,False,strategies[key,option["key"]],drawings(key, parts, option)))
     return hits, failures, misses
 
 
@@ -85,6 +93,7 @@ def position_catalog(payload):
     history = _for_drawing(payload["history"],drawing_key(group))
     auto, by_id, families, pending, undoable, excluded = {}, {}, [], [], [], []
     strategies, buckets = defaultdict(dict), {}
+    variants = {}
     for row in rows:
         key = row["id"]
         values = hits[key]
@@ -101,10 +110,12 @@ def position_catalog(payload):
             excluded.append(key)
         if len(values)==1 and values[0][2] and not previous.get("chosen"):
             by_id[key], auto[key] = values[0][:2]
+            if values[0][4]:
+                variants[key] = values[0][4]
             continue
         # Only group rows whose menu of labelled structures AND complete
         # assignments is identical. Same fragment on another landing is distinct.
-        signature = tuple((label,combo_key(parts)) for label,parts,_,_ in values)
+        signature = tuple((label,combo_key(parts)) for label,parts,_,_,_ in values)
         if signature not in buckets:
             options = [dict(key=f"O{n}", assignments={}, suggested_ids=[], landing_id=label,x_sites=group.get("x_sites"),
                             landing_core=cases[label]["core"], scope_label=cases[label]["title"])
@@ -116,8 +127,10 @@ def position_catalog(payload):
             buckets[signature] = family
         family = buckets[signature]
         family["ids"].append(key)
-        for option,(label,parts,_,plans) in zip(family["options"],values,strict=True):
+        for option,(label,parts,_,plans,figures) in zip(family["options"],values,strict=True):
             option["assignments"][key] = parts
+            if figures:
+                option.setdefault("ring_variants", {})[key] = figures
             saved = (previous.get("state") or {}).get("formula",{})
             if (scoped.get("chosen")==list(combo_key(parts))
                     and saved.get("core")==cases[label]["core"]
@@ -136,6 +149,7 @@ def position_catalog(payload):
              for i,((kind,title,detail),entries) in enumerate(strategies.items(),1) if len(entries)>1]
     return dict(**group,site_labels=site_names(group["core"]),landings=cases,auto_landing=by_id,
                 position_map=scope_diagram(group),
+                **({"stereo_rings": variants} if variants else {}),
                 auto=auto,auto_ids=list(auto),families=families,protected_ids=sorted(protected),
                 pending=pending,excluded_ids=excluded,undoable_ids=undoable,position_choices=[],
                 cut_ids=[],reviewed_cut_ids=[],previous_batch_ids=[k for k in undoable if payload["history"][k].get("batch_source")],

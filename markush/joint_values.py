@@ -1,10 +1,11 @@
-"""Project same-anchor closures without changing the two audited source slots."""
+"""Project verified joint rings without changing the two audited source slots."""
 from collections import defaultdict
 
 from rdkit import Chem
 
 from .chemistry import LINKED_R_VALUE, core_site_labels, is_atom_variable, molecule
 from .stage1_mutations import term_key
+from .adjacent_rings import adjacent_pair, adjacent_ring, orientation_key, source_product
 
 
 def shared_ring(core, term):
@@ -73,32 +74,24 @@ def shared_ring(core, term):
         return None
 
 
-def source_ring(core, term, group, checked, identifier, *, expected=None):
+def source_ring(core, term, group, checked, identifier, *, expected=None, alignment="unique"):
     """Derive the joint depiction from this row, never from a different stereoisomer."""
     ring = shared_ring(core, term)
     if not ring:
-        return None
+        pair = adjacent_pair(core, term)
+        if not pair or alignment != "unique":
+            return None
+        return adjacent_ring(core, term, pair, group, checked, identifier, expected)
     anchor = ring["anchor"]
     proof = checked.get("input_chirality", {}).get(identifier)
     retained = proof and any(i == anchor for i, _ in proof["centers"])
     if not retained and not core.GetAtomWithIdx(anchor).GetChiralTag():
         return ring
-    from .chem_rebuild import rebuild_molecule
     from .chem_input import identity
-    from .input_chirality import apply_centers
-    from .chem_sites import atom_variable_count
 
     # Trace against the exact saved assembly. Chiral tags are relative to bond
     # order, so never copy a CW/CCW tag or a CIP letter onto a redrawn centre.
-    product = rebuild_molecule(group["core"], group["assignments"][identifier],
-                               x_sites=atom_variable_count(group),
-                               atom_choices=group.get("atom_choices"), trace=True)
-    if proof:
-        if identity(product) != proof["base"]:
-            raise ValueError("手性记录与回拼骨架不符。")
-        product = apply_centers(product, proof["centers"])
-    if expected and identity(product) != expected:
-        raise ValueError("共同成环的构型与原分子不一致。")
+    product = source_product(group, checked, identifier, expected)
     indices = {a.GetIntProp("_lock_source_index"): a.GetIdx()
                for a in product.GetAtoms() if a.HasProp("_lock_source_index")}
     center = indices[anchor]
@@ -166,6 +159,19 @@ def source_ring(core, term, group, checked, identifier, *, expected=None):
 
 
 def ring_note(ring):
+    if ring.get("kind") == "adjacent":
+        from .chem_depiction import fragment_endpoint_order
+        note = "含相邻的两个母核原子及原键"
+        if ring["cuts"]:
+            ends = {a["map"]: a for a in ring["outside"]}
+            order = fragment_endpoint_order(ring["figure"])
+            if len(order) != len(ends) or set(order) != set(ends):
+                raise ValueError("无法核对相邻环的外接键顺序。")
+            note += "，波浪标记从左到右为" + "、".join(
+                f"{ends[n]['label']} 端接通式原子 {ends[n]['index']+1} ({ends[n]['element']})" for n in order)
+        if ring["configurations"]:
+            note += "，构型为 " + "、".join(ring["configurations"])
+        return note
     note = "含共享原子"
     if ring.get("stereo"):
         note += "，共享中心 (" + ring["stereo"] + ")"
@@ -204,25 +210,67 @@ def verified_closures(group, parts, identifier, expected):
     return figures, {index for index, _ in proof.get("centers", ())}
 
 
-def trial_stereo_rings(group, auto, rings, inputs):
-    """A shared fragment may have opposite configurations on different input rows."""
-    variants = {}
-    for key, parts in auto.items():
-        if "@" not in inputs[key] or not any(t in rings for t in parts):
-            continue
-        figures, _ = verified_closures(group, parts, key, inputs[key])
-        changed = {t: ring for t, ring in figures.items() if ring != rings.get(t)}
-        if changed:
-            variants[key] = changed
-    return variants
-
-
-def trial_rings(group, auto, families):
+def trial_rings(group, auto, families, records, *, trace=None):
+    """Use one shared drawing where possible and row/option overrides for verified isomers."""
     core = molecule(group["core"])
-    choices = (parts for family in families for option in family["options"]
-               for parts in option["assignments"].values())
-    terms = {t for source in (auto.values(), choices) for parts in source for t in parts if t.count("*") == 2}
-    return {t: info for t in terms if (info := shared_ring(core, t))}
+    from .site_equivalence import _projection
+    rows = {row["id"]: row for row in records}
+    rings, variants, failures = {}, {}, {}
+    cache = {}
+
+    def annotate(key, parts, target, automatic=False):
+        row = rows[key]
+        relevant, paired = [], set()
+        for term in parts:
+            if term.count("*") != 2:
+                continue
+            if term not in cache:
+                shared = shared_ring(core, term)
+                if shared:
+                    rings[term] = shared
+                cache[term] = (bool(shared), bool(adjacent_pair(core, term)) if not shared else False)
+            shared, adjacent = cache[term]
+            if adjacent:
+                paired.add(term)
+            if adjacent or shared and "@" in row["key"]:
+                relevant.append(term)
+        if not relevant:
+            return
+        try:
+            if paired:
+                projected = _projection(row, group, parts) or []
+                located = {t["term"] for t in projected if t["alignment"] == "unique"
+                           and len(t.get("attachment_atoms", ())) == 2}
+                if not paired <= located:
+                    raise ValueError("未能唯一定位相邻环的两个端点。")
+            figures, _ = verified_closures(group, parts, key, row["key"])
+        except (KeyError, IndexError, RuntimeError, ValueError) as error:
+            if not paired:
+                raise
+            if trace:
+                trace.error(key, "trial_rings", error)
+            if automatic:
+                failures[key] = dict(code="calculation_failed", options=[],
+                                     reason="未能核实相邻环的连接端或构型，请单独核对该编号。")
+            else:
+                # Do not borrow another row's drawing for an unresolved option.
+                target[key] = dict.fromkeys(relevant)
+            return
+        for term in relevant:
+            figure = figures.get(term)
+            if figure and figure != rings.setdefault(term, figure):
+                target.setdefault(key, {})[term] = figure
+
+    for key, parts in auto.items():
+        annotate(key, parts, variants, automatic=True)
+    for family in families:
+        for option in family["options"]:
+            extra = {}
+            for key, parts in option["assignments"].items():
+                annotate(key, parts, extra)
+            if extra:
+                option["ring_variants"] = extra
+    return rings, variants, failures
 
 
 def display_columns(columns):
@@ -252,7 +300,12 @@ def display_columns(columns):
                 raise ValueError("共同成环的来源或方向不一致。")
             copies[column["slot"]] = ring
             if column["slot"] == slots[0]:
-                token = key, ring["figure"], ring.get("stereo")
+                token = key, ring["figure"], ring.get("stereo"), tuple(ring.get("configurations", ()))
+                if ring.get("kind") == "adjacent":
+                    # The same unlabelled drawing may describe different cuts when
+                    # either anchor lacks a remaining external bond.
+                    token = ((key, orientation_key(ring)) if ring["reversible"]
+                             else token + (term_key(item["term"]),))
                 if token not in projected:
                     projected[token] = dict(item, text=None, display=None, direction=ring_note(ring),
                                             ids=[], lines=[], pending=[])
@@ -275,8 +328,18 @@ def display_review(snapshot):
     if not any(c.get("joint") for c in columns):
         return snapshot
     wanted = {c["key"]: {v["id"] for v in c["values"]} for c in columns}
-    remap = {(c["key"], line): v["id"] for c in columns if c.get("joint")
-             for v in c["values"] for line in v["lines"]}
+    originals = {(column["key"], line): v for column in snapshot["variables"] for v in column["values"]
+                 if v.get("ring", {}).get("kind") == "adjacent" for line in v["lines"]}
+    remap = {}
+    for column in columns:
+        if not column.get("joint"):
+            continue
+        for value in column["values"]:
+            for line in value["lines"]:
+                key = column["key"], line
+                if key in remap:
+                    raise ValueError("同一来源行存在冲突的共同成环记录。")
+                remap[key] = value
     rows = []
     for row in snapshot["rows"]:
         cells = {}
@@ -286,7 +349,26 @@ def display_review(snapshot):
             source = row["cells"].get(lookup, ())
             if column.get("joint"):
                 value = remap.get((column["key"], row["line"]))
-                matches = [dict(cell, id=value) for cell in source] if value is not None else []
+                if value and value["ring"].get("kind") == "adjacent":
+                    partner = group+"/"+column["slots"][1]
+                    other = row["cells"].get(partner, ())
+                    original = originals[lookup, row["line"]]
+                    if (len(source) != 1 or len(other) != 1 or source[0]["alignment"] != "unique"
+                            or source[0]["id"] != original["id"]
+                            or other[0]["id"] != originals[partner, row["line"]]["id"]
+                            or len(set(source[0]["attachments"])) != 2
+                            or any(source[0].get(k) != other[0].get(k)
+                                   for k in ("atoms", "attachments", "alignment", "attachment_by_slot"))):
+                        raise ValueError("相邻成环的两端与原分子定位不一致。")
+                    # The summary may collapse an explicitly reversed symmetric
+                    # ring. Keep the user's actual orientation in this row.
+                    cell = dict(source[0], id=value["id"])
+                    if original["ring"] != value["ring"]:
+                        cell["orientation"] = dict(ring=original["ring"], term=original["term"],
+                                                   direction=ring_note(original["ring"]))
+                    matches = [cell]
+                else:
+                    matches = [dict(cell, id=value["id"]) for cell in source] if value else []
             else:
                 matches = [cell for cell in source if cell["id"] in wanted[column["key"]]]
             if matches:

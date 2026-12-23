@@ -30,7 +30,7 @@ def _term_on(item):
     return item.GetProp(ASSIGNMENT_TERM) if item.HasProp(ASSIGNMENT_TERM) else None
 
 
-def _take_ownership(query, raw, *, parent=None, equivalent_terms=None):
+def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints=None):
     """Project each reconstructed fragment onto atom and bond indices in the source SMILES."""
     # Remember the heavy atom adjacent to a labeled hydrogen before removing H.
     hydrogen_anchors = {}
@@ -70,6 +70,19 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None):
     if not matches:
         return {}, "unavailable"
 
+    if endpoints:
+        # Keep the R-to-source correspondence before collapsing identical
+        # atom ownership. A symmetric reversal may preserve the pair as a
+        # set without proving which of its two atoms is the first endpoint.
+        origins = {a.GetIntProp("_lock_source_index"): a.GetIdx()
+                   for a in query.GetAtoms() if a.HasProp("_lock_source_index")}
+        for term, pair in endpoints.items():
+            if any(idx not in origins for _, idx in pair):
+                endpoints[term] = None
+                continue
+            positions = {tuple(match[origins[idx]] for _, idx in pair) for match in matches}
+            endpoints[term] = ({f"R{slot}": i for (slot, _), i in zip(pair, next(iter(positions)))}
+                               if len(positions) == 1 else None)
     atom_terms = [_term_on(atom) for atom in query.GetAtoms()]
     query_indices = {atom.GetIntProp("_trace_index"): atom.GetIdx() for atom in query.GetAtoms()}
     projections = {}
@@ -260,13 +273,24 @@ def _trace_assignment(record, group):
         return {**result, "status": "rebuild_mismatch", "reason": "按编号回拼不一致。"}
     equivalent_terms = set()
     allow_swaps = not group.get("sub_definitions") and not has_chain_length
+    endpoints = {}
+    if any(entry["term"].count("*") == 2 for entry in terms):
+        from .adjacent_rings import adjacent_pair
+        core = molecule(group["core"])
+        for entry in terms:
+            if pair := adjacent_pair(core, entry["term"]):
+                endpoints[entry["term"]] = pair
     projections, alignment = _take_ownership(
-        product, record.get("raw") or record["key"], equivalent_terms=equivalent_terms if allow_swaps else None)
+        product, record.get("raw") or record["key"], equivalent_terms=equivalent_terms if allow_swaps else None,
+        endpoints=endpoints)
     for entry in terms:
         if entry["kind"] == "absent":
             entry["alignment"] = "not_applicable"
             continue
         _record_position(entry, projections.get(entry["term"], ()), alignment)
+        if entry["alignment"] == "unique" and (mapped := endpoints.get(entry["term"])):
+            if set(mapped.values()) == set(entry["attachment_atoms"]):
+                entry["attachment_by_slot"] = mapped
         if entry["term"] in equivalent_terms and entry["alignment"] == "ambiguous":
             reason = "symmetric_hydrogen" if entry["kind"] == "hydrogen" else "local_branch"
             entry.update(alignment="equivalent", equivalence_reason=reason)

@@ -9,6 +9,7 @@ from rdkit import Chem
 from .chemistry import (LINKED_R_VALUE, atom_variable_count, chain_length_sites, core_site_labels,
                         custom_variable_label, is_atom_variable, molecule, rebuild)
 from .stage1_mutations import combo_key, term_key
+from .adjacent_rings import interchangeable_pairs, orientation_key
 
 
 PERMUTATION_LIMIT = 48  # Per anchor, never the product of unrelated sites.
@@ -116,8 +117,8 @@ def _fragments(terms, maps):
             fixed.append(term_key(term))
             continue
         if len(attached) != 1:
-            # Only the two ends of one connected path at the same free
-            # pair. Never reverse a bridge between distinct scaffold atoms.
+            # The generators must explicitly authorize both ends of this
+            # path. Ordinary bridges never gain a reversal from two free sites.
             if (len(attached) != 2 or len(Chem.GetMolFrags(fragment)) != 1
                     or {m[attached[0]] for m in maps if attached[0] in m} != set(attached)):
                 return None
@@ -153,6 +154,8 @@ def branch_rank(mol):
 def _rank(terms, maps):
     # Compare by numeric site order. Dummy atoms and hydrogen add no size.
     # Equal sizes use a rooted isomeric key independent of the input label.
+    if not maps:
+        return (), combo_key(terms)
     local = _row_maps(maps, [terms])
     parsed = _fragments(terms, local) if local else None
     keys = {}
@@ -170,11 +173,30 @@ def _orbit(terms, maps):
     return {_renumber(fragments, m) for m in maps} if fragments else set()
 
 
+def _closure_maps(group, options, maps):
+    """Extend the local generators only for a proved common adjacent closure."""
+    pairs = interchangeable_pairs(group, options)
+    if not pairs:
+        return maps
+    identity = dict(maps[0]) if maps else {}
+    pairs = [(a, b) for a, b in pairs if a not in identity and b not in identity]
+    if not pairs:
+        return maps
+    for a, b in pairs:
+        identity.update({a: a, b: b})
+    result = [{**identity, **m} for m in maps] if maps else [identity]
+    for a, b in pairs:
+        result.append({**identity, a: b, b: a})
+    return result
+
+
 def exchange_targets(group, parts, maps=None, *, include_closures=False):
     """Swap independent branches or the two ends of a single proven closure."""
     if group.get("attachment") or group.get("positions"):
         return {}
     maps = free_permutations(group) if maps is None else maps
+    if include_closures:
+        maps = _closure_maps(group, [parts], maps)
     maps = _row_maps(maps, [parts]) if maps else []
     parsed = _fragments(parts, maps) if maps else None
     if not parsed:
@@ -264,14 +286,22 @@ def _consistent_stereo(group, row, options, maps):
     first = None
     for parts in options:
         rings, centers = verified_closures(group, parts, row["id"], row["key"])
-        closed = {ring["anchor"] for ring in rings.values()}
+        closed = {i for ring in rings.values() for i in (ring["anchors"] if "anchors" in ring else [ring["anchor"]])}
         # The formula leaves this carbon unspecified. Each orientation
         # must independently reproduce this row with its own parity proof.
         independent = (centers & roots) - closed
         if any(not _independent_pair(core, i, parts, maps) for i in independent):
             return False
-        signature = independent, sorted((r["anchor"], r["slots"], r["figure"], r.get("stereo", ""))
-                                        for r in rings.values())
+        signatures = []
+        for ring in rings.values():
+            if ring.get("kind") == "adjacent":
+                left, right = (int(slot[1:]) for slot in ring["slots"])
+                symmetric = any(m.get(left) == right for m in maps)
+                figure = orientation_key(ring) if symmetric else ring["figure"]
+                signatures.append((ring["slots"], figure, ""))
+            else:
+                signatures.append((ring["slots"], ring["figure"], ring.get("stereo", "")))
+        signature = independent, sorted(signatures)
         if first is not None and first != signature:
             return False
         first = signature
@@ -333,6 +363,33 @@ def _proof(group, row, options, maps):
     return None
 
 
+def _same_ring_sources(row, group, members, maps):
+    """Endpoint reversal cannot change the exterior atom set, the two anchors or the actual ring."""
+    from .joint_values import verified_closures
+
+    first = None
+    for parts in members:
+        projected = _projection(row, group, parts)
+        if projected is None:
+            return False
+        rings, _ = verified_closures(group, parts, row["id"], row["key"])
+        signature = []
+        for term in projected:
+            ring = rings.get(term["term"])
+            if not ring or ring.get("kind") != "adjacent":
+                continue
+            left, right = (int(slot[1:]) for slot in ring["slots"])
+            if not any(m.get(left) == right for m in maps):
+                continue
+            if term["alignment"] != "unique" or len(term["attachment_atoms"]) != 2:
+                return False
+            signature.append((ring["slots"], term["atom_indices"], term["attachment_atoms"], orientation_key(ring)))
+        if not signature or first is not None and first != sorted(signature):
+            return False
+        first = sorted(signature)
+    return True
+
+
 def _restriction(group, options):
     """Describe only sibling positions which still differ in the displayed options."""
     values = defaultdict(set)
@@ -377,7 +434,7 @@ def _restriction(group, options):
 def collapse(group, records, auto, pending, *, protected=(), preferred=None, require_match=False, trace=None,
              stage="equivalence", keep_manual=False):
     """Remove proved label swaps inside each real allocation. Never infer a cut or landing."""
-    maps = free_permutations(group, trace=trace) if pending else []
+    siblings = free_permutations(group, trace=trace) if pending else []
     folded = []
     for row in records:
         key = row["id"]
@@ -403,11 +460,12 @@ def collapse(group, records, auto, pending, *, protected=(), preferred=None, req
                 code, item["reason"] = restriction
                 skip(code)
 
+        multiple = len(item.get("alignments") or []) > 1
+        maps = siblings if multiple else _closure_maps(group, opts, siblings)
         if not maps:
-            skip("no_free_pairs")
+            skip("multiple_alignments" if multiple else "no_free_pairs")
             explain(opts)
             continue
-        multiple = len(item.get("alignments") or []) > 1
         prior = (protected.get(key) or {}).get("chosen") if isinstance(protected, dict) else None
         if key in protected and not prior:
             skip("history_protected")
@@ -451,6 +509,10 @@ def collapse(group, records, auto, pending, *, protected=(), preferred=None, req
                 function = "_projected"
                 if not problem and not multiple and not all(_projected(row, group, p) for p in members):
                     problem = "projection_unproven"
+                if not problem and maps is not siblings:
+                    function = "_same_ring_sources"
+                    if not _same_ring_sources(row, group, members, local):
+                        problem = "ring_direction_unproven"
                 function = "_orbit"
                 if problem:
                     failed = problem

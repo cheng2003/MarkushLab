@@ -273,7 +273,7 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
             <div className="drawing-terms">
               {bySite(option.assignments[sample]).filter(term=>!changedSites.size||differs(term)).map((term,i)=>
                 <div key={i} className={differs(term)?'drawing-difference':'drawing-common'}>
-                  <Fragment {...{labels,rings,term}}/>
+                  <Fragment {...{labels,rings,term}} ring={option.ring_variants?.[sample]?.[term]}/>
                 </div>)}
             </div>
             {selected.length>0 && <details><summary>本次采用的编号</summary>{selected.join('、')}</details>}

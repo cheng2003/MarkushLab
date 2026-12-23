@@ -3,9 +3,11 @@ import { Mol } from './common'
 import './BatchDrawing.css'
 
 export default function AssignmentFragment({term, labels, rings, ring:variant}) {
-  const ring=variant||rings?.[term]
-  if(ring)return <div className="drawing-term" title="含共享原子。此处预览连接方式，逐条构型见保存后的取代基核对表。">
-    <strong>{ring.label}{ring.stereo&&' · ('+ring.stereo+')'}</strong><Mol compact monochrome substituent smiles={ring.figure} alt={ring.label+' 取值图'}/>
+  const ring=variant===undefined?rings?.[term]:variant
+  const adjacent=ring?.kind==='adjacent'
+  if(ring)return <div className="drawing-term" title={adjacent?'包含相邻的两个母核原子及原键，波浪标记连接其余母核。':'含共享原子。此处预览连接方式，逐条构型见保存后的取代基核对表。'}>
+    <strong>{ring.label}{ring.stereo&&' · ('+ring.stereo+')'}{!!ring.configurations?.length&&' · '+ring.configurations.join('、')}</strong><Mol compact monochrome substituent smiles={ring.figure} alt={ring.label+' 取值图'}/>
+    {!!ring.end_labels?.length&&<small>从左到右接 {ring.end_labels.join('、')}</small>}
   </div>
   const linked = /^(R\d+)=(.+)$/.exec(term)
   if (/^X\d+=/.test(term)) return <span>{term}</span>

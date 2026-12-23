@@ -17,14 +17,30 @@ import Organize from './Organize'
 import RenameVariable from './RenameVariable'
 
 const modes=[['matrix','按化合物'],['gallery','取代基汇总与去重'],['issues','异常与待核对']]
-const valueName=item=>item.ring?item.ring.label+(item.ring.stereo?" · ("+item.ring.stereo+")":""):item.text||simpleFragmentName(item.value)
+function valueName(item) {
+  const ring=item.ring
+  if(!ring)return item.text||simpleFragmentName(item.value)
+  const stereo=ring.stereo?'('+ring.stereo+')':ring.configurations?.join('、')
+  return stereo?ring.label+' · '+stereo:ring.label
+}
 const needsAttention=r=>!['verified','skipped'].includes(r.status)
 const exception=r=>r.disposition==='undo'?'已撤回':r.disposition==='excluded'?'已排除':null
 const ports=item=>[...item.value.matchAll(/\[\*:(\d+)\]/g)].map(m=>Number(m[1]))
 const isLinked=item=>/^R\d+=/.test(item.term)
 
+function cellValue(byId,cell) {
+  const item=byId.get(cell?.id)
+  return cell?.orientation?{...item,...cell.orientation}:item
+}
+
 function Value({item}) {
-  const label=valueName(item)
+  const ends=item.ring?.end_labels
+  const label=ends?.length===2&&ends[0]!==ends[1]
+    ? ends.map((name,i)=>{
+        const configured=item.ring.configurations.find(s=>s.startsWith(name+' ('))
+        return (i?'右 ':'左 ')+(configured||name)
+      }).join(' · ')
+    : valueName(item)
   return <div className="ws-value">
     {!item.text&&<Mol compact smiles={item.ring?.figure||item.value} substituent monochrome alt="完整取代基"/>}
     {label&&<small>{label}</small>}
@@ -110,7 +126,7 @@ function Matrix({columns,groups,rows,byLine,byId,current,active,choose,scale,iss
               h.members.find(v=>row.candidate_groups.includes(v.group))||h.members[0]
             return <td key={h.key}>{matches.length?matches.flatMap(col=>row.cells[col.key].map((cell,i)=>
             <button key={col.key+'-'+i} aria-label={'核对 '+row.id+' '+col.label+' '+col.group} aria-pressed={current===row&&active===col.key}
-              onClick={()=>choose(row,col.key,cell)}><Value item={byId.get(cell.id)}/>
+              onClick={()=>choose(row,col.key,cell)}><Value item={cellValue(byId,cell)}/>
               {col.landing&&<small title={references.get(col.group)}>位置 {col.landing.join('、')}</small>}</button>)):
               <small>{row.missing.includes(c.key)?'未识别 · 待核对':!Object.keys(row.cells).length?'':
                 row.candidate_groups.includes(c.group)?statuses[row.status]:
@@ -179,7 +195,9 @@ function Inspector({onShowIssue,workspace,current,row,column,cell,item,onCut,onA
       await refresh('check')
     } finally {setBusy(false)}
   }
-  const atoms=highlight!==undefined?highlight:(marked?cell?.attachments:cell?.atoms?.length?cell.atoms:cell?.attachments)
+  const adjacent=item?.ring?.kind==='adjacent'
+  const showEnds=adjacent?!marked:marked
+  const atoms=highlight!==undefined?highlight:(showEnds?cell?.attachments:cell?.atoms?.length?cell.atoms:cell?.attachments)
   useEffect(()=>setMarked(false),[cell])
   return <aside className="ws-inspector v2-panel">
     <div className="v2-row"><h2>取代基与来源</h2><strong>{row.id||'行 '+row.line}</strong>
@@ -203,8 +221,13 @@ function Inspector({onShowIssue,workspace,current,row,column,cell,item,onCut,onA
     <div className="ws-buttons">
       {columns.length>1&&columns.filter(c=>current.cells[c.key]).map(c=><button className="ws-pill" key={c.key} aria-pressed={column===c}
         onClick={()=>choose(current,c.key)}>{c.label}</button>)}
-      {!!cell?.attachments?.length&&<button className="text-button" onClick={()=>{setHighlight(undefined);setMarked(!marked)}}>
-        {marked?'显示片段':'定位连接端'}</button>}
+      {!!cell?.attachments?.length&&<button className="text-button" onClick={()=>{
+        setHighlight(undefined)
+        setMarked(highlight!==undefined?false:!marked)
+      }}>{showEnds&&highlight===undefined?'显示片段':'定位连接端'}</button>}
+      {adjacent&&cell?.attachment_by_slot&&item.ring.slots.map((slot,i)=>
+        <button className="text-button" key={slot} onClick={()=>setHighlight([cell.attachment_by_slot[slot]])}>
+          定位 {item.sites[i]||slot}</button>)}
     </div>
     {!readOnly&&!current.locked&&<RowChange workspace={workspace} row={current}/>}
     {current.retained?.length>0&&<small>新通式未匹配，已按原式还原 · {current.retained.join('、')}</small>}
@@ -343,7 +366,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
     variables.find(c=>current.candidate_groups.includes(c.group))||variables[0]
   const cells=current.cells[column?.key]||[]
   const cell=cells.find(c=>c.id===choice?.id)||cells[0]
-  const item=byId.get(cell?.id)
+  const item=cellValue(byId,cell)
   useEffect(()=>{
     try{sessionStorage.setItem(prefs,JSON.stringify({digest:data.digest,mode,keyword,filter,valueFilter,scale,
       line:current.line,group:column?.group,slot:column?.slot,value:cell?.id,focusOnly,

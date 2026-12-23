@@ -44,7 +44,7 @@ def source_index(checked, groups):
                 if term["kind"] == "unresolved":
                     continue
                 if ring := source_ring(cores[assignment["group"]], term["term"],
-                                       rules[assignment["group"]], checked, row["id"]):
+                                       rules[assignment["group"]], checked, row["id"], alignment=term.get("alignment")):
                     term = dict(term, ring=ring)
                 entry = _entry(row["line"], row["id"], term, value_text(term), *_directions(term, *layout[assignment["group"]]))
                 for slot in dict.fromkeys(term["slots"]):

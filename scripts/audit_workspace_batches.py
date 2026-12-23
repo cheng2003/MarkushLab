@@ -36,14 +36,26 @@ def replay(rows, choice):
     keys = {row["id"]: row["key"] for row in rows if not row["problems"]}
 
     def audit(trial):
-        return {key: combo_key(parts) for key, parts in trial["auto"].items()
-                if rebuild(formula["core"], parts, x_sites=atom_variable_count(formula),
-                           atom_choices=formula["atom_choices"]) == keys[key]}
+        verified, retained = {}, set()
+        for key, parts in trial["auto"].items():
+            # Replay the same row-specific scaffold stereochemistry as the
+            # workspace. Conflicting or ambiguous centers still fail equality.
+            evidence = {}
+            exact = rebuild(formula["core"], parts, x_sites=atom_variable_count(formula),
+                            atom_choices=formula["atom_choices"], input_key=keys[key], evidence=evidence)
+            if exact == keys[key]:
+                verified[key] = combo_key(parts)
+                if evidence.get("centers"):
+                    retained.add(key)
+        return verified, retained
 
-    first, second = audit(fresh), audit(saved)
+    (first, first_centers), (second, second_centers) = audit(fresh), audit(saved)
+    first_bad = fresh["auto"].keys() - first.keys()
+    second_bad = saved["auto"].keys() - second.keys()
     changed = (first.keys() ^ second.keys()) | {k for k in first.keys() & second.keys() if first[k] != second[k]}
     return dict(first_auto=len(fresh["auto"]), replay_auto=len(saved["auto"]),
-                changed=len(changed), incorrect=len(fresh["auto"])+len(saved["auto"])-len(first)-len(second),
+                changed=len(changed), incorrect=len(first_bad)+len(second_bad),
+                incorrect_rows=len(first_bad | second_bad), input_stereo_rows=len(first_centers | second_centers),
                 ambiguous=sum(len(f["ids"]) for f in fresh["families"]),
                 families=len(fresh["families"]), pending=sum(p["id"] in keys for p in fresh["pending"]),
                 invalid=sum(p["id"] not in keys for p in fresh["pending"]))

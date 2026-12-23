@@ -369,11 +369,14 @@ def catalog_version(formula):
     if check and check["blocked"]:
         return f"{DRAW_VERSION}.blocked1"
     if formula.get("positions"):
-        return f"{DRAW_VERSION}.positions2"
+        return f"{DRAW_VERSION}.positions3"
     choices = formula.get("atom_choices") or {}
     version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
     core = molecule(formula.get("core"))
     from .site_equivalence import free_permutations
+    from .adjacent_rings import has_adjacent_ports
+    if core and has_adjacent_ports(core):
+        version = f"{version}.adjacent1"
     if core and free_permutations(formula):
         version = f"{version}.ports7"
     if core and atom_variable_count(formula) and multi_anchor_ports(core):
@@ -498,11 +501,13 @@ def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=())
                 if prior and prior.get("chosen") == list(combo_key(parts)):
                     choice["suggested_ids"].append(key)
                     undoable.append(key)
+    from .joint_values import trial_rings
+    rings, variants, failures = trial_rings(group, auto, families, active, trace=trace)
+    for key, issue in failures.items():
+        del auto[key]
+        undecided[key] = issue
     available = set(auto) | {k for family in families for k in family["ids"]}
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
-    from .joint_values import trial_rings, trial_stereo_rings
-    rings = trial_rings(group, auto, families)
-    variants = trial_stereo_rings(group, auto, rings, inputs) if rings else {}
     labels = site_names(group["core"])
     summarize(network, undecided)
     return {**group, **({"network":network} if network else {}),

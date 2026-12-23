@@ -207,7 +207,8 @@ def review_data(records, rules, result, decisions):
                     row["unplaced"].append(dict(group=assignment["group"], term=term["term"]))
                     continue
                 ring = source_ring(cores[number], term["term"], rules["groups"][number],
-                                   result, identifier, expected=record["key"] if row["rebuilt"] else None)
+                                   result, identifier, expected=record["key"] if row["rebuilt"] else None,
+                                   alignment=term.get("alignment"))
                 for slot in dict.fromkeys(term["slots"]):
                     seen.add(slot)
                     key = f"{number}/{slot}"
@@ -236,7 +237,9 @@ def review_data(records, rules, result, decisions):
                     row["cells"].setdefault(key, []).append(dict(
                         id=value["id"], atoms=term.get("atom_indices", []) if unique else [],
                         attachments=term.get("attachment_atoms", []) if unique else [],
-                        alignment=term.get("alignment")))
+                        alignment=term.get("alignment"),
+                        **({"attachment_by_slot": term["attachment_by_slot"]} if unique and
+                           term.get("attachment_by_slot") else {})))
             row["missing"].extend(f"{number}/{slot}" for slot in sorted(required[number]-seen))
         if row["unplaced"] or row["missing"]:
             if row["status"] == "verified":
@@ -308,6 +311,8 @@ def _document(selected, pending, draw, *, actual=False, centers=(), skipped=()):
                 for item in column["values"]:
                     if item["ring"].get("stereo"):
                         doc.add_paragraph("、".join(item["ids"]) + " · 共享中心 (" + item["ring"]["stereo"] + ")")
+                    elif item["ring"].get("configurations"):
+                        doc.add_paragraph("、".join(item["ids"]) + " · " + "、".join(item["ring"]["configurations"]))
             continue
         table = doc.add_table(rows=1, cols=3)
         table.style = "Table Grid"
