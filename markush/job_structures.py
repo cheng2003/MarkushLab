@@ -128,7 +128,10 @@ def local_job(kind, payload, progress, calculate):
     if kind == "stage1_draw":
         from .stage1_drawing import catalog
         progress("按手绘通式逐条核对结构与切分候选")
-        result = catalog(payload)
+        from .drawing_diagnostics import DrawingResult, DrawingTrace
+        trace = DrawingTrace(payload)
+        result = catalog(payload, trace=trace)
+        return DrawingResult(result, trace.finish(result))
     elif kind in {"decompose", "decompose_selection"}:
         result = decompose(payload["records"], payload["core"], selected_ids=payload["input_ids"])
         if kind == "decompose_selection":

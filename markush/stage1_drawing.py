@@ -320,13 +320,13 @@ def matching_assignments(formula, groups, context):
     return previous
 
 
-def fold_assignments(group, rows, auto, pending, *, existing, preferred, protected):
+def fold_assignments(group, rows, auto, pending, *, existing, preferred, protected, trace=None):
     """Use the same ownership proof for a representative trial and its drawing."""
     from .site_equivalence import collapse
     # A previous revision can contain other formulas or only part of this batch.
     # Preserve known assignments, but new rows still qualify on their own evidence.
     return collapse(group, rows, auto, pending, protected=protected,
-                    preferred=preferred, require_match=existing)
+                    preferred=preferred, require_match=existing, trace=trace)
 
 
 def _reference_hints(group, auto, families, history):
@@ -369,13 +369,13 @@ def catalog_version(formula):
     if check and check["blocked"]:
         return f"{DRAW_VERSION}.blocked1"
     if formula.get("positions"):
-        return f"{DRAW_VERSION}.positions1"
+        return f"{DRAW_VERSION}.positions2"
     choices = formula.get("atom_choices") or {}
     version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
     core = molecule(formula.get("core"))
     from .site_equivalence import free_permutations
     if core and free_permutations(formula):
-        version = f"{version}.ports6"
+        version = f"{version}.ports7"
     if core and atom_variable_count(formula) and multi_anchor_ports(core):
         version = f"{version}.anchor1"
     if core:
@@ -387,7 +387,7 @@ def catalog_version(formula):
     return version
 
 
-def catalog(payload, *, keep_equivalent_choices=False):
+def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=()):
     group = payload["formula"]
     if group.get("positions"):
         from .position_matching import position_catalog
@@ -410,34 +410,55 @@ def catalog(payload, *, keep_equivalent_choices=False):
                 "pending":[dict(id=r["id"], code="drawing_blocked", reason="通式连接待核对") for r in active]
                           + [dict(id=r["id"], code="invalid_input", reason="、".join(r["problems"]))
                              for r in rows if r["problems"]]}
-    auto, undecided = solve_checked(group, active, network, payload.get("network_strategy"), payload.get("network_focus"))
+    from .port_search import port_search
     bound = dict(group, pins=payload["pins"]) if payload.get("pins") else group
+    preferred = payload.get("matching_assignments")
+    search = None
+    if not keep_equivalent_choices or swap_pair:
+        search = port_search(bound, protected=() if swap_pair else history,
+                             preferred=preferred, trace=trace, keep_pair=swap_pair)
+    auto, undecided = solve_checked(group, active, network, payload.get("network_strategy"),
+                                    payload.get("network_focus"), trace=trace, search=search)
+    if trace:
+        trace.groups = [g.get("sites") or g["labels"] for g in (network or {}).get("groups", [])]
+        trace.observe("candidates", auto, undecided)
     if not keep_equivalent_choices:
         fold_assignments(bound, active, auto, undecided, existing=bool(payload.get("expected_head")),
-                         preferred=payload.get("matching_assignments"), protected=history)
+                         preferred=preferred, protected=history, trace=trace)
+    if trace:
+        trace.observe("equivalence", auto, undecided, skip="keep_choices" if keep_equivalent_choices else None)
+    # A later stage may reopen a real cut. Recheck only changed rows and
+    # preserve the explicit review state, exclusions and earlier manual choice.
+    before_supplements = {k: tuple(map(tuple, v["options"])) for k, v in undecided.items()}
     reopened = None
     if history and auto:
         from .drawing_alternatives import reopen_scope_family
-        reopened = reopen_scope_family(group, auto, active, payload["history"])
+        reopened = reopen_scope_family(group, auto, active, payload["history"], trace=trace)
         if reopened:
             for key in reopened["ids"]:
                 del auto[key]
+    reopened_families = [reopened] if reopened else []
+    if trace:
+        trace.observe("history", auto, undecided, families=reopened_families,
+                      skip=None if history else "no_history")
     # A single conventional cut is not necessarily the only possible assignment.
     # Keep the preference itself out of the reusable job. An explicit preference
     # must be checked before classifying any linked cut as an automatic result.
     review = payload.get("check_cut_preference")
     from .stage1_candidates import supplement_cuts, supplement_inner_links
     inputs = {r["id"]:r["key"] for r in active}
-    supplement_inner_links(group,auto,undecided,inputs,history,review=review)
+    supplement_inner_links(group, auto, undecided, inputs, history, review=review, trace=trace)
+    if trace:
+        trace.observe("inner_links", auto, undecided, families=reopened_families)
     if review or history:
         from .drawing_alternatives import reviewed_cuts
-        supplement_cuts(group, undecided, inputs, history, review=review)
+        supplement_cuts(group, undecided, inputs, history, review=review, trace=trace)
         for key, parts in list(auto.items()):
             lesson = history.get(key,{}).get("chosen")
             if not lesson and not (review and split_linked_r_values(parts)[0]):
                 continue
             del auto[key]
-            options = reviewed_cuts(group,parts,inputs[key])
+            options = reviewed_cuts(group, parts, inputs[key], trace=trace, key=key)
             if lesson and not any(list(combo_key(o))==lesson for o in options):
                 undecided[key] = dict(code="prior_unresolved",reason="原拆分示例未能按本图重现，请核对原拆分结果。",options=[])
                 continue
@@ -445,12 +466,25 @@ def catalog(payload, *, keep_equivalent_choices=False):
                       "请核对相连变量是否符合本次偏好，常规切口也需验证。")
             undecided[key] = dict(reason=reason, options=options,
                                   reviewed_cut=bool(review and not lesson and len(options)>1))
+    if trace:
+        trace.observe("cut_review", auto, undecided, families=reopened_families,
+                      skip=None if review or history else "no_preference_or_history")
     batch = None
     if str(payload.get("version") or catalog_version(group)).endswith((".batch2",".pair2")):
         from .drawing_batch import BatchCuts
         batch = BatchCuts(group, active, payload.get("extension_sources", ()), history, payload["history"],
                           first=not payload.get("expected_head") and not payload.get("pins"))
-        batch.prepare(auto, undecided)
+        batch.prepare(auto, undecided, trace=trace)
+    if not keep_equivalent_choices:
+        changed = [r for r in active if (item := undecided.get(r["id"])) and len(item["options"]) > 1
+                   and tuple(map(tuple, item["options"])) != before_supplements.get(r["id"])]
+        if changed:
+            from .site_equivalence import collapse
+            collapse(bound, changed, auto, undecided, protected=history, preferred=preferred,
+                     require_match=bool(payload.get("expected_head")), trace=trace, stage="batch", keep_manual=True)
+    if trace:
+        trace.observe("batch", auto, undecided, families=reopened_families,
+                      skip=None if batch else "not_applicable")
     families = grouped_choices(undecided)
     if reopened:
         families.append(dict(reopened, key=f"F{len(families)+1}"))

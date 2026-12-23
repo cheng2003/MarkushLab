@@ -96,6 +96,11 @@ def test_title_only_rebinds_private_draft_to_identical_current_job(project_clien
     assert recovered["draft"] and recovered["token"]!=token
     body, trial = start(client,root,path,new)
     assert body["job_id"]!=draft["job_id"]
+    original = good(client.get(root + "/jobs/" + draft["job_id"] + "/drawing-diagnostics"))
+    inherited = good(client.get(root + "/jobs/" + body["job_id"] + "/drawing-diagnostics"))
+    assert original["revision"] == draft["expected_head"]
+    assert inherited["revision"] == new and inherited["reused_from"] == draft["job_id"]
+    assert original["rows"] == inherited["rows"]
     assert recovered["draft"]=={**draft,**body}
     for mode in ("representative", "auto"):
         other = good(client.get(path+"/draft?mode="+mode))

@@ -81,17 +81,17 @@ def inspect_network(formula):
     return dict(groups=groups, count=len(sites), x_count=count, blocked=blocked)
 
 
-def solve_checked(formula, active, check, strategy=None, focus=None):
+def solve_checked(formula, active, check, strategy=None, focus=None, *, trace=None, search=None):
     from .stage1_candidates import solve_rows
 
-    auto, pending = solve_rows(formula, active)
+    auto, pending = solve_rows(formula, active, trace=trace, search=search)
     if strategy and check:
         check["strategy"] = STRATEGIES[strategy]
         unresolved = [r for r in active if r["id"] in pending and not pending[r["id"]]["options"]]
         if unresolved:
             group = check["groups"][focus] if focus is not None and 0 <= focus < len(check["groups"]) else None
             with ordered_search(strategy, group):
-                extra, review = solve_rows(formula, unresolved)
+                extra, review = solve_rows(formula, unresolved, trace=trace, search=search)
             for key, terms in extra.items():
                 pending.pop(key)
                 auto[key] = terms

@@ -79,9 +79,9 @@ def decompose_chain_length_core(records, core_text, *, name="系列", selected_i
     )
 
 
-def decompose(records, core_text, name="系列", selected_ids=None, *, collect_choices=False):
+def decompose(records, core_text, name="系列", selected_ids=None, *, collect_choices=False, search=None):
     return chem_decomposition.decompose(records, core_text, name, selected_ids, collect_choices=collect_choices,
-                                        join=rebuild)
+                                        join=rebuild, search=search)
 
 
 def propose(records, *, passes=None, trace=None, progress=None):

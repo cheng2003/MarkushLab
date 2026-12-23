@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS jobs(
     payload TEXT NOT NULL, result TEXT, error TEXT, progress TEXT NOT NULL, created INTEGER NOT NULL, timing TEXT,
     UNIQUE(project_id,request_key)
 );
+CREATE TABLE IF NOT EXISTS drawing_diagnostics(
+    job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    evidence TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(status,created);
 CREATE INDEX IF NOT EXISTS jobs_project_created ON jobs(project_id,created DESC);
 CREATE INDEX IF NOT EXISTS jobs_project_kind_target ON jobs(project_id,kind,target);

@@ -446,7 +446,7 @@ def _partial_ordinary_fragments(mol, order, spec):
     return sorted(recognized)
 
 
-def _solve_placement(mol, row_key, verify, order, spec, deadline, budget):
+def _solve_placement(mol, row_key, verify, order, spec, deadline, budget, *, search=None, key=None):
     """Enumerate verified port assignments for one scaffold placement."""
     matched = set(order)
     mol_to_bare = {m_idx: b_idx for b_idx, m_idx in enumerate(order)}
@@ -569,7 +569,13 @@ def _solve_placement(mol, row_key, verify, order, spec, deadline, budget):
             if len(rem) > len(ports):
                 return
             valid_here = []
-            for idxs in permutations(range(len(ports)), len(rem)):
+            indices = permutations(range(len(ports)), len(rem))
+            if search and len(ports) <= 4 and all(bt == "SINGLE" for _, bt in ports):
+                labels = [p for p, _ in ports]
+                options = search.reduce(key, mol, matched, order[b_idx], labels,
+                                        [item[1] for item in rem], list(permutations(labels, len(rem))))
+                indices = [tuple(labels.index(p) for p in option) for option in options]
+            for idxs in indices:
                 budget[0] -= 1
                 if budget[0] < 0 or time.monotonic() >= deadline:
                     raise _SearchLimited()
@@ -683,7 +689,7 @@ def _solve_placement(mol, row_key, verify, order, spec, deadline, budget):
     return results
 
 
-def decompose_standalone(records, core_text, name="系列", selected_ids=None):
+def decompose_standalone(records, core_text, name="系列", selected_ids=None, *, search=None):
     """Jointly solve all exterior components, then verify against the unmodified source."""
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:
@@ -691,10 +697,10 @@ def decompose_standalone(records, core_text, name="系列", selected_ids=None):
     canonical = serialize_draft_mol(core)
     core = molecule(canonical)
     return decompose_on_scaffold(records, canonical, core, None, lambda parts, key: rebuild(canonical, parts, input_key=key),
-                                   name=name, selected_ids=selected_ids)
+                                   name=name, selected_ids=selected_ids, search=search)
 
 
-def decompose_on_scaffold(records, canonical, core, layout, verify, *, name="系列", selected_ids=None):
+def decompose_on_scaffold(records, canonical, core, layout, verify, *, name="系列", selected_ids=None, search=None):
     """Match a projected scaffold while verifying complete cuts on the original drawing."""
     spec = _prepare_core(core, layout)
 
@@ -728,10 +734,15 @@ def decompose_on_scaffold(records, canonical, core, layout, verify, *, name="系
 
         try:
             placements, search_limited = _find_placements(mol, spec, deadline)
+            # Reversing a distant bridge can give several orders without
+            # moving the scaffold atom set or any ordinary attachment.
+            fixed = search and len({(frozenset(p), tuple(p[i] for i in spec["ordinary_by_anchor"]))
+                                    for p in placements}) == 1
             for order in placements:
                 if time.monotonic() >= deadline:
                     raise _SearchLimited()
-                found = _solve_placement(mol, row["key"], verify, order, spec, deadline, budget)
+                found = _solve_placement(mol, row["key"], verify, order, spec, deadline, budget,
+                                         search=search if fixed else None, key=row["id"])
                 for candidate, ownership in found:
                     sol_key = combo_key(candidate)
                     solutions.setdefault(sol_key, candidate)
@@ -741,7 +752,9 @@ def decompose_on_scaffold(records, canonical, core, layout, verify, *, name="系
                         solution_orders[sol_key].append(list(order))
         except (_SearchLimited, CandidateSearchLimit):
             search_limited = True
-        except (ValueError, RuntimeError):
+        except (ValueError, RuntimeError) as error:
+            if search and search.trace:
+                search.trace.error(row["id"], "decompose_on_scaffold", error, stage="candidates")
             pending.append({"id":row["id"], "code":"calculation_failed", "core":canonical,
                             "reason":"多端点候选核算发生异常，尚未核完本条归属。"})
             continue

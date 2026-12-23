@@ -1,5 +1,6 @@
 """Batch and edited drawings share the same finite, round-trip checked row candidates."""
 from collections import defaultdict
+from functools import partial
 from itertools import combinations, islice, permutations, product
 from math import prod
 from time import monotonic
@@ -211,7 +212,7 @@ def _split_aromatic_projection(group, records, core, concrete, variables, vacanc
     return decompose_on_scaffold(records, concrete, projected, layout, verify)
 
 
-def split_concrete(group, records, concrete, variables, vacancies):
+def split_concrete(group, records, concrete, variables, vacancies, *, search=None):
     """Return concrete cuts in the port namespace of the original drawing.
 
     Removing an X map or vacant position frees an integer. Canonicalization
@@ -249,7 +250,7 @@ def split_concrete(group, records, concrete, variables, vacancies):
         return [*variables, *vacancies, *remap_ports(parts, mapping)]
 
     if split is None:
-        split = decompose(records, concrete, collect_choices=True)
+        split = decompose(records, concrete, collect_choices=True, search=search)
     can_suggest = concrete == group["core"] and not variables and not vacancies
     assignments = [(key, restore(parts)) for key, parts in drawing_assignments(
         split, records, concrete, can_suggest=can_suggest)]
@@ -281,7 +282,7 @@ def stereo_conflict(core, mol, bare, sites):
     return False
 
 
-def aligned_terms(core, mol, orders, sites):
+def aligned_terms(core, mol, orders, sites, *, search=None, key=None):
     """Enumerate cuts at explicit ports, including two labelled branches on the same atom.
 
     Mappings exchanging a fixed group with a variable stay manual even when the
@@ -305,7 +306,10 @@ def aligned_terms(core, mol, orders, sites):
         possibilities = []
         for label, ids in slots.items():
             n = len(edges[label])
-            possibilities.append(list(islice(permutations(ids, n), MAX_PLACEMENT_TRIALS+1)))
+            choices = list(islice(permutations(ids, n), MAX_PLACEMENT_TRIALS+1))
+            if search:
+                choices = search.reduce(key, mol, mapped, label[0], ids, edges[label], choices)
+            possibilities.append(choices)
         # Symmetry can generate many placements of a single assignment. Work
         # and distinct complete choices have separate bounds.
         if trials + prod(map(len, possibilities)) > MAX_PLACEMENT_TRIALS:
@@ -404,7 +408,7 @@ def _x_options(target, query, columns, domains):
     return tuple(sorted(options))
 
 
-def solve_rows(group, records):
+def solve_rows(group, records, *, trace=None, search=None):
     """Keep ambiguous alignments separate from unique solutions, even across X choices."""
     count = atom_variable_count(group)
     choices = group.get("atom_choices")
@@ -417,7 +421,7 @@ def solve_rows(group, records):
     if not rows:
         return {}, {}
     if prod(map(len,domains)) <= MAX_X_COMBINATIONS:
-        return _solve_options(group, rows, product(*domains))
+        return _solve_options(group, rows, product(*domains), trace=trace, search=search)
 
     # Large nominal domains may have very few possibilities on a particular
     # molecule. Share decomposition only across identical surviving domains.
@@ -429,7 +433,9 @@ def solve_rows(group, records):
             options = _x_options(molecule(row["key"]),query,columns,domains)
         except CandidateSearchLimit as exc:
             pending[key] = dict(code="search_limited", reason=str(exc), options=[])
-        except (ValueError, RuntimeError):
+        except (ValueError, RuntimeError) as error:
+            if trace:
+                trace.error(key, "_x_options", error)
             pending[key] = dict(code="calculation_failed", reason="X 位对齐未能核完，请重新试算或单独核对。", options=[])
         else:
             if options:
@@ -437,13 +443,13 @@ def solve_rows(group, records):
             else:
                 pending[key] = dict(code="template_mismatch", reason="输入与母核连接、X 位元素或 CH 氢数不符。", options=[])
     for options, subset in batches.items():
-        matched, waiting = _solve_options(group, subset, options)
+        matched, waiting = _solve_options(group, subset, options, trace=trace, search=search)
         auto.update(matched)
         pending.update(waiting)
     return ({k:auto[k] for k in rows if k in auto}, {k:pending[k] for k in rows if k in pending})
 
 
-def _solve_options(group, rows, x_options):
+def _solve_options(group, rows, x_options, *, trace=None, search=None):
     count = atom_variable_count(group)
     choices = group.get("atom_choices")
     found = defaultdict(dict)
@@ -458,6 +464,8 @@ def _solve_options(group, rows, x_options):
         try:
             target = rows[identifier]["key"]
             built = rebuild(group["core"], parts, x_sites=count, atom_choices=choices, input_key=target)
+            if trace:
+                trace.rows[identifier]["rebuild"]["matched" if built == target else "mismatched"] += 1
             if built != target:
                 # Competing cuts at one atom can require different stereo
                 # drawings. Explain the gap without choosing the R numbering.
@@ -469,15 +477,21 @@ def _solve_options(group, rows, x_options):
                 return
             signature = combo_key(parts)
         except ChemicalExclusion as error:
+            if trace:
+                trace.error(identifier, "_solve_options.accept", error)
             exclusions.setdefault(identifier, str(error))
             return
-        except (ValueError, RuntimeError):
+        except (ValueError, RuntimeError) as error:
+            if trace:
+                trace.error(identifier, "_solve_options.accept", error)
             failed.add(identifier)
             return
         values = found[identifier]
         if signature in values:
             return
         if len(values) >= MAX_ROW_CHOICES:
+            if trace:
+                trace.reason("candidates", identifier, "row_choice_limit")
             incomplete.add(identifier)
         else:
             values[signature] = parts
@@ -486,16 +500,26 @@ def _solve_options(group, rows, x_options):
         variants = list(concrete_variants(group, x_options))
     except CandidateSearchLimit as exc:
         return {}, {key:dict(code="search_limited", reason=str(exc), options=[]) for key in rows}
-    except (ValueError, RuntimeError):
+    except (ValueError, RuntimeError) as error:
+        if trace:
+            for key in rows:
+                trace.error(key, "concrete_variants", error)
         variants = []
         failed.update(rows)
+    split = split_concrete if search is None else partial(split_concrete, search=search)
     for concrete, variables, vacancies in variants:
         try:
-            assignments, pending_rows = split_concrete(group, list(rows.values()), concrete, variables, vacancies)
-        except CandidateSearchLimit:
+            assignments, pending_rows = split(group, list(rows.values()), concrete, variables, vacancies)
+        except CandidateSearchLimit as error:
+            if trace:
+                for key in rows:
+                    trace.error(key, "split_concrete", error)
             incomplete.update(rows)
             break
-        except (ValueError, RuntimeError):
+        except (ValueError, RuntimeError) as error:
+            if trace:
+                for key in rows:
+                    trace.error(key, "split_concrete", error)
             # A failed concrete drawing may have supplied another valid alternative.
             failed.update(rows)
             break
@@ -515,16 +539,28 @@ def _solve_options(group, rows, x_options):
             if code == "calculation_failed":
                 failed.add(key)
             if item.get("candidates_truncated") or code == "search_limited":
+                if trace:
+                    trace.reason("candidates", key, "concrete_search_incomplete")
                 incomplete.add(key)
             if key not in diagnostics or code in ("stereo_missing", "stereo_conflict"):
                 diagnostics[key] = item
     auto, pending = {}, {}
     for key in rows:
+        if search and found[key] and key not in incomplete and key not in failed and not alignments.get(key):
+            for recovered in search.recover(group, rows[key], found[key]):
+                accept(key, recovered)
         options = list(found[key].values())
+        if trace and key in incomplete:
+            trace.rows[key]["partial_candidates"] = len(options)
         if key in failed:
             pending[key] = dict(code="calculation_failed", reason="候选核算发生异常，未能核完全部归属，请重新试算或单独核对。", options=[])
         elif key in incomplete:
             pending[key] = dict(code="search_limited", reason="搜索达到上限，未能核完全部归属，请单独核对。", options=[])
+        elif options and search and (issue := search.check(group, rows[key], options)):
+            code, reason = issue
+            if trace:
+                trace.reason("candidates", key, code)
+            pending[key] = dict(code=code, reason=reason, options=[])
         elif len(options) == 1 and key not in uncertain:
             auto[key] = options[0]
         else:
@@ -715,7 +751,7 @@ def drawing_positions(group, records, pending, families, *, permits=None):
     return [p for p in proposals if p["matching"] >= 2]
 
 
-def supplement_inner_links(group, auto, pending, inputs, history, *, review):
+def supplement_inner_links(group, auto, pending, inputs, history, *, review, trace=None):
     """Offer one internal direct bond without moving the preceding atoms.
 
     A shorter neighbour can expose an overlooked ambiguity, never select
@@ -727,6 +763,9 @@ def supplement_inner_links(group, auto, pending, inputs, history, *, review):
 
     edges = linked_r_chain(molecule(group["core"]))
     if len(edges) < 2:
+        if trace:
+            for key in inputs:
+                trace.reason("inner_links", key, "no_inner_link")
         return
     sites = chain_sites(edges)
 
@@ -788,6 +827,8 @@ def supplement_inner_links(group, auto, pending, inputs, history, *, review):
                     if len(options) > MAX_ROW_CHOICES:
                         raise CandidateSearchLimit("补充直连后超过候选上限，请单独核对。")
         except (RuntimeError,ValueError) as exc:
+            if trace:
+                trace.error(key, "supplement_inner_links", exc, stage="inner_links")
             code = "search_limited" if isinstance(exc,CandidateSearchLimit) else "calculation_failed"
             pending[key] = dict(code=code,reason="中间单键的候选未核完，请单独核对。",options=[])
         else:
@@ -801,25 +842,29 @@ def supplement_inner_links(group, auto, pending, inputs, history, *, review):
         auto.pop(key,None)
 
 
-def supplement_cuts(group, pending, inputs, history, *, review):
+def supplement_cuts(group, pending, inputs, history, *, review, trace=None):
     """Recheck optional links even if several ordinary heavy-atom cuts exist.
 
     Only a known single starting fragment can be recut. Never conflate
     competing scaffold orientations, X values or independently moving sites.
     """
-    from .drawing_alternatives import reviewed_cuts
+    from .drawing_alternatives import one_recut_source, reviewed_cuts
     from .linked_r_batch import linked_r_chain
 
-    if len(linked_r_chain(molecule(group["core"]))) != 1:
+    edges = linked_r_chain(molecule(group["core"]))
+    if len(edges) != 1:
         return
     for key, item in pending.items():
-        if not item.get("unsplit") or not item["options"] or item.get("alignments"):
+        if not item["options"] or item.get("alignments"):
+            continue
+        if not item.get("unsplit") and not (review and item.get("folded_ports") and
+                one_recut_source(group, item["options"], edges[0], trace=trace, key=key)):
             continue
         choices = {combo_key(parts):parts for parts in item["options"]}
         lesson = history.get(key, {}).get("chosen")
         if not review and (not lesson or tuple(lesson) in choices):
             continue
-        for parts in reviewed_cuts(group, item["options"][0], inputs[key]):
+        for parts in reviewed_cuts(group, item["options"][0], inputs[key], trace=trace, key=key):
             choices.setdefault(combo_key(parts), parts)
         if len(choices) > MAX_ROW_CHOICES:
             pending[key] = dict(code="search_limited", reason="补充切口后超过候选上限，请单独核对。", options=[])

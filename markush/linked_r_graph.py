@@ -370,13 +370,13 @@ def _competing_placements(row, core, graph, name, placements):
     return {"candidate_groups":options} if options else {}
 
 
-def decompose_linked_graph(records, core, graph, name, selected_ids, *, collect_choices=False):
+def decompose_linked_graph(records, core, graph, name, selected_ids, *, collect_choices=False, search=None):
     """Find each attached fragment on the scaffold before splitting it."""
     from .stage1_candidates import drawing_assignments
 
     scaffold = serialize_draft_mol(cut_linked_r_sites(core, linked_r_layout(core)))
     base = decompose(records, scaffold, name=name, selected_ids=selected_ids,
-                     collect_choices=collect_choices)
+                     collect_choices=collect_choices, search=search)
     initial = dict(drawing_assignments(base, records, scaffold, can_suggest=False))
     group, linked_pending = _split_attached(records, core, graph, name, initial, collect_choices)
     rows = {row["id"]:row for row in records}

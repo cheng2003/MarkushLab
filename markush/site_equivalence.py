@@ -1,26 +1,46 @@
 """Collapse proven permutations of unbound ports, never alternative scaffold cuts."""
+import re
 from collections import Counter, defaultdict
-from itertools import permutations, product
+from itertools import permutations
 from math import factorial, prod
 
 from rdkit import Chem
 
-from .chemistry import (LINKED_R_VALUE, atom_variable_count, chain_length_sites, custom_variable_label,
-                        is_atom_variable, molecule, rebuild)
+from .chemistry import (LINKED_R_VALUE, atom_variable_count, chain_length_sites, core_site_labels,
+                        custom_variable_label, is_atom_variable, molecule, rebuild)
 from .stage1_mutations import combo_key, term_key
 
 
-def free_permutations(group):
-    """Only unnamed, terminal, single-bond R sites at the very same achiral atom."""
-    if group.get("combinations") is not None or any(
-            group.get(k) for k in ("sub_definitions", "partial_evidence", "attachment", "positions")):
+PERMUTATION_LIMIT = 48  # Per anchor, never the product of unrelated sites.
+
+
+def _label_family(label):
+    """Do not mix an explicit role with an anonymous port, or two different roles."""
+    if not label:
+        return "R", 0
+    if label.startswith("环"):
+        return None
+    numbered = re.fullmatch(r"([A-Za-z]+)(\d+)([a-z]?)", label)
+    if numbered:
+        return (numbered[1], numbered[3]), int(numbered[2])
+    # Two single-letter aliases have explicit drawing order. A descriptive
+    # name alone cannot prove the same role as a differently named site.
+    if re.fullmatch("[A-Za-z]", label):
+        return "alias", 0
+    return None
+
+
+def _sibling_sets(group):
+    if group.get("combinations") == [] or group.get("attachment") or group.get("positions"):
         return []
     core = molecule(group["core"])
-    if not core or chain_length_sites(core):
+    if not core:
         return []
-    # These pins have already been projected onto the accepted drawing by
-    # structure_locks.validate. A real scaffold atom does not bind all of its
-    # neighbours. A selected R port itself must keep its value in every orbit.
+    defined = set(chain_length_sites(core))
+    for definition in group.get("sub_definitions") or ():
+        if not isinstance(definition, dict) or not isinstance(definition.get("site"), int):
+            return []
+        defined.add(definition["site"])
     pinned = set()
     for pin in group.get("pins") or ():
         if (pin.get("core") != group["core"] or not pin.get("atoms")
@@ -33,28 +53,53 @@ def free_permutations(group):
         if atom.GetAtomicNum():
             continue
         tag = atom.GetAtomMapNum()
-        if (not tag or tag in sites or atom.GetIsotope()
-                or atom.GetFormalCharge()):
+        if not tag or tag in sites:
             return []
         sites.add(tag)
-        # A bridge elsewhere does not bind two free siblings. Its ordered
-        # internal ports belong to a different namespace (R13=...).
-        if atom.GetDegree() != 1 or custom_variable_label(atom):
+        if (atom.GetDegree() != 1 or atom.GetIsotope() or atom.GetFormalCharge()
+                or tag in defined or atom.GetIdx() in pinned
+                or atom.GetBonds()[0].GetBondType() != Chem.BondType.SINGLE):
             continue
         root = atom.GetNeighbors()[0]
-        if not root.GetAtomicNum():
-            continue
-        if (root.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED or
+        if (not root.GetAtomicNum() or root.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED or
                 any(b.GetBondDir() != Chem.BondDir.NONE or b.GetStereo() != Chem.BondStereo.STEREONONE
                     for b in root.GetBonds())):
             continue
-        if atom.GetIdx() not in pinned and atom.GetBonds()[0].GetBondType() == Chem.BondType.SINGLE:
-            siblings[root.GetIdx()].append(tag)
-    sets = [sorted(s) for s in siblings.values() if len(s) > 1]
-    if not sets or prod(factorial(len(s)) for s in sets) > 48:
+        label = custom_variable_label(atom)
+        family = _label_family(label)
+        if family is not None:
+            role, number = family
+            siblings[root.GetIdx(), role].append((number if label else tag, atom.GetIdx(), tag))
+    return [tuple(tag for _, _, tag in sorted(s)) for s in siblings.values()
+            if 1 < len(s) and factorial(len(s)) <= PERMUTATION_LIMIT]
+
+
+def free_permutations(group, *, trace=None):
+    """Identity plus local generators. Independent sites never require a Cartesian table."""
+    sets = _sibling_sets(group)
+    if not sets:
         return []
-    return [{i: j for src, dest in zip(sets, order) for i, j in zip(src, dest)}
-            for order in product(*(permutations(s) for s in sets))]
+    identity = {k: k for siblings in sets for k in siblings}
+    maps = [identity]
+    limits = group.get("combinations")
+    allowed = {combo_key(terms) for terms in limits} if limits else None
+    for siblings in sets:
+        for order in permutations(siblings):
+            if order == siblings:
+                continue
+            mapping = {**identity, **dict(zip(siblings, order))}
+            if allowed is not None:
+                # A finite scope must be closed under the entire swap, including
+                # terms on other anchors and any constraints on their combination.
+                local = [{k: k for k in siblings}, dict(zip(siblings, order))]
+                if not all((pieces := _fragments(parts, local)) and
+                           _renumber(pieces, mapping) in allowed for parts in allowed):
+                    continue
+            maps.append(mapping)
+    if trace:
+        trace.permutations = dict(count=prod(factorial(len(s)) for s in sets),
+                                  generators=len(maps)-1, per_anchor_limit=PERMUTATION_LIMIT)
+    return maps if len(maps) > 1 else []
 
 
 def _fragments(terms, maps):
@@ -96,19 +141,28 @@ def _renumber(fragments, mapping):
     return tuple(sorted(changed))
 
 
+def branch_rank(mol):
+    """Normalize the single attachment, preserving isotopes and stereochemistry."""
+    copy = Chem.Mol(mol)
+    end, = [a for a in copy.GetAtoms() if not a.GetAtomicNum()]
+    end.SetAtomMapNum(1)
+    text = Chem.MolToSmiles(copy, isomericSmiles=True)
+    return text != "[H][*:1]", copy.GetNumHeavyAtoms(), text
+
+
 def _rank(terms, maps):
     # Compare by numeric site order. Dummy atoms and hydrogen add no size.
     # Equal sizes use a rooted isomeric key independent of the input label.
-    parsed = _fragments(terms, maps)
+    local = _row_maps(maps, [terms])
+    parsed = _fragments(terms, local) if local else None
     keys = {}
     if parsed:
         for mol in parsed[1]:
             ends = [a for a in mol.GetAtoms() if not a.GetAtomicNum()]
             if len(ends) == 1:
                 tag = ends[0].GetAtomMapNum()
-                ends[0].SetAtomMapNum(1)
-                keys[tag] = (mol.GetNumHeavyAtoms(), Chem.MolToSmiles(mol, isomericSmiles=True))
-    return tuple(sorted(keys.items())), combo_key(terms)
+                keys[tag] = branch_rank(mol)
+    return tuple((k, keys[k]) for k in maps[0] if k in keys), combo_key(terms)
 
 
 def _orbit(terms, maps):
@@ -121,6 +175,7 @@ def exchange_targets(group, parts, maps=None, *, include_closures=False):
     if group.get("attachment") or group.get("positions"):
         return {}
     maps = free_permutations(group) if maps is None else maps
+    maps = _row_maps(maps, [parts]) if maps else []
     parsed = _fragments(parts, maps) if maps else None
     if not parsed:
         return {}
@@ -141,15 +196,35 @@ def exchange_targets(group, parts, maps=None, *, include_closures=False):
     return result
 
 
-def _projected(row, group, parts):
+def _projection(row, group, parts):
     from .assignment_trace import input_assignment_trace
-    single = {**group, "name": "核对", "assignments": {row["id"]: parts}}
+    # Defined parent ports are fixed by _sibling_sets. Project the top-level
+    # terms without attempting to select a nested definition for this preview.
+    single = {**group, "name": "核对", "assignments": {row["id"]: parts}, "sub_definitions": []}
     result = input_assignment_trace(row, {"groups": [single]})
     if result["status"] != "rebuilt" or len(result["assignments"]) != 1:
-        return False
+        return None
     checked = result["assignments"][0]
-    return not checked["missing_sites"] and all(
-        t["alignment"] in ("unique", "equivalent", "not_applicable") for t in checked["terms"])
+    return None if checked["missing_sites"] else checked["terms"]
+
+
+def _projected(row, group, parts):
+    terms = _projection(row, group, parts)
+    return terms is not None and all(
+        t["alignment"] in ("unique", "equivalent", "not_applicable") for t in terms)
+
+
+def _stable_maps(row, group, options, maps):
+    """An ambiguous attachment elsewhere must remain visible, with all its alignments."""
+    blocked = set()
+    for parts in options:
+        terms = _projection(row, group, parts)
+        if terms is None:
+            return []
+        for term in terms:
+            if term["alignment"] not in ("unique", "equivalent"):
+                blocked.update(int(s[1:]) for s in term["slots"] if s.startswith("R") and s[1:].isdigit())
+    return _without(maps, blocked)
 
 
 def _independent_pair(core, root, parts, maps):
@@ -203,62 +278,216 @@ def _consistent_stereo(group, row, options, maps):
     return True
 
 
-def collapse(group, records, auto, pending, *, protected=(), preferred=None, require_match=False):
-    """Reduce only complete enumerations. Input options have passed solve_rows' rebuild check."""
-    maps = free_permutations(group) if pending else []
+def _row_maps(maps, options):
+    """A multi-anchor fragment binds only the sites it actually touches."""
+    blocked = set()
+    for term in {t for parts in options for t in parts}:
+        if is_atom_variable(term) or LINKED_R_VALUE.fullmatch(term):
+            continue
+        mol = molecule(term)
+        if not mol:
+            return []
+        ends = [a.GetAtomMapNum() for a in mol.GetAtoms() if not a.GetAtomicNum()]
+        if len(ends) <= 1:
+            continue
+        if (len(ends) == 2 and len(Chem.GetMolFrags(mol)) == 1
+                and {m.get(ends[0]) for m in maps} == set(ends)):
+            continue
+        blocked.update(ends)
+    return _without(maps, blocked)
+
+
+def _without(maps, blocked):
+    if not blocked:
+        return maps
+    allowed = [m for m in maps if all(m.get(k, k) == k for k in blocked)]
+    moving = {i for m in allowed for i, j in m.items() if i != j}
+    return [{k: m[k] for k in m if k in moving} for m in allowed] if moving else []
+
+
+def _classes(choices, maps):
+    """Walk only observed choices, never all products of independent permutations."""
+    remaining = set(choices)
+    for start in choices:
+        if start not in remaining:
+            continue
+        remaining.remove(start)
+        queue = [start]
+        for token in queue:
+            orbit = _orbit(choices[token], maps)
+            if token not in orbit:
+                raise ValueError("无法核对该取值的连接端。")
+            neighbors = remaining.intersection(orbit)
+            queue.extend(sorted(neighbors))
+            remaining.difference_update(neighbors)
+        yield queue
+
+
+def _proof(group, row, options, maps):
+    if any(ch in row["key"] for ch in ("@", "/", "\\")):
+        if not _consistent_stereo(group, row, options, maps):
+            return "stereo_unproven"
+    elif any(rebuild(group["core"], parts, x_sites=atom_variable_count(group),
+                     atom_choices=group.get("atom_choices")) != row["key"] for parts in options):
+        return "rebuild_mismatch"
+    return None
+
+
+def _restriction(group, options):
+    """Describe only sibling positions which still differ in the displayed options."""
+    values = defaultdict(set)
+    for parts in options:
+        for term in parts:
+            if is_atom_variable(term) or LINKED_R_VALUE.fullmatch(term):
+                continue
+            for tag in re.findall(r":(\d+)\]", term):
+                values[int(tag)].add(term)
+    varying = {tag for tag, variants in values.items() if len(variants) > 1}
+    if len(varying) < 2:
+        return None
+    core = molecule(group["core"])
+    names = core_site_labels(core)
+    locked = {i for pin in group.get("pins") or () for i in pin.get("atoms", ())}
+    defined = {d.get("site") for d in group.get("sub_definitions") or () if isinstance(d, dict)}
+    by_root = defaultdict(list)
+    for atom in core.GetAtoms():
+        if not atom.GetAtomicNum() and atom.GetAtomMapNum() in varying and atom.GetDegree() == 1:
+            by_root[atom.GetNeighbors()[0].GetIdx()].append(atom)
+    explanations = []
+    for idx, atoms in by_root.items():
+        if len(atoms) < 2:
+            continue
+        sites = sorted(a.GetAtomMapNum() for a in atoms)
+        label = "、".join(names[s] for s in sites)
+        held = [names[a.GetAtomMapNum()] for a in atoms if a.GetIdx() in locked]
+        root = core.GetAtomWithIdx(idx)
+        if held:
+            explanations.append(("pinned_sites", f"{'、'.join(held)} 已锁定，请核对 {label} 的归属。"))
+        elif defined.intersection(sites) or any(custom_variable_label(a) for a in atoms):
+            explanations.append(("defined_sites", f"请按 {label} 的变量定义核对归属。"))
+        elif group.get("combinations") is not None:
+            explanations.append(("limited_combinations", f"请按已限定的组合核对 {label} 的归属。"))
+        elif root.GetChiralTag() or any(b.GetStereo() or b.GetBondDir() for b in root.GetBonds()):
+            explanations.append(("stereo_bound", f"请核对 {label} 的连接方向和立体构型。"))
+    if explanations:
+        return explanations[0][0], "".join(message for _, message in explanations)
+    return None
+
+
+def collapse(group, records, auto, pending, *, protected=(), preferred=None, require_match=False, trace=None,
+             stage="equivalence", keep_manual=False):
+    """Remove proved label swaps inside each real allocation. Never infer a cut or landing."""
+    maps = free_permutations(group, trace=trace) if pending else []
     folded = []
-    if not maps:
-        return folded
     for row in records:
         key = row["id"]
-        item = pending.get(key, {})
-        opts = item.get("options", [])
-        if (key in protected or row["problems"] or item.get("code") != "ambiguous_assignment"
-                or len(opts) < 2 or len(item.get("alignments") or []) > 1 or item.get("candidates_truncated")):
+        item = pending.get(key)
+        if not item:
             continue
+
+        def skip(code):
+            if trace:
+                trace.reason(stage, key, code)
+
+        opts = item.get("options", [])
+        if (row["problems"] or key in (group.get("partial_evidence") or {})
+                or item.get("candidates_truncated") or item.get("code") in ("search_limited", "calculation_failed")):
+            skip("incomplete")
+            continue
+        if len(opts) < 2 or item.get("code") not in (None, "ambiguous_assignment"):
+            skip("not_ambiguous")
+            continue
+
+        def explain(remaining):
+            if restriction := _restriction(group, remaining):
+                code, item["reason"] = restriction
+                skip(code)
+
+        if not maps:
+            skip("no_free_pairs")
+            explain(opts)
+            continue
+        multiple = len(item.get("alignments") or []) > 1
+        prior = (protected.get(key) or {}).get("chosen") if isinstance(protected, dict) else None
+        if key in protected and not prior:
+            skip("history_protected")
+            continue
+        function = "_row_maps"
         try:
-            if item.get("unsplit"):
-                # A bridge solver reports the intersection of all solutions here,
-                # including ordinary terminal groups. A real uncut fragment is
-                # absent from the completed choices and must never authorize a fold.
-                common = Counter(combo_key(item["unsplit"]))
-                if any(not (parsed := _fragments(option, maps)) or
-                       not common <= Counter(parsed[0]) for option in opts):
-                    continue
-            # Label order is fixed by the formula, never by input row or hit order.
+            local = _row_maps(maps, opts)
+            if multiple and local:
+                function = "_projection"
+                local = _stable_maps(row, group, opts, local)
+                skip("multiple_alignments")
+                item["reason"] = "骨架有多种对齐位置，请核对高亮的连接位置及其取值。"
+            if not local:
+                skip("multiple_alignments" if multiple else "bound_endpoints")
+                continue
             choices = {combo_key(parts): parts for parts in opts}
-            original = (preferred or {}).get(key)
+            if item.get("unsplit"):
+                # The standalone solver reports the full intersection. Identical
+                # siblings can be in it too. An actual uncut tail is not included
+                # in the completed assignments, so cannot authorize a reduction.
+                common = Counter(combo_key(item["unsplit"]))
+                if any(not common <= Counter(token) for token in choices):
+                    skip("unsplit_not_shared")
+                    continue
+            original = prior or (preferred or {}).get(key)
             preserved = combo_key(original) if original else None
-            if require_match and key in (preferred or {}) and preserved not in choices:
+            if (prior or (require_match and key in (preferred or {}))) and preserved not in choices:
+                skip("preferred_missing")
                 continue
+            function = "_orbit"
+            saved = set(preserved) if preserved in choices else set()
             representatives = []
-            while choices:
-                token = preserved if preserved in choices else min(choices, key=lambda k: _rank(k, maps))
-                parts = choices[token]
-                orbit = _orbit(parts, maps)
-                if token not in orbit:
-                    break
-                representatives.append(parts)
-                for variant in orbit:
-                    choices.pop(variant, None)
-            if choices or len(representatives) == len(opts):
-                continue
-            if any(ch in row["key"] for ch in ("@", "/", "\\")):
-                if len(representatives) != 1 or not _consistent_stereo(group, row, opts, maps):
+            failed = None
+            for cluster in _classes(choices, local):
+                if len(cluster) == 1:
+                    representatives.append(choices[cluster[0]])
                     continue
-            elif any(rebuild(group["core"], parts, x_sites=atom_variable_count(group),
-                             atom_choices=group.get("atom_choices")) != row["key"]
-                     for parts in representatives):
-                continue
-            if len(representatives) > 1:
-                if item.get("unsplit"):
+                function = "_consistent_stereo" if any(c in row["key"] for c in "@/\\") else "rebuild"
+                members = [choices[t] for t in cluster]
+                problem = _proof(group, row, members, local)
+                function = "_projected"
+                if not problem and not multiple and not all(_projected(row, group, p) for p in members):
+                    problem = "projection_unproven"
+                function = "_orbit"
+                if problem:
+                    failed = problem
+                    representatives.extend(choices[t] for t in cluster)
                     continue
-                item["options"] = representatives
-            elif _projected(row, group, representatives[0]):
+                # Keep the saved orientation even on other real cuts. Only the
+                # already-proven interchangeable terms can vary in this class.
+                function = "_rank"
+                token = min(cluster, key=lambda k: (len(saved.difference(k)), _rank(choices[k], local)))
+                representatives.append(choices[token])
+                function = "_orbit"
+            if failed:
+                skip(failed)
+                item["reason"] = "连接位置或构型未能核完，请单独核对保留的归属。"
+            if len(representatives) == len(opts):
+                if not failed:
+                    skip("no_reduction")
+                    if not multiple:
+                        explain(opts)
+                continue
+            if len(representatives) == 1 and multiple:
+                # The last option may still mean different real scaffold placements.
+                continue
+            if len(representatives) == 1 and not keep_manual and key not in protected:
                 auto[key] = representatives[0]
                 del pending[key]
                 folded.append(key)
-        except (ValueError, RuntimeError, OverflowError):
-            # Partial evidence can never resolve a manual decision.
-            continue
+            else:
+                item["options"] = representatives
+                if not multiple and not failed:
+                    item["folded_ports"] = True
+                    explain(representatives)
+                if len(representatives) == 1 and key in protected:
+                    item["reason"] = "已保留原来的人工选择，请核对后继续。"
+        except (ValueError, RuntimeError, OverflowError) as error:
+            if trace:
+                trace.error(key, function, error, stage=stage)
+            skip("proof_error")
+            item["reason"] = "连接位置或构型未能核完，请保留原选择并单独核对。"
     return folded

@@ -295,20 +295,25 @@ def _actions(mol, body, view, mols, maps):
 
 
 def evaluate(group, rows, *, unbound=True, constraints=None, pins=None):
-    auto, pending = solve_rows(group, rows)
+    from .port_search import port_search
     folded = []
-    if unbound and pending:
+    search = None
+    if unbound:
         context = constraints or {}
         previous = context.get("previous")
         history = context.get("history", {})
-        protected = set(context.get("protected", ()))
-        if history:
-            protected.update(stage1_drawing._for_drawing(history, stage1_drawing.drawing_key(group)))
+        protected = stage1_drawing._for_drawing(history, stage1_drawing.drawing_key(group))
+        protected.update(dict.fromkeys(context.get("protected", ())))
         preferred = (stage1_drawing.matching_assignments(group, previous["groups"], context)
                      if previous else None)
         bound = dict(group, pins=pins) if pins else group
+        search = port_search(bound, protected=protected, preferred=preferred)
+    auto, pending = solve_rows(group, rows, search=search) if search else solve_rows(group, rows)
+    if unbound and pending:
         folded = stage1_drawing.fold_assignments(bound, rows, auto, pending, existing=bool(previous),
                                                  preferred=preferred, protected=protected)
+    if search:
+        folded = [k for k in auto if k in search.reduced or k in folded]
     ambiguous = [key for key, issue in pending.items() if issue["code"] == "ambiguous_assignment"]
     unresolved = [dict(id=key, code=item["code"], reason=item["reason"]) for key, item in pending.items()
                   if key not in ambiguous]

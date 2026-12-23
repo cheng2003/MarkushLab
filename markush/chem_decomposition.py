@@ -272,7 +272,7 @@ def _ring_query(bare, sites):
 _SINGLE_PORT_BLOCK = 32
 
 
-def decompose(records, core_text, name="系列", selected_ids=None, *, collect_choices=False, join=rebuild):
+def decompose(records, core_text, name="系列", selected_ids=None, *, collect_choices=False, join=rebuild, search=None):
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:
         raise ValueError("无法解析候选骨架 SMILES。请检查括号配对与键型，R 位可写作 [*:1]、[R1]、R1 或 *。")
@@ -292,14 +292,14 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
             from .network_check import search_order
             if search_order.get() or any(not n.graph.edges for n in networks) or has_aromatic_port(core):
                 from .standalone_sites import decompose_standalone
-                return decompose_standalone(records, normalized, name, selected_ids)
+                return decompose_standalone(records, normalized, name, selected_ids, search=search)
             graph = linked_r_graph(core, strict=True)
         except UnsupportedLinkedTopology as error:
             return {"groups": [], "pending": [
                 {"id": row["id"], "reason": str(error), "core": serialize_draft_mol(core)}
                 for row in records if not row["problems"] and (selected_ids is None or row["id"] in selected_ids)
             ]}
-        return decompose_linked_graph(records, core, graph, name, selected_ids, collect_choices=collect_choices)
+        return decompose_linked_graph(records, core, graph, name, selected_ids, collect_choices=collect_choices, search=search)
     explicit = labels(core, core=True)
     if any(count != 1 for count in explicit.values()):
         raise ValueError("同一 R 位不可重复。")
@@ -373,22 +373,28 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
             # Matching ranks of individual anchors cannot prove that complete
             # numbered bridge pairings coincide. Compare the full set of cuts.
             compare_cuts = len(distinct) > 1 or repeated or (len(matches) > 1 and len(site_indexes) > 1)
+            fixed = (search and not restore_ring and len(distinct) == 1
+                     and len({tuple(m[i] for i, _ in site_indexes) for m in matches}) == 1)
             if collect_choices and len(orders) < 128 and (compare_cuts or restore_ring):
                 from .stage1_candidates import aligned_terms
-                choices = aligned_terms(core, mol, matches, site_indexes)
+                choices = aligned_terms(core, mol, matches, site_indexes, key=row["id"],
+                                        search=search if fixed else None)
             limited = len(orders) >= 128 or choices is None
-            if restore_ring and not limited and len(distinct) == 1 and len(choices) == 1:
+            factored = fixed and row["id"] in search.reduced
+            if (restore_ring or factored) and not limited and len(distinct) == 1 and len(choices) == 1:
                 try:
                     if join(canonical, choices[0], input_key=row["key"]) == row["key"]:
                         resolved[row["id"]] = choices[0]
                         continue
                 except ChemicalExclusion:
                     pass
-                except (ValueError, RuntimeError):
+                except (ValueError, RuntimeError) as error:
+                    if search and search.trace:
+                        search.trace.error(row["id"], "decompose.join", error, stage="candidates")
                     pending.append({"id": row["id"], "code": "calculation_failed",
-                                    "reason": "环上键型核对发生异常，请复核连接和立体信息。"})
+                                    "reason": "连接核对发生异常，请复核键型和立体信息。" if factored else "环上键型核对发生异常，请复核连接和立体信息。"})
                     continue
-                pending.append(mismatch(row["id"], mol, "环上键型变化后未能按原图还原。"))
+                pending.append(mismatch(row["id"], mol, "位点核对后未能还原原图。" if factored else "环上键型变化后未能按原图还原。"))
                 continue
             if not limited and repeated and len(matches) == 1 and len(choices) > 1:
                 # At a single fixed placement, specified stereochemistry can

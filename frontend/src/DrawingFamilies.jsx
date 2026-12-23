@@ -271,7 +271,7 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
               <Mol compact monochrome smiles={option.landing_core} xSites={option.x_sites} alt={'连接图 '+option.landing_id}/>
             </div>}
             <div className="drawing-terms">
-              {bySite(option.assignments[sample]).map((term,i)=>
+              {bySite(option.assignments[sample]).filter(term=>!changedSites.size||differs(term)).map((term,i)=>
                 <div key={i} className={differs(term)?'drawing-difference':'drawing-common'}>
                   <Fragment {...{labels,rings,term}}/>
                 </div>)}

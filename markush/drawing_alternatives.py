@@ -63,6 +63,22 @@ def _tails(trial, edge):
     return tails
 
 
+def one_recut_source(group, options, edge, *, trace, key):
+    """Folding two labels does not by itself establish a common recut source."""
+    from rdkit import Chem
+
+    try:
+        tails = _tails({**group, "auto": dict(enumerate(options))}, edge)
+        return len(tails) == len(options) and len({
+            (combo_key(ordinary), Chem.MolToSmiles(fragment, isomericSmiles=True))
+            for ordinary, fragment in tails.values()
+        }) == 1
+    except (ValueError, RuntimeError, Stage1Conflict) as error:
+        if trace:
+            trace.error(key, "one_recut_source", error, stage="cut_review")
+        return False
+
+
 def _matches_cut(key, pair, edge):
     """A round trip cannot distinguish a terminal H from one borrowed further in."""
     near, far = pair
@@ -83,7 +99,7 @@ def _matches_cut(key, pair, edge):
             and any(a.GetAtomicNum() > 1 for a in end.GetNeighbors()))
 
 
-def _recuts(trial, requested=None):
+def _recuts(trial, requested=None, *, trace=None, stage="cut_review"):
     """Only offer the same operation on every row. A missing cut vetoes that operation."""
     core = molecule(trial["core"])
     edges = linked_r_chain(core)
@@ -94,7 +110,10 @@ def _recuts(trial, requested=None):
     near, far = (names[int(site[1:])] for site in (edge.near_site, edge.far_site))
     try:
         tails = _tails(trial, edge)
-    except (ValueError, RuntimeError):
+    except (ValueError, RuntimeError) as error:
+        if trace:
+            for identifier in trial["auto"]:
+                trace.error(identifier, "_tails", error, stage=stage)
         return
     if not tails:
         return
@@ -112,23 +131,26 @@ def _recuts(trial, requested=None):
                 assignments[identifier] = [*ordinary, f"{edge.near_site}={pair[0]}", f"{edge.far_site}={pair[1]}"]
             if assignments.keys() == trial["auto"].keys():
                 yield key, label, assignments
-        except (ValueError, RuntimeError):
-            continue
+        except (ValueError, RuntimeError) as error:
+            if trace:
+                trace.error(identifier, "_recuts", error, stage=stage)
 
 
-def reviewed_cuts(group, parts, input_key):
+def reviewed_cuts(group, parts, input_key, *, trace=None, key=None, stage="cut_review"):
     """Include valid alternatives for one row, including in mixed or partially solved batches."""
     options = [parts]
     seen = {combo_key(parts)}
     try:
-        for _, _, values in _recuts({**group, "auto":{"row":parts}}):
-            choice = values["row"]
+        for _, _, values in _recuts({**group, "auto":{key:parts}}, trace=trace, stage=stage):
+            choice = values[key]
             signature = combo_key(choice)
             if (signature not in seen and rebuild(group["core"],choice,x_sites=atom_variable_count(group),
                     atom_choices=group.get("atom_choices"), input_key=input_key) == input_key):
                 options.append(choice)
                 seen.add(signature)
-    except (ValueError,RuntimeError,Stage1Conflict):
+    except (ValueError, RuntimeError, Stage1Conflict) as error:
+        if trace:
+            trace.error(key, "reviewed_cuts", error, stage=stage)
         # One incomplete search cannot justify auto-filling any of its cuts.
         return [parts]
     return options
@@ -141,7 +163,7 @@ def _family(options):
                          for i, (key,label,values) in enumerate(options, 1)])
 
 
-def reopen_scope_family(group, auto, rows, history):
+def reopen_scope_family(group, auto, rows, history, *, trace=None):
     """Recover saved choices from fresh cuts, never by trusting fragments in history."""
     if not 1 <= len(auto) <= MAX_COMPARE_ROWS:
         return None
@@ -157,13 +179,15 @@ def reopen_scope_family(group, auto, rows, history):
     if not regular:
         return None
     options = [("conventional", "常规切法", regular)]
-    for key, label, terms in _recuts({**group, "auto":regular}):
+    for key, label, terms in _recuts({**group, "auto":regular}, trace=trace, stage="history"):
         try:
             if all(rebuild(group["core"], parts, x_sites=atom_variable_count(group),
                            atom_choices=group.get("atom_choices"), input_key=inputs[k]) == inputs[k] for k, parts in terms.items()):
                 options.append((key, label, terms))
-        except (ValueError, RuntimeError):
-            continue
+        except (ValueError, RuntimeError) as error:
+            if trace:
+                for identifier in terms:
+                    trace.error(identifier, "reopen_scope_family", error, stage="history")
     if len(options) == 1 or not all(
             any(list(combo_key(values[k])) == history[k]["chosen"] for _,_,values in options) for k in regular):
         return None

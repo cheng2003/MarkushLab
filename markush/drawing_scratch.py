@@ -195,6 +195,12 @@ def _inherit_slot(db, project, actor, batch, parent, revision, records, mode, re
             return
         job_id = enqueue(db, project, "stage1_draw", batch, rebound, key)
         db.execute("UPDATE jobs SET status='done',progress='已完成',result=? WHERE id=?", (job["result"],job_id))
+        # Only a proven title-only rebind can inherit the original observation.
+        saved_trace = db.execute("SELECT evidence FROM drawing_diagnostics WHERE job_id=?", (body.job_id,)).fetchone()
+        if saved_trace:
+            report = decode(saved_trace["evidence"])
+            report.update(revision=revision, reused_from=body.job_id)
+            db.execute("INSERT INTO drawing_diagnostics(job_id,evidence) VALUES(?,?)", (job_id, encode(report)))
         rebound_jobs[key, body.job_id] = job_id
     draft = body.model_copy(update=dict(expected_head=revision, job_id=job_id))
     _store(db, destination, draft, fingerprint(encode(rebound)+":"+job["result"]))

@@ -79,11 +79,13 @@ def _uncut_reference(group, edges, rows):
         if not atom.GetAtomicNum() and f"R{atom.GetAtomMapNum()}" in removed:
             core.RemoveAtom(atom.GetIdx())
     base = dict(group, core=serialize_draft_mol(core))
-    solved, pending = solve_rows(base, rows)
+    from .port_search import port_search
+    search = port_search(base)
+    solved, pending = solve_rows(base, rows, search=search)
     # Only a proven orbit of unnamed, interchangeable, achiral sibling ports
     # may supply a reference orientation. It is still an opt-in proposal.
     folded = collapse(base, rows, solved, pending)
-    return dict(base, assignments=solved), set(folded)
+    return dict(base, assignments=solved), set(folded) | (solved.keys() & search.reduced.keys() if search else set())
 
 
 def _split_values(parts, sites):
@@ -314,7 +316,7 @@ class BatchCuts:
                     raise CandidateSearchLimit("补充原切口候选达到上限。")
         return list(existing.values())
 
-    def prepare(self, auto, pending):
+    def prepare(self, auto, pending, *, trace=None):
         self.allowed = {}
         if not self.supported:
             self.skip["闭环或多锚点，请核对连接方向"] = [k for k,v in pending.items() if v["options"]]
@@ -337,7 +339,10 @@ class BatchCuts:
                     source, self.equivalent = _uncut_reference(self.group, self.chain, unresolved)
                     self.references = set(source["assignments"])
                     self.sources.update(dict.fromkeys(self.references, source))
-                except (ValueError, RuntimeError):
+                except (ValueError, RuntimeError) as error:
+                    if trace:
+                        for row in unresolved:
+                            trace.error(row["id"], "_uncut_reference", error, stage="batch")
                     # Optional proof only. Leave the original choices and diagnostics intact.
                     self.skip["原片段复核未完成"].extend(r["id"] for r in unresolved)
         for row in self.records:
@@ -356,8 +361,10 @@ class BatchCuts:
                         if len(options)<MAX_ROW_CHOICES and verified_cut(self.group,saved,row["key"],rebuild):
                             pending[key] = dict(options=[*options,saved], reason="原拆分已按本图重新还原，请核对。")
                             auto.pop(key,None)
-                    except (RuntimeError,ValueError):
-                        pass  # Leave the original unresolved diagnostic intact.
+                    except (RuntimeError, ValueError) as error:
+                        if trace:
+                            trace.error(key, "verified_cut", error, stage="batch")
+                        self.skip["原切口复核未完成"].append(key)
             if not options:
                 continue
             if key in self.history:
@@ -398,6 +405,8 @@ class BatchCuts:
                 if key in self.allowed and not self.allowed[key]:
                     raise ValueError("沿用上次切口后没有可用候选")
             except (ValueError,RuntimeError) as exc:
+                if trace:
+                    trace.error(key, "BatchCuts.prepare", exc, stage="batch")
                 self.paths.pop(key,None)
                 reason = ("联合成环或多端片段，请核对全部连接端" if isinstance(exc,NonIndependentFragment)
                           else "原切口或连接端未核完，需单独核对")

@@ -140,6 +140,28 @@ def install_batches(api, store, worker, current):
             access(db, project, user)
             return job_view(scoped(db, "jobs", project, job))
 
+    @api.get("/api/projects/{project}/jobs/{job}/drawing-diagnostics")
+    def drawing_diagnostics(project: str, job: str, line: int | None = None, user=Depends(current)):
+        from .stage1_decisions import decisions_for
+        with store.connection() as db:
+            access(db, project, user)
+            task = scoped(db, "jobs", project, job)
+            if task["kind"] != "stage1_draw":
+                raise HTTPException(404, "未找到手绘匹配任务。")
+            saved = db.execute("SELECT evidence FROM drawing_diagnostics WHERE job_id=?", (job,)).fetchone()
+            if not saved:
+                return dict(available=False, status=task["status"])
+            report = decode(saved["evidence"])
+            decisions = {d["id"]: d for d in decisions_for(db, report["revision"])}
+            if line is not None:
+                report["rows"] = [r for r in report["rows"] if r["line"] == line]
+            for row in report["rows"]:
+                if row["stages"][-1]["state"] == "protected":
+                    decision = decisions.get(row["id"])
+                    row["protection"] = (dict(kind=decision["kind"], revision=decision["source_revision"])
+                                         if decision else dict(kind="prior_scope", revision=report["revision"]))
+            return dict(available=True, job=job, **report)
+
     @api.post("/api/projects/{project}/jobs/{job}/retry", status_code=202)
     def retry_job(project: str, job: str, user=Depends(current)):
         with store.connection(write=True) as db:

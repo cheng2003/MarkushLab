@@ -110,6 +110,7 @@ def check_ownership(records, group, alignment):
     from .assignment_trace import input_assignment_trace
     from .stage1_candidates import solve_rows
     from .site_equivalence import collapse
+    from .port_search import port_search
     from .stage1_mutations import combo_key
 
     provisional = set(alignment.get("provisional_ids", ()))
@@ -123,7 +124,8 @@ def check_ownership(records, group, alignment):
     review, incomplete = [], []
     for offset in range(0, len(records), 32):
         batch = records[offset:offset+32]
-        solved, pending = solve_rows({**group, "assignments": {}}, batch)
+        search = port_search(group, preferred=group["assignments"])
+        solved, pending = solve_rows({**group, "assignments": {}}, batch, search=search)
         collapse(group, batch, solved, pending, preferred=group["assignments"])
         for record in batch:
             key = record["id"]

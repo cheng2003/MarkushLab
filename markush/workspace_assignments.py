@@ -161,8 +161,9 @@ def install_assignments(api, edits, current):
               or entry.get("disposition") != body.operation):
             raise HTTPException(409, "此行的排除或撤回记录已变化，请刷新核对表。")
         trial = catalog(dict(formula=_formula(group), records=[row], history=history, protected=[],
-                             pins=group.get("pins"), expected_head=revision if swap else None),
-                        keep_equivalent_choices=swap)
+                             pins=group.get("pins"), expected_head=revision if swap else None,
+                             matching_assignments={key: existing} if swap else None),
+                        keep_equivalent_choices=swap, swap_pair=body.pair if swap else ())
         trial["protected_ids"] = [r["id"] for r in records if r["id"] != key]
         selections = []
         if swap:

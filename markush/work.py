@@ -5,6 +5,7 @@ import threading
 
 from . import pdf_vision, stage1_assist
 from .chemistry import propose
+from .drawing_diagnostics import DrawingResult
 from .claim_coverage import (
     calculate, compare_prior, coverage_snapshot, groups_for_claim, independent_expanded, range_comparison,
     structure_delta,
@@ -170,7 +171,7 @@ class Worker:
 
     def _complete(self, row, payload, timing, output):
         job_id = row["id"]
-        result = output.result if isinstance(output, DocumentResult) else output
+        result = output.result if isinstance(output, (DocumentResult, DrawingResult)) else output
         with self.store.connection(write=True) as db:
             if not db.execute("SELECT 1 FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone():
                 return
@@ -180,6 +181,9 @@ class Worker:
                 job_documents.persist_document(db, row, payload, output)
             else:
                 job_structures.follow_up(db, row, payload, result)
+            if isinstance(output, DrawingResult):
+                db.execute("INSERT OR REPLACE INTO drawing_diagnostics(job_id,evidence) VALUES(?,?)",
+                           (job_id, encode(output.diagnostics)))
             update_timing(timing, "已完成", finished=True)
             db.execute("UPDATE jobs SET status='done',result=?,timing=?,error=NULL,progress='已完成' WHERE id=?",
                        (encode(result), encode(timing) if timing else None, job_id))
