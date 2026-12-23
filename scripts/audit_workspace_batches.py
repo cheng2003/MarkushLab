@@ -109,7 +109,13 @@ def audit_file(path):
         if "existing" in shelf:
             options.append(dict(shelf["existing"], group=groups[0]))
         top = min(options, key=lambda item: item["rank"], default={})
+        search = shelf.get("search", {})
         stats[goal] = dict(status=shelf["status"], limited=shelf["limited"], seconds=round(monotonic()-start, 1),
+                           search_ms=search.get("cumulative_ms"), budget=search.get("seconds"),
+                           reused_options=search.get("reused_options", 0),
+                           shortlist=[dict(id=item.get("id"), origin=item.get("origin"),
+                                           verified=len(item["verified"]), matched=len(item["matched"]),
+                                           ambiguous=len(item["ambiguous"])) for item in options],
                            forward=len(top.get("verified", [])), matched=len(top.get("matched", [])),
                            ambiguous=len(top.get("ambiguous", [])), pending=len(top.get("unresolved", [])),
                            equivalent=len(top.get("equivalent", [])),

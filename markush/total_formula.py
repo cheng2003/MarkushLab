@@ -274,13 +274,24 @@ def grown_reference_templates(mols, alignment, deadline, min_atoms=8, *, exclude
     reference = mols[alignment["reference_index"]]
     systems = ring_atom_systems(reference)
     blocked = {atom.GetIdx() for atom in reference.GetAtoms() if atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED}
+    checks = {}
     if exclude_stereo:
         for mol, maps in zip(mols, alignment["maps"], strict=True):
             stereo_atoms = {atom.GetIdx() for atom in mol.GetAtoms()
                             if atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED}
             stereo_atoms.update(index for bond in mol.GetBonds() if bond.GetStereo() != Chem.BondStereo.STEREONONE
                                 for index in (bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()))
-            blocked.update(source for mapping in maps for source, target in mapping.items() if target in stereo_atoms)
+            if require_alignment:
+                blocked.update(source for mapping in maps for source, target in mapping.items() if target in stereo_atoms)
+            elif stereo_atoms:
+                # The independent pass must not inherit exclusions from partial
+                # MCS mappings. Check the stereo atoms of each actual placement.
+                if mol is reference:
+                    blocked.update(stereo_atoms)
+                params = Chem.SubstructMatchParameters()
+                params.useChirality = True
+                params.setExtraFinalCheck(lambda _, match, avoided=stereo_atoms: avoided.isdisjoint(match))
+                checks[mol] = params
 
     def extract(indexes):
         selected = Chem.RWMol(reference)
@@ -296,7 +307,10 @@ def grown_reference_templates(mols, alignment, deadline, min_atoms=8, *, exclude
             if time.monotonic() >= deadline:
                 return False
             if not require_alignment:
-                if not mol.HasSubstructMatch(query, useChirality=True):
+                if mol in checks:
+                    if not mol.HasSubstructMatch(query, checks[mol]):
+                        return False
+                elif not mol.HasSubstructMatch(query, useChirality=True):
                     return False
                 continue
             matches = mol.GetSubstructMatches(query, uniquify=False, maxMatches=1024)
@@ -883,13 +897,15 @@ def search_templates(records, progress, *, deadline, deep=False, trace=None, pre
                 trace["filtered"] = trace.get("filtered", 0) + 1
                 continue
             trace["attempted"] = trace.get("attempted", 0) + 1
-            if len(attempted) < 1024:
-                attempted.append(signature)
             diag = {}
             try:
                 fitted = fit_explicit_layout(ordered, mols, core, deadline, alignment,
                                              atom_variants=kind == "variable", keep_bridge=kind == "bridge",
                                              diagnostics=diag, deep=deep)
+                # A timed-out fit has not had its turn. Keep its original
+                # priority on resume instead of demoting it below smaller cores.
+                if len(attempted) < 1024 and (fitted or time.monotonic() < deadline):
+                    attempted.append(signature)
                 if not fitted:
                     reason = "timeout" if time.monotonic() >= deadline else diag.get("reason")
                     if not reason or reason == "matched":

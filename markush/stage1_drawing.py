@@ -378,7 +378,7 @@ def catalog_version(formula):
     if core and has_adjacent_ports(core):
         version = f"{version}.adjacent1"
     if core and free_permutations(formula):
-        version = f"{version}.ports7"
+        version = f"{version}.ports8"
     if core and atom_variable_count(formula) and multi_anchor_ports(core):
         version = f"{version}.anchor1"
     if core:

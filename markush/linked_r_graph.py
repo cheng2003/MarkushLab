@@ -56,7 +56,27 @@ def _closure_ports_below(graph):
     return ports
 
 
-def graph_candidates(starting_values, graph, *, terminal_hydrogen=False, open_cycle=False):
+def _zero_cuts(fragment, edge, zero_sites):
+    """Split on an exterior port only when that end can be a zero-length chain."""
+    from .linked_topology import cut_bond_pair, hydrogen_cut_pairs
+
+    if edge.bond_type != "SINGLE":
+        return
+    for port in fragment.GetAtoms():
+        if port.GetAtomicNum() or port.GetDegree() != 1:
+            continue
+        near = port.GetAtomMapNum() == edge.anchor
+        site = edge.near_site if near else edge.far_site
+        if zero_sites.get(site) == 2 and str(port.GetBonds()[0].GetBondType()) == "SINGLE":
+            pair = cut_bond_pair(fragment, port.GetBonds()[0].GetIdx(), edge)
+            if pair:
+                yield pair
+    if zero_sites.get(edge.far_site) == 1:
+        yield from hydrogen_cut_pairs(fragment, edge, [a.GetIdx() for a in fragment.GetAtoms()
+                                                       if a.GetAtomicNum() > 1 and a.GetTotalNumHs()])
+
+
+def graph_candidates(starting_values, graph, *, terminal_hydrogen=False, open_cycle=False, zero_sites=None):
     """Cut a rooted fragment into the connected components of the variable graph."""
     edges = graph.edges
     sites = chain_sites(edges)
@@ -92,6 +112,9 @@ def graph_candidates(starting_values, graph, *, terminal_hydrogen=False, open_cy
             if fragment is None:
                 continue
             options = split_fragments(fragment, edge, allow_hydrogen=terminal_hydrogen and edge.far_site not in parents)
+            if zero_sites:
+                for near, far in _zero_cuts(fragment, edge, zero_sites):
+                    options.setdefault(near, set()).add(far)
             for near, distal in options.items():
                 for far in distal:
                     far_ports = [atom.GetAtomMapNum() for atom in molecule(far).GetAtoms() if not atom.GetAtomicNum()]

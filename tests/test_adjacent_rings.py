@@ -82,6 +82,18 @@ def test_real_edge_and_side_branches_survive(core, original, size, bond):
     check_figure(molecule(ring["figure"]), original, size=size)
 
 
+def test_remote_stereo_does_not_trigger_full_cip_for_unmarked_anchors(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("unmarked anchor configuration does not need whole-product CIP labels")
+
+    monkeypatch.setattr(Chem, "FindMolChiralCenters", unexpected)
+    for original in ("NC1C(C#N)[C@H](C)CO1", "NC1C(C#N)[C@@H](C)CO1"):
+        _, _, trial = trial_for(ADJACENT, [original])
+        ring = trial_ring(trial, "001")
+        assert ring["configurations"] == []
+        check_figure(molecule(ring["figure"]), original)
+
+
 def test_other_topologies_do_not_become_adjacent():
     for core, term in [
         (series("same")[0], "[*:4]CC[*:5]"),

@@ -308,6 +308,96 @@ def _consistent_stereo(group, row, options, maps):
     return True
 
 
+def _bridge_signature(projected, labels):
+    """Compare physical sources and labelled paths, ignoring only sibling numbering."""
+    result, ports = [], Counter()
+    bridge = False
+    for part in projected:
+        if part["kind"] == "absent" and part["alignment"] == "not_applicable":
+            # A vacant aromatic N site stays fixed, it is never a movable H.
+            result.append((part["term"], (), (), ()))
+            continue
+        if part["alignment"] != "unique":
+            return None
+        term = part["term"]
+        if not is_atom_variable(term):
+            mol = molecule(term)
+            if not mol or len(Chem.GetMolFrags(mol)) != 1:
+                return None
+            ends = [a for a in mol.GetAtoms() if not a.GetAtomicNum()]
+            sites = [a.GetAtomMapNum() for a in ends]
+            ports.update(sites)
+            renamed = [labels.get(i, i) for i in sites]
+            # Two ends on the same anchor describe a ring direction, not
+            # independent sibling labels. Never quotient that orientation here.
+            if len(set(renamed)) != len(sites) or len(part["attachment_atoms"]) != len(sites):
+                return None
+            if len(sites) > 1 and any(i in labels for i in sites):
+                bridge = True
+            for atom, label in zip(ends, renamed, strict=True):
+                atom.SetAtomMapNum(label)
+            term = Chem.MolToSmiles(mol, isomericSmiles=True)
+        result.append((term, tuple(part["atom_indices"]), tuple(part["bond_indices"]),
+                       tuple(part["attachment_atoms"])))
+    if bridge and all(ports[i] == 1 for i in labels):
+        return tuple(sorted(result))
+
+
+def _bridge_choices(group, row, item, maps, preserved):
+    """Prefer complete isomeric cuts to a different landing needing input-only stereo.
+
+    A normal bridge can use one of two interchangeable labels at each end.
+    Keep the endpoint atoms, oriented fragment, X values and every actual cut.
+    The raw/manual solver still exposes the original choices.
+    """
+    opts = item["options"]
+    if (not maps or item.get("unsplit") or group.get("pins") or group.get("sub_definitions")
+            or group.get("combinations") is not None or not any(t.count("*") > 1 for t in opts[0])
+            or any(LINKED_R_VALUE.fullmatch(t) for parts in opts for t in parts)):
+        return None
+    labels = {i: min(m[i] for m in maps) for i in maps[0]}
+    # Do not prefer a bridge over a genuinely different unbridged cut.
+    if not all(any(t.count("*") > 1 and any(int(n) in labels for n in re.findall(r":(\d+)\]", t))
+                   for t in parts) for parts in opts):
+        return None
+    canonical = dict(row, raw=row["key"])
+    atoms = set(range(molecule(row["key"]).GetNumAtoms()))
+    cuts, direct, dependent = defaultdict(list), set(), set()
+    placements, inherited = set(), set()
+    for parts in opts:
+        proof = {}
+        if rebuild(group["core"], parts, x_sites=atom_variable_count(group),
+                   atom_choices=group.get("atom_choices"), input_key=row["key"], evidence=proof) != row["key"]:
+            return None
+        projected = _projection(canonical, group, parts)
+        if not projected or any(t["alignment"] != "unique" for t in projected if t["kind"] != "absent"):
+            return None
+        outside = {i for t in projected if t["kind"] not in ("atom", "absent") for i in t["atom_indices"]}
+        placement = tuple(sorted(atoms - outside))
+        variables = tuple(sorted(t for t in parts if is_atom_variable(t)))
+        if proof.get("centers"):
+            inherited.add(placement)
+            dependent.add(variables)
+            continue
+        token = _bridge_signature(projected, labels)
+        if not token:
+            return None
+        cuts[token].append(parts)
+        placements.add(placement)
+        direct.add(variables)
+    # A row-specific rescue is still needed if it is the only evidence for
+    # an X choice. Unexplained alignments and saved orientations stay manual.
+    if (not cuts or not any(len(c) > 1 for c in cuts.values())
+            or not dependent <= direct or inherited & placements
+            or not {tuple(a) for a in item.get("alignments", ())} <= placements | inherited
+            or (preserved and not any(combo_key(p) == preserved for c in cuts.values() for p in c))):
+        return None
+    chosen = [min(c, key=lambda p: (combo_key(p) != preserved, combo_key(p))) for c in cuts.values()]
+    if len(chosen) == len(opts) or not all(_projected(row, group, parts) for parts in chosen):
+        return None
+    return chosen, sorted(placements)
+
+
 def _row_maps(maps, options):
     """A multi-anchor fragment binds only the sites it actually touches."""
     blocked = set()
@@ -470,8 +560,22 @@ def collapse(group, records, auto, pending, *, protected=(), preferred=None, req
         if key in protected and not prior:
             skip("history_protected")
             continue
-        function = "_row_maps"
         try:
+            if not keep_manual and key not in protected and siblings and maps is siblings:
+                function = "_bridge_choices"
+                original = (preferred or {}).get(key)
+                bridge = _bridge_choices(group, row, item, siblings, combo_key(original) if original else None)
+                if bridge:
+                    representatives, placements = bridge
+                    if len(representatives) == 1:
+                        auto[key] = representatives[0]
+                        del pending[key]
+                        folded.append(key)
+                    else:
+                        item.update(options=representatives, folded_ports=True,
+                                    alignments=placements if len(placements) > 1 else [])
+                    continue
+            function = "_row_maps"
             local = _row_maps(maps, opts)
             if multiple and local:
                 function = "_projection"

@@ -165,8 +165,13 @@ def adjacent_ring(core, term, pair, group, checked, identifier, expected):
             cuts.append(edge)
             outside.append(dict(index=idx, element=element, map=len(cuts), slot=f"R{site}", label=labels[site]))
     figure = _cut_figure(product, keep, cuts, centers)
-    chirality = dict(Chem.FindMolChiralCenters(product, force=True, includeUnassigned=False,
-                                               useLegacyImplementation=False))
+    # Only the two anchors can contribute a displayed configuration. Assigning
+    # CIP labels across a large fused product for every cut can be very costly.
+    # The full stereochemical identity check above is unconditional.
+    chirality = {}
+    if any(product.GetAtomWithIdx(i).GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED for i in centers):
+        chirality = dict(Chem.FindMolChiralCenters(product, force=True, includeUnassigned=False,
+                                                   useLegacyImplementation=False))
     configurations = [f"{labels[s]} ({chirality[i]})" for s, i in zip(sites, centers) if i in chirality]
     from .chem_depiction import fragment_endpoint_order
     order = fragment_endpoint_order(figure) if outside else ()

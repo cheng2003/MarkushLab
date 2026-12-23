@@ -9,7 +9,7 @@ import time
 from rdkit import Chem, rdBase
 
 from .chemistry import (
-    draft_smiles_molecule,
+    draft_smiles_molecule, chain_length_sites, validate_chain_terms,
     linked_r_layout,
     linked_r_outer_bonds,
     molecule,
@@ -166,7 +166,7 @@ def _prepare_core(core, layout=None):
         })
 
     return {
-        "expand": _network_expander(networks, layout, outer),
+        "expand": _network_expander(networks, layout, outer, core),
         "bare": bare,
         "bare_bonds": bare_bonds,
         "components": components,
@@ -178,11 +178,13 @@ def _prepare_core(core, layout=None):
     }
 
 
-def _network_expander(networks, layout, outer):
+def _network_expander(networks, layout, outer, core):
     """Split an exterior component only after locating all its scaffold anchors together."""
     from .linked_r_graph import graph_candidates
     from .linked_solver import chain_sites
 
+    lengths = chain_length_sites(core)
+    zero = {f"R{i}": degree for i, (low, _, degree) in lengths.items() if not low}
     grouped = {n.root:n for n in networks if n.graph.edges}
     if not grouped:
         return None
@@ -194,15 +196,19 @@ def _network_expander(networks, layout, outer):
         local = {k: layout[k] for k in sites}
         start = (value, *("" for _ in graph.edges))
         for terminal in (False, True):
-            cuts, _ = graph_candidates(start, graph, terminal_hydrogen=terminal, open_cycle=bool(graph.closures))
+            cuts, _ = graph_candidates(start, graph, terminal_hydrogen=terminal, open_cycle=bool(graph.closures),
+                                       zero_sites=zero)
             accepted = []
             for cut in cuts:
                 parts = dict(zip(sites, cut, strict=True))
                 try:
                     validate_linked_r_values(local, parts, outer)
-                except LinkedValueMismatch:
+                    terms = tuple(f"{k}={v}" for k,v in parts.items())
+                    if lengths:
+                        validate_chain_terms(core, terms)
+                except (LinkedValueMismatch, ChemicalExclusion):
                     continue
-                accepted.append(tuple(f"{k}={v}" for k,v in parts.items()))
+                accepted.append(terms)
             if accepted:
                 return tuple(accepted)
         return ()

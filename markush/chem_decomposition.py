@@ -134,7 +134,7 @@ def instantiate_chain_sites(core, chain_choices, layout):
 
 
 def decompose_chain_length_core(records, core_text, *, name="系列", selected_ids=None,
-                                x_sites=0, atom_choices=None, max_trials=64, collect_choices=False, join=rebuild):
+                                x_sites=0, atom_choices=None, max_trials=64, collect_choices=False, join=rebuild, search=None):
     """Keep every verified allocation until the length search proves uniqueness."""
     from .stage1_mutations import combo_key
 
@@ -146,9 +146,16 @@ def decompose_chain_length_core(records, core_text, *, name="系列", selected_i
         return decompose(records, core_text, name=name, selected_ids=selected_ids,
                          collect_choices=collect_choices, join=join)
     layout = linked_r_layout(core)
-    if any(site not in {f"R{num}" for num in chain_sites} for site in layout):
-        raise ValueError("可变碳链暂不支持与其他相连 R 位同时自动拆分，请先分别核对。")
     canonical_core = serialize_draft_mol(core)
+    lengths = {f"R{i}" for i in chain_sites}
+    if layout.keys() - lengths or any(p["atom_index"] is None for ports in layout.values() for p in ports):
+        # Collapsing a chain in isolation loses the internal port numbers of
+        # adjacent networks. Locate all boundaries on the original scaffold.
+        from .standalone_sites import decompose_on_scaffold
+        return decompose_on_scaffold(records, canonical_core, molecule(canonical_core), None,
+                                     lambda parts, key: join(canonical_core, parts, input_key=key,
+                                                             x_sites=x_sites, atom_choices=atom_choices),
+                                     name=name, selected_ids=selected_ids, search=search)
     rows = [row for row in records if not row["problems"] and (selected_ids is None or row["id"] in selected_ids)]
     site_items = sorted(chain_sites.items())
     ranges = [range(low, high + 1) for _, (low, high, _) in site_items]
@@ -278,7 +285,7 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
         raise ValueError("无法解析候选骨架 SMILES。请检查括号配对与键型，R 位可写作 [*:1]、[R1]、R1 或 *。")
     if chain_length_sites(core):
         return decompose_chain_length_core(records, serialize_draft_mol(core), name=name, selected_ids=selected_ids,
-                                           collect_choices=collect_choices, join=join)
+                                           collect_choices=collect_choices, join=join, search=search)
     if linked_r_layout(core):
         from .linked_topology import UnsupportedLinkedTopology, linked_r_graph
         from .linked_r_graph import decompose_linked_graph

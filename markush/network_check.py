@@ -5,7 +5,7 @@ from contextvars import ContextVar
 
 from rdkit import Chem
 
-from .chemistry import (atom_variable_count, chain_length_sites, core_site_labels, draft_attachment_atoms,
+from .chemistry import (atom_variable_count, core_site_labels, draft_attachment_atoms,
                         linked_r_layout, molecule)
 from .linked_topology import UnsupportedLinkedTopology, variable_networks
 
@@ -66,10 +66,6 @@ def inspect_network(formula):
     else:
         for n in networks:
             groups.append(describe(n.sites, len(n.attachments), "chain" if n.graph.edges else "bridge"))
-        lengths = {f"R{i}" for i in chain_length_sites(core)}
-        if lengths and set(layout) - lengths:
-            groups.sort(key=lambda g: not lengths.intersection(g["sites"]))
-            blocked = "可变碳链与其他相连变量暂不能联合拆分。请核对链长范围和两端的连接，保留原图另行处理。"
         ordinary = [k for k in sites if k not in layout]
         if ordinary:
             groups.append(describe(ordinary, len(ordinary), "terminal"))

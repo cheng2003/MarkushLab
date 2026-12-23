@@ -4,6 +4,7 @@ from time import monotonic
 from rdkit import Chem, rdBase
 
 from .chemistry import atom_variable_count, core_site_labels, molecule, x1_atom
+from .stage1_candidates import scaffold_query
 from .storage import encode, fingerprint
 from .total_formula import propose_total_formula
 from .workspace_compare import align, recommend, valid_rows, Selection, Experiment
@@ -62,12 +63,16 @@ def search_budget(rows, groups, *, single, extended):
     return seconds if single else min(12, max(3, seconds // 5))
 
 
+def _incomplete(item):
+    return sum(r["code"] in ("search_limited", "calculation_failed", "ownership_pending")
+               for r in item["unresolved"])
+
+
 def rank_option(item, valid):
     """All keys sort ascending. Only actual reconstructible IDs count."""
     n = len(item["verified"])
     determined = len(item["matched"])
-    incomplete = sum(r["code"] in ("search_limited", "calculation_failed", "ownership_pending")
-                     for r in item["unresolved"])
+    incomplete = _incomplete(item)
     tier = 0 if determined == valid else 1 if n == valid else 2 if n else 3
     # Compare writing effort only at equal reconstruction and ownership.
     # Missing measurements must not beat a measured zero.
@@ -77,6 +82,34 @@ def rank_option(item, valid):
             fragments.get("max_per_site", 10**9), -item["rings"], item.get("outside_max", 0),
             item.get("outside_mean", 0), -item["fixed"], item["variables"],
             -_explicit_sites(item["group"])]
+
+
+def _alternatives(candidate):
+    for alternative in candidate.get("alternatives", [])[:2]:
+        if len(alternative.get("groups", [])) == 1:
+            yield alternative["groups"][0]
+
+
+def _broad_alternative(candidates, seen, targets, best):
+    """Reserve at most one exact check for a cut that could improve partial coverage."""
+    if best == len(targets):
+        return None
+    priority, selected = None, None
+    for candidate in candidates:
+        for group in _alternatives(candidate):
+            key = signature(group)
+            if key in seen or not geometry(group)["variables"]:
+                continue
+            query = scaffold_query(group)
+            # A hit ignores bond order, R placement and stereochemistry. Only
+            # collect() can award coverage, after the normal inverse check.
+            possible = sum(mol.HasSubstructMatch(query) for mol in targets)
+            if possible <= best:
+                continue
+            rank = (-possible, -len(group.get("assignments", {})), key)
+            if priority is None or rank < priority:
+                priority, selected = rank, group
+    return selected
 
 
 def compare_designs(rows, candidates, progress, *, goal="balanced", extended=False, previous=None):
@@ -99,7 +132,10 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
     # Reserve a useful final pass even if an indivisible verification overran.
     seconds = max(min(allowance, 5), allowance - spent // 1000)
     seen, pool = set(), []
-    heavy = {r["id"]: molecule(r["key"]).GetNumHeavyAtoms() for r in valid}
+    targets = [molecule(r["key"]) for r in valid]
+    heavy = {r["id"]: mol.GetNumHeavyAtoms() for r, mol in zip(valid, targets, strict=True)}
+    prior = (previous or {}).get("options", [])
+    reused = 0
     if len(groups) == 1:
         seen.add(signature(groups[0]))
         if structural:
@@ -114,11 +150,20 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
                     return output
 
     def collect(group, origin, summary=None, *, witness=None):
+        nonlocal reused
         formula = _labels(group)
         key = signature(formula)
         if key in seen or not geometry(formula)["variables"]:
             return
         seen.add(key)
+        # previous_run binds the shelf to the algorithm and ordered batch.
+        # Reuse only an identical labelled cut, never a renumbered signature
+        # or an unfinished inverse search. A new witness is checked afresh.
+        if summary is None and not witness:
+            summary = next((old for old in prior if _labels(old["group"]) == formula
+                            and not _incomplete(old)), None)
+            if summary is not None:
+                reused += 1
         if summary is None:
             summary, _, _ = evaluate(formula, valid)
         ids = summary["matched"]
@@ -182,13 +227,20 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
             if focus:
                 _, _, _, larger = max(focus, key=lambda x: (x[0]*x[1], x[0], x[1], x[2]))
                 collect(larger, "保留较大母核的系列")
+    if single:
+        # The primary and larger series can consume the entire soft budget.
+        # Give one promising alternative the same protection on slow machines.
+        known = pool + prior + ([output["existing"]] if "existing" in output else [])
+        best = max((len(item["verified"]) for item in known), default=0)
+        broad = _broad_alternative(candidates, seen, targets, best)
+        if broad:
+            collect(broad, "备选切分位置")
     for candidate in candidates:
         if len(pool) >= 4 or monotonic()-start > seconds:
             output["limited"] = True
             break
-        for alternative in candidate.get("alternatives", [])[:2]:
-            if len(alternative.get("groups", [])) == 1:
-                collect(alternative["groups"][0], "备选切分位置")
+        for alternative in _alternatives(candidate):
+            collect(alternative, "备选切分位置")
 
     progress("复核代表分子切口和整批逐条还原")
     try:
@@ -210,10 +262,10 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
 
     if "search" in output:
         output["search"].update(cumulative_ms=spent + round((monotonic()-start)*1000),
-                                target_seconds=allowance)
+                                target_seconds=allowance, reused_options=reused)
     # An extension augments the previous verified shortlist even if a new
     # strategy times out. Its source is checked by workspace_runs.previous_run.
-    for old in (previous or {}).get("options", []):
+    for old in prior:
         repeated = next((p for p in pool if p["id"] == old["id"]), None)
         if repeated is None or old["rank"] < repeated["rank"]:
             if repeated:

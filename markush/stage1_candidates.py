@@ -408,8 +408,7 @@ def _x_options(target, query, columns, domains):
     return tuple(sorted(options))
 
 
-def solve_rows(group, records, *, trace=None, search=None):
-    """Keep ambiguous alignments separate from unique solutions, even across X choices."""
+def _scaffold_parts(group):
     count = atom_variable_count(group)
     choices = group.get("atom_choices")
     core = molecule(group["core"])
@@ -417,6 +416,18 @@ def solve_rows(group, records, *, trace=None, search=None):
         raise ValueError("当前通式无法解析。")
     positions = atom_variable_positions(core, count, atom_choices=choices) if count else {}
     domains = [(choices or {}).get(f"X{i}", ("CH","N")) for i in range(1, count+1)]
+    return core, positions, domains
+
+
+def scaffold_query(group):
+    """Relaxed heavy-atom query for scheduling only, never proof of a match."""
+    query, _ = _x_query(*_scaffold_parts(group))
+    return query
+
+
+def solve_rows(group, records, *, trace=None, search=None):
+    """Keep ambiguous alignments separate from unique solutions, even across X choices."""
+    core, positions, domains = _scaffold_parts(group)
     rows = {r["id"]:r for r in records if not r["problems"]}
     if not rows:
         return {}, {}
