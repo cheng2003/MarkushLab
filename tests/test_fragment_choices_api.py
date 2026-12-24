@@ -132,3 +132,46 @@ def test_book_scope_legacy_jobs_and_commit_evidence_change(lab):
     assert client.post(path + "/apply", json=dict(expected_head=None, preview_id=preview["preview_id"],
                        confirmed=True)).status_code == 409
     assert not client.get(root).json()["project"]["head_id"]
+
+
+def test_position_pick_preserves_provenance_without_teaching(lab):
+    client, root, path, draw = start(lab)
+    body, trial, menu = draw(None)
+    rule, = trial["position_choices"]
+    batch = choose(trial, menu["fragments"][0], 2)
+    selected = {key: entry["option"] for entry in batch["selections"] for key in entry["ids"]}
+    assert selected == rule["options_by_id"]
+    ids = sorted(selected)[:-1]
+    marker = dict(strategy=rule["id"], ids=ids)
+    # A deliberate choice can match the position exactly and still be the only lesson.
+    request = dict(body, selections=batch["selections"], position_pick=marker)
+    other = choose(trial, menu["fragments"][0], 1)
+    for changed in [dict(position_pick=dict(marker, strategy="obsolete")),
+                    dict(position_pick=dict(marker, ids=ids+ids[:1])),
+                    dict(position_pick=dict(marker, ids=["missing"])),
+                    dict(selections=other["selections"]),
+                    dict(learned_ids=ids[:1]), dict(fragment_picks=batch["fragment_picks"])]:
+        reply = client.post(path+"/preview", json={**request, **changed})
+        assert reply.status_code == 409
+    partial = choose(trial, menu["fragments"][0], 2, ids)
+    lesson = dict(body, selections=partial["selections"], position_pick=marker, example_ids=ids[:1])
+    assert client.post(path+"/learn", json=lesson).status_code == 409
+    preview = post(client, path+"/preview", json=request)
+    assert preview["strict"]["drawing_summary"]["batch_sources"] == dict.fromkeys(ids, "按位置批选")
+    rev = commit(client, path, None, preview)
+    base = root + "/revisions/" + rev + "/workspace/variables"
+    data = client.get(base).json()
+    item, = data["fragment_sets"]
+    plan, = item["plans"]
+    assert {s["id"]: s["origin"] for s in plan["sources"]} == {
+        **dict.fromkeys(ids, "按位置批选"), "012": "人工选择"}
+    from io import BytesIO
+    from docx import Document
+    doc = client.post(base+"/word", json=dict(digest=data["digest"],
+                      variables=[v["key"] for v in data["variables"]], editable=True))
+    assert doc.is_success
+    notes = [p.text for p in Document(BytesIO(doc.content)).paragraphs if "按位置批选" in p.text]
+    assert notes == ["人工选择 012　按位置批选 " + "、".join(ids)]
+    _, again, _ = draw(rev)
+    assert sorted(again["previous_batch_ids"]) == ids
+    assert "012" in again["undoable_ids"]

@@ -531,7 +531,8 @@ def batch_sources(trial, body):
     if getattr(body, "fragment_picks", None) or getattr(body, "fragment_redo", None):
         from .fragment_choices import validate
         fragment_sources = validate(trial, body)
-    if not body.batches and not body.learned_ids:
+    position = getattr(body, "position_pick", None)
+    if not body.batches and not body.learned_ids and not position:
         return fragment_sources
     plans = {p["id"]:p for p in trial.get("batch_cuts",{}).get("plans",())}
     picks = {k:p.option for p in body.selections for k in p.ids} if hasattr(body,"selections") else None
@@ -542,6 +543,13 @@ def batch_sources(trial, body):
     if len(learned) != len(body.learned_ids) or any(not selected.get(k) for k in learned):
         raise Stage1Conflict("批量填入的编号与选择不符，请重新核对。")
     sources = {**fragment_sources, **{k:"按拆分规则批量填入" for k in sorted(learned)}}
+    if position:
+        rule = next((p for p in trial.get("position_choices", ()) if p["id"] == position.strategy), None)
+        for key in position.ids:
+            if (not rule or key in sources or key not in rule["options_by_id"]
+                    or selected.get(key) != rule["options_by_id"][key]):
+                raise Stage1Conflict("按位置批选与本次选中的编号或归属不符，请重新核对。")
+            sources[key] = "按位置批选"
     for batch in body.batches:
         plan = plans.get(batch.strategy)
         for key in batch.ids:
@@ -693,7 +701,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     if body.scope_option:
         if trial.get("positions"):
             raise Stage1Conflict("可变位点请按实际命中的连接图核对范围。")
-        if body.batches or body.learned_ids or body.fragment_picks:
+        if body.batches or body.learned_ids or body.fragment_picks or body.position_pick:
             raise Stage1Conflict("整批切法不能与另一种范围方案同时采用。")
         from .drawing_alternatives import scope_plan
         return scope_plan(batch, previous, records, prior, history, decisions, trial, body)

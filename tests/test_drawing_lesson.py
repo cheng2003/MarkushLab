@@ -113,3 +113,28 @@ def test_model_unavailable_or_permissions_changed(project_client, monkeypatch):
         return '{"R17":["仅醚氧"]}',{}
     monkeypatch.setattr(workbuddy_sdk,"complete",changed)
     assert client.post(path+"/learn",json=data).status_code==409
+
+
+def test_deadline_is_not_an_ambiguous_cut_or_a_partial_lesson(project_client, monkeypatch):
+    from markush import drawing_lesson
+    client, _, path, _, t, data = lesson(project_client)
+    measure = drawing_lesson.measure_options
+    # An interrupted block has no usable menu, even when the example was supplied.
+    with monkeypatch.context() as patch:
+        clock = iter((0, 41))
+        patch.setattr(drawing_lesson, "monotonic", lambda: next(clock))
+        patch.setattr(drawing_lesson, "measure_options", lambda *a, **kw: {})
+        plan = good(client.post(path+"/learn", json=data))
+        assert "超时" in plan["warning"] and "未填入" in plan["warning"]
+        assert "picks" not in plan and "ids" not in plan
+
+    # Rows in earlier complete blocks remain usable. Timed-out rows are accounted
+    # for separately from rejected or chemically ambiguous matches.
+    def partial(trial, ids):
+        return measure(trial, ids-{"M3"}, float("inf")), {"M3"}
+
+    monkeypatch.setattr(drawing_lesson, "_measure", partial)
+    plan = good(client.post(path+"/learn", json=data))
+    assert plan["ids"] == ["M1", "M2"] and plan["remaining"] == 3
+    assert [ids for reason, ids in plan["reasons"].items() if "超时" in reason] == [["M3"]]
+    assert sorted(k for ids in plan["reasons"].values() for k in ids) == ["M3", "M4", "M5"]

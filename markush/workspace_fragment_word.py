@@ -67,9 +67,11 @@ def append_fragments(doc, draw, selection):
             line(f"切法 {i} · {len(rows)} 次 · 编号 {ids}")
             line(_locations(rows))
             notes = []
-            for label in ("锁定", "人工选择", "批量应用"):
+            for label in ("锁定", "人工选择", "按位置批选", "批量应用"):
                 subset = [r["id"] for r in rows if (r["locked"] if label == "锁定" else r["origin"] == label)]
-                if subset and (label != "批量应用" or len(subset) < len(rows)):
+                if label == "按位置批选" and len(subset) == len(rows):
+                    notes.append(label)
+                elif subset and (label != "批量应用" or len(subset) < len(rows)):
                     notes.append(label+" "+"、".join(subset))
             if notes:
                 line("　".join(notes))

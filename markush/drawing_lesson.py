@@ -19,6 +19,7 @@ def _measure(trial, ids):
     # Keep a whole menu together. A timed out or untraceable menu cannot yield a pick.
     deadline = monotonic() + 40
     rows, block, count = {}, set(), 0
+    unchecked = set(ids)
     for family in trial["families"]:
         for key in family["ids"]:
             if key not in ids:
@@ -28,12 +29,15 @@ def _measure(trial, ids):
             if count >= 400:
                 ai_preview.checkpoint()
                 rows.update(measure_options(trial, block, deadline, limit=count))
-                block, count = set(), 0
                 if monotonic() >= deadline:
-                    return rows
+                    return rows, unchecked - rows.keys()
+                unchecked.difference_update(block)
+                block, count = set(), 0
     if block:
         rows.update(measure_options(trial, block, deadline, limit=count))
-    return rows
+        if monotonic() >= deadline:
+            return rows, unchecked - rows.keys()
+    return rows, set()
 
 
 def _words(facts):
@@ -131,7 +135,9 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
     if resolved is None or needs_separate_choices(resolved):
         return {"warning":"要求含未知位置、例外或分情况条件，请先分开处理。"}
     eligible = set(trial["cut_ids"]) | set(trial.get("reviewed_cut_ids", ()))
-    rows = _measure(trial, (targets | examples) & eligible)
+    rows, timed_out = _measure(trial, (targets | examples) & eligible)
+    if examples & timed_out or (targets & timed_out and not targets.intersection(rows)):
+        return {"warning": f"核对切口超时，{len(timed_out)} 条尚未核完。本次未填入，请重试或逐条核对。"}
     if not examples <= rows.keys():
         return {"warning":"部分示范涉及骨架归属或没有完整切口，无法推广。"}
     if not targets.intersection(rows):
@@ -179,6 +185,9 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
     reasons = defaultdict(list)
     for key in sorted(examples | targets):
         ai_preview.checkpoint()
+        if key in timed_out:
+            reasons["核对切口超时，请重试或逐条核对"].append(key)
+            continue
         if key not in rows:
             reasons["需单独核对骨架或切口"].append(key)
             continue

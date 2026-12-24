@@ -120,6 +120,7 @@ class DrawingChoice(Strict):
 
 
 class DrawingPreview(DrawingAssist):
+    position_pick: DrawingBatch | None = Field(None, exclude_if=lambda v: v is None)
     fragment_picks: list[FragmentPick] = Field(default_factory=list, max_length=1000, exclude_if=lambda v: not v)
     learned_ids: list[str] = Field(default_factory=list, max_length=1000, exclude_if=lambda ids: not ids)
     batches: list[DrawingBatch] = Field(default_factory=list, max_length=1000)

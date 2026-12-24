@@ -161,6 +161,7 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
     }
     const manual = selections.reduce((sum,item)=>sum+item.ids.length,0)
     const selection = {selections,excluded_ids:excludedIds,undo_ids:[...undo],lock:lock&&manual>0,instruction:trial.instruction}
+    if(affected.length)selection.position_pick={strategy:selected.id,ids:affected}
     if(fragments.active)selection.fragment_picks=fragments.picks
     if(active.length)selection.batches=active
     const applied=[...learned].filter(available)
@@ -200,7 +201,8 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
     }
   })
   const base = {expected_head:expectedHead,job_id:jobId,selections,excluded_ids:excludedIds,
-    undo_ids:[...undo],held_ids:[...new Set([...individual.keys(),...fragments.reserved])],batches:selection.batches,learned_ids:selection.learned_ids}
+    undo_ids:[...undo],held_ids:[...new Set([...individual.keys(),...fragments.reserved])],
+    batches:selection.batches,learned_ids:selection.learned_ids,position_pick:selection.position_pick,fragment_picks:selection.fragment_picks}
   const unchanged = !fragments.active&&!resume&&individual===initial&&!position&&!batches.length&&!undo.size&&!lock&&
     excluded.size===result.excluded_ids.length&&result.excluded_ids.every(k=>excluded.has(k))
   const reportSummary=unchanged&&trial.report?.drawing_summary

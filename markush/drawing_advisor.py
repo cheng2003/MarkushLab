@@ -132,6 +132,7 @@ class DrawingTools(CutEvidence):
         """Generalize explicit examples within this drawing, never as a new positive lesson."""
         body, trial = self.body, self.drawing
         if (body.instruction.strip() or body.lock or body.undo_ids or self.positions or body.batches
+                or body.position_pick or body.fragment_picks or body.learned_ids
                 or set(trial.get("previous_batch_ids",())).intersection(self.selected)
                 or not body.selections or not self.eligible):
             return None
