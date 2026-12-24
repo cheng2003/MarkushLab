@@ -1,7 +1,6 @@
 """User-drawn batch proposals. A selection names server-verified candidates, never raw fragments."""
 from collections import defaultdict
 from copy import deepcopy
-import json
 from math import prod
 
 from markush.chemistry import atom_variable_count, is_atom_variable, molecule, rebuild, split_linked_r_values
@@ -13,13 +12,10 @@ from markush.substituents.matching.candidates import MAX_X_COMBINATIONS, drawing
 from markush.revisions.changes import Stage1Conflict, edit_alignment, normalize_evidence, summarize_change
 from markush.revisions.decisions import check_plan_constraints
 from markush.revisions.mutations import combo_key
-from markush.storage import decode, digest, encode
+from markush.infrastructure.serialization import decode, digest, encode
+from .identity import canonical_formula as _formula, drawing_key, value_digest as _hash
 
 DRAW_VERSION = 9  # Expanded linked-cut catalog. Never reuse a pre-expansion drawing job.
-
-
-def _hash(value):
-    return digest(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",",":")).encode())
 
 
 def _owners(groups):
@@ -28,23 +24,6 @@ def _owners(groups):
         for key in group["assignments"]:
             result[key].append(group)
     return result
-
-
-def _formula(group):
-    result = dict(core=group["core"], x_sites=atom_variable_count(group) or None, atom_choices=group.get("atom_choices"))
-    for name in ("positions","attachment"):
-        if group.get(name):
-            result[name] = group[name]
-    return result
-
-
-def drawing_key(group):
-    from markush.chemistry import normalize_markush_smiles
-    formula = _formula(group)
-    formula["core"] = normalize_markush_smiles(formula["core"])
-    if formula["atom_choices"]:
-        formula["atom_choices"] = {k:sorted(v) for k,v in formula["atom_choices"].items()}
-    return _hash(formula)
 
 
 def assignment_owner(groups, identifier):

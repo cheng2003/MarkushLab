@@ -14,9 +14,9 @@ from rdkit import Chem, rdBase
 
 from markush.chemistry import atom_variable_count, coverage, decompose, import_csv, molecule, propose
 from markush.contracts import Candidate, Group
-from scripts.stage1_bridge_benchmark import PANELS as BRIDGE_PANELS, source_case
+from scripts.benchmarks.bridges import PANELS as BRIDGE_PANELS, source_case
 from scripts.stage1_local_eval import CASES, ask
-from scripts.stage1_mixed_benchmark import PANELS as MIXED_PANELS, panel
+from scripts.benchmarks.mixed_sites import PANELS as MIXED_PANELS, panel
 
 
 def numbered_rows(compounds):

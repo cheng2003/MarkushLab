@@ -28,7 +28,7 @@ def snapshot() -> dict[str, Any]:
     nodes = sorted(line for line in collected.splitlines() if line.startswith("tests/") and "::" in line)
     if not nodes or not contract["paths"]:
         raise RuntimeError("Empty inventory")
-    assets = sorted(str(p.relative_to(ROOT).as_posix()) for folder in ("markush/assets", "frontend/src")
+    assets = sorted(p.relative_to(ROOT).as_posix() for folder in ("markush/assets", "frontend/src")
                     for p in (ROOT / folder).rglob("*") if p.suffix in {".json", ".xlsx", ".svg", ".png"})
     return {"api": contract, "tests": nodes, "assets": assets}
 

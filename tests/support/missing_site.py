@@ -1,6 +1,6 @@
 """Shared missing site fixtures and assertions."""
 from markush.chemistry import import_csv, normalize_markush_smiles
-from markush.stage1_drawing import catalog
+from markush.substituents.drawing.catalog import catalog
 
 
 CORE = "COc1ncc([*:5])cc1"

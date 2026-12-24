@@ -2,6 +2,11 @@ import { defineConfig } from '@playwright/test'
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
+if (process.env.MARKUSH_UI_REVIEW &&
+    (process.env.MARKUSH_BROWSER_DATA || process.env.MARKUSH_LOCAL_ONLY !== '1')) {
+  throw new Error('交互复核只允许本机离线模式和自动创建的临时项目。')
+}
+
 process.env.MARKUSH_BROWSER_PASSWORD ||= randomBytes(24).toString('hex')
 const root = fileURLToPath(new URL('../', import.meta.url))
 const python = fileURLToPath(new URL('../.venv/Scripts/python.exe', import.meta.url))

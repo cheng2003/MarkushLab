@@ -24,7 +24,7 @@ Set-Location D:\LabDemo\App
 
 ## 构建两个包
 
-在已通过回归的干净源码目录构建前端。完整包复用可信种子包中的 Python 安装程序和依赖轮子。另备齐 dist 中的 OCR、语言授权文件及 Excel 依赖。以目标脚本的参数为准。
+在已通过回归的干净 Git 检出目录构建前端。完整包使用 Git 跟踪清单确认开发文件，缺少清单时停止构建。完整包复用可信种子包中的 Python 安装程序和依赖轮子。另备齐 dist 中的 OCR、语言授权文件及 Excel 依赖。以目标脚本的参数为准。
 
 ```powershell
 npm.cmd run build --prefix frontend
@@ -46,6 +46,8 @@ npm.cmd run build --prefix frontend
 # 仅在决定回退、已停服且已保留新版数据后执行。$before 为实际备份目录。
 & D:\LabDemo\App\.venv\Scripts\python.exe -I -B .\update_program.py rollback D:\LabDemo\App $before
 ```
+
+没有 runtime-files.json 的历史安装使用 更新包根目录的 legacy_modules.json 对照重构前两个版本的旧路径和内容。仅为识别统一换行符，备份和回退保留原始字节。未知模块、被修改的旧实现或新增位置的同名本地文件应先另行核实。若无法识别旧程序，使用独立空目录安装并验证数据副本，不要手工删除旧文件。
 
 ## 数据备份
 

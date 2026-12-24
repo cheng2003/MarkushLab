@@ -93,6 +93,9 @@ test('取消可选限定时预览提示仍保留从属项的配对，保存后�
   await expect(dialog).toBeHidden()
   // A refreshed draft can occupy the same region. Only the previous version must disappear.
   await expect(oldDraft).toBeHidden()
+  await openSystemPaper(page)
+  await expect(draft.locator('a[href*="/revisions/'+revision_id+'/word?"]')).toBeVisible()
+  await expect(lines).toHaveText([...independent, dependent(2), r1, r2, pairing, ...crossed])
   await reopen(page)
   await expect(draft.locator('a[href*="/revisions/'+revision_id+'/word?"]')).toBeVisible()
   await expect(lines).toHaveText([...independent, dependent(2), r1, r2, pairing, ...crossed])

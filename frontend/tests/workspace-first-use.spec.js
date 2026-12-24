@@ -120,7 +120,7 @@ test('43 条样例按桥连位置手选，并从自动模式原地恢复',async(
   await expect(candidate).toContainText('可还原 43 / 43（含待选拆分）')
   await candidate.click()
   await shot(page,info,'candidate43')
-  await button(page,'预览匹配结果').click()
+  await button(page,'预览当前方案 · 15 条待选').click()
   const dialog=page.getByRole('dialog',{name:'匹配结果预览'})
   await expect(dialog).toContainText('待选拆分方式 15 条',{timeout:40000})
   await expect(button(dialog,'连接 R2、R3（1 条）')).toBeVisible()

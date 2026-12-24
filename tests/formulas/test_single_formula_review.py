@@ -163,7 +163,7 @@ def test_two_ends_of_one_ring_are_not_independent_ports():
 
 def test_unseen_controls_do_not_become_a_whole_claim():
     # Independent frozen suites contain unrelated negative controls in each batch.
-    from scripts import stage1_atom_benchmark as atom, stage1_bridge_benchmark as bridge
+    from scripts.benchmarks import atom_sites as atom, bridges as bridge
     from markush.chemistry import atom_variable_count, coverage, propose
     from markush.claim_coverage import calculate
     from markush.job_structures import scaffold_candidates

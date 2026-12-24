@@ -81,3 +81,16 @@ flowchart TD
 - [claims](../markush/claims/__init__.py) 负责正文、分层、组合限制与指定原件对照。
 - [agents](../markush/agents/__init__.py) 负责模型策略、受限建议和服务商适配。
 - [exports](../markush/exports/__init__.py) 负责Word 排版、CDX 与成品回读。
+
+## 修改前先找哪一层
+
+| 改动 | 从这里读 | 保持的约束 |
+| --- | --- | --- |
+| 同名检查、直接保存和主动预览 | [统一保存入口](../frontend/src/features/substituents/drawing/useDrawingSave.js) | 对同一份选择生成请求。修改选择后旧预览失效。保存已成功而刷新失败时，不得重新提交 |
+| 切换项目与历史批次 | [工作台](../frontend/src/app/Workbench.jsx) → [历史加载](../frontend/src/features/formulas/useHistoricalBatch.js) | 迟到的读取不能改写当前选择，三个入口的暂存分开 |
+| 画布 | [结构编辑器](../frontend/src/features/structure-editor/StructureEditor.jsx) → [选择](../frontend/src/features/structure-editor/useCanvasSelection.js)、[暂存](../frontend/src/features/structure-editor/useCanvasDraft.js)、[别名](../frontend/src/features/structure-editor/useCanvasAliases.js) | 监听随画布释放，撤回与重做保留位点语义。编辑器按需加载 |
+| 某个编号为何待核 | [核对表](../frontend/src/features/substituents/review/VariableReview.jsx) → [投影](../markush/substituents/review/matrix.py) → [行状态](../markush/substituents/review/status.py) → [来源校验](../markush/substituents/review/proof.py) | 先核验，再考虑真实映射。两个阶段的摘要、列计数和正文待核数共用规则 |
+| 写入失败 | [保存服务](../markush/revisions/service.py) → [存储](../markush/storage.py) | 沿用调用方连接，写稿、更新当前版本、任务和审计不单独提交。最终回执失败时一起撤销 |
+| 导出显示错误 | [方向和命名](../markush/substituents/notation.py) → [定义段落](../markush/exports/definitions.py) → [图形](../markush/exports/figures.py) → [装配](../markush/exports/drafts.py) | 图文分别读回，保留原 Word 入口和已知的渲染替换点 |
+
+前端从 app 组织页面，features 按业务归属，components 放共享组件，services 放请求适配，styles 只放跨功能样式。后端的计算与存储共享稳定的 [序列化约定](../markush/infrastructure/serialization.py)。核对表投影可在未启动服务、模型和 Word 的进程内独立导入。完整片段和历史验证路径仍会间接加载部分交付依赖。

@@ -1,7 +1,7 @@
 """Shared mixed networks fixtures and assertions."""
 from rdkit import Chem
 from markush.chemistry import identity, import_csv, molecule, normalize_markush_smiles, rebuild
-from markush.stage1_drawing import catalog
+from markush.substituents.drawing.catalog import catalog
 
 
 MIX = "[*:1]c1nc([*:7][*:13])c(Cl)cc1[*:2]c2ccncc2"

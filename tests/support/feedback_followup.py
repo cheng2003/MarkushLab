@@ -17,8 +17,8 @@ def append_drawing(client,root,batch,core,prior=None):
 
 def read_joint_object(data, ring):
     """Restore the two cut labels by the visible left/right marks, not atom order."""
-    from markush.chemdraw import read_cdx_stream
-    from markush.chem_depiction import fragment_endpoint_order
+    from markush.exports.chemdraw import read_cdx_stream
+    from markush.chem.depiction import fragment_endpoint_order
     params = Chem.CDXMLParserParams()
     params.format = Chem.CDXMLFormat.CDX
     # Generic * endpoints are intentionally indistinguishable before we restore

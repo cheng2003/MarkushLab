@@ -1,7 +1,7 @@
 """Shared fragment choices fixtures and assertions."""
-from markush.fragment_choices import build_book
-from markush.fragment_index import fragment_index
-from markush.stage1_drawing import catalog
+from markush.substituents.fragments.choices import build_book
+from markush.substituents.fragments.index import fragment_index
+from markush.substituents.drawing.catalog import catalog
 from tests.support.review_examples import series
 from tests.support.fragment_networks import dataset
 

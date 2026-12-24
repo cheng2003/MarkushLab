@@ -5,7 +5,6 @@ from zipfile import ZipFile
 from defusedxml import ElementTree
 from docx import Document
 from docx.shared import Inches
-from fastapi import HTTPException
 
 from markush.chemistry import molecule
 from markush.exports.chemdraw import EditableFigures, word_available
@@ -17,6 +16,14 @@ from . import fragments as workspace_fragments
 from .joint_values import display_review
 from .proof import verify_columns
 from .status import pending_count
+
+
+class ReviewConflict(Exception):
+    """The selected revision or the requested output mode is unavailable."""
+
+
+class InvalidVariables(Exception):
+    """A selection is empty, duplicated or absent from this review."""
 
 
 def _document(selected, pending, draw, *, actual=False, centers=(), skipped=(), fragments=((), ())):
@@ -121,10 +128,10 @@ def variable_word(snapshot, body):
     verify_columns(snapshot["variables"])
     snapshot = display_review(snapshot)
     if body.digest != snapshot["digest"]:
-        raise HTTPException(409, "取代基清单已更新，请重新预览。")
+        raise ReviewConflict("取代基清单已更新，请重新预览。")
     selected = [c for c in snapshot["variables"] if c["key"] in body.variables]
     if not selected or len(selected) != len(body.variables):
-        raise HTTPException(422, "请选择当前稿中互不重复的变量。")
+        raise InvalidVariables("请选择当前稿中互不重复的变量。")
     # Follow the same non-fixed formula numbering as the review matrix.
     formulas = (g for g in snapshot.get("diagrams", []) if not g["fixed"])
     labels = {g["name"]: f"式（I-{i}）" for i, g in enumerate(formulas, 1)}
@@ -139,7 +146,7 @@ def variable_word(snapshot, body):
                if r["line"] in lines and r.get("input_centers")]
     if body.editable and figures:
         if not word_available():
-            raise HTTPException(409, "本机不具备可编辑对象导出条件，可改选图片版 Word。")
+            raise ReviewConflict("本机不具备可编辑对象导出条件，可改选图片版 Word。")
         objects = EditableFigures()
         data, _, count = _document(selected, pending, objects.draw, actual=body.actual, centers=centers, skipped=skipped, fragments=fragments)
         if len(objects.files) != count or count != figures:

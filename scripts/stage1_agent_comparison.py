@@ -12,12 +12,12 @@ from time import monotonic
 
 from rdkit import rdBase
 
-from markush import workbuddy_sdk
-from markush.chain_advisor import compare_chain_plans
+from markush.agents.providers import workbuddy_sdk
+from markush.agents.chain_advisor import compare_chain_plans
 from markush.chemistry import decompose, import_csv, rebuild
 from markush.contracts import ChainComparison, CoreEdit, Revision
-from markush.core_edit import plan_edit
-from markush.stage1_mutations import combo_key
+from markush.formulas.core_edit import plan_edit
+from markush.revisions.mutations import combo_key
 
 # Each answer is a manually constructed list of connected segments, from the core out.
 # None means the caller must decide. The local and remote runs never receive these labels.

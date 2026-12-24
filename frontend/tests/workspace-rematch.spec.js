@@ -119,7 +119,7 @@ test('提交完成后项目刷新失败，只重读已保存版本，不重复�
   await expect(modal).toHaveCount(0)
   await expect(page.getByRole('alert')).toContainText('模拟提交后的读取失败')
   expect(await head()).toBe(revision_id)
-  await page.screenshot({path:info.outputPath('saved-refresh-failed.png')})
+  await page.screenshot({animations:'disabled',path:info.outputPath('saved-refresh-failed.png')})
   await button(page,'重新读取').click()
   await expect(page.getByRole('alert')).toHaveCount(0)
   await page.reload()

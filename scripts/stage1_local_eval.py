@@ -9,7 +9,7 @@ from time import perf_counter
 import httpx
 
 from markush.chemistry import coverage, decompose, import_csv, propose
-from scripts.compare_scaffolds import evaluate
+from scripts.diagnostics.scaffolds import evaluate
 
 CASES = (
     {
@@ -197,4 +197,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

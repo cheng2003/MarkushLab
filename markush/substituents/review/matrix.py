@@ -2,9 +2,9 @@
 from collections import defaultdict
 
 from ...chemistry import atom_variable_count, core_site_labels, linked_r_layout, molecule
-from markush.substituents.drawing.catalog import drawing_key
+from markush.substituents.drawing.identity import drawing_key
 from markush.revisions.mutations import term_key
-from ...storage import encode, fingerprint
+from markush.infrastructure.serialization import encode, fingerprint
 from .deferred import _pending
 from .joint_values import source_ring
 from .status import INCOMPLETE_CODES, finish_row, initial_status, summarize

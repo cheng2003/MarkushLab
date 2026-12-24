@@ -1,5 +1,5 @@
 """Persist unresolved trial dispositions with their original batch and formula, never an inferred assignment."""
-from markush.storage import decode
+from markush.infrastructure.serialization import decode
 
 
 def _pending(summary):

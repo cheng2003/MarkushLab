@@ -11,7 +11,12 @@ import pytest
 
 from scripts import package_offline, package_update
 from scripts.package_frontend import ENTRY_SOURCES, TEMPLATE
-from scripts.package_sources import package_sources
+from scripts.package_sources import offline_sources, package_sources
+
+
+def test_missing_development_inventory_cannot_produce_a_partial_installer(tmp_path):
+    with pytest.raises(ValueError, match="Git checkout"):
+        offline_sources(tmp_path)
 
 
 def frontend_fixture(file):
@@ -96,6 +101,9 @@ def runtime(tmp_path, monkeypatch):
     for module in (package_offline, package_update):
         monkeypatch.setattr(module, "ROOT", root)
     monkeypatch.setattr(package_update, "ocr_runtime_files", lambda: [])
+    monkeypatch.setattr("scripts.package_sources.tracked_paths", lambda _: {
+        "frontend/src/molecules-template.xlsx", "scripts/legacy_modules.json",
+    })
     with ZipFile(tmp_path / "seed.zip", "w") as seed:
         for name in ("python-3.12.10-amd64.exe", "wheels/fastapi-1-test.whl", "app/frontend/.env",
                      "app/frontend/dist/assets/old.js", "app/markush/old.py"):

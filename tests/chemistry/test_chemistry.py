@@ -204,7 +204,7 @@ N2,CCOc1nnc(C)s1
 
 
 def test_ring_atom_alignment_uses_the_whole_attached_saturated_ring():
-    from scripts.stage1_atom_benchmark import panel
+    from scripts.benchmarks.atom_sites import panel
 
     data = panel("CN1CCC(c2[cH:1]c([*:3])c(F)[cH:2]c2[*:4])CC1", "staggered",
                  ("O=C(O)C1CCCCC1", "CCOc1nnc(C)s1"))

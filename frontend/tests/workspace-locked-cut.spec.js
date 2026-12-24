@@ -32,7 +32,7 @@ test('窄屏复核锁定的 012，按来源定位 001，实际只下载 R1',asyn
   await panel.locator('.fc-plan').and(panel.getByRole('button',{name:/R1 2 个原子/})).click()
   await expect(panel.locator('.fc-option')).toContainText('可用 11 条 · 跳过 1 条')
   await panel.locator('.fc-option summary').first().click()
-  await page.screenshot({path:info.outputPath('before-locked-batch.png')})
+  await page.screenshot({animations:'disabled',path:info.outputPath('before-locked-batch.png')})
   const submitted=[]
   page.on('request',request=>{
     if(request.url().endsWith('/drawing/preview'))submitted.push(request.postDataJSON())

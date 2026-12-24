@@ -1,6 +1,6 @@
 """Shared drawing rematch fixtures and assertions."""
-from markush.drawing_scratch import job_payload
-from markush.stage1_drawing import catalog, drawing_context
+from markush.substituents.drawing.scratch import job_payload
+from markush.substituents.drawing.catalog import catalog, drawing_context
 
 
 def retry(formula, rows, groups, *, locked=(), history=None, pins=None):

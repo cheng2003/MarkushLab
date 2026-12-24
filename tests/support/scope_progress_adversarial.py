@@ -1,7 +1,7 @@
 """Shared scope progress adversarial fixtures and assertions."""
 from itertools import product
 from rdkit import Chem
-from markush import scope_progress, stage1_scope
+from markush.claims import scope_progress, scope_audit as stage1_scope
 from tests.support.stage_01 import project_client, save_rules
 from tests.support.workflow import good
 

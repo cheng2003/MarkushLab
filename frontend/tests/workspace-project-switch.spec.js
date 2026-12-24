@@ -55,7 +55,8 @@ test('切换甲乙项目保留代表分子，旧项目晚到的响应不能覆�
   const restored=await workspace(project)
   expect(restored.batch.id).toBe(initial.batch.id)
   expect(restored.cursor).toMatchObject({mode:'representative',step:'design',line:3})
-  await page.screenshot({path:info.outputPath('project-restored.png')})
+  await expect(button('在 B 上框选母核')).toBeEnabled()
+  await page.screenshot({animations:'disabled',path:info.outputPath('project-restored.png')})
 
   // Send the first project's valid response after the second one has loaded.
   let hold, release

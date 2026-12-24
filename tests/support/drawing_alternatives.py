@@ -1,7 +1,7 @@
 """Shared drawing alternatives fixtures and assertions."""
 from markush.chemistry import import_csv, normalize_markush_smiles
 from markush.contracts import DrawingPreview
-from markush.stage1_drawing import catalog, make_plan
+from markush.substituents.drawing.catalog import catalog, make_plan
 
 
 def drawing(core="c1ccc([*:1][*:2])cc1", smiles=("CCc1ccccc1", "NNc1ccccc1")):

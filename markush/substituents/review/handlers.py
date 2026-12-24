@@ -26,7 +26,16 @@ from .joint_values import display_review
 from .proof import bind_sources
 from .stereo import StereoPreference, stereo_preference, update as update_stereo
 from .terms import SPECIAL, connection_directions as _directions, value_text
-from .word import variable_word
+from .word import InvalidVariables, ReviewConflict, variable_word as render_variable_word
+
+
+def variable_word(snapshot, body):
+    try:
+        return render_variable_word(snapshot, body)
+    except ReviewConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except InvalidVariables as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 class Organize(Strict):

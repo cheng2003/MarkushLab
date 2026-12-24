@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 from rdkit import Chem, rdBase
 
-from markush.candidate_comparison import FLASH as MODEL, checked_recommendation, verified_options as compare_options
+from markush.agents.candidate_comparison import FLASH as MODEL, checked_recommendation, verified_options as compare_options
 from markush.chemistry import import_csv, molecule, propose
 from scripts.stage1_local_eval import ask
 from scripts.stage1_provider_comparison import fixtures

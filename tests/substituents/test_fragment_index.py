@@ -30,7 +30,7 @@ def by_source(index):
 
 
 def test_first_sixteen_are_independent_of_the_other_site():
-    from scripts.replay_fragment_index import replay
+    from scripts.replays.fragment_index import replay
     result, _ = replay(16)
     reversed_ids, _ = replay(16, shuffle=True)
     assert result == reversed_ids and len(set(result.values())) == 15

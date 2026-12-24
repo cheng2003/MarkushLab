@@ -513,7 +513,7 @@ test('个人画布不接受旧暂存回包，清空后保留上次有效内容�
   const atoms=editor.getByTestId('atom')
   const count=await atoms.count()
   expect(count).toBeGreaterThan(0)
-  await page.screenshot({path:info.outputPath('draft-conflict.png')})
+  await page.screenshot({animations:'disabled',path:info.outputPath('draft-conflict.png')})
   await reviewOrRun(page,info,'canvas',
     '这里模拟了画布暂存冲突。点「取消」，看关闭确认，然后点「继续绘制」，确认分子仍在，停在编辑器。',
     async()=>{

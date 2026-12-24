@@ -1,7 +1,7 @@
 """Shared stage1 integrity fixtures and assertions."""
 from markush.chemistry import import_csv, rebuild
 from markush.contracts import Revision
-from markush.stage1_validation import clean_stage1
+from markush.revisions.validation import clean_stage1
 from markush.work import calculate
 from tests.support.workflow import good
 

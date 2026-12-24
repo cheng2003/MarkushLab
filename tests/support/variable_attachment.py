@@ -1,7 +1,7 @@
 """Shared variable attachment fixtures and assertions."""
 from itertools import product
 from markush.chemistry import import_csv, normalize_markush_smiles
-from markush.variable_attachment import diagram
+from markush.formulas.variable_attachment import diagram
 
 
 LEFT = ('O=C1NCc2c({})cccc21','O=C1NCc2cc({})ccc21','O=C1NCc2ccc({})cc21','O=C1NCc2cccc({})c21')

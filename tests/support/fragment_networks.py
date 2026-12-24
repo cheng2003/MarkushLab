@@ -1,6 +1,6 @@
 """Shared fragment networks fixtures and assertions."""
 from markush.chemistry import import_csv, normalize_markush_smiles
-from markush.drawing_scratch import job_payload
+from markush.substituents.drawing.scratch import job_payload
 from tests.support.review_examples import table
 
 

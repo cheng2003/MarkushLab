@@ -298,7 +298,7 @@ def test_x_choice_outside_ring_is_retained():
 
 
 def test_batch_replay_counts_retained_centers_once_and_rejects_wrong_direction(monkeypatch):
-    from scripts import audit_workspace_batches as batch
+    from scripts.diagnostics import workspace_batches as batch
 
     group, rows, trial = trial_for(ADJACENT, VALUES)
     stats = batch.replay(rows, group)

@@ -37,11 +37,11 @@ try {
 ## 结构重放和性能
 
 ```powershell
-& $python scripts/replay_drawing_review.py "$proof\drawing" --trace
-& $python scripts/replay_fragment_index.py --output "$proof\index"
-& $python scripts/replay_fragment_choices.py --output "$proof\choices"
+& $python -m scripts.replays.drawing_review "$proof\drawing" --trace
+& $python -m scripts.replays.fragment_index --output "$proof\index"
+& $python -m scripts.replays.fragment_choices --output "$proof\choices"
 foreach ($size in '12','400','complex') {
-    & $python scripts/benchmark_drawing_review.py $size
+    & $python -m scripts.benchmarks.drawing_review $size
 }
 ```
 
@@ -69,3 +69,30 @@ foreach ($size in '12','400','complex') {
 | 安装、运行配置、凭据、升级和恢复 | DEPLOYMENT |
 
 每个事实维护一处，其他地方引用。提交前查相对路径和命令，发布前用干净目录复演。无需更新时说明原因。新经验先复现再补自动检查，经独立验证后更新所属正文。工具入口只指路。临时报告、录屏、个人笔记和逐批追踪留在仓库外。数据说明、夹具说明和集成 Skill 随本体维护。
+
+
+## 测试与工具位置
+
+Python 测试按业务放在 tests 下。合成项目、输入和可复用断言在 tests/support，避免导入另一个测试模块。新增用例优先从最接近的业务目录独立运行，检查它不依赖套件顺序。前端交互放在 frontend/tests，纯函数放在 frontend/unit。
+
+重放、基准和诊断分别位于 scripts/replays、scripts/benchmarks 和 scripts/diagnostics。原脚本名保留命令行和导入转发。工程检查、浏览器服务、安装和更新保留稳定入口。正式扩展回归需要完整的开发检出与相应的已授权本地夹具，增量运行包不包含测试源码。
+
+## 可选的交互复核
+
+在上面的专用测试终端和已构建的 frontend 目录使用。每次只选一个场景，保持 `MARKUSH_LOCAL_ONLY=1`，不要指定 `MARKUSH_BROWSER_DATA`。浏览器会准备临时合成项目并打开操作说明。按说明完成后回到引导页继续执行相同的断言。默认自动运行不会等待人工操作。
+
+| MARKUSH_UI_REVIEW | 用例 | 要观察的现象 |
+| --- | --- | --- |
+| project | workspace-project-switch.spec.js | 两个项目切换，旧响应不能覆盖新内容 |
+| locked | workspace-locked-cut.spec.js | 012 保持人工锁定，其他 11 条可批选 |
+| conflict | workspace-name-conflicts.spec.js | 预览和保存时的同名检查使用相同条件 |
+| canvas | workspace-provided.spec.js | 暂存冲突后取消关闭，继续绘制时原分子仍在 |
+
+```powershell
+$env:MARKUSH_UI_REVIEW = 'locked'
+try {
+    node .\node_modules\@playwright\test\cli.js test tests/workspace-locked-cut.spec.js --headed
+} finally { Remove-Item Env:MARKUSH_UI_REVIEW }
+```
+
+审核记录应区分自动断言、截图对照和真实操作者确认。演示结束后临时服务会关闭。

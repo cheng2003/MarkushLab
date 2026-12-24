@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import {openApproval,createProject as create} from './fixtures/project.js'
+import {openApproval,createProject as create,waitJob} from './fixtures/project.js'
 import { confirmChange } from './stage1-actions.js'
 
 const headers = { 'X-Markush-Request':'1' }
@@ -184,3 +184,58 @@ for (const named of [false,true]) {
     await page.screenshot({path:info.outputPath(format+'.png')})
   })
 }
+
+test('另一批次的历史分子晚到，不覆盖当前稿已选择的编号', async ({page}) => {
+  const {root,first} = await sample(page,'跨批次读取历史分子')
+  const original = await (await page.request.get(first.path)).json()
+  const oldBatch = original.revision.batch_id
+  // Reproduce a legacy project with revisions from more than one batch.
+  // The current validate-only import intentionally rejects a second input.
+  const imported = await page.request.post(root+'/imports?auto_draft=false',{headers,multipart:{file:{
+    name:'next.csv',mimeType:'text/csv',buffer:Buffer.from('id,SMILES\nX,N#Cc1ccc(F)cc1\nY,N#Cc1ccc(Br)cc1\n'),
+  }}})
+  expect(imported.ok()).toBeTruthy()
+  const {batch_id,job_id} = await imported.json()
+  await waitJob(page,root,job_id)
+  expect(batch_id).not.toBe(oldBatch)
+  const head = async () => (await (await page.request.get(root)).json()).project.head_id
+  const response = await page.request.post(root+'/revisions',{headers,data:{
+    stage:1,batch_id,parent_id:await head(),title:'另一批的当前稿',
+    groups:[{name:'G',core:'N#Cc1ccc([*:1])cc1',assignments:{X:['F[*:1]'],Y:['Br[*:1]']}}],
+  }})
+  const saved = response.status()===409 ? await confirmChange(page,response,headers) : response
+  expect(saved.ok(),await saved.text()).toBeTruthy()
+  const {revision_id} = await saved.json()
+  await expect.poll(async () => (await (await page.request.get(root+'/revisions/'+revision_id)).json()).job.status).toBe('done')
+  await page.reload()
+  await button(page,'版本记录').click()
+  await page.locator('[data-version="'+revision_id+'"]').click()
+  const molecule = page.getByLabel('选择分子',{exact:true})
+  await expect(molecule).toBeVisible()
+
+  const path = '**'+root+'/batches/'+oldBatch
+  let release
+  const gate = new Promise(resolve => {release=resolve})
+  await page.route(path,async route => {
+    const source = await route.fetch()
+    await gate
+    await route.fulfill({response:source})
+  },{times:1})
+  const late = page.waitForResponse(path)
+  try {
+    await button(page,'版本记录').click()
+    await page.getByRole('button',{name:/历史样本/}).click()
+    await expect(page.getByText('正在读取历史批次…')).toBeVisible()
+    await button(page,'返回当前稿').click()
+    await expect(page.getByText('历史稿 · 只读')).toHaveCount(0)
+    await molecule.selectOption('Y')
+    await expect(molecule).toHaveValue('Y')
+  } finally {
+    release()
+  }
+  expect((await late).ok()).toBeTruthy()
+  await expect(molecule.locator('option')).toHaveCount(2)
+  await expect(molecule).toHaveValue('Y')
+  await expect(draftOf(page).getByRole('link',{name:/导出.*Word/})).toHaveAttribute('href',new RegExp(revision_id+'/word'))
+  expect(await head()).toBe(revision_id)
+})

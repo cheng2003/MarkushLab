@@ -81,7 +81,11 @@ for(const reverse of [false,true])for(const mixed of [false,true]){
         const item=book.gallery.find(f=>f.id===id)
         const target=byId.get(item.rows[0].id)
         expect(decisions.map(d=>d.tail)).not.toContain(target.tail)
-        const hot=await panel.locator('.fc-whole .fc-bond').evaluateAll(nodes=>nodes.map(b=>({
+        // The thumbnail advances before a cold cut-map request has rendered
+        // its bond layer. evaluateAll alone returns [] during that interval.
+        const bonds=panel.locator('.fc-whole .fc-bond')
+        await expect(bonds.first()).toBeVisible()
+        const hot=await bonds.evaluateAll(nodes=>nodes.map(b=>({
           bond:Number(b.dataset.bond),atoms:b.dataset.atoms.split(',').map(Number)
         })))
         const edge=hot.find(h=>h.atoms.map(a=>item.rows[0].atom_map[a]).sort((a,b)=>a-b).join()===

@@ -70,9 +70,11 @@ def package_sources(root: Path, resources, tracked):
 def offline_sources(root: Path):
     """Include versioned development sources, never directory-wide copies of local notes."""
     tracked = tracked_paths(root)
+    if tracked is None:
+        raise ValueError("Offline development sources require a Git checkout with a tracked file inventory.")
     template = "frontend/src/molecules-template.xlsx"
     names = {template}
-    for name in tracked or ():
+    for name in tracked:
         if (name in {"AGENTS.md", ".github/workflows/verify.yml", "scripts/legacy_modules.json"}
                 or (name.startswith("scripts/") and name.endswith((".py", ".ps1")))
                 or (name.startswith("tests/") and name.endswith(".py"))

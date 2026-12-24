@@ -2,6 +2,8 @@
 import ast
 from importlib.util import resolve_name
 from pathlib import Path
+import subprocess
+import sys
 
 from markush.stage1_drawing import catalog_version
 from markush.stage1_validation import failed_assignments
@@ -83,3 +85,13 @@ def test_missing_structures_omitted_claims_and_assignment_errors_all_hold_back_r
     result = dict(verified_ids=["A", "B", "C"], draft_scope={"missing_ids":["B"]},
                   validation={"issues":[{"id":"C"}, {"id":"unrelated"}]})
     assert failed_assignments(result, "ABCD") == set("BCD")
+
+
+def test_standalone_matrix_does_not_load_services():
+    script = """
+import sys
+from markush.substituents.review import matrix
+blocked = {"markush.work", "markush.storage", "markush.agents.providers.workbuddy_sdk", "fastapi", "docx"}
+assert not (blocked & sys.modules.keys()), sorted(blocked & sys.modules.keys())
+"""
+    subprocess.run([sys.executable, "-B", "-c", script], check=True, cwd=ROOT.parent)

@@ -24,8 +24,8 @@ from markush.chemistry import (FRAGMENT_CUT_FRACTION, atom_variable_count, draft
                                fragment_endpoint_order, identity, labels, molecule, rebuild, validate_draft_structure)
 from markush.export import draft_docx, stage1_claim_body, stage1_draft, stage1_formula_content
 from markush.stage1_text import CHOICE_INTRO, COMBINATION_LIMIT_INTRO, audit_formula_text, read_combination_limits
-from scripts import stage1_atom_benchmark
-from scripts.stage1_mixed_benchmark import PANELS, panel
+from scripts.benchmarks import atom_sites as stage1_atom_benchmark
+from scripts.benchmarks.mixed_sites import PANELS, panel
 
 from tests.support.workflow import HEADERS, PASSWORD, good, login, wait_job
 from tests.support.stage_01 import project_client, save_rules

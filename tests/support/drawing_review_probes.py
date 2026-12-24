@@ -1,9 +1,9 @@
 """Shared drawing review probes fixtures and assertions."""
 from rdkit import Chem
-from markush.assignment_trace import input_assignment_trace
+from markush.substituents.review.assignment_trace import input_assignment_trace
 from markush.chemistry import import_csv, normalize_markush_smiles
-from markush.drawing_scratch import job_payload
-from markush.stage1_drawing import catalog
+from markush.substituents.drawing.scratch import job_payload
+from markush.substituents.drawing.catalog import catalog
 from tests.support.review_examples import table
 
 
