@@ -144,20 +144,37 @@ function Matrix({columns,groups,rows,byLine,byId,current,active,choose,scale,iss
   </div>
 }
 
-function Gallery({column,active,choose,rows,byLine}) {
+function Gallery({column,active,choose,rows,byLine,current,locked}) {
+  const grid=useRef(null)
+  useEffect(()=>{
+    const target=grid.current.querySelector('.ws-origins [aria-pressed="true"]')
+    if(!target)return
+    // Reveal the active source inside its own long list, without moving
+    // the whole window or resetting scroll on unrelated renders.
+    const list=target.parentElement
+    const rect=target.getBoundingClientRect(), box=list.getBoundingClientRect()
+    if(rect.top<box.top||rect.bottom>box.bottom)list.scrollTop+=rect.top-box.top
+    const tile=list.parentElement.getBoundingClientRect(), frame=grid.current.getBoundingClientRect()
+    if(tile.top<frame.top||tile.bottom>frame.bottom)grid.current.scrollTop+=tile.top-frame.top
+  },[current.line,active?.id,column?.key])
   const included=new Map(rows.map(r=>[r.line,r]))
   const items=column?.values.filter(v=>v.lines.some(line=>included.has(line)))||[]
-  return <div className="ws-gallery">
+  return <div className="ws-gallery" ref={grid}>
     {items.map(item=>{
       const matched=[...new Set(item.lines.filter(line=>included.has(line)))]
+      const all=new Set(item.lines)
+      const locks=[...all].filter(line=>locked.has(line)).length
+      const show=line=>choose(included.get(line),column.key,item)
       return <section key={item.id} className={item.id===active?.id?'selected':''}>
-        <button className="ws-tile" onClick={()=>choose(included.get(matched[0]),column.key)}>
-          <Value item={item}/><strong>本批 {new Set(item.lines).size} 条{item.lines.length!==new Set(item.lines).size&&' · 出现 '+item.lines.length+' 次'}</strong>
-          {matched.length!==new Set(item.lines).size&&<small>筛选内 {matched.length} 条</small>}
+        <button className="ws-tile" onClick={()=>show(matched.includes(current.line)?current.line:matched[0])}>
+          <Value item={item}/><strong>本批 {all.size} 条 · 出现 {item.lines.length} 次</strong>
+          {locks>0&&<small>含锁定 {locks} 条</small>}
+          {matched.length!==all.size&&<small>筛选内 {matched.length} 条</small>}
           {!!item.pending.length&&<small className="v2-warn">{item.pending.length} 条待核对</small>}
         </button>
         <div className="ws-buttons ws-origins">{matched.map(line=><button key={line} className="ws-pill"
-          onClick={()=>choose(included.get(line),column.key)}>{byLine.get(line).id}</button>)}</div>
+          aria-pressed={current.line===line&&item.id===active?.id} title={'原表第 '+line+' 行'+(locked.has(line)?' · 已锁定':'')}
+          onClick={()=>show(line)}>{byLine.get(line).id}{locked.has(line)&&<LockKeyhole size={12} aria-label="已锁定"/>}</button>)}</div>
       </section>
     })}
     {!items.length&&<div className="ws-empty">该变量没有符合条件的取值。</div>}
@@ -317,6 +334,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
   const byLine=useMemo(()=>new Map(batch.records.map(r=>[r.line,r])),[batch])
   const {rows,variables,counts,stereo_preference:preference}=data
   const mute=preference.skip
+  const locked=useMemo(()=>new Set(rows.filter(r=>r.locked).map(r=>r.line)),[rows])
   const events=data.exceptions||[]
   const [recovery,setRecovery]=useState(null)
   const showOptions=!!events.length
@@ -399,7 +417,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
   const column=variables.find(c=>c.key===choice?.key)||variables.find(c=>current.cells[c.key])||
     variables.find(c=>current.candidate_groups.includes(c.group))||variables[0]
   const cells=current.cells[column?.key]||[]
-  const cell=cells.find(c=>c.id===choice?.id)||cells[0]
+  const cell=cells.find(c=>String(c.id)===valueFilter)||cells.find(c=>c.id===choice?.id)||cells[0]
   const item=cellValue(byId,cell)
   useEffect(()=>{
     try{sessionStorage.setItem(prefs,JSON.stringify({digest:data.digest,mode,keyword,filter,valueFilter,scale,
@@ -425,6 +443,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
     if(cursor.line!==row.line)navigate({line:row.line})
   }
   function switchMode(next) {
+    if(keyword.trim()&&visible.length===1&&current!==visible[0])choose(visible[0],column?.key)
     setMode(next)
     if(next==='issues'&&['verified','skipped'].includes(filter))setFilter('')
   }
@@ -440,7 +459,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
   const displayColumns=useMemo(()=>focusOnly&&column?variables.filter(c=>c.group===column.group):variables,[focusOnly,column,variables])
   const nextIssue=pending.length&&(!pending.includes(current)||pending.length>1)?pending[(pending.indexOf(current)+1)%pending.length]:null
   useEffect(()=>{
-    if(filter&&(mode!=='issues'||isEvent(filter))&&!origin&&!visible.includes(current)&&visible.length){
+    if((filter||valueFilter)&&(mode!=='issues'||isEvent(filter))&&!origin&&!visible.includes(current)&&visible.length){
       choose(visible[0],column?.key)
     }else if(mode==='issues'&&!origin&&!visible.includes(current)&&pending.length){
       choose(pending.find(row=>row.line>current.line)||pending[0],column?.key)
@@ -460,7 +479,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
   },[mode,column,visible])
   const summary=checkSummary({rows,counts:data.counts,outcome:version.job.result})
   return <>
-    <div className="ws-checkbar">
+    <div className="ws-checkbar" data-version={version.revision.id}>
       {origin&&<button className="button secondary small" onClick={()=>navigate({step:origin})}>
         {origin==='design'?'返回通式原位置':origin==='scope'?'返回范围概括原位置':'返回正文原位置'}</button>}
       <div className="v2-modebar">{modes.map(([key,label])=><button key={key} aria-pressed={mode===key}
@@ -535,12 +554,19 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
           line={mode==='gallery'?null:current.line} onChoose={s=>{setKeyword('');setFilter('');setValueFilter('');choose(rows.find(r=>r.line===s.line),column?.key)}}/>}
         {!visible.length?<div className="ws-empty">当前筛选没有匹配的编号。 <button className="text-button" onClick={()=>{
           setValueFilter('');setKeyword('');setFilter('');setMode('matrix')
-        }}>查看全部输入</button></div>:mode==='gallery'?<Gallery {...{column,choose,byLine}} active={item} rows={visible}/>:
+        }}>查看全部输入</button></div>:mode==='gallery'?<Gallery {...{column,choose,byLine,current,locked}} active={item} rows={visible}/>:
           <Matrix columns={displayColumns} groups={version.revision.data.groups} references={references} rows={visible} {...{byLine,byId,current,choose,scale}} active={column?.key} issues={mode==='issues'}/>}
         <div className="ws-table-foot">
           {gallery?<span>{column.label} 共 {gallery.count} 种取值，来自 {gallery.sources.size} / {visible.length} 条{visible.length===rows.length?'输入':'筛选结果'}</span>:
             <span>显示 {visible.length} / {rows.length} 条输入</span>}
-          <SavedFragments workspace={workspace} column={column} identifier={current.id}/>
+          <SavedFragments workspace={workspace} column={column} identifier={visible.includes(current)?current.id:null}
+            onLocate={(source,key)=>{
+              const row=rows.find(r=>r.line===source.line&&r.id===source.id)
+              if(!row)return
+              if(!visible.includes(row)){setFilter('');setValueFilter('');setKeyword('')}
+              setMode('matrix')
+              choose(row,key)
+            }} variables={variables}/>
           <button className="text-button" onClick={()=>setDialog('stats')}>{data.diagrams.length>1?'查看各图统计':'还原明细'}</button>
           {mode!=='gallery'&&references.size>1&&<button className="ws-pill" aria-pressed={focusOnly}
             onClick={()=>setFocusOnly(!focusOnly)}>{focusOnly?'显示全部通式':'只看当前式的变量'}</button>}
@@ -573,7 +599,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
     </Modal>}
     {dialog==='merge'&&<MergeDialog workspace={workspace} onClose={()=>setDialog('')}/>}
     {dialog==='cut'&&<CutDialog workspace={editing} row={current} column={column} onClose={()=>setDialog('')}/>}
-    {['actual','word'].includes(dialog)&&<VariableExport skipped={counts.skipped} actual={dialog==='actual'} references={references} {...{data,path}} initial={active} onClose={()=>setDialog('')}/>}
+    {['actual','word'].includes(dialog)&&<VariableExport skipped={counts.skipped} actual={dialog==='actual'} references={references} {...{data,path}} initial={active} current={column} onClose={()=>setDialog('')}/>}
     {dialog==='rename'&&<RenameVariable workspace={editing} {...{column,path}} onClose={()=>setDialog('')}/>}
     {confirmation}
   </>

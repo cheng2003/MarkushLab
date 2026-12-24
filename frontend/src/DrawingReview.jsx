@@ -83,6 +83,13 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
       <span>整稿还原 <b>{verified} / {total}</b></span>
       <span>系统正文覆盖 <b>{plan.scope_covered??'—'} / {total}</b></span>
     </div>}
+    {plan&&<div className="drawing-disposition" aria-label="本次去向">
+      <span>原稿沿用 {retained} 条</span>
+      <span>未采用 {total-applied-retained} 条</span>
+      <span>待选 {counts.get('undecided')||0} 条</span>
+      <span>有疑点待核 {flagged} 条</span>
+      {!!(counts.get('undecided')||flagged)&&<small>待选、待核对可能与前面的编号重合，详见匹配明细。</small>}
+    </div>}
     {plan&&plan.scope_covered>verified&&<span className="v2-warn">正文覆盖数多出 {plan.scope_covered-verified} 条，仍需验证还原。</span>}
     {!!summary.cut_changes?.length&&<details className="drawing-summary">
       <summary>与常规自动切口不同的 {summary.cut_changes.length} 条</summary>

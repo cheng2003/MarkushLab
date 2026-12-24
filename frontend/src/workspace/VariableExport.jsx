@@ -3,7 +3,7 @@ import { downloadWordFile } from '../wordDownload'
 import React,{useState} from 'react'
 import {Busy,Modal} from '../common'
 
-export default function VariableExport({data,references,initial,path,onClose,skipped=0,actual=false}) {
+export default function VariableExport({data,references,initial,current,path,onClose,skipped=0,actual=false}) {
   const {variables,rows,digest}=data
   const [keys,setKeys]=useState(initial?[initial]:variables.map(v=>v.key))
   const [editable,setEditable]=useState(true)
@@ -32,7 +32,9 @@ export default function VariableExport({data,references,initial,path,onClose,ski
     <div className="ws-export">
       {variables.length>1&&<div className="v2-row"><button className="text-button" disabled={busy}
         onClick={()=>choose(keys.length===variables.length?[]:variables.map(v=>v.key))}>
-        {keys.length===variables.length?'清空选择':'选择全部变量'}</button></div>}
+        {keys.length===variables.length?'清空选择':'选择全部变量'}</button>
+        {current&&<button className="text-button" disabled={busy} onClick={()=>choose([current.key])}>
+          仅选 {name(current)}</button>}</div>}
       {variables.map(c=><label key={c.key}><input type="checkbox" checked={keys.includes(c.key)} disabled={busy}
         onChange={e=>choose(e.target.checked?[...keys,c.key]:keys.filter(k=>k!==c.key))}/>
         <strong>{name(c)}</strong>{references.size>1&&' · '+c.group} · {c.values.length} 种</label>)}
@@ -47,6 +49,7 @@ export default function VariableExport({data,references,initial,path,onClose,ski
         {selected.some(c=>c.values.some(v=>v.sites.length>1))&&<p>多端联合片段会保留完整结构及连接端。</p>}
         <small>{actual?'按变量去重排列全部取值，不受列表筛选影响。':'按本批全部取值导出，含次数及来源编号，不受列表筛选影响。'}</small>
       </div>
+      <small>需要整篇专利稿，请到「正文与导出」。</small>
       <FragmentEvidence data={data} keys={keys}/>
       <label><input type="checkbox" checked={editable} disabled={busy} onChange={e=>{setEditable(e.target.checked);choose(keys)}}/>
         使用 ChemDraw 对象（需本机支持）</label>

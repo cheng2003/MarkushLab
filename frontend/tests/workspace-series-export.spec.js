@@ -103,7 +103,7 @@ for(const reverse of [false,true])for(const mixed of [false,true]){
       await expect(page.locator('.drawing-totals')).toContainText('本图已选 400 / 400')
       timing.decisions=Date.now()-start
       start=Date.now()
-      await button(page,'检查保存影响').click()
+      await button(page,'核验并查看保存影响').click()
     }else{
       const positions=page.getByRole('region',{name:'批量设置切分位置'})
       const first=button(positions,/切在第 1 个基团段后/)
@@ -130,7 +130,7 @@ for(const reverse of [false,true])for(const mixed of [false,true]){
     await page.screenshot({path:info.outputPath('impact.png')})
     const saved=page.waitForResponse(r=>r.url().endsWith('/drawing/apply'),{timeout:90000})
     start=Date.now()
-    await button(dialog,/^(创建基础稿并查看正文|批量提取取代基并建稿)/).click()
+    await button(dialog,/^(创建基础稿并查看正文|建稿并核对取代基)/).click()
     const response=await saved
     expect(response.status()).toBe(202)
     const revision=(await response.json()).revision_id

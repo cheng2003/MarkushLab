@@ -215,3 +215,8 @@
 .drawing-confirm .drawing-limits label {cursor:pointer}
 .batch-drawing .drawing-confirm .modal-footer {bottom:-16px}
 .drawing-review:empty {display:none}
+
+.drawing-disposition {display:flex;flex-wrap:wrap;gap:5px 16px;font-size:14px}
+.drawing-disposition small {flex-basis:100%;color:var(--muted)}
+.drawing-intent {color:var(--brand-dark)}
+.rematch-notice {overflow-wrap:anywhere}

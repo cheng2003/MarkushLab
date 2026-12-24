@@ -19,9 +19,10 @@ export function useDrawingScratch({path,expectedHead,mode,busy,setBusy,setError,
   const [closing,setClosing] = useState(null)
   const [overwrite,setOverwrite] = useState(null)
   const [stashError,setStashError] = useState('')
+  const writing=useRef(null)
 
   async function saveProgress(state,confirmOverwrite=false) {
-    if (busy||!scratch||scratch.unavailable) return
+    if (busy||writing.current||!scratch||scratch.unavailable) return
     const {draft,fromScratch} = state
     const saved = scratch.draft
     const byId = new Map(draft.individual)
@@ -41,29 +42,43 @@ export function useDrawingScratch({path,expectedHead,mode,busy,setBusy,setError,
       setOverwrite(state)
       return
     }
+    const controller=new AbortController()
+    writing.current=controller
     setOverwrite(null)
     setBusy('正在暂存选择…')
     setError('')
     setStashError('')
     try {
-      const saved=await api(draftUrl(path,mode),{method:'POST',body:{...draft,previous_token:scratch.token}})
+      const saved=await api(draftUrl(path,mode),{method:'POST',signal:controller.signal,body:{...draft,previous_token:scratch.token}})
+      if (controller.signal.aborted) return
       // Only show counts for this exact scratch. Do not persist structures or choices here.
       try{
         sessionStorage.setItem('drawing-counts:'+draftUrl(path,mode),JSON.stringify({token:saved.token,waiting:state.waiting,count:state.selectedCount}))
       }catch{/* Session storage may be disabled. */}
       onClose()
     } catch (e) {
+      if (controller.signal.aborted) return
       if (closing) setStashError(e.message)
       else setError(e.message)
-    } finally { setBusy('') }
+    } finally {
+      if(writing.current===controller){
+        writing.current=null
+        setBusy('')
+      }
+    }
   }
 
   useEffect(()=>{
     let active=true
+    setScratch(null)
     api(draftUrl(path,mode)).then(saved=>{
       if (active) setScratch(!saved.draft||saved.draft.expected_head===expectedHead?saved:{unavailable:true})
     }).catch(()=>{ if (active) setScratch({unavailable:true}) })
-    return ()=>{active=false}
+    return ()=>{
+      active=false
+      writing.current?.abort()
+      writing.current=null
+    }
   },[path,expectedHead,mode])
 
   return {scratch,closing,setClosing,overwrite,setOverwrite,stashError,setStashError,saveProgress}

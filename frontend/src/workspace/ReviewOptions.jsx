@@ -3,7 +3,7 @@ import {api} from '../api'
 import {atomList} from '../reviewReason'
 import AssignmentFragment from '../AssignmentFragment'
 import {Busy,Modal,Mol} from '../common'
-import {SaveImpact} from '../Stage1Save'
+import {SaveImpact,planBlocked} from '../Stage1Save'
 import {useReviewChange} from './useReviewChange'
 
 export function CandidatePositions({term,position,onChoose}){
@@ -108,6 +108,9 @@ export function Recovery({workspace,events,onClose}){
   const {preview,save,busy,error,cancel}=useReviewChange(workspace,onClose,plan?.preview_id)
   const path=workspace.root+'/revisions/'+workspace.state.version.revision.id+'/workspace/assignments/recover'
   const rows=new Map(workspace.state.batch.records.map(r=>[r.line,r]))
+  const [query,setQuery]=useState('')
+  const listed=events.filter(e=>!query.trim()||e.id===query.trim())
+  const hidden=events.filter(e=>picked.has(e.token)&&!listed.includes(e))
   const duplicate=new Set(events.filter(e=>picked.has(e.token)).map(e=>e.line)).size!==picked.size
   return <Modal title="取消排除与恢复拆分示例" pending={!!busy} onClose={cancel} wide>
     <div className="ws-export">
@@ -115,10 +118,14 @@ export function Recovery({workspace,events,onClose}){
       {!!busy&&<Busy>{busy}</Busy>}
       {error&&<p role="alert" className="field-error">{error}</p>}
       {!plan?<><div className="ws-buttons">
-        <button className="text-button" disabled={!!busy} onClick={()=>setPicked(new Set(events.map(e=>e.token)))}>全选当前列表</button>
+        {events.length>1&&<input type="search" aria-label="筛选恢复编号" placeholder="精确查恢复编号"
+          value={query} disabled={!!busy} onChange={e=>setQuery(e.target.value)}/>}
+        <button className="text-button" disabled={!!busy||!listed.length} onClick={()=>setPicked(new Set(listed.map(e=>e.token)))}>全选当前列表</button>
         <button className="text-button" disabled={!!busy} onClick={()=>setPicked(new Set())}>清空选择</button>
         <span>已选 {picked.size} / {events.length} 条</span></div>
-        <div className="ws-recovery-list">{events.map(e=>{
+        {hidden.length>0&&<p className="v2-warn">本次还选中了筛选外的 {hidden.length} 条 · {hidden.map(e=>e.id).join('、')}</p>}
+        {!listed.length&&<p>没有符合编号的记录。</p>}
+        <div className="ws-recovery-list">{listed.map(e=>{
           const row=rows.get(e.line)
           return <label key={e.token}><input type="checkbox" aria-label={'恢复 '+e.id+' '+(e.group||'未知')}
             disabled={!!busy} checked={picked.has(e.token)} onChange={()=>setPicked(switchSet(picked,e.token))}/>
@@ -127,6 +134,10 @@ export function Recovery({workspace,events,onClose}){
         })}</div>
         {duplicate&&<p className="v2-warn">同一编号有多张通式的例外。每次为该编号选择一张通式。</p>}
       </>:<>
+        <strong>恢复预览 · 已选 {picked.size} 条，确认前原稿不变</strong>
+        {plan.changes?.some(c=>c.result==='pending')&&<p className="v2-warn">
+          回到待核的编号会解除原例外，暂不计入已还原。保存后请在「异常与待核对」核对切口或重新匹配。
+        </p>}
         <Changes changes={plan.changes}/>
         {plan.strict?<details><summary>整稿还原 {plan.strict.before} → {plan.strict.after} / {plan.strict.total}，查看具体影响</summary>
           <SaveImpact item={plan.strict}/></details>:<p>本次没有可恢复的记录，当前稿不变。</p>}
@@ -134,7 +145,7 @@ export function Recovery({workspace,events,onClose}){
       <div className="modal-footer">
         <button className="button secondary" disabled={!!busy} onClick={cancel}>取消</button>
         {plan?<><button className="button secondary" disabled={!!busy} onClick={()=>setPlan(null)}>重新选择</button>
-          <button className="button primary" disabled={!!busy||!plan.preview_id}
+          <button className="button primary" disabled={!!busy||!plan.preview_id||!plan.strict||planBlocked(plan.strict)}
             onClick={()=>save(plan.preview_id,'正在保存…',()=>setPlan(null))}>确认并保存新版本</button></>:
           <button className="button primary" disabled={!!busy||!picked.size||duplicate} onClick={()=>preview('正在按原始行逐条复核…',
             ()=>api(path,{method:'POST',body:{tokens:[...picked]}}),setPlan)}>预览恢复影响</button>}

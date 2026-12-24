@@ -71,7 +71,7 @@ async function chooseBySource(panel,book,expected){
 async function saveAndReopen(page,info,context,count,decisions,file){
   const {root,issues,head}=context
   const checked=page.waitForResponse(r=>r.url().endsWith('/drawing/preview'))
-  await btn(page,'检查保存影响').click()
+  await btn(page,'核验并查看保存影响').click()
   const result=await checked
   expect(result.ok()).toBeTruthy()
   const body=result.request().postDataJSON()
@@ -79,7 +79,7 @@ async function saveAndReopen(page,info,context,count,decisions,file){
   expect((await result.json()).strict.drawing_summary.verified).toBe(count)
   expect(await head()).toBeNull()
   const applied=page.waitForResponse(r=>r.url().endsWith('/drawing/apply'))
-  await btn(page.getByRole('dialog',{name:'批量提取取代基'}),'批量提取取代基并建稿').click()
+  await btn(page.getByRole('dialog',{name:'批量提取取代基'}),'建稿并核对取代基').click()
   const revision=(await (await applied).json()).revision_id
   await expect(page.locator('.ws-table')).toBeVisible({timeout:30000})
   const checkSaved=async(suffix)=>{

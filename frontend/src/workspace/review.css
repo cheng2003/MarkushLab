@@ -178,8 +178,11 @@ button.ws-part[aria-pressed=true],button.ws-part:hover {border-color:#09725c}
   .ws-assignment .ws-cut-grid {grid-template-columns:minmax(0,1fr)}
 }
 
-.ws-gallery .ws-origins {max-height:92px;overflow:auto;align-content:start;scrollbar-width:thin}
+.ws-gallery .ws-origins {max-height:100px;overflow:auto;align-content:start;scrollbar-width:thin}
 .ws-gallery section {align-self:start}
+.ws-gallery .ws-origins>.ws-pill {line-height:16px}
+@media (min-height:810px) {.ws-gallery .ws-origins {max-height:172px}}
+@media (min-height:960px) {.ws-gallery .ws-origins {max-height:244px}}
 .ws-gallery .ws-origins:has(>.ws-pill:only-child) {justify-content:center;margin-top:1px}
 .ws-gallery .ws-origins>.ws-pill:only-child {border:0;text-decoration:underline;text-underline-offset:3px}
 
@@ -233,3 +236,6 @@ button.ws-part[aria-pressed=true],button.ws-part:hover {border-color:#09725c}
 .ws-stereo-bar label {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .ws-stereo-bar small {margin-top:0}
 .ws-pair .vf-graph {height:102px}
+
+.ws-gallery .ws-origins>.ws-pill[aria-pressed=true] {background:var(--pine);color:white;text-decoration:none}
+.ws-gallery .ws-origins>.ws-pill svg {margin-left:3px;vertical-align:middle}

@@ -116,7 +116,19 @@ function focusSection(ref,block='center') {
   ref.current?.scrollIntoView({block})
 }
 
-export function DrawingResults({trial, onEdit, records, formulas=[], path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, retryNetwork, scratch, saveProgress, progress, actor}) {
+function RematchNotice({previous,remaining,protectedIds,taught}) {
+  const waiting=new Set(previous.waitingIds)
+  const fresh=[...remaining].filter(id=>!waiting.has(id))
+  const ids=[['上轮选择未套用',previous.chosenIds||[]],['本次从原稿沿用',[...taught.keys()]],
+    ['原稿保护',protectedIds],['新增待选',fresh]]
+  return <details className="drawing-summary rematch-notice">
+    <summary>已重新匹配 · 旧选择不自动套用 · 新增待选 {fresh.length} 条 · 原稿保护 {protectedIds.length} 条</summary>
+    {ids.map(([label,rows])=>rows.length>0&&<p key={label}>{label}（{rows.length}） {rows.join('、')}</p>)}
+    <p>请按新图核对切口。原稿是否沿用以保存前核验为准。</p>
+  </details>
+}
+
+export function DrawingResults({root,previous,trial, onEdit, records, formulas=[], path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, retryNetwork, scratch, saveProgress, progress, actor}) {
   const firstDraft=!!actor&&!expectedHead
   const {jobId, result} = trial
   const network=result.network
@@ -289,7 +301,8 @@ export function DrawingResults({trial, onEdit, records, formulas=[], path, expec
   const single = suggestedCut(advice)
   const suggestedCount = (advice?.combined || single)?.ids.length
   const partial=firstDraft&&remaining.size>0
-  const draftLabel=count<records.length?'批量提取取代基并建稿（'+count+' 条）':'批量提取取代基并建稿'
+  const guided=actor&&focused
+  const draftLabel=guided?(count<records.length?'建待核对稿（'+count+' 条）':'建稿并核对取代基'):count<records.length?'批量提取取代基并建稿（'+count+' 条）':'批量提取取代基并建稿'
   const ready = !partial&&unchanged&&trial.report?.preview_id
   const [resumeAt,setResumeAt]=useState(null)
   const [singleId,setSingleId]=useState('')
@@ -305,7 +318,7 @@ export function DrawingResults({trial, onEdit, records, formulas=[], path, expec
   }
   function continueChoices(){
     setSingleId('')
-    setPreview(null)
+    closePreview()
     setResumeAt({id:remaining.values().next().value})
   }
   const draft = useMemo(()=>({
@@ -322,8 +335,9 @@ export function DrawingResults({trial, onEdit, records, formulas=[], path, expec
   }
   const dirty = (lock && manual>0) || !sameChoices(draft,baseline)
   useLayoutEffect(()=>{
-    progress.current = {draft,fromScratch,dirty,changed:!unchanged,waiting:remaining.size,selectedCount:count}
-  },[progress,draft,fromScratch,dirty,unchanged,remaining.size,count])
+    progress.current = {draft,fromScratch,dirty,changed:!unchanged,waiting:remaining.size,selectedCount:count,
+      waitingIds:[...remaining],chosenIds:[...choices.keys()]}
+  },[progress,draft,fromScratch,dirty,unchanged,remaining.size,count,jobId])
 
   function applyCompared({picks,choice}) {
     // Keep a shared position switchable. Never extend the server's picks to an
@@ -411,8 +425,8 @@ export function DrawingResults({trial, onEdit, records, formulas=[], path, expec
     setError('')
   }
 
-  const {preview,setPreview,useLimited,setUseLimited,chosenPlan,saveError,check,save} = useDrawingSave({
-    path,expectedHead,jobId,ready,busy,setBusy,setError,selection,
+  const {preview,closePreview,conflict,useLimited,setUseLimited,chosenPlan,saveError,check,save} = useDrawingSave({
+    root,path,expectedHead,jobId,ready,busy,setBusy,setError,selection,
     onSaved:response=>onSaved(response,{openDocument}),
   })
   const positionPanel=!!actor&&positions.length>0
@@ -435,8 +449,11 @@ export function DrawingResults({trial, onEdit, records, formulas=[], path, expec
   const saveLabel=openDocument
     ? (useLimited?'确认限定组合并查看正文':firstDraft?'创建基础稿并查看正文':'确认保存并查看正文')
     : useLimited?(firstDraft&&count<records.length?'按 '+count+' 条限定组合并建稿':'确认按已列组合保存')
-    : firstDraft?draftLabel:chosenPlan?.formula_view?.groups.length>1&&chosenPlan.formula_view.before.count!==chosenPlan.formula_view.groups.length?'按 '+chosenPlan.formula_view.groups.length+' 式保存':'确认保存新版本'
+    : firstDraft?draftLabel:chosenPlan?.formula_view?.groups.length>1&&chosenPlan.formula_view.before.count!==chosenPlan.formula_view.groups.length?'按 '+chosenPlan.formula_view.groups.length+' 式保存':guided?'保存新版本':'确认保存新版本'
 
+  const inspectLabel=ready&&!error?'查看保存影响':error?'重新检查':
+    !expectedHead&&unchanged&&trial.report?.refinements?.length?'检查当前 '+count+' 条':
+    !guided||!count?'检查保存影响':remaining.size||firstDraft&&count<records.length?'保存部分稿…':'核验并查看保存影响'
   const owners=new Map()
   for(const g of formulas)for(const id of Object.keys(g.assignments||{}))owners.set(id,[...(owners.get(id)||[]),g.name])
   const familyProps={rings:result.rings,previous:owners,labels:result.site_labels,records:byId,choices,excluded,undo,untouched,remaining,
@@ -550,7 +567,7 @@ export function DrawingResults({trial, onEdit, records, formulas=[], path, expec
       {positionPanel&&expectedHead&&positionChoices}
       <MapCache.Provider value={mapCache}>
         <FragmentChoices tools={tools} issues={evidence.other} onProblems={unmatched.length?()=>openPending():null} focused={focused} remaining={remaining} records={byId} choices={choices} site={site} onSite={filterSite} focusGroup={focusGroup} model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
-          setSingleId('');setError('');setPreview(null);setShowCompleted(false)
+          setSingleId('');setError('');closePreview();setShowCompleted(false)
         }} held={id=>excluded.has(id)?'excluded':undo.has(id)?'undo':
           individual.has(id)?(!individual.get(id)?'held':origins.get(id)==='本轮手选'?'manual':
             origins.get(id)==='原式沿用'?'previous':'adopted'):
@@ -581,6 +598,8 @@ export function DrawingResults({trial, onEdit, records, formulas=[], path, expec
           setShowCompleted(false);setBatches(next);setRedo(stack);setError('')
         }}
         onReview={reviewAt}/>}
+      {previous&&previous.draft.job_id!==jobId&&<RematchNotice previous={previous}
+        remaining={remaining} protectedIds={protectedIds} taught={taught}/>}
       {resume&&<p role="status">{resume.local?'已恢复本轮手选和例外，请重新检查。':'已恢复暂存的偏好和选择。锁定分配结果、模型授权与保存确认需重新操作。'}</p>}
       {trial.fallback&&<p role="status">{trial.fallback}</p>}
       {!compact&&review}
@@ -674,7 +693,7 @@ export function DrawingResults({trial, onEdit, records, formulas=[], path, expec
         families.map((family,index)=><DrawingFamily key={family.key} {...familyProps} {...{family,index}} initiallyOpen={index===0}/>))}
     </section>
     <div className="drawing-footer">
-      {error&&<div role="alert" className="alert error">{error}</div>}
+      {error&&<div role="alert" className="alert error">{error}{conflict&&<div>{conflict}</div>}</div>}
       <div>
         {count+undo.size>0&&(!unchanged||!trial.report?.drawing_summary||undo.size>0)&&<strong>拟采用 {count} 条{undo.size>0&&' · 撤回 '+undo.size+' 条'}</strong>}
         {count>0&&remaining.size>0&&<span className="drawing-pending">{remaining.size} 条待选，未计入本次采用{focused&&firstDraft?' · 现在保存将只建立部分稿':''}</span>}
@@ -697,13 +716,17 @@ export function DrawingResults({trial, onEdit, records, formulas=[], path, expec
 
         <button type="button" className={'button '+((ready||focused&&remaining.size)&&!error?'secondary':'primary')}
           title={focused&&remaining.size?'检查部分稿，未选行不会按本通式采用':undefined}
-          disabled={fragments.invalid||(!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length)))} onClick={()=>check()}>{ready&&!error?'查看保存影响':error?'重新检查':!expectedHead&&unchanged&&trial.report?.refinements?.length?'检查当前 '+count+' 条':'检查保存影响'}</button>
+          disabled={fragments.invalid||(!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length)))} onClick={()=>check()}>{inspectLabel}</button>
         {ready&&!preview&&!error&&<button type="button" className="button primary" onClick={()=>save(true)}>
           {firstDraft?draftLabel:actor?'确认保存新版本':'确认保存拆分结果'}</button>}
       </div>
     </div>
-    {preview&&<DecisionDialog title="批量提取取代基" className="drawing-confirm" busy={!!busy} pending={busy} onBack={()=>setPreview(null)}>
+    {preview&&<DecisionDialog title="批量提取取代基" className="drawing-confirm" busy={!!busy} pending={busy} onBack={()=>closePreview()}>
       <div className="core-options"><section>
+        {actor&&<strong className="drawing-intent">{partial||firstDraft&&count<records.length
+          ?'将建立待核对稿，未采用的编号仍保留在清单中。'
+          :firstDraft?'将创建基础稿':'将另存新版本，保留原稿'}
+          {!(firstDraft&&count<records.length)&&(openDocument?'，保存后查看正文。':'，保存后核对取代基。')}</strong>}
         {!!chosenPlan.pinned_count&&<strong>同时固定选中骨架 {chosenPlan.pinned_count} 处，后续改稿将核对其原子与连接。</strong>}
         {preview.strict.scope_label&&<strong>整批将改为{preview.strict.scope_label}</strong>}
         {!!preview.strict.released_ids?.length&&<p>取消排除 {preview.strict.released_ids.join('、')}</p>}
@@ -715,7 +738,8 @@ export function DrawingResults({trial, onEdit, records, formulas=[], path, expec
           {useLimited&&<strong role="status">清单外结构 {preview.limited.original_complete?'':'至少 '}{preview.limited.original_extras} → 0 个 · 限定后已核完</strong>}
           <details>
             <summary>查看组合限定原文</summary>
-            <p>限定后清单外结构为 0 个，各编号的取值不变。</p>
+            <p>不限定时清单外结构{preview.strict.scope_complete?'':'至少 '}{preview.strict.extra_count} 个。
+              限定后清单外结构为 0 个，各编号的取值不变。</p>
             {preview.limited.limit_paragraphs.map((item,i)=><p key={i}>{item.text}</p>)}
           </details>
         </div>}
@@ -730,7 +754,7 @@ export function DrawingResults({trial, onEdit, records, formulas=[], path, expec
         {saveError&&<span className="field-error" role="alert">{saveError}</span>}
       </section></div>
       <div className="modal-footer">
-        {!partial&&<button type="button" className="button secondary" data-initial-focus disabled={!!busy} onClick={()=>setPreview(null)}>返回修改</button>}
+        {!partial&&<button type="button" className="button secondary" data-initial-focus disabled={!!busy} onClick={()=>closePreview()}>返回修改</button>}
         <button type="button" className={'button '+(partial?'secondary':'primary')} disabled={!!busy||planBlocked(chosenPlan)} onClick={()=>save()}>
           {busy?'正在保存…':saveLabel}
         </button>

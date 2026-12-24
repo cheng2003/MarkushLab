@@ -106,7 +106,7 @@ test('400 个分子以 15 次不同的片段决定完成首次匹配并保存',a
   await expect(page.locator('.drawing-totals')).toContainText('本图已选 400 / 400')
   await page.screenshot({path:info.outputPath('filled-400.png')})
   const preflight=page.waitForResponse(r=>r.url().endsWith('/drawing/preview'),{timeout:100000})
-  await button(page,'检查保存影响').click()
+  await button(page,'核验并查看保存影响').click()
   const response=await preflight
   expect(response.ok()).toBeTruthy()
   const body=response.request().postDataJSON()
@@ -117,7 +117,7 @@ test('400 个分子以 15 次不同的片段决定完成首次匹配并保存',a
   expect(approved.drawing_summary.fragment_picks).toEqual(body.fragment_picks)
   expect(await head()).toBeNull()
   const commit=page.waitForResponse(r=>r.url().endsWith('/drawing/apply'),{timeout:60000})
-  await button(page.getByRole('dialog',{name:'批量提取取代基'}),'批量提取取代基并建稿').click()
+  await button(page.getByRole('dialog',{name:'批量提取取代基'}),'建稿并核对取代基').click()
   const saved=await commit
   expect(saved.ok()).toBeTruthy()
   const revision=(await saved.json()).revision_id
@@ -144,6 +144,12 @@ test('按片段填入不会盖掉手选，撤销、暂存、刷新与重做保�
   await button(panel,'撤销上次片段选择').click()
   await expect(page.locator('.drawing-totals')).toContainText('本图已选 1 / 12')
   await expect(panel.locator('.fc-option').first()).toContainText('跳过 1 条')
+  await page.route('**/drawing/draft',route=>route.fulfill({
+    status:503,json:{detail:'暂存写入中断，请重试'},
+  }),{times:1})
+  await button(page,'暂存并退出').click()
+  await expect(page.getByRole('alert')).toContainText('暂存写入中断')
+  await expect(page.locator('.drawing-totals')).toContainText('本图已选 1 / 12')
   await button(page,'暂存并退出').click()
   await expect(panel).toHaveCount(0)
   await page.reload()
@@ -152,7 +158,7 @@ test('按片段填入不会盖掉手选，撤销、暂存、刷新与重做保�
   await expect(panel).toContainText('已填入 11 条')
   await expect(page.locator('.drawing-totals')).toContainText('本图已选 12 / 12')
   const event=page.waitForRequest(r=>r.url().endsWith('/drawing/preview'))
-  await button(page,'检查保存影响').click()
+  await button(page,'核验并查看保存影响').click()
   const body=(await event).postDataJSON()
   expect(body.fragment_picks[0].ids).not.toContain('001')
   expect(body.selections.find(p=>p.ids.includes('001')).option).toBe(other)
@@ -174,7 +180,7 @@ test('关联片段还需联选时不提前填入整条分子',async({page},info)
   await expect(panel).toContainText('已填入 1 条 · 需联选 1 条')
   await button(panel,'重做片段选择').click()
   const preflight=page.waitForResponse(r=>r.url().endsWith('/drawing/preview'))
-  await button(page,'检查保存影响').click()
+  await button(page,'核验并查看保存影响').click()
   const response=await preflight
   expect(response.ok()).toBeTruthy()
   expect((await response.json()).strict.drawing_summary.verified).toBe(2)
@@ -202,7 +208,7 @@ test('先锁定 012 再批选相反切口，撤销不影响已锁定行',async({
   await button(panel,'单独调整 012').click()
   await button(page,'采用拆分方式 '+selected.slice(1)+'（1 条）').click({timeout:10000})
   await page.getByRole('checkbox',{name:'锁定本次选择的 1 条分配结果'}).check({timeout:10000})
-  await button(page,'检查保存影响').click()
+  await button(page,'保存部分稿…').click()
   const commit=page.waitForResponse(r=>r.url().endsWith('/drawing/apply'))
   // Hold the workspace read after commit. The stale navigation must not
   // become interactive while its cursor still targets the previous head.
@@ -211,7 +217,7 @@ test('先锁定 012 再批选相反切口，撤销不影响已锁定行',async({
   const reading=page.waitForRequest('**/workspace')
   await page.route('**/workspace',async route=>{await gate;await route.continue()},{times:1})
   const modal=page.getByRole('dialog',{name:'批量提取取代基'})
-  const submit=button(modal,'批量提取取代基并建稿（1 条）')
+  const submit=button(modal,'建待核对稿（1 条）')
   let revision
   try{
     await submit.click({timeout:10000})
@@ -247,14 +253,14 @@ test('先锁定 012 再批选相反切口，撤销不影响已锁定行',async({
   await expect(item).toContainText('可用 11 条 · 跳过 1 条')
   await button(panel,'重做片段选择').click()
   const check=page.waitForResponse(r=>r.url().endsWith('/drawing/preview'))
-  await button(page,'检查保存影响').click()
+  await button(page,'核验并查看保存影响').click()
   const result=await check
   expect(result.ok()).toBeTruthy()
   expect(result.request().postDataJSON().fragment_picks[0].ids).not.toContain('012')
   expect((await result.json()).strict.drawing_summary.verified).toBe(12)
   expect(await head()).toBe(revision)
   const applied=page.waitForResponse(r=>r.url().endsWith('/drawing/apply'))
-  await button(modal,'确认保存新版本').click({timeout:15000})
+  await button(modal,'保存新版本').click({timeout:15000})
   const next=(await (await applied).json()).revision_id
   await expect(page.locator('.ws-table')).toBeVisible()
   await page.reload()
@@ -280,6 +286,20 @@ test('先锁定 012 再批选相反切口，撤销不影响已锁定行',async({
   await evidence(page,info,'twelve-matrix',page,items)
   await button(page,'取代基汇总与去重').click()
   await evidence(page,info,'twelve-summary',page,items)
+  const lockedSource=page.locator('.ws-gallery section').filter({hasText:'含锁定 1 条'})
+  await expect(lockedSource).toContainText('本批 1 条 · 出现 1 次')
+  await lockedSource.locator('.ws-origins button').click()
+  await expect(page.locator('.ws-inspector .ws-locations')).toContainText('片段原子 5')
+  await button(page,'查看完整片段与切口').click()
+  await expect(saved.locator('.fc-title select')).toHaveValue('012')
+  await saved.locator('.fc-title select').selectOption('001')
+  await button(saved,'定位 001 · R1').click()
+  await expect(page.locator('.ws-table tr[aria-selected=true]')).toContainText('001')
+  await expect(page.locator('.ws-inspector .ws-locations')).toContainText('片段原子 5、6')
+  await button(page,'导出具体取代基').click()
+  await button(page,'仅选 R1').click()
+  await expect(page.getByRole('dialog')).toContainText('待导出 1 个变量 · 2 种取值')
+  await button(page,'返回核对').click()
   await button(page,'按化合物').click()
   for(const [file,label,title] of [['sources','导出取代基来源表',/^下载来源表 Word/],['actual','导出具体取代基',/^下载具体取代基 Word/]]){
     await button(page,label).click()
@@ -305,7 +325,7 @@ test('对称支链只排除无法唯一定位的切口，其余切法仍可一�
   await pick(2).click()
   await expect(panel).toContainText('已选 1 种 · 已填入 2 条')
   const checking=page.waitForResponse(r=>r.url().endsWith('/drawing/preview'))
-  await button(page,'检查保存影响').click()
+  await button(page,'核验并查看保存影响').click()
   const result=await checking
   expect(result.ok()).toBeTruthy()
   expect((await result.json()).strict.drawing_summary.verified).toBe(2)
@@ -367,7 +387,7 @@ test('位置批选和相同切口的手选分开记录，只有手选可作示�
   await origins.scrollIntoViewIfNeeded()
   await page.screenshot({path:info.outputPath('origins.png')})
   const second=preview()
-  await button(page,'检查保存影响').click()
+  await button(page,'核验并查看保存影响').click()
   const response=await second
   expect(response.ok()).toBeTruthy()
   const after=response.request().postDataJSON()
