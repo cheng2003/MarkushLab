@@ -21,6 +21,7 @@ from markush.storage import saved_manuscript, audit, decode, encode, fingerprint
 from .upper_layering import complete_definitions, upper_candidates
 from markush.substituents.review.handlers import bound_review, current_base, read_review_basis, stereo_preference
 from markush.substituents.review.proof import assess_final, display_value
+from markush.substituents.review.status import pending_count
 
 SECTIONS = ("figures", "definition", "actual", "layers", "maximum", "preferred", "audit")
 FRAGMENT = re.compile(r"片段 A[1-9]\d*")
@@ -215,7 +216,7 @@ def projection(data, rules, checked, config):
                  covered=len(scope.get("covered_ids", [])),
                  complete=bool(scope.get("complete")) and not scope.get("work_limited"),
                  extra=scope.get("extra_count"), examples=len(scope.get("extra_examples") or []),
-                 pending=sum(r["status"] not in ("verified", "skipped") for r in data["rows"]),
+                 pending=pending_count(data["rows"]),
                  skipped=data["counts"]["skipped"],
                  text_audit=claims["text_audit"], review=scope.get("review", []))
     output = dict(data, blocks=blocks, manifest=manifest, definition_graphics=graphics, engine={**draft, **claims}, check=check,

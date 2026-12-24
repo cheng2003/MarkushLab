@@ -16,6 +16,7 @@ from markush.exports.manuscript_audit import save_checked
 from . import fragments as workspace_fragments
 from .joint_values import display_review
 from .proof import verify_columns
+from .status import pending_count
 
 
 def _document(selected, pending, draw, *, actual=False, centers=(), skipped=(), fragments=((), ())):
@@ -129,7 +130,7 @@ def variable_word(snapshot, body):
     labels = {g["name"]: f"式（I-{i}）" for i, g in enumerate(formulas, 1)}
     selected = [dict(c, formula_label=labels.get(c["group"])) for c in selected]
     skipped = [r["id"] for r in snapshot["rows"] if r["status"] == "skipped"]
-    pending = sum(r["status"] != "verified" for r in snapshot["rows"]) - len(skipped)
+    pending = pending_count(snapshot["rows"])
     fragments = workspace_fragments.selection(snapshot, selected)
     figures = sum(bool(figure_value(item)) for c in selected for item in c["values"])
     figures += sum(1 + sum(len(p["segments"]) for p in f["plans"]) for f in fragments[0])

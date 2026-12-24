@@ -1,1 +1,1 @@
-"""Revisions."""
+"""Revision decisions, validation and publication."""

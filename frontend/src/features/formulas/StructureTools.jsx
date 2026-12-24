@@ -1,3 +1,4 @@
+import { useHistoricalBatch } from './useHistoricalBatch'
 import { formulaStatus, poll, readFormula } from '../../services/workspaceRequests'
 import template from '../../molecules-template.xlsx?url'
 import { reviewLabel } from '../../app/workspaceStatus'
@@ -9,7 +10,8 @@ import FormulaSubstituents from './FormulaSubstituents'
 import Stage1Overview from '../revisions/DraftOverview'
 import { useMoleculeTrace } from '../substituents/review/useMoleculeTrace'
 import { ScaffoldPanel, useScaffoldCandidates } from './ScaffoldCandidates'
-import { readScheme, SchemePreview } from '../revisions/SchemePreview'
+import { useSchemeAdoption } from './useSchemeAdoption'
+import { SchemePreview } from '../revisions/SchemePreview'
 import { RevisionReview } from '../revisions/RevisionReview'
 import '../../styles/draftWorkspace.css'
 import { ProjectDrawing } from '../substituents/drawing/BatchDrawing'
@@ -67,14 +69,9 @@ export default function StructureTools({ project,mode,drawingMode,actor,direct,d
   const [dialog,setDialog]=useState(null)
   const [batchTask,setBatchTask]=useState(null)
   const batchAction=Boolean(batchTask)
-  const [schemeMessage,setSchemeMessage]=useState('')
-  const switchingScheme=Boolean(schemeMessage)
   const drawingRef=useRef(null)
   const [expandedSchemes,setExpandedSchemes]=useState(true)
-  const [schemePreview,setSchemePreview]=useState(null)
   const [schemeOriginal,setSchemeOriginal]=useState(null)
-  const [historicalBatch,setHistoricalBatch]=useState(null)
-  const [schemeChoice,setSchemeChoice]=useState(null)
   const old=version&&version.revision.id!==data.project.head_id
   const waitingForVersion=Boolean(data.project.head_id&&!version)
   const outcome=version?.job.result
@@ -91,24 +88,23 @@ export default function StructureTools({ project,mode,drawingMode,actor,direct,d
   const ranges = new Map((outcome?.claim_ranges||[]).map(row=>[row.claim_id,row]))
   const candidates=useScaffoldCandidates(root,batch,data.jobs)
   const {job,buildingCandidates,proposal,proposals,chosen,candidate}=candidates
-  const historicalId=old&&version.revision.batch_id!==batch?.id?version.revision.batch_id:null
-  const historical=historicalBatch?.id===historicalId?historicalBatch:null
-  const source=historicalId?historical?.batch:batch
+  const { historicalId, historical, source } = useHistoricalBatch(root, batch, version, old)
   const {sourceChoices,selected,selectMolecule,selectedDraftGroup,selectDraftGroup,pendingDraftGroupRef,
     moleculeCard,setHighlight,returnToSource,choiceById,findingKey,forRevision} =
     useMoleculeTrace(source,historicalId,batch?.id,revisionId)
   useEffect(()=>setSchemeOriginal(null),[batch?.id,revisionId])
-  useEffect(()=>{
-    if (!historicalId) return
-    let active=true
-    api(root+'/batches/'+historicalId)
-      .then(value=>{
-        if (value.id!==historicalId) throw new Error('返回的批次与历史版本不匹配。')
-        if (active) setHistoricalBatch({id:historicalId,batch:value})
-      })
-      .catch(error=>{if (active) setHistoricalBatch({id:historicalId,error:error.message})})
-    return ()=>{active=false}
-  },[root,historicalId])
+  const savedGroups=version?.revision.data.groups??proposals
+  const savedDraft=version?.stage1_draft
+  const alreadyUnique=Boolean(savedDraft&&outcome?.exact&&savedGroups.length===1&&hasVariables(savedGroups[0]))
+  const schemes=version?.revision.stage===1 ? version?.stage1_schemes : null
+  const activeScheme=schemes?.active || (alreadyUnique ? 'unique' : 'grouped')
+  const {
+    schemeChoice, schemePreview, setSchemePreview, schemeMessage, switchingScheme,
+    previewStage1Scheme, previewDesign, adoptScheme,
+  } = useSchemeAdoption({
+    root, version, old, versionSwitching, schemes, activeScheme, programResponse, assistedResponse,
+    totalFormulaPath, selectDraftGroup, pendingDraftGroupRef, run, refresh,
+  })
   if (versionSwitching) return null
   if(!batch&&!version) return <section className="panel"><Empty title="导入分子开始分析" Icon={FlaskConical}>
     <p>支持 Excel（.xlsx）和 UTF-8 CSV，第一行直接写表头，包含编号（编号 / 分子编号 / ID / No.）和 SMILES 两列。</p>
@@ -125,11 +121,6 @@ export default function StructureTools({ project,mode,drawingMode,actor,direct,d
       </ul>
     </div>
   </Empty></section>
-  const savedGroups=version?.revision.data.groups??proposals
-  const savedDraft=version?.stage1_draft
-  const alreadyUnique=Boolean(savedDraft&&outcome?.exact&&savedGroups.length===1&&hasVariables(savedGroups[0]))
-  const schemes=version?.revision.stage===1 ? version?.stage1_schemes : null
-  const activeScheme=schemes?.active || (alreadyUnique ? 'unique' : 'grouped')
   const hasUniqueTrack=Boolean(schemes?.unique)
   const hasGroupedTrack=Boolean(schemes?.grouped)
   const groupedReference=old ? version?.grouped_stage1_reference : null
@@ -261,65 +252,9 @@ export default function StructureTools({ project,mode,drawingMode,actor,direct,d
   const hasFindings=!!(findings.length||outcome?.missing_ids.length||outcome?.extras.length)
   const showDifferences=!viewingGroupedReference&&(!stage1Structure||hasFindings||!!version?.delta||!!followUp)
   const showCandidateTools=!stage1Structure||(!version&&!waitingForVersion&&!buildingCandidates)
-  function choosePreview(mode, groupName = null) {
-    setSchemeChoice({revision:revisionId,mode})
-    selectDraftGroup(groupName)
-  }
-  async function previewStage1Scheme(mode, groupName = null) {
-    const targetScheme = mode === 'grouped' ? 'grouped' : 'unique'
-    const isAssisted = mode === 'assisted'
-    if (old || !version || version.revision.stage !== 1) {
-      choosePreview(mode, groupName)
-      return
-    }
-    if (targetScheme === activeScheme && !isAssisted) {
-      if (groupName !== undefined) selectDraftGroup(groupName)
-      return
-    }
-    if (switchingScheme || versionSwitching) return
-    const target = !isAssisted && schemes?.[targetScheme]
-    const response = isAssisted ? assistedResponse : programResponse
-    setSchemeMessage('正在读取方案草稿…')
-    try {
-      await run(async()=>{
-        setSchemePreview(await readScheme({root,version,target,response,targetScheme,isAssisted,groupName}))
-      })
-    } finally { setSchemeMessage('') }
-  }
-  async function previewDesign(identifier) {
-    const job=identifier.startsWith('model-') ? assistedResponse?.id : programResponse?.id
-    if (old||!job||switchingScheme||versionSwitching) return
-    const path=totalFormulaPath+'/designs/'+encodeURIComponent(identifier)
-    setSchemeMessage('正在复核候选的变量与权利要求覆盖范围…')
-    try {
-      await run(async()=>{
-        const candidate=await api(path+'?job_id='+encodeURIComponent(job))
-        setSchemePreview({candidate,draft:candidate.draft,title:candidate.title,reason:candidate.blocked,groupName:null,
-          body:{expected_head:revisionId},design:{path,body:{job_id:job,preview:candidate.preview}}})
-      })
-    } finally { setSchemeMessage('') }
-  }
   function editDesign(stats) {
     drawingRef.current?.openFormula({name:stats.title,core:stats.cores[0],
       x_sites:stats.x_sites?.[0],atom_choices:stats.atom_choices?.[0]})
-  }
-  async function adoptScheme() {
-    if (!schemePreview || schemePreview.reason || switchingScheme || versionSwitching ||
-        old || schemePreview.body.expected_head!==revisionId) return
-    const {body,groupName}=schemePreview
-    setSchemeMessage('正在采用该方案…')
-    try {
-      await run(async()=>{
-        const design=schemePreview.design
-        await api(design?.path||root+'/stage1-scheme/switch',{method:'POST',body:design?.body||body})
-        pendingDraftGroupRef.current=groupName
-        setSchemeChoice(null)
-        selectDraftGroup(groupName)
-        // Keep navigation blocked until the workspace has read the adopted head.
-        await refresh()
-        setSchemePreview(null)
-      })
-    } finally { setSchemeMessage('') }
   }
   const {openDraftFigure,openGroupFigure,removeFragmentSplit}=draftFigures({
     root,batch,version,old,outcome,totalFormulaJob,showingAssisted,openEditor,saveChange,onSaved,

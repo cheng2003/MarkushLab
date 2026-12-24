@@ -1,3 +1,9 @@
+import { fromAtomsAttrs, KetSerializer } from 'ketcher-core'
+
+// Ketcher may deliver the initial change event after the canvas is ready.
+// Save the actual drawing without selection state, independent of change events.
+export const drawingBody = ketcher => new KetSerializer().serialize(ketcher.editor.struct())
+
 export const CUSTOM_VAR_PATTERN = /^(?:[A-Za-z][A-Za-z0-9'_-]{0,11}|环[A-Z])$/
 export const CUSTOM_SITE_AAM_OFFSET = 1000
 export function isScaffoldXAtom(atom, count) {
@@ -211,5 +217,29 @@ export function showFragmentAttachments(render, attachmentSites) {
   return ()=>{
     render.update=update
     clear()
+  }
+}
+
+export function restoreCustomPorts(editor, struct, customHeader, ports) {
+  ports.clear()
+  if (customHeader) {
+    const pending = new Map(Object.entries(JSON.parse(customHeader)))
+    const updates = []
+    struct.atoms.forEach((atom, aid) => {
+      const key = String(atom.aam)
+      const label = pending.get(key)
+      if (!label || !CUSTOM_VAR_PATTERN.test(label) || Number(key) <= CUSTOM_SITE_AAM_OFFSET) return
+      pending.delete(key)
+      updates.push({aid, label, port: Number(key) - CUSTOM_SITE_AAM_OFFSET})
+    })
+    if (pending.size) throw new Error('画布未完整载入变量名和对应位置，请重新载入通式。')
+    for (const {aid,label,port} of updates) {
+      ports.set(aid, port)
+      // Keep the original port outside Ketcher's visible atom mapping.
+      const action = fromAtomsAttrs(editor.render.ctab, aid, {
+        label: 'C', alias: label, rglabel: null, aam: 0,
+      }, true)
+      editor.update(action, true)
+    }
   }
 }

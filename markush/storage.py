@@ -9,6 +9,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .revisions import service as revision_service
+
 LOCAL_PREVIEW_USER = "markush-local-preview"
 
 SCHEMA = """
@@ -286,78 +288,46 @@ def saved_manuscript(db, project, batch, revision):
     return (saved["serial"], decode(saved["edits"])) if saved else (0, {})
 
 
-def _prepare_rules(rules):
-    if rules["stage"] == 1:
-        from markush.formulas.names import naming_issues
-        if conflicts := naming_issues(rules):
-            raise ValueError(conflicts[0]["reason"])
-    if any(group.get("partial_evidence") for group in rules["groups"]):
-        from markush.substituents.review.partial_evidence import clear_stale_partial_evidence
-        rules = {**rules, "groups": [clear_stale_partial_evidence(group) for group in rules["groups"]]}
-    return rules
+class _RevisionWriter:
+    """SQL operations on the same connection as the caller's receipt and other writes."""
 
+    def __init__(self, db, project, actor):
+        self.db = db
+        self.project = project
+        self.actor = actor
 
-def _inherit_revision(db, project, identifier, rules, records, action, outcome, *, decision_change,
-                      lock_proof, teaching, structure_add, structure_release, disposition_source):
-    # Locks and decisions always follow the parent. Restored teaching may come
-    # from a different revision of the same batch, including a blank snapshot.
-    if rules["stage"] == 1 and (rules["parent_id"] or decision_change or teaching or structure_add or structure_release):
-        from markush.revisions.decisions import inherit_decisions
-        from markush.substituents.drawing.catalog import inherit_teaching
-        from .revisions import structure_locks
-        parent = inherit_decisions(db, project, identifier, rules, records, outcome, decision_change, lock_proof,
-                                   restoring=action == "revision.restore")
-        lesson_source = parent
-        if action == "revision.restore" and disposition_source:
-            lesson_source = db.execute("""SELECT id,data FROM revisions
-                WHERE id=? AND project_id=? AND batch_id=? AND stage=1""",
-                                       (disposition_source, project, rules["batch_id"])).fetchone()
-            if lesson_source is None:
-                raise ValueError("无法核对历史稿的示教来源。")
-        inherit_teaching(db, identifier, rules, teaching, parent=lesson_source)
-        structure_locks.inherit(db, identifier, parent["id"] if parent else None, rules["groups"],
-                                add=structure_add, release=structure_release)
+    def insert(self, rules):
+        identifier = uid()
+        self.db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?,NULL,NULL)", (
+            identifier, self.project, rules["batch_id"], rules["parent_id"], rules["stage"],
+            encode(rules), self.actor, now(),
+        ))
+        return identifier
 
+    def set_head(self, identifier):
+        self.db.execute("UPDATE projects SET head_id=? WHERE id=?", (identifier, self.project))
 
-def _coverage_payload(db, project, rules, records, prior, outcome, auto_total, alignment, disposition_source):
-    payload = {"records": records, "rules": rules, "prior": prior, "auto_total": auto_total}
-    if rules["stage"] == 1:
-        # Keep the reason a row was deferred separate from the chemistry verdict.
-        # A later calculation must never silently promote a candidate to an assignment.
-        from markush.substituents.review.deferred import carry_deferred
-        if deferred := carry_deferred(db, project, rules, records, outcome, disposition_source):
-            payload["deferred"] = deferred
-    if alignment is not None:
-        payload["alignment"] = alignment
-    return payload
+    def coverage_job(self, identifier, payload, outcome):
+        job = enqueue(self.db, self.project, "coverage", identifier, payload, "coverage:" + identifier)
+        if outcome is not None:
+            self.db.execute("UPDATE jobs SET status='done',progress='已完成',result=? WHERE id=?",
+                            (encode(outcome), job))
+        return job
+
+    def record_action(self, action, identifier):
+        audit(self.db, self.project, self.actor, action, identifier)
 
 
 def save_revision(db, project, actor, rules, records, prior, action="revision.save", outcome=None, *,
                   auto_total=False, alignment=None, decision_change=None, lock_proof=None, teaching=None,
                   structure_add=None, structure_release=None, disposition_source=None, recovery=None):
-    """One caller-owned transaction for the draft, inherited state, job, head and audit."""
-    rules = _prepare_rules(rules)
-    identifier = uid()
-    db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?,NULL,NULL)", (
-        identifier, project, rules["batch_id"], rules["parent_id"], rules["stage"], encode(rules), actor, now(),
-    ))
-    _inherit_revision(db, project, identifier, rules, records, action, outcome, decision_change=decision_change,
-                      lock_proof=lock_proof, teaching=teaching, structure_add=structure_add,
-                      structure_release=structure_release, disposition_source=disposition_source)
-    db.execute("UPDATE projects SET head_id=? WHERE id=?", (identifier, project))
-    payload = _coverage_payload(db, project, rules, records, prior, outcome, auto_total, alignment, disposition_source)
-    if rules["stage"] == 1:
-        from markush.substituents.review.recovery import carry
-        state = carry(db, project, identifier, rules, outcome, disposition_source, action, recovery or {})
-        if state:
-            payload["recovery"] = state
-        if recovery and recovery.get("pending"):
-            payload.setdefault("deferred", {}).update(recovery["pending"])
-    job = enqueue(db, project, "coverage", identifier, payload, "coverage:" + identifier)
-    if outcome is not None:
-        db.execute("UPDATE jobs SET status='done',progress='已完成',result=? WHERE id=?", (encode(outcome), job))
-    audit(db, project, actor, action, identifier)
-    return {"revision_id": identifier, "job_id": job}
+    """Save the draft and its inherited state in the caller's transaction."""
+    return revision_service.save_revision(
+        _RevisionWriter(db, project, actor), rules, records, prior, action, outcome,
+        auto_total=auto_total, alignment=alignment, decision_change=decision_change, lock_proof=lock_proof,
+        teaching=teaching, structure_add=structure_add, structure_release=structure_release,
+        disposition_source=disposition_source, recovery=recovery,
+    )
 
 
 def reusable_guidance(db, evidence):

@@ -8,6 +8,7 @@ from markush.substituents.fragments.index import saved_index
 from markush.substituents.fragments.projection import regions
 from markush.storage import encode, fingerprint
 from markush.revisions.mutations import term_key
+from .status import missing_fragment, summarize
 
 
 def _order(names):
@@ -143,25 +144,11 @@ def bind_fragments(data, records, rules, checked):
                                     labels=[names[s] for s in sites], sources=missing))
     if pending:
         missing_lines = {s["line"] for issue in pending for s in issue["sources"]}
-        for line in missing_lines:
-            row = reviewed[line]
-            if row["status"] in ("verified", "skipped"):
-                # Keep manual re-cutting available for verified assignments.
-                # A symmetric branch can lack a unique inverse atom map even
-                # though its stored terms are valid and the editor can open it.
-                row["fragment_review_only"] = row["status"] == "verified"
-                data["counts"][row["status"]] -= 1
-                data["counts"]["review"] += 1
-                row["status"] = "review"
-                row.pop("stereo_only", None)
-                for diagram in data["diagrams"]:
-                    if diagram["name"] in row["groups"]:
-                        diagram["confirmed"] -= 1
-            row["reasons"].append("完整片段或切口缺少唯一的来源映射，请对照原分子核查。")
-        for c in data["variables"]:
-            for value in c["values"]:
-                value["pending"] = [reviewed[n]["id"] for n in value["lines"]
-                                    if reviewed[n]["status"] not in ("verified", "skipped")]
+        # Downgrade once per affected row, even if multiple regions are missing.
+        # Keep the original matrix digest for the final revision-bound digest below.
+        rows = [missing_fragment(r) if r["line"] in missing_lines else r for r in data["rows"]]
+        formulas = ((d["name"], d["fixed"]) for d in data["diagrams"])
+        data.update(rows=rows, **summarize(rows, data["variables"], formulas))
     for ordinal, item in enumerate(items, 1):
         item["reference"] = f"完整片段 {ordinal}"
     data["fragment_proof"] = _proof(data)

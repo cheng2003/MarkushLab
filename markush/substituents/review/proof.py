@@ -8,6 +8,7 @@ from markush.revisions.mutations import term_key
 from markush.substituents.notation import short_substituent_name
 from markush.storage import encode, fingerprint
 from .joint_values import source_ring
+from .status import is_confirmed
 from .terms import connection_directions, value_text
 
 
@@ -151,7 +152,7 @@ def assess_final(view, covered):
         affected.update(lines)
     results = Counter()
     for row in view["rows"]:
-        if row["status"] not in ("verified", "skipped"):
+        if not is_confirmed(row):
             status = "结构或位置待核对"
         elif row["line"] in conflicts:
             status = "人工范围与实际值不一致，" + "，".join(conflicts[row["line"]])
