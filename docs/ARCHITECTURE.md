@@ -77,3 +77,7 @@ flowchart TD
 - [revisions](../markush/revisions/__init__.py) 负责版本校验、决策复用和写入边界。
 - [jobs](../markush/jobs/__init__.py) 负责后台任务、进度与授权。
 - [infrastructure](../markush/infrastructure/__init__.py) 负责数据归档和恢复。
+- [documents](../markush/documents/__init__.py) 负责材料、PDF、OCR 和页图。
+- [claims](../markush/claims/__init__.py) 负责正文、分层、组合限制与指定原件对照。
+- [agents](../markush/agents/__init__.py) 负责模型策略、受限建议和服务商适配。
+- [exports](../markush/exports/__init__.py) 负责Word 排版、CDX 与成品回读。

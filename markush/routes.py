@@ -1,10 +1,10 @@
 """HTTP assembly and compatibility imports for existing Python clients."""
 from time import monotonic
-from .chemdraw import EditableFigures, word_available
-from .export import draft_docx
-from .word_delivery import render_word, word_attachment
+from markush.exports.chemdraw import EditableFigures, word_available
+from markush.exports.drafts import draft_docx
+from markush.exports.delivery import render_word, word_attachment
 from markush.revisions.commit import Stage1Commits
-from .managed_agents import available as workbuddy_api_available
+from markush.agents.providers.managed_agents import available as workbuddy_api_available
 from markush.revisions.assessments import Stage1Assessments
 from markush.projects.access import (
     missing, access, scoped, evidence_rows, layering_enabled_for, require_layering_access, _ACTIONS,
@@ -25,15 +25,15 @@ def checked_draft_docx(*args, chemdraw=False, image_fallback=False, **kwargs):
 
 def install_routes(api, store, worker, current):
     from markush.projects.feedback import install_feedback
-    from .layering import install_layering
-    from .materials import install_materials
-    from .prior_art import install_prior_art
-    from .review import install_review as install_layer_review
+    from markush.claims.layering import install_layering
+    from markush.documents.handlers import install_materials
+    from markush.claims.prior_art import install_prior_art
+    from markush.claims.layer_review import install_review as install_layer_review
     from markush.api.projects import install_projects
     from markush.api.batches import install_batches
     from markush.api.revisions import install_revisions
     from markush.api.delivery import install_delivery
-    from .chain_advisor import LocalTrialCache
+    from markush.agents.chain_advisor import LocalTrialCache
     from markush.api.formulas.drawing import drawing_router
     from markush.api.formulas.edits import Stage1Edits, edit_router
     from markush.api.formulas.schemes import editable_stage1_rules, formula_router, total_formula_job
@@ -44,7 +44,7 @@ def install_routes(api, store, worker, current):
     from markush.substituents.review.handlers import install_review as install_variable_review
     from markush.substituents.review.assignments import install_assignments
     from markush.api.formula_merge import install_merge
-    from .workspace_manuscript import install_manuscript
+    from markush.claims.manuscript import install_manuscript
 
     assessments = Stage1Assessments()
     local_trials = LocalTrialCache()

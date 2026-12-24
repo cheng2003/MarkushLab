@@ -8,9 +8,9 @@ from time import monotonic
 from typing import NamedTuple
 import httpx
 from rdkit import Chem, rdBase
-from . import workbuddy_sdk
-from .model_policy import deepseek_key
-from .ai_preview import checkpoint, set_stage
+from markush.agents.providers import workbuddy_sdk
+from markush.agents.model_policy import deepseek_key
+from markush.agents.ai_preview import checkpoint, set_stage
 from markush.revisions.mutations import apply_linked_edit, combo_key
 from markush.chem.term_semantics import CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain
 from .chemistry import (

@@ -1,5 +1,5 @@
 """Local calculations and explicit scaffold-to-draft and draft-to-search transitions."""
-from markush.candidate_comparison import assess_candidates, compare_demo
+from markush.agents.candidate_comparison import assess_candidates, compare_demo
 from markush.chemistry import coverage, decompose
 from markush.contracts import Revision
 from markush.formulas.total_formula import ALIGNMENT_VERSION, checked_total_candidate, formula_metrics, same_formula

@@ -9,25 +9,25 @@ from threading import Lock
 from fastapi import APIRouter, Depends, HTTPException
 
 from markush import contracts as c
-from markush import stage1_assist
+from markush.agents import scaffold_assist as stage1_assist
 from markush.substituents.drawing import catalog as stage1_drawing
 from markush.revisions import structure_locks
 from markush.chemistry import coverage
-from markush.export import structure_references
+from markush.claims.outline import structure_references
 from markush.formulas.design import public_result
-from markush.layout_sampling import check_instruction
-from markush.model_design import refinement_context
+from markush.agents.layout_sampling import check_instruction
+from markush.agents.model_design import refinement_context
 from markush.revisions.assessments import assessment_identity
 from markush.revisions.decisions import decisions_for
 from markush.formulas.shared_layout import absorb_fixed_structures
 from markush.revisions.validation import clean_stage1, consistent_reference, stage1_preview
 from markush.storage import audit, decode, encode, enqueue, now, save_revision, uid
 from markush.formulas.total_formula import ALIGNMENT_VERSION
-from markush.claim_coverage import calculate
+from markush.claims.coverage import calculate
 from markush.jobs.structures import enqueue_total_formula
 from markush.projects.access import action_access, access, scoped
 from markush.revisions.queries import check_review_text, validation_summary, revision_scheme, stage1_scheme_tracks
-from markush.word_delivery import word_attachment
+from markush.exports.delivery import word_attachment
 
 
 def editable_stage1_rules(db, project, revision, user):
@@ -312,7 +312,7 @@ def _save_candidate(db, project, user, alternative, records, outcome):
 
 def formula_router(store, worker, current, assessments, checked_draft_docx=None):
     if checked_draft_docx is None:
-        from markush.word_delivery import system_word as checked_draft_docx
+        from markush.exports.delivery import system_word as checked_draft_docx
     api = APIRouter()
     previews = _FormulaPreviews()
 

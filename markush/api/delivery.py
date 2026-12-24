@@ -1,12 +1,12 @@
 """Copy, review and export with live permission and version checks."""
 from fastapi import Depends, HTTPException
 from markush import contracts as c
-from markush.word_delivery import word_attachment
+from markush.exports.delivery import word_attachment
 from markush.revisions.validation import clean_stage1
 from markush.storage import saved_manuscript, audit, decode, encode, now, save_revision
-from markush.prior_art import evidence_signature, prior_documents, scope_blocked
+from markush.claims.prior_art import evidence_signature, prior_documents, scope_blocked
 from markush.api.formulas.schemes import complete_grouped_preview
-from markush.claim_coverage import calculate
+from markush.claims.coverage import calculate
 from markush.projects.access import access, scoped, evidence_rows, require_layering_access, action_access
 from markush.revisions.queries import revision_scheme, check_review_text, revision_comparison, review_note
 

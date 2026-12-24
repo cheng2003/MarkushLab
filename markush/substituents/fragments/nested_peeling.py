@@ -10,14 +10,14 @@ with ``Chem.molzip`` and confirming exact canonical isomeric SMILES equality wit
 
 from rdkit import Chem
 
-from markush.generalization import (
+from markush.claims.generalization import (
     _connected_ring_systems,
     _is_terminal_double_oxygen,
     _parse_fragment,
     _strip_regular_hydrogens,
     classify_fragment,
 )
-from markush.upper_layering import UPPER_PORT, canonical, join_branch, normalized_fragment
+from markush.claims.upper_layering import UPPER_PORT, canonical, join_branch, normalized_fragment
 
 
 MAX_PEEL_DEPTH = 3
@@ -321,7 +321,7 @@ def peel_variable_hierarchy(base_label, items, *, used_names=(), site_num=None, 
     - ``peeled_layer`` summarizes the concrete parent skeletons at this level (or None if nothing peeled)
     - ``sub_layer_reports`` is an ordered flat list of generalized sub-variable reports (depth 1..max_depth)
     """
-    from markush.generalization import generalize_variable
+    from markush.claims.generalization import generalize_variable
 
     used = set(used_names)
 

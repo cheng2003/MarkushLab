@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from markush import contracts as c
 from markush.substituents.drawing import catalog as stage1_drawing
-from markush import workbuddy_sdk
+from markush.agents.providers import workbuddy_sdk
 from markush.chemistry import atom_variable_count, molecule, rebuild
 from markush.substituents.fragments.split import prune_group_sub_definitions
 from markush.linked_r_batch import (
@@ -19,9 +19,9 @@ from markush.revisions.commit import Source, completed_coverage
 from markush.revisions.decisions import decisions_for
 from markush.revisions.lineage import trace_sources
 from markush.storage import decode, digest, encode
-from markush.chain_advisor import compare_chain_plans
+from markush.agents.chain_advisor import compare_chain_plans
 from markush.substituents.matching.repair import RepairFeedback, evaluate_repair, preview_repair, repair_group, selected_classes
-from markush.claim_coverage import coverage_snapshot
+from markush.claims.coverage import coverage_snapshot
 from markush.projects.access import scoped
 from .previews import preview_user
 from .schemes import editable_stage1_rules

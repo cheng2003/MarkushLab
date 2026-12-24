@@ -1,6 +1,6 @@
 """Shared wording and connection order for a term and its independent source check."""
-from ...chemistry import fragment_endpoint_order
-from ...export import _direction_note, _linked_figure_order
+from markush.chemistry import fragment_endpoint_order
+from markush.substituents.notation import _direction_note, _linked_figure_order
 
 
 SPECIAL = {"absent": "条件性不存在", "hydrogen": "氢", "single_bond": "单键直连",

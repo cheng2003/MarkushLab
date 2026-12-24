@@ -15,7 +15,7 @@ from markush.revisions.validation import consistent_reference
 from markush.storage import encode, fingerprint
 from markush.work import calculate
 from markush.workspace_advice import can_advise
-from markush.workspace_agent import advise, guard
+from markush.agents.design_advice import advise, guard
 
 
 class Merge(Strict):

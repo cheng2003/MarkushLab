@@ -9,7 +9,8 @@ from anyio import from_thread
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from markush import ai_preview, workbuddy_sdk
+from markush.agents import ai_preview
+from markush.agents.providers import workbuddy_sdk
 
 
 def _key(request, user, token):

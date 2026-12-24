@@ -1,14 +1,14 @@
 """Read models, historical scheme recognition and review preconditions."""
 from functools import lru_cache
 from fastapi import HTTPException
-from markush import stage1_assist
-from markush import scope_progress
-from markush.export import structure_references
+from markush.agents import scaffold_assist as stage1_assist
+from markush.claims import scope_progress
+from markush.claims.outline import structure_references
 from .validation import (
     RENDER_VERSION, VERSION as VALIDATION_VERSION, current_validation, stage1_preview,
 )
 from markush.storage import saved_manuscript, LOCAL_PREVIEW_USER, decode
-from markush.claim_coverage import coverage_snapshot, range_comparison
+from markush.claims.coverage import coverage_snapshot, range_comparison
 from markush.projects.access import scoped
 
 
@@ -164,7 +164,7 @@ def grouped_stage1_reference(db, revision):
     view = version_view(reference)
     checked = decode(view.pop("coverage_result"))
     if not current_validation(checked):
-        from markush.claim_coverage import calculate
+        from markush.claims.coverage import calculate
         batch = scoped(db, "batches", revision["project_id"], revision["batch_id"])
         checked = calculate(decode(batch["records"]), view["data"], [], lambda _: None, alignment=checked.get("alignment"))
         if not checked["exact"]:

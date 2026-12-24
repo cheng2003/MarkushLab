@@ -3,7 +3,7 @@
 from collections import Counter
 
 from markush.chemistry import atom_variable_count, core_site_labels, molecule, substituent_variable_label
-from markush.upper_layering import UPPER_PORT
+from markush.claims.upper_layering import UPPER_PORT
 from markush.chem.sites import site_display_name
 
 

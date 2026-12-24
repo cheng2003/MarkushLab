@@ -8,7 +8,7 @@ from functools import lru_cache
 
 from rdkit import Chem, rdBase
 
-from markush.ai_preview import checkpoint
+from markush.agents.ai_preview import checkpoint
 from markush.chemistry import (atom_variable_count, direct_bond_type, molecule, rebuild,
                         serialize_draft_mol, split_linked_r_values)
 from markush.substituents.matching.linked_positions import choose_cut_for_strategy, segment_fragment_units

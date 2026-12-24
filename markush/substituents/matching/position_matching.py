@@ -2,7 +2,7 @@
 from collections import defaultdict
 from time import monotonic
 
-from markush.ai_preview import checkpoint
+from markush.agents.ai_preview import checkpoint
 from markush.chemistry import atom_variable_count, rebuild
 from .cut_preferences import site_names
 from .candidates import MAX_ROW_CHOICES

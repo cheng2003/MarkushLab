@@ -2,8 +2,8 @@
 import logging
 import os
 
-from . import workbuddy_sdk
-from .model_policy import local_only
+from markush.agents.providers import workbuddy_sdk
+from markush.agents.model_policy import local_only
 
 log = logging.getLogger(__name__)
 

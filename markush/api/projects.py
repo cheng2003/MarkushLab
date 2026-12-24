@@ -3,12 +3,12 @@ from unicodedata import normalize
 
 from fastapi import Depends, HTTPException, Response
 from markush import contracts as c
-from markush import layering_models
-from markush import pdf_vision
-from markush import stage1_assist
-from markush import scope_progress
-from markush import workbuddy_sdk
-from markush.deepseek_layering import available as deepseek_available
+from markush.agents.providers import layering_models
+from markush.documents import pdf_vision
+from markush.agents import scaffold_assist as stage1_assist
+from markush.claims import scope_progress
+from markush.agents.providers import workbuddy_sdk
+from markush.agents.providers.deepseek_layering import available as deepseek_available
 from markush.linked_r_batch import chain_advice_enabled
 from markush.revisions.validation import RENDER_VERSION, VERSION as VALIDATION_VERSION
 from markush.storage import audit, decode, now, uid

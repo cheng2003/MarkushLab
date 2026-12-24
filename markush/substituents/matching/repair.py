@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from copy import deepcopy
 
-from markush.ai_preview import checkpoint
+from markush.agents.ai_preview import checkpoint
 from markush.revisions.changes import edit_alignment, normalize_evidence
 from markush.revisions.mutations import combo_key, migrate_limits
 from markush.revisions.validation import check_repair, failed_assignments, repair_issue_details, trial_summary

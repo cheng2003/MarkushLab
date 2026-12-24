@@ -1,7 +1,7 @@
 """Apply manual cuts and verify fragments against their original positions."""
 from collections import Counter, defaultdict
 from rdkit import Chem, rdBase
-from markush.ai_preview import checkpoint
+from markush.agents.ai_preview import checkpoint
 from markush.revisions.mutations import combo_key
 from markush.chemistry import (
     atom_variable_count, core_site_labels, molecule, rebuild, ring_atom_systems, split_linked_r_values,

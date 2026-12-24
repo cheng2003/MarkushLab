@@ -1,5 +1,5 @@
 """Model jobs recheck authorization at dispatch and immediately before provider calls."""
-from markush import stage1_assist
+from markush.agents import scaffold_assist as stage1_assist
 from markush.chemistry import molecule
 from .consent import authorized_user
 from markush.linked_r_batch import CHAIN_AI_SETTING, classify_chain_cuts, linked_r_chain
@@ -59,7 +59,7 @@ def assisted_formula(payload, progress, authorized):
 
 def upper_layering(store, row, payload, progress, authorized):
     from fastapi import HTTPException
-    from markush.review import execute_upper_layering
+    from markush.claims.layer_review import execute_upper_layering
     actor = authorized_user(store, row)
     if not actor:
         raise ValueError("分层授权已失效，请重新确认。")

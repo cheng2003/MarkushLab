@@ -5,7 +5,7 @@ from rdkit import Chem, rdBase
 
 from markush.chemistry import (atom_variable_count, chain_length_sites, draft_attachment_atoms,
                         linked_r_layout, molecule, serialize_draft_mol)
-from markush.export import fragment_sites
+from markush.substituents.notation import fragment_sites
 
 
 def _signature(atom):

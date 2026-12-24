@@ -7,11 +7,12 @@ from docx import Document
 from docx.shared import Inches
 from fastapi import HTTPException
 
-from ...chemistry import molecule
-from ...chemdraw import EditableFigures, word_available
-from ...export import FragmentNeedsRow, add_structure_image, add_word_text, word_variable_pattern
-from ...workspace_fragment_word import append_fragments, figure_value
-from ...workspace_word_audit import save_checked
+from markush.chemistry import molecule
+from markush.exports.chemdraw import EditableFigures, word_available
+from markush.exports.figures import FragmentNeedsRow, add_structure_image
+from markush.exports.styles import add_word_text, word_variable_pattern
+from markush.exports.fragment_layout import append_fragments, figure_value
+from markush.exports.manuscript_audit import save_checked
 from . import fragments as workspace_fragments
 from .joint_values import display_review
 from .proof import verify_columns

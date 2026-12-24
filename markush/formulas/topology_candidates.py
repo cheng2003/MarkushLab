@@ -11,7 +11,7 @@ from time import monotonic
 
 from rdkit import Chem, rdBase
 
-from markush.ai_preview import checkpoint
+from markush.agents.ai_preview import checkpoint
 from markush.substituents.review.assignment_trace import input_assignment_trace
 from markush.chemistry import MAX_ROWS, chain_length_sites, molecule, ring_atom_systems, validated_formula_smiles
 from markush.substituents.matching.candidates import solve_rows

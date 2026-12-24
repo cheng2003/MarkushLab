@@ -3,10 +3,10 @@ from collections import Counter, defaultdict
 import re
 import unicodedata
 
-from ...chemistry import atom_variable_count, chain_length_sites, core_site_labels, linked_r_layout, molecule
+from markush.chemistry import atom_variable_count, chain_length_sites, core_site_labels, linked_r_layout, molecule
 from markush.revisions.mutations import term_key
-from ...export import short_substituent_name
-from ...storage import encode, fingerprint
+from markush.substituents.notation import short_substituent_name
+from markush.storage import encode, fingerprint
 from .joint_values import source_ring
 from .terms import connection_directions, value_text
 

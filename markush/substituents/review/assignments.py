@@ -12,7 +12,7 @@ from markush.substituents.drawing.catalog import (_eligible, _formula, catalog, 
 from markush.revisions.mutations import combo_key, term_key
 from markush.storage import encode, fingerprint
 from markush.workspace_advice import can_advise
-from markush.workspace_agent import advise, features, guard
+from markush.agents.design_advice import advise, features, guard
 from .deferred import current_exceptions, deferred_for
 from .handlers import value_text
 

@@ -9,19 +9,19 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 
 from markush import contracts as c
-from markush import ai_preview
+from markush.agents import ai_preview
 from markush.revisions import structure_locks
 from markush.substituents.drawing import catalog as stage1_drawing
 from markush.formulas.display import drawing_caption
-from markush import workbuddy_sdk
+from markush.agents.providers import workbuddy_sdk
 from markush.chemistry import molecule, normalize_markush_smiles
 from markush.chem.sites import checked_atom_sites
 from markush.linked_r_batch import CHAIN_AI_SETTING
 from markush.revisions.commit import Source, fingerprint
 from markush.revisions.decisions import decisions_for
 from markush.storage import decode, digest, encode, enqueue
-from markush.chain_advisor import compare_tools
-from markush.drawing_advisor import DrawingTools
+from markush.agents.chain_advisor import compare_tools
+from markush.agents.drawing_advisor import DrawingTools
 from markush.substituents.drawing.scratch import job_key, job_payload
 from markush.projects.access import access, scoped
 from .previews import preview_user
@@ -236,7 +236,7 @@ def drawing_router(edits, worker, current, local_trials):
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/network")
     def check_network(project: str, batch: str, body: NetworkRequest, user=Depends(preview_user(current))):
-        from markush.network_advice import advise_network
+        from markush.agents.network_advice import advise_network
         from markush.workspace_advice import can_advise
         if not body.consent or not can_advise("assignments"):
             raise HTTPException(403, "未授权本次连接分析。")
@@ -252,7 +252,7 @@ def drawing_router(edits, worker, current, local_trials):
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/assist")
     def assist_drawing(project: str, batch: str, body: c.DrawingAssist, user=Depends(current)):
-        from markush.drawing_assist import assist
+        from markush.agents.drawing_assist import assist
 
         source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
         if trial.get("positions"):
@@ -306,7 +306,7 @@ def drawing_router(edits, worker, current, local_trials):
         report = compare_tools(tools,body,began,fixed=True,cache=local_trials,snapshot=key)
         if (body.interpret and report["model_status"] == "interpreted"
                 and not report.get("combined") and not tools.cancelled()):
-            from markush.drawing_advisor import combined_interpretation
+            from markush.agents.drawing_advisor import combined_interpretation
             report["combined"] = combined_interpretation(tools,report,began)
         return report
 

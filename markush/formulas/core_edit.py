@@ -7,7 +7,7 @@ from markush.chemistry import (LINKED_R_VALUE, atom_variable_count,
                         linked_r_layout, molecule, rebuild, serialize_draft_mol,
                         validate_draft_structure)
 from .core_diff import bridge_move
-from markush.export import fragment_sites
+from markush.substituents.notation import fragment_sites
 from markush.linked_r_batch import (apply_position_split, auto_split_linked_r, chain_split_plan, linked_r_chain,
                              linked_r_graph, position_choices, update_linked_chain)
 from markush.substituents.matching.linked_graph import update_linked_graph

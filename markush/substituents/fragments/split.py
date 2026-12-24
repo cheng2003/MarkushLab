@@ -9,7 +9,7 @@ from time import monotonic
 from rdkit import Chem, rdBase
 from rdkit.Chem import rdqueries
 
-from markush.ai_preview import checkpoint
+from markush.agents.ai_preview import checkpoint
 from markush.chemistry import (
     ASSIGNMENT_TERM,
     LINKED_R_VALUE,
@@ -23,7 +23,7 @@ from markush.chemistry import (
 )
 from markush.formulas.names import group_name_issues, occupied_names, variable_locations
 from markush.storage import uid
-from markush.upper_layering import UPPER_PORT, canonical, join_branch, normalized_fragment, option_values
+from markush.claims.upper_layering import UPPER_PORT, canonical, join_branch, normalized_fragment, option_values
 
 
 # Bound actual search work, independently of the number of positions in a template.

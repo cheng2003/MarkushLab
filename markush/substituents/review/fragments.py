@@ -1,12 +1,12 @@
 """Bind a saved connected region to its exact reviewed terms, never to a menu of alternatives."""
 from collections import Counter
 
-from ...chemistry import core_site_labels, fragment_endpoint_order, linked_r_layout, molecule
-from ...export import _linked_figure_order
+from markush.chemistry import core_site_labels, fragment_endpoint_order, linked_r_layout, molecule
+from markush.substituents.notation import _linked_figure_order
 from markush.substituents.fragments.choices import _mapped_source, _partition
 from markush.substituents.fragments.index import saved_index
 from markush.substituents.fragments.projection import regions
-from ...storage import encode, fingerprint
+from markush.storage import encode, fingerprint
 from markush.revisions.mutations import term_key
 
 

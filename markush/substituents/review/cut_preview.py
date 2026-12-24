@@ -15,7 +15,7 @@ from markush.substituents.matching.linked_topology import cut_bond_pair
 from markush.substituents.matching.linked_solver import single_anchor_fragment
 from markush.linked_r_batch import split_connection, chain_sites, split_fragments
 from markush.workspace_advice import can_advise
-from markush.workspace_agent import advise, features, guard
+from markush.agents.design_advice import advise, features, guard
 from markush.formulas.designs.chain import extend, partition, segments, rooted_edges, propagate_tree
 from markush.storage import encode, fingerprint
 from markush.revisions.changes import edit_alignment, normalize_evidence, summarize_change

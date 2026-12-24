@@ -4,8 +4,9 @@ from dataclasses import dataclass, field
 import re
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
-from markush import pdf_vision, workbuddy_sdk
-from markush.pdf_quality import (
+from markush.documents import pdf_vision
+from markush.agents.providers import workbuddy_sdk
+from markush.documents.pdf_quality import (
     PDF_TEXT_VERSION, graphics_and_hidden_text, has_inline_structure_gaps, ocr_defect_count,
     text_language, usable_body,
 )

@@ -3,8 +3,8 @@ from pathlib import Path
 from typing import Literal
 from fastapi import Depends, File, HTTPException, UploadFile
 from markush import contracts as c
-from markush import stage1_assist
-from markush.candidate_comparison import DEMO_CSV
+from markush.agents import scaffold_assist as stage1_assist
+from markush.agents.candidate_comparison import DEMO_CSV
 from markush.chemistry import import_csv, normalize_markush_smiles
 from markush.jobs.consent import LOCAL_DOCUMENT_JOBS, MODEL_JOBS
 from markush.projects.spreadsheet import import_xlsx

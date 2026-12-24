@@ -12,13 +12,13 @@ from time import monotonic
 
 from rdkit import Chem, rdBase
 
-from markush.ai_preview import checkpoint
+from markush.agents.ai_preview import checkpoint
 from markush.chemistry import molecule, ring_atom_systems
 from .split import (
     TemplateSearchLimit, preview_fragment_split, site_fragments_in_group,
     sub_definition_sources, sub_definition_status,
 )
-from markush.upper_layering import canonical, option_values
+from markush.claims.upper_layering import canonical, option_values
 
 
 MAX_DEPTH = 4

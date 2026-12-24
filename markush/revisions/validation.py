@@ -5,13 +5,14 @@ from rdkit import rdBase
 
 from markush.substituents.review.assignment_trace import input_assignment_trace
 from markush.chemistry import chain_length_sites, identity, molecule, validate_chain_terms, ChainDomainError
-from markush.export import stage1_claim_body, stage1_draft
+from markush.claims.outline import stage1_draft
+from markush.exports.drafts import stage1_claim_body
 from markush.substituents.fragments.split import sub_definition_status
 from .mutations import combo_key, term_key
 from markush.formulas.names import naming_issues
-from markush.stage1_scope import audit_stage1_scope
-from markush.stage1_text import rendered_digest
-from markush.upper_layering import option_values
+from markush.claims.scope_audit import audit_stage1_scope
+from markush.claims.text_audit import rendered_digest
+from markush.claims.upper_layering import option_values
 
 VERSION = 6  # Require final hydrogen counts and explicit accounting for unknown products.
 RENDER_VERSION = 5  # Reassess ordered ports against visible claim wording.

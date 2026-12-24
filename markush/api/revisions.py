@@ -1,18 +1,18 @@
 """Revision creation, assessment snapshots and molecular traces."""
 from fastapi import Depends, HTTPException
 from markush import contracts as c
-from markush import scope_progress
+from markush.claims import scope_progress
 from markush.revisions import structure_locks
 from markush.substituents.review.assignment_trace import input_assignment_trace
 from markush.chemistry import molecule, normalize_markush_smiles
-from markush.export import claim_content
+from markush.claims.outline import claim_content
 from markush.linked_r_batch import CHAIN_AI_JOB, linked_r_chain, summarize_applied_chain_cuts
 from markush.revisions.decisions import decision_options, decisions_for
 from markush.revisions.validation import current_validation
 from markush.storage import saved_manuscript, decode, save_revision
-from markush.prior_art import evidence_signature, prior_documents
+from markush.claims.prior_art import evidence_signature, prior_documents
 from markush.api.formulas.schemes import can_save_total_formula, complete_grouped_preview, total_formula_job
-from markush.claim_coverage import compare_prior, coverage_snapshot, groups_for_claim
+from markush.claims.coverage import compare_prior, coverage_snapshot, groups_for_claim
 from markush.projects.access import missing, access, scoped, evidence_rows, action_access
 from markush.revisions.queries import (
     job_view, _formula_job_view, _cached_stage1_preview, validation_summary, grouping_check,

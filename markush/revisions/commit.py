@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from threading import Lock
 
 from . import structure_locks
-from markush import workbuddy_sdk
+from markush.agents.providers import workbuddy_sdk
 from markush.linked_r_batch import CHAIN_AI_JOB, CHAIN_AI_SETTING
 from .changes import Stage1Conflict
 from .decisions import check_plan_constraints, decisions_for
@@ -154,7 +154,7 @@ class Stage1Commits:
             self._purge_obsolete(db)
             decisions = decisions_for(db, revision)
             locks = structure_locks.for_revision(db, revision)
-            from markush.workspace_manuscript import preview_edits
+            from markush.claims.manuscript import preview_edits
             batch = next(iter(plans.values()))["rules"]["batch_id"]
             serial, manual = saved_manuscript(db, project, batch, revision) if revision else (0, {})
             if manual:
@@ -272,7 +272,7 @@ class Stage1Commits:
                 inherit_title_edit(db, project, actor, rules["batch_id"], revision, target, records)
             if (entry.action.startswith(("assignment.", "structure.")) and entry.source.scope_generation
                     and plan["outcome"].get("draft_scope", {}).get("continuation")):
-                from markush.scope_progress import inherit_decision_progress
+                from markush.claims.scope_progress import inherit_decision_progress
                 inherit_decision_progress(db, project, revision, target, entry.source.scope_generation)
             if start_chain:
                 result["chain_ai_job_id"] = enqueue(db, project, CHAIN_AI_JOB, target,

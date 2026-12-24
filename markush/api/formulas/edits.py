@@ -4,11 +4,12 @@ from copy import deepcopy
 from fastapi import APIRouter, Depends, HTTPException
 
 from markush import contracts as c
-from markush import ai_preview
+from markush.agents import ai_preview
 from markush.formulas.core_edit import plan_edit, prepare_form_changes
-from markush import scope_progress
+from markush.claims import scope_progress
 from markush.chemistry import draft_attachment_atoms, molecule, validate_draft_structure
-from markush.export import stage1_claim_body, stage1_draft
+from markush.claims.outline import stage1_draft
+from markush.exports.drafts import stage1_claim_body
 from markush.chem.sites import draft_smiles_molecule, read_molfile_with_custom_labels, serialize_draft_mol
 from markush.formulas.names import available_r, variable_locations
 from markush.substituents.fragments.split import (
@@ -19,9 +20,9 @@ from markush.revisions.changes import edit_alignment, normalize_evidence, summar
 from markush.revisions.commit import Source, completed_coverage, fingerprint
 from markush.revisions.lineage import trace_sources
 from markush.storage import audit, decode, encode
-from markush.upper_layering import option_values
+from markush.claims.upper_layering import option_values
 from markush.revisions.validation import clean_stage1, stage1_preview, limit_paragraphs
-from markush.claim_coverage import calculate
+from markush.claims.coverage import calculate
 from markush.projects.access import access, scoped, evidence_rows
 from markush.revisions.queries import revision_scheme
 from .schemes import editable_figure_rules

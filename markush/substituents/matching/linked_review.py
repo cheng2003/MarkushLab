@@ -2,7 +2,7 @@
 from collections import defaultdict
 from functools import lru_cache
 from rdkit import Chem
-from markush.ai_preview import checkpoint
+from markush.agents.ai_preview import checkpoint
 from markush.chemistry import molecule, split_linked_r_values
 from .linked_positions import apply_review_cut, apply_position_split, remerge_linked_r_assignments
 from .linked_solver import chain_sites, chain_split_plan

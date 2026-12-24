@@ -7,7 +7,7 @@ from time import monotonic
 from rdkit import Chem, DataStructs
 from rdkit.Chem import rdFingerprintGenerator
 
-from markush.ai_preview import checkpoint
+from markush.agents.ai_preview import checkpoint
 from markush.chemistry import MAX_ROWS, molecule
 from markush.revisions.mutations import combo_key
 from markush.revisions.validation import consistent_reference

@@ -6,7 +6,7 @@ from rdkit import Chem
 
 from markush.substituents.drawing import catalog as stage1_drawing
 from markush.revisions import structure_locks
-from markush import workbuddy_sdk
+from markush.agents.providers import workbuddy_sdk
 from markush.chemistry import atom_variable_positions, core_site_labels, molecule, validated_formula_smiles
 from .boundaries import boundaries
 from markush.substituents.fragments.quality import fragment_profile

@@ -3,16 +3,17 @@ import logging
 import os
 import threading
 
-from . import pdf_vision, stage1_assist
+from .documents import pdf_vision
+from .agents import scaffold_assist as stage1_assist
 from .chemistry import propose
 from markush.substituents.drawing.diagnostics import DrawingResult
-from .claim_coverage import (
+from markush.claims.coverage import (
     calculate, compare_prior, coverage_snapshot, groups_for_claim, independent_expanded, range_comparison,
     structure_delta,
 )
 from markush.jobs.consent import authorized_user, revoke_pending
 from .linked_r_batch import CHAIN_AI_JOB
-from .ocr import recognize_pages
+from markush.documents.ocr import recognize_pages
 from markush.jobs.progress import start_timing, update_timing
 from markush.formulas.total_formula import propose_total_formula
 from .storage import decode, encode, save_revision

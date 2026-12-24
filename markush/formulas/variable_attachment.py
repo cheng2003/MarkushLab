@@ -14,7 +14,7 @@ from xml.sax.saxutils import escape
 from rdkit import Chem, rdBase
 from rdkit.Chem.Draw import rdMolDraw2D
 
-from markush.ai_preview import checkpoint
+from markush.agents.ai_preview import checkpoint
 from markush.chemistry import (_svg_ring_labels, ring_labels, atom_variable_count, core_site_labels, draft_attachment_atoms,
                         draw_variable_labels, molecule, normalize_markush_smiles,
                         validated_formula_smiles)
