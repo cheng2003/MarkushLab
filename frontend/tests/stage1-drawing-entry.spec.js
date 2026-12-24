@@ -19,7 +19,7 @@ async function workspace(page,title,rows) {
   const report=page.locator('.saved-drawing')
   async function save() {
     await modal.getByRole('button',{name:/^(查看保存影响|检查保存影响|重新检查)$/}).click()
-    await page.getByRole('dialog',{name:'批量提取取代基'}).getByRole('button',{name:/^(确认保存新版本|按 \d+ 式保存)$/}).click()
+    await page.getByRole('dialog',{name:'批量提取取代基',exact:true}).getByRole('button',{name:/^(确认保存新版本|按 \d+ 式保存)$/}).click()
     await expect(modal).toHaveCount(0)
     await expect(report.locator('summary')).toContainText('本图采用')
     await openAdvanced(page)

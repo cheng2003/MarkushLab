@@ -1,3 +1,4 @@
+import {reviewOrRun} from './fixtures/manualReview.js'
 import {openSavedDraft,openSavedDefinitions} from './fixtures/saved-draft.js'
 import {beginProvided as begin} from './fixtures/workspace-import.js'
 import {test,expect} from '@playwright/test'
@@ -463,5 +464,66 @@ test('已有通式 · 146 条独立结构逐行核对和反查',async({page},inf
   await doc.saveAs(info.outputPath('synthetic-146.docx'))
   console.log('Synthetic 146, match click to saved matrix (ms)',displayed-started,
     'through check, gallery and completed Word (ms)',Date.now()-started)
+  expect(issues).toEqual([])
+})
+
+test('个人画布不接受旧暂存回包，清空后保留上次有效内容，冲突后可继续绘制',async ({page},info)=>{
+  const {head,root,issues}=await begin(page,info,'ID,SMILES\n1,COc1ccc(F)cc1\n2,CCOc1ccc(F)cc1\n')
+  await page.keyboard.press('Escape')
+  const editor=dialog(page,'新画通式')
+  const source='[*:1]Oc1ccc(F)cc1'
+  const records=[]
+  let release
+  const gate=new Promise(resolve=>{release=resolve})
+  let firstReady
+  const waiting=new Promise(resolve=>{firstReady=resolve})
+  await page.route('**/workspace/canvases',async route=>{
+    if(route.request().method()!=='PUT')return route.continue()
+    records.push(route.request().postDataJSON())
+    if(records.length===1){
+      const response=await route.fetch()
+      firstReady()
+      await gate
+      await route.fulfill({response})
+    }else{
+      await route.fulfill({status:409,json:{detail:'模拟个人画布暂存冲突'}})
+    }
+  })
+  await button(page,'绘制通式').click()
+  await expect(editor.getByTestId('canvas')).toBeVisible({timeout:35000})
+  expect(records).toHaveLength(0)
+  await button(editor,'通过 SMILES 载入结构').click()
+  await input(editor,'结构 SMILES').fill(source)
+  const original=page.waitForResponse(r=>r.url().endsWith('/workspace/canvases')&&r.status()===200&&r.request().method()==='PUT')
+  try{
+    await button(editor,'载入画布').click()
+    await waiting
+    await button(editor,'清空本次绘图').click()
+    await expect(editor).toContainText('画布已清空，原暂存仍保留')
+    expect(records).toHaveLength(1)
+    await button(editor,'撤销清空').click()
+    await expect(editor).toContainText('暂存冲突')
+    expect(records).toHaveLength(2)
+    expect(records[1].sequence).toBeGreaterThan(records[0].sequence)
+    expect(records[1]).toMatchObject({mode:'provided',expected_head:null,editor:records[0].editor})
+  }finally{release()}
+  expect((await original).ok()).toBeTruthy()
+  await expect(editor).toContainText('暂存冲突')
+  const atoms=editor.getByTestId('atom')
+  const count=await atoms.count()
+  expect(count).toBeGreaterThan(0)
+  await reviewOrRun(page,info,'canvas',
+    '这里模拟了画布暂存冲突。点「取消」，看关闭确认，然后点「继续绘制」，确认分子仍在，停在编辑器。',
+    async()=>{
+      await button(editor,'取消').click()
+      const guard=dialog(page,'关闭画布？')
+      await expect(guard).toContainText('最新修改尚未成功暂存')
+      await button(guard,'继续绘制').click()
+    })
+  await expect(atoms).toHaveCount(count)
+  await expect(button(editor,'预览匹配结果')).toBeEnabled()
+  await expect(editor).toContainText('暂存冲突')
+  expect(await head()).toBeNull()
+  expect((await (await page.request.get(root)).json()).versions).toHaveLength(0)
   expect(issues).toEqual([])
 })

@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test'
-import {compareDesigns,designView} from '../src/workspace/designGoals.js'
+import {compareDesigns,designView} from '../src/features/formulas/design/designGoals.js'
 
 function option(id,{rank=[0,0,0],matched=[],ambiguous=[],unresolved=[],verified=[]}={}){
   return {id,rank,matched,ambiguous,unresolved,verified,rings:0,outside_max:0,

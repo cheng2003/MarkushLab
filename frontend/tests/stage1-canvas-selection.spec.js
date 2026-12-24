@@ -24,11 +24,11 @@ async function workspace(page,title,rows,options={}) {
   }
   const head = async()=> (await (await page.request.get(root)).json()).project.head_id
   const before = await head()
-  await button(page,'自定义通式并批量拆分').click()
-  const modal=page.getByRole('dialog',{name:'自定义通式并批量拆分'})
+  await button(page,'自定义通式并批量提取取代基').click()
+  const modal=page.getByRole('dialog',{name:'自定义通式并批量提取取代基'})
   const editor=page.getByRole('dialog',{name:'绘制整批通式'})
   const canvas=editor.getByTestId('canvas')
-  const use=button(editor,'按此通式预览拆分')
+  const use=button(editor,'预览匹配结果')
   if (options.original) await modal.getByLabel('整批通式 SMILES').fill(options.original)
   if (options.x) {
     await modal.getByText('原子变量 X（选填）').click()
@@ -102,7 +102,7 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
   await openDraftAction(page,'当前稿的其他方案')
   await openAdvanced(page)
-  await button(page,'自定义通式并批量拆分').click()
+  await button(page,'自定义通式并批量提取取代基').click()
   await modal.getByText('已锁定 1 处骨架',{exact:true}).click()
   await expect(modal.getByRole('img',{name:'骨架锁 1'})).toBeVisible()
   await page.screenshot({path:info.outputPath('reopen.png')})
@@ -124,7 +124,7 @@ test('在现稿上只锁定骨架时保留所有已核对取值',async({page})=>
   await button(editor,'关闭').click()
   await modal.getByLabel('选择已有通式').selectOption({index:1})
   await button(modal,'绘制通式').click()
-  await expect(button(editor,'按此通式预览拆分')).toBeEnabled({timeout:30000})
+  await expect(button(editor,'预览匹配结果')).toBeEnabled({timeout:30000})
   const points=await positions(canvas.getByTestId('atom'))
   await box(page,points)
   await button(editor,'固定选中骨架').click()
@@ -397,7 +397,7 @@ test('合成 146 条复杂系列选键预览，整批保存前检查可取消且
   const preflight=await pending
   expect(preflight.ok()).toBeTruthy()
   expect((await preflight.json()).strict.drawing_summary).toMatchObject({applied:146,total:146,verified:146})
-  const decision=page.getByRole('dialog',{name:'确认整批拆分'})
+  const decision=page.getByRole('dialog',{name:'批量提取取代基',exact:true})
   await expect(decision).toBeVisible()
   await expect(button(decision,'确认保存新版本')).toBeEnabled()
   await page.screenshot({path:info.outputPath('preflight.png')})

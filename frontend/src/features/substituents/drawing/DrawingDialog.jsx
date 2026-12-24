@@ -1,0 +1,329 @@
+import { localSelection, useDrawingMatch, useDrawingScratch } from './drawingSession'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Pencil } from 'lucide-react'
+import { api } from '../../../services/api'
+import { Field, Modal, Mol } from '../../../components/WorkbenchUi'
+import { DecisionDialog } from '../../revisions/RevisionSave'
+import { atomChoices, atomText, groupAtoms } from './drawingInput'
+import { DrawingResults } from './DrawingResults'
+import { AttachmentEditor } from '../../structure-editor/AttachmentEditor'
+
+function RepresentativeInput({records, onDraw, replacing}) {
+  const [expanded, setExpanded] = useState(false)
+  const [selected, setSelected] = useState(null)
+  const choices = useMemo(()=>records.filter(row=>row.key&&!row.problems?.length),[records])
+  const sample = choices.find(row=>row.id===selected) || choices[0]
+  if (!sample) return null
+  return <details onToggle={event=>setExpanded(event.currentTarget.open)}>
+    <summary>从已有分子中选取母核</summary>
+    {expanded&&<div className="drawing-sample">
+      <Mol compact monochrome smiles={sample.key} alt={'代表分子 '+sample.id}/>
+      <div>
+        <div className="drawing-filters">
+          <Field label="选择代表分子"><select value={sample.id} onChange={e=>setSelected(e.target.value)}>
+            {choices.map(row=><option key={row.id} value={row.id}>{row.id}</option>)}
+          </select></Field>
+          <button type="button" className="button secondary" onClick={()=>onDraw(sample)}>
+            <Pencil size={15}/>从该分子选母核
+          </button>
+        </div>
+        <p>在画布上框选希望保留的结构，或点选一条键切分。
+          {replacing&&'点击「预览匹配结果」后才会替换当前通式和 X 位取值。'}</p>
+      </div>
+    </div>}
+  </details>
+}
+
+function choiceSummary(draft) {
+  const undo = new Set(draft.undo_ids)
+  const excluded = new Set(draft.excluded_ids.filter(id=>!undo.has(id)))
+  const active = draft.individual.filter(([id])=>!excluded.has(id)&&!undo.has(id))
+  const count = active.filter(([,value])=>value).length
+  const overrides = new Set(active.map(([id])=>id))
+  const batch = (draft.batches||[]).flatMap(b=>b.ids).filter(id=>!excluded.has(id)&&!undo.has(id)&&!overrides.has(id))
+  return ['逐条选择 '+count+' 条','排除 '+excluded.size+' 条',undo.size?'撤回 '+undo.size+' 条':null,
+    batch.length?'整批选择 '+batch.length+' 条':null,
+    active.length>count?'暂不采用 '+(active.length-count)+' 条':null,
+    draft.position?'另有跨类位置选择':null].filter(Boolean).join('，')
+}
+
+export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula,saveIdea,structureLocks,canvas,actor,resumeActor,mode}) {
+  const panel = useRef(null)
+  const [editing,setEditing] = useState(false)
+  const [selecting,setSelecting] = useState(!!selectedFormula?.pickPositions)
+  const [inCanvas,setInCanvas] = useState(false)
+  const [needsMatch,setNeedsMatch] = useState(false)
+  const [sourceGroup,setSourceGroup] = useState(selectedFormula?.name)
+  const [release,setRelease] = useState(null)
+  const [busy,setBusy] = useState('')
+  const [error,setError] = useState('')
+  const path = root+'/batches/'+batchId+'/drawing'
+  const {core,setCore,atoms,setAtoms,pins,setPins,positions,setPositions,instruction,setInstruction,allowAdvice,setAllowAdvice,
+    jobId,cancelMatch,progress,trial,setTrial,previous,original,setOriginal,run,change,resumeId,resume,recover} =
+    useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,records,selectedFormula,canvas,setBusy,setError,actor:resumeActor,mode})
+  const {scratch,closing,setClosing,overwrite,setOverwrite,stashError,setStashError,saveProgress} =
+    useDrawingScratch({path,expectedHead,mode,busy,setBusy,setError,onClose})
+
+  useEffect(()=>{
+    // Suppress only the key's native dismissal. Otherwise Edge closes the new
+    // confirmation with the same Escape that opened it from the drawing modal.
+    function protectConfirmation(event) {
+      if (event.key==='Escape' && !document.querySelector('dialog[open]') &&
+          (trial ? progress.current : previous)?.dirty) event.preventDefault()
+    }
+    document.addEventListener('keydown',protectConfirmation)
+    return ()=>document.removeEventListener('keydown',protectConfirmation)
+  },[trial,previous])
+
+  useLayoutEffect(()=>{
+    if (trial) {
+      setEditing(false)
+      setNeedsMatch(false)
+      panel.current?.closest('.modal')?.scrollTo(0,0)
+    }
+  },[trial?.jobId])
+
+  function requestClose() {
+    if (actor&&jobId&&core) {
+      cancelMatch()
+      setBusy('')
+      setNeedsMatch(true)
+      return
+    }
+    if (busy?.stop) busy.stop()
+    else if (busy&&!jobId) return
+    const current = trial ? progress.current : previous
+    if (!current?.dirty) return onClose()
+    if (jobId) {
+      cancelMatch()
+      setBusy('')
+    }
+    setStashError('')
+    setClosing(current)
+  }
+
+  function draw(sample,direct=false) {
+    try {
+      const choices = sample ? {} : atomChoices(atoms)||{}
+      const sites = Object.keys(choices).length
+      if (sites>12 || Object.keys(choices).some((_,index)=>!choices['X'+(index+1)])) {
+        throw new Error('请从 X1 开始连续设置原子变量，最多 12 个。')
+      }
+      const currentGroup = !sample && !trial && !previous &&
+        formulas?.find(g=>g.name===sourceGroup&&g.core===core.trim()&&groupAtoms(g)===atoms)
+      const blankTitle = expectedHead ? '从空白开始绘制' : '新画通式'
+      openEditor(sample?.key || core.trim(),async({smiles,choices,pins:nextPins,lockGroup,pickPositions},checkCanvas)=>{
+        if (lockGroup) {
+          checkCanvas?.()
+          const result = await api(path+'/locks',{method:'POST',body:{
+            expected_head:expectedHead,group:lockGroup,pins:nextPins,
+          }})
+          await onSaved(result)
+          return
+        }
+        const nextAtoms = atomText(choices)
+        if(pickPositions||positions&&(smiles!==core||nextAtoms!==atoms)){
+          checkCanvas?.()
+          change(setCore,smiles)
+          setSelecting(true)
+        }else await run(smiles,false,nextAtoms,nextPins,true)
+        setOriginal(null)
+        setCore(smiles)
+        setAtoms(nextAtoms)
+        setPins(nextPins)
+        setInCanvas(false)
+      },{
+        title:actor&&currentGroup?'编辑当前通式':actor&&!sample&&!core.trim()?blankTitle:'绘制整批通式',formulaInput:true,formulaXSites:sites||null,
+        batchChoices:choices,representativeId:sample?.id,submitLabel:'预览匹配结果',
+        batchPins:pins,lockGroup:currentGroup?.name,
+        onCanvasCancel:()=>{
+          setInCanvas(false)
+          if(direct){
+            onClose()
+            canvas.onCancel?.()
+          }
+        },
+      })
+      setInCanvas(true)
+    } catch (error) { setError(error.message) }
+  }
+
+  // Reuse the same editor, constraints and submission path for direct entry.
+  const initialCanvas = useRef(canvas)
+  useLayoutEffect(()=>{
+    if (!initialCanvas.current) return
+    const {sample,match,restore} = initialCanvas.current
+    if (restore?.token&&!scratch) return
+    initialCanvas.current = null
+    if (restore?.job&&restore.job===resumeId) resume()
+    else if (restore?.token&&scratch?.token===restore.token&&scratch.draft) recover(scratch.draft)
+    else if (restore) setError('上次操作已改变或失效，请重新选择可恢复的进度。')
+    else if (match) run()
+    else draw(sample,true)
+  },[scratch])
+
+  function reuse(group) {
+    if (!group) return
+    setSourceGroup(group.name)
+    setAtoms(groupAtoms(group))
+    setPositions(group.attachment?.rule||null)
+    change(setCore,group.attachment?.template||group.core)
+  }
+
+  function retryCore(value,probe=false,choices=null) {
+    change(setCore,value)
+    const nextAtoms = choices ? atomText(choices) : atoms
+    if (probe) {
+      setOriginal({core,atoms,trial:trial?.advice?.pending?{...trial,advice:null}:trial})
+      setAtoms(nextAtoms)
+      setAllowAdvice(false)
+    }
+    run(value,probe,nextAtoms)
+  }
+
+  // A direct canvas has no underlay. During a re-edit keep the unsubmitted
+  // selections mounted, but relinquish the dialog and its keyboard handlers.
+  if (inCanvas&&!trial) return null
+  return <Modal wide suspended={inCanvas} title={actor&&trial?"匹配结果预览":"自定义通式并批量提取取代基"} onClose={requestClose} pending={!closing&&!overwrite&&busy}>
+    {actor&&jobId&&core&&<button type="button" className="text-button" onClick={requestClose}>停止等待并保留通式</button>}
+    <fieldset ref={panel} className="batch-drawing" disabled={!!busy||disabled}>
+      {selecting&&<AttachmentEditor {...{core,atoms,path,expectedHead}} rule={positions}
+        cancel={()=>setSelecting(false)} apply={(value,rule)=>{
+          setCore(value);setPositions(rule);setSelecting(false);setOriginal(null)
+          run(value,false,atoms,pins,false,rule)
+        }}/>}
+      <div hidden={selecting} style={selecting?undefined:{display:'contents'}}>
+      {trial&&<div className="drawing-edit-bar">
+        <span>{expectedHead?'基于当前稿 · ':''}{records.length} 条输入 · 匹配预览，尚未保存</span>
+        {saveIdea&&<details><summary>更多操作</summary>{saveIdea(trial.jobId,expectedHead)}</details>}
+        {actor&&<button type="button" className="text-button" onClick={()=>draw()}>回画布修改</button>}
+        <button type="button" className="text-button" onClick={()=>setSelecting(true)}>{positions?'修改可变连接位点':'设置可变连接位点'}</button>
+        <button type="button" className="text-button" aria-expanded={editing} onClick={()=>setEditing(!editing)}>
+          <Pencil size={14}/>{editing?'收起拆分设置':'拆分设置'}
+        </button>
+      </div>}
+      <div className="drawing-inputs" hidden={!!trial&&!editing} onChange={()=>setNeedsMatch(true)}>
+      {actor&&needsMatch&&!busy&&!trial&&<p role="status">本次修改尚未重新匹配。项目稿保持不变。</p>}
+      <p>{resumeActor&&!actor&&<strong>{mode==='auto'?'全自动生成':mode==='representative'?'从代表分子开始':'我已有通式'} · </strong>}绘制、输入或选择通式，预览 {records.length} 个分子的拆分结果。确认保存前，当前草稿保持不变。</p>
+      {!!structureLocks?.length&&<details className="drawing-pins">
+        <summary>已锁定 {structureLocks.length} 处骨架</summary>
+        <p>修改时须保留高亮选区。解除后可在新版本中调整，不会修改原稿。</p>
+        {structureLocks.map(({id,reference:pin,ids},index)=><div key={id}>
+          <Mol smiles={pin.core} xSites={pin.x_sites} atoms={pin.atoms} compact alt={'骨架锁 '+(index+1)}/>
+          <span>骨架锁 {index+1} · {ids.length} 条分子</span>
+          {!trial&&!previous&&<button type="button" className="text-button" onClick={()=>setRelease({id,index})}>
+            解除骨架锁 {index+1}
+          </button>}
+        </div>)}
+        {(trial||previous)&&<p>请先完成或退出本次预览，再重新打开后解除。</p>}
+      </details>}
+      {!!pins.length&&<details className="drawing-pins">
+        <summary>本次预览保留 {pins.length} 处选区</summary>
+        {pins.map((pin,index)=><div key={index}>
+          <Mol smiles={pin.core} xSites={pin.x_sites} atoms={pin.atoms} compact alt={'待固定的骨架 '+(index+1)}/>
+          <button type="button" className="text-button" onClick={()=>change(setPins,pins.filter((_,i)=>i!==index))}>
+            取消选区 {index+1} 的锁定
+          </button>
+        </div>)}
+      </details>}
+      {initialFormula&&!core&&!trial&&<button type="button" className="button secondary small"
+        onClick={()=>reuse(initialFormula)}>继续核对 {initialFormula.name}</button>}
+      {formulas?.length>0&&<Field label="选择已有通式"><select value="" onChange={e=>reuse(formulas[Number(e.target.value)])}>
+        <option disabled value="">选择本稿中的通式</option>
+        {formulas.map((group,i)=><option key={group.name} value={i}>{group.name}</option>)}
+      </select></Field>}
+      {scratch?.unavailable&&<p role="status">暂存服务不可用，可以继续预览和保存前检查。</p>}
+      {scratch?.draft&&!trial&&!core&&!busy&&<div>
+        <button type="button" className="button secondary small" onClick={()=>recover(scratch.draft)}>恢复暂存的选择</button>
+        <p>暂存{choiceSummary(scratch.draft)}。仅恢复当前账号在本稿暂存的偏好和选择，不会发送模型请求。</p>
+      </div>}
+      {resumeId&&!trial&&!core&&!busy&&<div>
+        <button type="button" className="button secondary small" onClick={resume}>恢复上次通式和候选</button>
+        <p>恢复本标签页上次提交的图和本机候选。未保存的偏好、勾选和模型请求不会重放。</p>
+      </div>}
+      <div className="drawing-input">
+        <Field label="整批通式 SMILES">
+          <input className="mono" maxLength={4000} autoFocus value={core}
+            placeholder="支持 [*:1]、R1 或 *，也可以在画布中绘制"
+            onChange={e=>change(setCore,e.target.value)}/>
+        </Field>
+        {(!actor||!trial)&&<button type="button" className="button secondary" onClick={()=>draw()}><Pencil size={15}/>绘制通式</button>}
+        {!trial&&core.trim()&&<button type="button" className="button secondary" onClick={()=>setSelecting(true)}>
+          {positions?'修改可变连接位点':'设置可变连接位点'}</button>}
+        <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或在画布中绘制':undefined} onClick={()=>run(core,!!original)}>预览匹配结果</button>
+      </div>
+      <RepresentativeInput records={records} onDraw={draw} replacing={!!(core||atoms)}/>
+      <Field label="拆分要求（选填）">
+        <input value={instruction} maxLength={300} placeholder="例如 R1 为亚甲基，R2 为单键直连"
+          onChange={e=>change(setInstruction,e.target.value)}/>
+      </Field>
+      {positions&&<small>可变连接位点只在本机按具体图匹配。请逐项核对拆分偏好及多个候选。</small>}
+      {autoAdvice&&!positions&&<label className="check-inline">
+        <input type="checkbox" checked={allowAdvice} onChange={e=>change(setAllowAdvice,e.target.checked)}/>
+        仅本次预览，本机无法判定时允许向 WorkBuddy 发送偏好原文、匿名切口特征与拆分示例统计。不会自动附上结构式，请勿填写机密信息。
+      </label>}
+      <details className="drawing-atoms">
+        <summary>原子变量 X（选填）</summary>
+          <p>在画布选中原子即可设置 X 位。也可在通式中用 [cH:1] 标记 X1，手动填写取值。多位用分号分隔，如 X1=CH/N；X2=O/S。</p>
+        <Field label="X 位取值">
+          <input className="mono" maxLength={250} value={atoms} placeholder="X1=CH/N；X2=O/S"
+            onChange={e=>change(setAtoms,e.target.value)}/>
+        </Field>
+      </details>
+      </div>
+      {previous&&!busy&&!trial&&<div className="drawing-review" role="status">
+        修改前的选择仅在本窗口保留。{choiceSummary(previous.draft)}。
+        <button type="button" className="text-button" onClick={()=>recover(localSelection(previous))}>撤销修改并恢复选择</button>
+      </div>}
+      {original&&<div>
+        <button type="button" className="button secondary small" onClick={()=>{
+          change(setCore,original.core)
+          setAtoms(original.atoms)
+          setTrial(original.trial)
+        }}>返回原通式</button> 补位仅在本机预览，返回将放弃本次补位选择。
+      </div>}
+      {!trial&&error&&<div role="alert" className="alert error">{error}</div>}
+      {trial&&<DrawingResults key={trial.jobId} root={root} previous={previous} onEdit={actor?()=>draw():undefined} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore}
+        retryNetwork={!needsMatch ? strategy=>run(core,true,atoms,pins,false,null,strategy) : null}
+        {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError,actor,formulas}}/>}
+      </div>
+    </fieldset>
+    {closing&&<DecisionDialog title="还有未暂存的选择" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setClosing(null)}>
+      <p>{!trial&&'修改前的预览中，'}{choiceSummary(closing.draft)}。</p>
+      <p>暂存保留预览时的偏好、选区和选择，不生成版本。锁定设置、AI 授权和未预览的修改不会保留。</p>
+      {scratch?.unavailable&&<p role="alert">暂存服务不可用。可以继续核对并另存新版本。</p>}
+      {!!stashError&&<p role="alert" className="field-error">{stashError} 本次选择仍在窗口中。</p>}
+      <div className="modal-footer">
+        <button type="button" className="text-button" disabled={!!busy} onClick={onClose}>放弃选择</button>
+        <button type="button" className="button secondary" data-initial-focus disabled={!!busy} onClick={()=>setClosing(null)}>继续核对</button>
+        <button type="button" className="button primary" disabled={!!busy||!scratch||scratch.unavailable}
+          onClick={()=>saveProgress(closing)}>{busy?'正在暂存…':trial?'暂存并退出':'暂存修改前的选择并关闭'}</button>
+      </div>
+    </DecisionDialog>}
+    {release&&<DecisionDialog title="解除骨架锁" busy={!!busy} pending={busy} onBack={()=>setRelease(null)}>
+      <p>将解除骨架锁 {release.index+1} 并另存版本。其他骨架锁和已确认的分子拆分结果保持不变，当前未提交的图和偏好不会写入。</p>
+      <div className="modal-footer">
+        <button type="button" className="button secondary" data-initial-focus disabled={!!busy} onClick={()=>setRelease(null)}>返回</button>
+        <button type="button" className="button primary" disabled={!!busy} onClick={async()=>{
+          setBusy('正在保存新版本…')
+          try {
+            const result=await api(path+'/locks',{method:'POST',body:{expected_head:expectedHead,release:release.id}})
+            await onSaved(result)
+          } catch (e) { setError(e.message);setRelease(null) }
+          finally { setBusy('') }
+        }}>确认解除并另存</button>
+      </div>
+    </DecisionDialog>}
+    {overwrite&&<DecisionDialog title="覆盖已有暂存？" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setOverwrite(null)}>
+      <p>原暂存包含{choiceSummary(scratch.draft)}。</p>
+      <p>本次将暂存{choiceSummary(overwrite.draft)}。</p>
+      {scratch.draft.job_id!==overwrite.draft.job_id&&<p>两次预览的任务不同。</p>}
+      {scratch.draft.instruction!==overwrite.draft.instruction&&<p>拆分偏好已改变。</p>}
+      <p>每份基础稿只保留你的一份暂存。覆盖后无法恢复原暂存，草稿版本不变。</p>
+      <div className="modal-footer">
+        <button type="button" className="button secondary" data-initial-focus onClick={()=>setOverwrite(null)}>返回选择</button>
+        <button type="button" className="button primary" onClick={()=>saveProgress(overwrite,true)}>确认覆盖并关闭</button>
+      </div>
+    </DecisionDialog>}
+  </Modal>
+}

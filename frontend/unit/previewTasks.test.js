@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {selectionOrigins,sourceCut,replayable,evidenceTasks,pendingCategory,resolveFragments,previewScope,previewRows,eligibility} from '../src/previewTasks.js'
+import {selectionOrigins,sourceCut,replayable,evidenceTasks,pendingCategory,resolveFragments,previewScope,previewRows,eligibility} from '../src/features/substituents/drawing/previewTasks.js'
 
 const empty=resolveFragments(null,[])
 const rows=['a','b','c'].map((id,i)=>({id,line:i+2,state:'available'}))

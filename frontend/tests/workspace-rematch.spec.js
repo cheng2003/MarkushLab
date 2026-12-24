@@ -95,3 +95,35 @@ test('两个窗口核验同一清单，先提交的版本受保护，旧窗口�
   await second.screenshot({path:info.outputPath('conflict.png')})
   await second.close()
 })
+
+test('提交完成后项目刷新失败，只重读已保存版本，不重复提交',async ({page},info)=>{
+  const {head,root,issues}=await beginProvided(page,info,'ID,SMILES\na,NC(F)(Cl)O\nb,NC(Cl)(Br)O\nc,NC(F)(I)O\n')
+  await recognizeFormula(page,'NC([*:2])([*:8])O')
+  await button(page,'预览匹配结果').click()
+  await expect(page.locator('.drawing-results')).toContainText('自动匹配 3 条')
+  await page.getByRole('button',{name:/^(查看|检查)保存影响$/}).click()
+  const modal=page.getByRole('dialog',{name:'批量提取取代基',exact:true})
+  const commits=[]
+  page.on('request',r=>{
+    if(r.url().endsWith('/drawing/apply'))commits.push(r.postDataJSON())
+  })
+  await page.route('**'+root+'/workspace',route=>route.fulfill({
+    status:503,json:{detail:'模拟提交后的读取失败'},
+  }),{times:1})
+  const submitted=page.waitForResponse('**/drawing/apply')
+  await button(modal,'批量提取取代基并建稿').click()
+  const {revision_id}=await (await submitted).json()
+  expect(revision_id).toBeTruthy()
+  await expect(modal).toHaveCount(0)
+  await expect(page.getByRole('alert')).toContainText('模拟提交后的读取失败')
+  expect(await head()).toBe(revision_id)
+  await button(page,'重新读取').click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await page.reload()
+  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/取代基核对/}).click()
+  await expect(page.locator('.ws-table tbody tr')).toHaveCount(3)
+  expect(commits).toHaveLength(1)
+  expect((await (await page.request.get(root)).json()).versions).toHaveLength(1)
+  expect(await head()).toBe(revision_id)
+  expect(issues).toEqual([])
+})

@@ -35,15 +35,15 @@ test('操作等待提示区分本机与模型，失败后可重试，导出后�
   await download
   await expect(status).toHaveCount(0)
   await openAdvanced(page)
-  await button(page,'自定义通式并批量拆分').click()
-  const modal=page.getByRole('dialog',{name:'自定义通式并批量拆分'})
+  await button(page,'自定义通式并批量提取取代基').click()
+  const modal=page.getByRole('dialog',{name:'自定义通式并批量提取取代基'})
   await modal.getByLabel('整批通式 SMILES').fill('N#Cc1cc(Cl)cc([*:17][*:26][*:32])c1')
   // Make AI controls visible in isolation. Never send the comparison to a model.
   await page.route('**/drawing',async route=>{
     const response=await route.fetch()
     await route.fulfill({response,json:{...await response.json(),ai_available:true}})
   },{times:1})
-  await button(modal,'预览批量拆分结果').click()
+  await button(modal,'预览匹配结果').click()
   await modal.getByText('比较取代基提取方式',{exact:true}).click()
   const local=button(modal,'本地算法比较')
   const ai=button(modal,'AI 多轮分析')

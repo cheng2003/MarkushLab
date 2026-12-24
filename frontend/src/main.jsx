@@ -1,13 +1,13 @@
 import React, {lazy, Suspense, useCallback, useEffect, useState} from 'react'
 import { createRoot } from 'react-dom/client'
 import {ArrowRight, Eye, EyeOff, Hexagon, ShieldCheck} from 'lucide-react'
-import {api} from './api'
-import {Busy, Field, Modal} from './common'
-import './styles.css'
-import './Stage1Status.css'
+import {api} from './services/api'
+import {Busy, Field, Modal} from './components/WorkbenchUi'
+import './styles/global.css'
+import './styles/revisionStatus.css'
 
-const StructureEditor = lazy(() => import('./Editor'))
-const DesignWorkspace = lazy(() => import('./workspace/DesignWorkspace'))
+const StructureEditor = lazy(() => import('./features/structure-editor/StructureEditor'))
+const DesignWorkspace = lazy(() => import('./app/DesignWorkspace'))
 
 class EditorErrorBoundary extends React.Component {
   constructor(props) {

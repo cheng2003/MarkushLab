@@ -1,3 +1,4 @@
+import {reviewOrRun} from './fixtures/manualReview.js'
 import {beginProvided as begin} from './fixtures/workspace-import.js'
 import {test,expect} from '@playwright/test'
 
@@ -101,5 +102,59 @@ test('变量改名遇到占用编号时同时定位两处，返回后可预览�
   await expect(button(rename,'确认改名并保存新版本')).toBeVisible()
   await button(rename,'取消').click()
   expect(await head()).toBe(before)
+  expect(issues).toEqual([])
+})
+
+test('未预览直接保存与主动预览都核对 R8，返回不建稿，确认后只新增一版', async ({page},info)=>{
+  const {head,root,issues}=await matchedWorkspace(page,info,8)
+  const initial=await head()
+  const versions=async()=>(await (await page.request.get(root)).json()).versions
+  const before=await versions()
+  const editor=await openEdit(page,8)
+  const warning=dialog(page,'变量名称已使用')
+  await button(editor,'检查修改影响').click()
+  await button(warning,'改为下一级拆分').click()
+  const previews=[]
+  page.on('request',request=>{
+    if(new URL(request.url()).pathname.endsWith('/fragment-split/preview')) previews.push(request.postDataJSON())
+  })
+  await reviewOrRun(page,info,'conflict',
+    '先点「保存拆分方案」，核对两张图里的 R8 与 R2a，点「返回修改」。再点「预览拆分效果」，停在重名提示上。',
+    async ()=>{
+      await button(editor,'保存拆分方案').click()
+      await expect(warning).toContainText('原位置 · R8')
+      await expect(warning).toContainText('新位置 · R8 改为 R2a')
+      await expect(warning.locator('img')).toHaveCount(2)
+      await page.screenshot({path:info.outputPath('direct-save-conflict.png')})
+      await button(warning,'返回修改').click()
+      await expect(warning).toHaveCount(0)
+      await expect(editor.getByRole('region',{name:'子 R 位拆分预览'})).toHaveCount(0)
+      expect(await head()).toBe(initial)
+      await button(editor,'预览拆分效果').click()
+    })
+  await expect(warning).toContainText('原位置 · R8')
+  await expect(warning).toContainText('新位置 · R8 改为 R2a')
+  expect(previews).toHaveLength(2)
+  expect(previews[1].display_mode).toBe(previews[0].display_mode)
+  expect(previews[1].original).toBe(previews[0].original)
+  expect(await head()).toBe(initial)
+  await page.screenshot({path:info.outputPath('preview-conflict.png')})
+  await button(warning,'确认子变量名并预览').click()
+  await expect(editor.getByRole('region',{name:'子 R 位拆分预览'})).toContainText('覆盖 2 个分子')
+  expect(await head()).toBe(initial)
+  await button(editor,'保存拆分方案').click()
+  const confirm=button(page,'确认并保存待核对稿')
+  await expect.poll(async()=>await confirm.isVisible()||!(await editor.isVisible())).toBeTruthy()
+  if(await confirm.isVisible()) await confirm.click()
+  await expect(editor).toBeHidden()
+  const id=await head()
+  expect(id).not.toBe(initial)
+  expect(await versions()).toHaveLength(before.length+1)
+  const {revision}=await (await page.request.get(root+'/revisions/'+id)).json()
+  expect(revision.data.groups[0].sub_definitions[0].variables).toEqual(['R2a'])
+  await page.reload()
+  await expect(matrix(page)).toBeVisible()
+  await expect(warning).toHaveCount(0)
+  expect(await head()).toBe(id)
   expect(issues).toEqual([])
 })

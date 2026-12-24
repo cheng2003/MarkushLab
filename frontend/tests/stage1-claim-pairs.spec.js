@@ -18,7 +18,7 @@ async function reopen(page) {
 }
 
 async function openDraft(page, name, children, {write_combination_limits}={}) {
-  const project = await openProject(page,name)
+  const project = await openProject(page,test.info().repeatEachIndex ? name+' · 复验 '+test.info().repeatEachIndex : name)
   const root = '/api/projects/'+project
   const upload = await page.request.post(root+'/imports', {headers,multipart:{file:{
     name:'pairs.csv',mimeType:'text/csv',buffer:Buffer.from(csv),
@@ -74,16 +74,27 @@ test('从属项固定 R2 后其余取值可自由组合，正文仍逐位列出'
 })
 
 test('取消可选限定时预览提示仍保留从属项的配对，保存后仅独立项恢复逐位', async ({page})=>{
-  const {draft,lines} = await openDraft(page,'合成案例 · 取消可选限定', [['B','C']],{write_combination_limits:true})
+  const {draft,lines,path} = await openDraft(page,'合成案例 · 取消可选限定', [['B','C']],{write_combination_limits:true})
   await draft.getByRole('button',{name:/^权利要求覆盖范围/}).click()
   await draft.getByRole('button',{name:'取消取代基组合限制',exact:true}).click()
   const dialog = page.getByRole('dialog',{name:'取消取代基组合限制'})
   await expect(dialog).toContainText('从属项中明确指定的配对和化学适用条件仍会保留')
   for (const pair of crossed) await expect(dialog).toContainText(pair)
-  await dialog.getByRole('button',{name:'取消限定并生成新版本'}).click()
+  const oldDraft = draft.filter({has:page.locator('a[href^="'+path+'/word?"]')})
+  await expect(oldDraft).toBeVisible()
+  const [saved] = await Promise.all([
+    page.waitForResponse(r=>r.url().endsWith(path+'/changes/apply') && r.request().method()==='POST'),
+    dialog.getByRole('button',{name:'取消限定并生成新版本'}).click(),
+  ])
+  expect(saved.ok()).toBe(true)
+  const {revision_id} = await saved.json()
+  expect(revision_id).toBeTruthy()
+  expect(path.endsWith('/'+revision_id)).toBe(false)
   await expect(dialog).toBeHidden()
-  await expect(draft).toBeHidden()
-  await openSystemPaper(page)
+  // A refreshed draft can occupy the same region. Only the previous version must disappear.
+  await expect(oldDraft).toBeHidden()
+  await reopen(page)
+  await expect(draft.locator('a[href*="/revisions/'+revision_id+'/word?"]')).toBeVisible()
   await expect(lines).toHaveText([...independent, dependent(2), r1, r2, pairing, ...crossed])
 })
 

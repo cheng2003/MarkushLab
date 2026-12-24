@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {comparisonLabels,explainCut,cutEndpoints,togglePin} from '../src/cutComparisonText.js'
+import {comparisonLabels,explainCut,cutEndpoints,togglePin} from '../src/features/substituents/drawing/cutComparisonText.js'
 
 const sites=['A','B','C','D']
 const item={sites,labels:['R4','R5','R8','R9']}
