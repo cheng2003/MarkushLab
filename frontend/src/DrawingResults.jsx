@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ZoomIn, ZoomOut } from 'lucide-react'
+import {FormulaMap,MapCache} from './CutDiagram'
 import { useDrawingSave } from './useDrawingSave'
 import DrawingLesson from './DrawingLesson'
 import BatchCutPlans from './BatchCutPlans'
@@ -88,7 +88,7 @@ function focusSection(ref) {
   ref.current?.scrollIntoView({block:'center'})
 }
 
-export function DrawingResults({trial, records, path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, retryNetwork, scratch, saveProgress, progress, actor}) {
+export function DrawingResults({trial, records, formulas=[], path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, retryNetwork, scratch, saveProgress, progress, actor}) {
   const firstDraft=!!actor&&!expectedHead
   const {jobId, result} = trial
   const network=result.network
@@ -98,7 +98,15 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
   const unmatched=pending.filter(row=>row.code!=='invalid_input')
   const positions = result.position_choices || []
   const resume = trial.restored
-  const fragments = useFragments(path,jobId,expectedHead,trial.instruction,resume)
+  const fragments = useFragments(path,jobId,expectedHead,trial.instruction,resume,families.length>0||(!network?.blocked&&unmatched.length>0))
+  const mapCache=useMemo(()=>new Map(),[jobId])
+  const [site,setSite]=useState('')
+  const [group,focusGroup]=useState([])
+  function filterSite(value){
+    setNetworkFocus(null)
+    setSite(value)
+    if(value)fragments.setOpen(true)
+  }
   const [position,setPosition] = useState(resume?.position||'')
   const [batches,setBatches] = useState(()=>resume?.batches||[])
   const [learned,setLearned] = useState(()=>new Set(resume?.learned_ids))
@@ -359,7 +367,9 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
     : useLimited?(firstDraft&&count<records.length?'按 '+count+' 条限定组合并建稿':'确认按已列组合保存')
     : firstDraft?draftLabel:chosenPlan?.formula_view?.groups.length>1&&chosenPlan.formula_view.before.count!==chosenPlan.formula_view.groups.length?'按 '+chosenPlan.formula_view.groups.length+' 式保存':'确认保存新版本'
 
-  const familyProps={rings:result.rings,previous:!!expectedHead,labels:result.site_labels,records:byId,choices,excluded,undo,untouched,remaining,
+  const owners=new Map()
+  for(const g of formulas)for(const id of Object.keys(g.assignments||{}))owners.set(id,[...(owners.get(id)||[]),g.name])
+  const familyProps={rings:result.rings,previous:owners,labels:result.site_labels,records:byId,choices,excluded,undo,untouched,remaining,
     onChoose:choose,onExclude:exclude,resumeAt,setResumeAt}
   const shared=<SharedDecisions items={trial.report?.shared} {...{untouched,choices,available,unchanged,transfer}} onPick={applyCompared}/>
   const sharedCount=new Set(trial.report?.shared?.flatMap(q=>q.ids.filter(untouched))).size
@@ -386,9 +396,10 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
       {!!result.pins?.length&&<p role="status">确认保存时，将为本次采用的分子锁定 {result.pins.length} 处骨架。</p>}
       <div className={'drawing-sample drawing-overview'+(expanded?' expanded':'')}>
         <div className="drawing-core">
-          <Mol smiles={result.core} xSites={result.x_sites} atoms={network?.groups[networkFocus]?.atoms} monochrome alt="预览通式"
-            onEdit={()=>setExpanded(!expanded)} editLabel={expanded?'收起通式大图':'放大预览通式'}/>
-          {expanded?<ZoomOut size={16} aria-hidden="true"/>:<ZoomIn size={16} aria-hidden="true"/>}
+          <MapCache.Provider value={mapCache}>
+            <FormulaMap formula={result} active={network?.groups[networkFocus]?.sites||(fragments.open&&group.length?group:site?[site]:[])}
+              onSelect={filterSite} expanded={expanded} onExpand={()=>setExpanded(!expanded)}/>
+          </MapCache.Provider>
         </div>
         <div>
           <div className="drawing-totals" role="status">
@@ -411,8 +422,17 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
           {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
         </div>
       </div>
-      {lookup&&auto.length>0&&<AutomaticMatches rings={result.rings} variants={result.stereo_rings} previous={!!expectedHead} labels={result.site_labels} assignments={result.auto} records={byId} ids={auto}
+      {lookup&&auto.length>0&&<AutomaticMatches rings={result.rings} variants={result.stereo_rings} previous={owners} labels={result.site_labels} assignments={result.auto} records={byId} ids={auto}
         excluded={excluded} undo={undo} onExclude={exclude}/>}
+      {positionPanel&&expectedHead&&positionChoices}
+      <MapCache.Provider value={mapCache}>
+        <FragmentChoices records={byId} choices={choices} site={site} onSite={filterSite} focusGroup={focusGroup} model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
+          setError('');setPreview(null);setShowCompleted(false)
+        }} held={id=>excluded.has(id)?'excluded':undo.has(id)?'undo':
+          individual.has(id)?(individual.get(id)?'manual':'held'):
+          choices.has(id)&&!fragments.reserved.has(id)?'adopted':''}
+          onReview={id=>{setShowCompleted(true);setResumeAt({id})}}/>
+      </MapCache.Provider>
       {network&&<NetworkCheck check={network} active={networkFocus} focus={setNetworkFocus}
         enabled={unchanged&&trial.report?.network_ai} failed={!auto.length&&!families.length}
         path={path} jobId={jobId} expectedHead={expectedHead} retry={unchanged&&retryNetwork}/>}
@@ -423,14 +443,7 @@ export function DrawingResults({trial, records, path, expectedHead, onSaved, bus
       {canLearn&&<DrawingLesson path={path} base={base} context={context} examples={lessonIds}
         canAsk={trial.report?.lesson_ai} setBusy={setBusy} initial={trial.instruction} onApply={fillLesson} anchor={lessonAnchor}/>}
       {result.positions&&<AttachmentResults {...{result,choices,available}}/>}
-      {positionPanel&&positionChoices}
-      {(families.length>0||fragments.active||fragments.redo.length>0||network?.groups?.length>0)&&
-        <FragmentChoices model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
-          setError('');setPreview(null);setShowCompleted(false)
-        }} held={id=>excluded.has(id)?'excluded':undo.has(id)?'undo':
-          individual.has(id)?(individual.get(id)?'manual':'held'):
-          choices.has(id)&&!fragments.reserved.has(id)?'adopted':''}
-          onReview={id=>{setShowCompleted(true);setResumeAt({id})}}/>}
+      {positionPanel&&!expectedHead&&positionChoices}
       {!!plans.size&&<BatchCutPlans {...{plans,path,expectedHead,jobId,busy,untouched,remaining,batches,redo,available,choices}}
         data={result.batch_cuts} active={selection.batches||[]} examples={demonstrations} anchor={batchAnchor}
         onChange={(next,stack)=>{

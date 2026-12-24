@@ -1,12 +1,12 @@
 """Preview a demonstrated bond cut, then commit the recalculated server plan."""
-from base64 import b64encode
 from copy import deepcopy
 from typing import Literal
 
 from fastapi import Depends, HTTPException
 from pydantic import Field, StrictInt
 from rdkit import Chem
-from rdkit.Chem.Draw import rdMolDraw2D
+
+from .chem_depiction import draw_cut_geometry
 
 from .chemistry import (atom_variable_count, core_site_labels, linked_r_layout, molecule,
                         rebuild, validated_formula_smiles)
@@ -100,28 +100,19 @@ def _basis(fragment, target, revision):
 
 def _catalog(fragment, edge, labels, linked):
     width, height = 840, 340
-    drawer = rdMolDraw2D.MolDraw2DCairo(width, height)
-    options = drawer.drawOptions()
-    options.padding = .13
-    options.bondLineWidth = 3
-    for atom in fragment.GetAtoms():
-        if not atom.GetAtomicNum():
-            options.atomLabels[atom.GetIdx()] = "*"
-    drawer.DrawMolecule(fragment)
+    geometry = draw_cut_geometry(fragment)
+    points, lines = geometry["points"], geometry["lines"]
     choices = []
     for bond, (near, far) in _options(fragment, edge):
-        a, b = (drawer.GetDrawCoords(i) for i in (bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()))
+        a, b = (points[i] for i in lines[bond.GetIdx()])
         _, atoms, _ = partition(fragment, [bond.GetIdx()])
         left, right = features(near), features(far)
         choices.append(dict(bond=bond.GetIdx(), near=near, far=far, atoms=atoms, goals=_goals(left, right),
                             left=left, right=right,
-                            x=50*(a.x+b.x)/width, y=50*(a.y+b.y)/height))
+                            x=50*(a[0]+b[0])/width, y=50*(a[1]+b[1])/height))
     if not choices:
         raise ValueError("当前片段没有可拆分的非环单键。氢、直连和环内键不会自动拆开。")
-    points = [(drawer.GetDrawCoords(i).x, drawer.GetDrawCoords(i).y) for i in range(fragment.GetNumAtoms())]
-    lines = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in fragment.GetBonds()]
-    drawer.FinishDrawing()
-    return dict(image=b64encode(drawer.GetDrawingText()).decode(), choices=choices, linked=bool(linked),
+    return dict(image=geometry["image"], choices=choices, linked=bool(linked),
                 points=points, lines=lines, minimum=len(linked or ()) or 1, agent=can_advise("assignments"), goals=GOALS,
                 near=labels[edge.anchor], far=labels[int(edge.far_site[1:])])
 

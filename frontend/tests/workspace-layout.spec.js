@@ -86,6 +86,7 @@ test('两行导航保留画布、核对表和正文宽度，左侧抽屉不挤�
   await expect(page.locator('.wd-controls button')).toHaveCount(2)
   await expect(button(page,'稿件操作')).toBeInViewport()
   await expect(page.locator('.layer-workspace')).toHaveCount(0)
+  await button(page,'返回基础通式').click()
   await step(page,'通式设计').click()
   await button(page,'稿件操作').click()
   await expect(button(page,'对照系统原稿')).toBeEnabled()

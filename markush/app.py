@@ -246,15 +246,25 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         )
 
     @api.get("/api/structure")
-    def render_structure(smiles: str, highlight: str = "", monochrome: bool = False, x1: bool = False,
+    def render_structure(smiles: str, highlight: str = "", fragment: str = "", anchors: str = "", monochrome: bool = False, x1: bool = False,
                          x_sites: int = Query(0, ge=0, le=12), substituent: bool = False, user=Depends(current)):
-        if len(smiles) > 4000 or len(highlight) > 800:
+        if len(smiles) > 4000 or len(highlight) > 800 or max(len(fragment), len(anchors)) > 4000:
             raise HTTPException(400, "结构过长。")
-        indexes = [int(index) for index in highlight.split(",") if index.isdigit() and len(index) < 5]
-        return Response(svg(smiles, indexes, monochrome=monochrome, x1=x1, x_sites=x_sites, substituent=substituent),
+        def indices(value):
+            return [int(index) for index in value.split(",") if index.isdecimal() and len(index) < 5]
+        return Response(svg(smiles, indices(highlight), monochrome=monochrome, x1=x1, x_sites=x_sites,
+                            substituent=substituent, fragment=indices(fragment), anchors=indices(anchors)),
                         media_type="image/svg+xml",
                         headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
                                  "Cache-Control": "private, max-age=3600"})
+
+    @api.post("/api/structure/cut-map")
+    def structure_cut_map(body: c.CutMap, user=Depends(current)):
+        from .chem_depiction import cut_map
+        try:
+            return cut_map(body.smiles, body.mode, body.x_sites)
+        except (ValueError, RuntimeError, IndexError, OverflowError):
+            raise HTTPException(400, "结构图绘制失败，请重试或对照原分子核对。") from None
 
     @api.get("/api/structure/cdxml")
     def export_structure(smiles: str = Query(min_length=1, max_length=4000),

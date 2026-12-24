@@ -26,6 +26,15 @@ class ArchiveDrawing(Strict):
     archived: bool = Field(strict=True)
     stamp: float = Field(gt=0)
     sequence: int | None = Field(default=None, strict=True, ge=1)
+    original: str | None = Field(None, max_length=80)
+    expected_head: str | None = None
+
+
+class EditIdea(Strict):
+    expected_head: str | None
+    original: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=80)
+    stamp: int = Field(strict=True, ge=1)
 
 
 class SaveIdea(Strict):
@@ -62,6 +71,8 @@ def initialize(store):
             project_id TEXT NOT NULL REFERENCES projects(id), batch_id TEXT NOT NULL REFERENCES batches(id),
             generation INTEGER NOT NULL, skip INTEGER NOT NULL CHECK(skip IN (0, 1)),
             PRIMARY KEY(project_id,batch_id))""")
+        from .workspace_stereo import initialize as initialize_stereo
+        initialize_stereo(db)
         db.execute("""CREATE TABLE IF NOT EXISTS workspace_canvases(
             project_id TEXT NOT NULL REFERENCES projects(id), batch_id TEXT NOT NULL REFERENCES batches(id),
             actor TEXT NOT NULL REFERENCES users(id), editor TEXT NOT NULL, sequence INTEGER NOT NULL,
@@ -215,7 +226,9 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
     @api.post("/api/projects/{project}/batches/{batch}/workspace/archive")
     def archive(project: str, batch: str, body: ArchiveDrawing, user=Depends(current)):
         with store.connection(write=True) as db:
-            active(db, project, batch, user)
+            state = active(db, project, batch, user)
+            if "expected_head" in body.model_fields_set and body.expected_head != state["head_id"]:
+                raise HTTPException(409, "当前稿已变化，请重新核对个人备选。")
             if body.canvas:
                 table, key, stamp = "workspace_canvases", "editor", "updated"
             else:
@@ -225,10 +238,15 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
             if body.canvas:
                 where += " AND sequence=?"
                 params += (body.sequence,)
+            elif body.original is not None:
+                where += " AND name=?"
+                params += (body.original,)
             saved = db.execute(f"SELECT snapshot FROM {table} WHERE {where}", params).fetchone()
             if not saved:
                 raise HTTPException(409, "个人画布或备选已更新，请重新打开。")
             snapshot = decode(saved["snapshot"])
+            if bool(snapshot.get("archived")) == body.archived:
+                raise HTTPException(409, "个人备选状态已变化，请重新打开。")
             if body.archived:
                 snapshot["archived"] = True
             else:
@@ -237,6 +255,23 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
             audit(db, project, user["id"], "workspace.archive" if body.archived else "workspace.restore",
                   body.identifier)
         return {"archived": body.archived}
+
+    @api.put(ideas+"/{identifier}")
+    def rename_idea(project: str, batch: str, identifier: str, body: EditIdea, user=Depends(current)):
+        with store.connection(write=True) as db:
+            state = active(db, project, batch, user)
+            owner = project, batch, user["id"]
+            if (body.expected_head != state["head_id"] or body.name == body.original
+                    or not body.name.isprintable() or db.execute("""SELECT 1 FROM workspace_ideas
+                        WHERE project_id=? AND batch_id=? AND actor=? AND name=?""", (*owner, body.name)).fetchone()):
+                raise HTTPException(409, "已有同名备选、名称不可用或当前稿已变化，请重新核对。")
+            changed = db.execute("""UPDATE workspace_ideas SET name=? WHERE project_id=? AND batch_id=? AND actor=?
+                                 AND id=? AND created=? AND name=? AND json_extract(snapshot,'$.archived') IS NOT 1""",
+                                 (body.name, *owner, identifier, body.stamp, body.original))
+            if not changed.rowcount:
+                raise HTTPException(409, "个人备选已更新，请重新打开。")
+            audit(db, project, user["id"], "workspace.idea.rename", identifier)
+        return {"name": body.name}
 
     @api.post(ideas)
     def save_idea(project: str, batch: str, body: SaveIdea, user=Depends(current)):

@@ -239,6 +239,7 @@ test('146 条输入增加 R5 后再移除 R2 和 R5，预览两式并核对正�
   await page.locator('.wd-coverage').getByRole('button',{name:/清单外结构/}).click()
   await expect(button(page,'返回范围定义')).toBeInViewport()
   await button(page,'返回范围定义').click()
+  await button(page,'返回基础通式').click()
   let editor=await edit(page)
   await replace(editor,hzx.replace('c2cnc','c2c([*:5])nc'))
   await preview(page,editor)

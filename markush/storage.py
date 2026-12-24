@@ -334,7 +334,7 @@ def _coverage_payload(db, project, rules, records, prior, outcome, auto_total, a
 
 def save_revision(db, project, actor, rules, records, prior, action="revision.save", outcome=None, *,
                   auto_total=False, alignment=None, decision_change=None, lock_proof=None, teaching=None,
-                  structure_add=None, structure_release=None, disposition_source=None):
+                  structure_add=None, structure_release=None, disposition_source=None, recovery=None):
     """One caller-owned transaction for the draft, inherited state, job, head and audit."""
     rules = _prepare_rules(rules)
     identifier = uid()
@@ -346,6 +346,13 @@ def save_revision(db, project, actor, rules, records, prior, action="revision.sa
                       structure_release=structure_release, disposition_source=disposition_source)
     db.execute("UPDATE projects SET head_id=? WHERE id=?", (identifier, project))
     payload = _coverage_payload(db, project, rules, records, prior, outcome, auto_total, alignment, disposition_source)
+    if rules["stage"] == 1:
+        from .workspace_recovery import carry
+        state = carry(db, project, identifier, rules, outcome, disposition_source, action, recovery or {})
+        if state:
+            payload["recovery"] = state
+        if recovery and recovery.get("pending"):
+            payload.setdefault("deferred", {}).update(recovery["pending"])
     job = enqueue(db, project, "coverage", identifier, payload, "coverage:" + identifier)
     if outcome is not None:
         db.execute("UPDATE jobs SET status='done',progress='已完成',result=? WHERE id=?", (encode(outcome), job))

@@ -15,7 +15,7 @@ function Exception({id,excluded,undo,onExclude,previous}) {
     <button type="button" className="button secondary small" onClick={()=>onExclude(id)}>
       {excluded.has(id)?'取消排除':'本通式不采用此分子'} · {id}
     </button>
-    <small>{excluded.has(id)?'已排除。':'排除后，'}{previous?'原有分配将保留，未分配的编号回到待分配。':'此编号将回到待分配。'}</small>
+    <small>{excluded.has(id)?'已排除。':'本通式暂不采用，'}{previous?.has(id)?'保留原归属「'+previous.get(id).join('、')+'」。':'此编号将回到待分配。'}可取消排除。</small>
   </div>
 }
 

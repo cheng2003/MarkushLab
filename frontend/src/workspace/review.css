@@ -200,3 +200,36 @@ button.ws-part[aria-pressed=true],button.ws-part:hover {border-color:#09725c}
 .ws-organize-summary>.mol {width:210px;max-width:100%;height:116px}
 .ws-organize-summary>div:last-child {min-width:165px;overflow-wrap:anywhere;flex:1}
 .ws-organize-details .ws-impact {padding:12px 0}
+
+.ws-compare-map {height:155px;display:flex;flex-direction:column;align-items:stretch;border:1px solid var(--rim);padding:6px 10px;border-radius:10px;background:#f9fcfb}
+.ws-compare-map .vf-point[aria-pressed=true] circle {fill:#55c7ae55;stroke-width:4}
+.ws-compare-map .mol {min-height:0}
+.ws-compare-map small,.ws-guide,.ws-exception,.ws-locations,.ws-stereo-rows {font-size:12px;line-height:1.55}
+.ws-locations,.ws-stereo-rows label,.ws-recovery-list label {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ws-locations b {color:#086452;background:#ddf6ec;padding:3px 6px;border-radius:5px}
+.ws-locations b+b {color:#844208;background:#fff0d3}
+.ws-guide,.ws-exception {display:grid;gap:5px;padding:9px 12px;border-radius:7px;background:#f5f8fa;border-left:3px solid #6891ac}
+.ws-guide .ws-pill {text-align:left}
+.ws-exception {background:#fffaef;border-color:#bf8d36}
+.ws-exception small,.ws-routing small {display:block;font-size:12px;color:#566c68}
+.ws-stereo-rows,.ws-recovery-list,.ws-routing {max-height:38vh;overflow:auto;overflow-wrap:anywhere}
+.ws-stereo-rows label,.ws-recovery-list label {padding:7px 10px;border-bottom:1px solid var(--rim);cursor:pointer}
+.ws-stereo-rows label:has(input:checked),.ws-recovery-list label:has(input:checked) {background:#e7f7f1}
+.ws-stereo-rows small {margin-left:auto}
+.ws-recovery-list .ws-exception {flex:1 1 195px;background:transparent;border:0}
+.ws-recovery-list .mol {width:150px;height:82px}
+.ws-routing table {width:100%;text-align:left;border-collapse:collapse;font-size:13px}
+.ws-routing td,.ws-routing th {padding:8px;border-bottom:1px solid var(--rim);min-width:58px;max-width:320px}
+.ws-routing th {position:sticky;top:0;background:#f1f7f4}
+.ws-removed summary {cursor:pointer;color:var(--pine);margin:7px 0}
+.ws-checkbar,.ws-counts {row-gap:5px}
+@media(max-width:650px){
+ .ws-organize .ws-formulas>button {grid-template-rows:auto 92px auto;padding:7px}
+ .ws-organize .modal-footer {position:sticky;bottom:0;background:white;padding:8px 0}
+ .ws-routing td,.ws-routing th {padding:4px;font-size:12px}
+}
+
+.ws-stereo-bar {display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-top:5px}
+.ws-stereo-bar label {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ws-stereo-bar small {margin-top:0}
+.ws-pair .vf-graph {height:102px}

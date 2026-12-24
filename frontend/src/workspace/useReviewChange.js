@@ -51,8 +51,9 @@ export function useReviewChange(workspace,onClose,previewId) {
         throw e
       }
       if(!current())return
-      onClose()
+      // Keep the preview modal blocking edits until the new head has been read.
       await refresh('check')
+      if(current())onClose()
     })
   }
   function cancel(){if(!busy&&!pending.current)onClose()}

@@ -1,9 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api'
-import { Mol } from './common'
+import {BondLayer,Diagram,Highlight,bondNames,palette} from './CutDiagram'
 import './FragmentChoices.css'
 
 const evidenceReasons={
+  search_limited:'搜索未完成', ambiguous_assignment:'归属不唯一', unsplit:'已定位，待拆分', no_cut:'未找到可用切口',
+  projection_failed:'无法确定原子对应关系', confirmation_required:'需要单独确认', chain_domain:'链长超出范围',
+  calculation_failed:'计算未完成', mapping:'连接位置待核对', sub_definition_review:'子定义待核对',
   competing_regions:'区域划分不唯一', multiple_landings:'有多个连接位置',
   alignment_limit:'达到比对上限', template_mismatch:'与当前通式不符',
   missing_evidence:'缺少完整证据', partial_evidence:'证据不完整', protected:'原有分配受保护',
@@ -45,10 +48,10 @@ function without(picks, removed) {
   return picks.map(p=>({...p,ids:p.ids.filter(id=>!removed.has(id))})).filter(p=>p.ids.length)
 }
 
-export function useFragments(path, jobId, expectedHead, instruction, resume) {
+export function useFragments(path, jobId, expectedHead, instruction, resume, startOpen) {
   const [picks,setPicks]=useState(()=>resume?.fragment_picks||[])
   const [redo,setRedo]=useState(()=>resume?.fragment_redo||[])
-  const [open,setOpen]=useState(!!(picks.length||redo.length))
+  const [open,setOpen]=useState(!!(startOpen||picks.length||redo.length))
   const [book,setBook]=useState(null)
   const [error,setError]=useState('')
   const [retry,setRetry]=useState(0)
@@ -78,6 +81,10 @@ export function useFragments(path, jobId, expectedHead, instruction, resume) {
       if(!resolveFragments(book,[...picks,pick]))return
       setPicks([...picks,pick])
       setRedo([])
+    },
+    revise(pick){
+      setPicks(picks.filter(p=>p!==pick))
+      setRedo([...redo,pick])
     },
     undo(){
       setRedo([...redo,picks.at(-1)])
@@ -117,51 +124,286 @@ function eligibility(item,cut,model,held) {
   return {groups,ids}
 }
 
-function Option({item,cut,model,held,busy,apply}) {
-  const {groups,ids}=eligibility(item,cut,model,held)
-  const chosen=model.chosen.get(item.id)
-  const waiting=groups.get('waiting')?.length||0
-  const count=ids.length-waiting
-  const label=cut.segments.map((s,i)=>item.labels[i]+' '+(s.atoms.length?s.atoms.length+' 个原子':
-    s.kind==='hydrogen'?'氢':'直接键')).join(' · ')
-  return <div className="fc-option">
-    <strong>{label}</strong>
-    <div className="fc-parts">{cut.segments.map((s,i)=><div key={s.site}>
-      {s.atoms.length?<Mol compact monochrome substituent smiles={s.value} alt={item.labels[i]+' 的候选片段'}/>:
-        <strong>{s.kind==='hydrogen'?'氢':s.value.includes('=')?'双键直连':s.value.includes('#')?'三键直连':'单键直连'}</strong>}
-      <span>{item.labels[i]}</span>
-    </div>)}</div>
-    {cut.preference===true&&<small>符合已填写的偏好</small>}
-    {cut.preference===false&&<small>与填写的偏好不同，请核对</small>}
-    {cut.prior>0&&<small>已有 {cut.prior} 条相同选择</small>}
-    {cut.opens_ring&&<small>涉及环内切口，请确认连接方向</small>}
-    <details>
-      <summary>{chosen?'本次选择 '+chosen.ids.length+' 条 · 跳过 '+(item.rows.length-chosen.ids.length)+' 条':
-        <>可用 {count} 条{waiting>0&&' · 需联选 '+waiting+' 条'} · 跳过 {item.rows.length-ids.length} 条</>}</summary>
-      {[...groups].map(([key,values])=><p key={key}><b>{reasons[key]} {values.length} 条</b>　{values.join('、')}</p>)}
-    </details>
-    {chosen?<small>可按编号单独调整，或撤销上次片段选择。</small>:
-    <button type="button" className="button secondary small" disabled={busy||!ids.length}
-      onClick={e=>{if(e.detail<2)apply({fragment:item.id,cut:cut.id,ids})}}>
-      {waiting?'选择此切口':'应用此切口'}（{ids.length} 条）
-    </button>}
+
+export const groupName=f=>f.labels.join(f.topology==='branch'||f.topology==='joint'?'、':'—')
+const description=s=>s.atoms.length?s.atoms.length+' 个原子':s.kind==='hydrogen'?'氢':
+  s.kind==='double_bond'?'双键直连':s.kind==='triple_bond'?'三键直连':'单键直连'
+const summary=(item,cut)=>cut.segments.map((s,i)=>item.labels[i]+' '+description(s)).join(' · ')
+const contains=(cut,bond)=>cut.bonds.some(b=>b.bond===bond)
+
+function joinGallery(book){
+  const choices=new Map(book.fragments.map(f=>[f.id,f]))
+  return book.gallery.map(f=>{
+    const menu=choices.get(f.id)
+    const rows=new Map(menu?.rows.map(r=>[r.id,r]))
+    return {...f,cuts:menu?.cuts||[],rows:f.rows.map(r=>({...r,...rows.get(r.id)}))}
+  }).sort((a,b)=>b.rows.length-a.rows.length||a.rows[0].line-b.rows[0].line)
+}
+
+function status(item,model,held){
+  if(model.chosen.has(item.id))return '已选'
+  if(item.cuts.some(c=>eligibility(item,c,model,held).ids.length))return '待选择'
+  if(item.rows.some(r=>['mapping','review','rebuild'].includes(r.state)||
+    (r.state==='available'&&!held(r.id)&&!model.options.has(r.id))))return '待核对'
+  if(item.kind==='not_applicable')return '不适用'
+  if(item.rows.every(r=>r.state==='protected'))return '已锁定'
+  if(item.rows.every(r=>r.state==='adopted'))return '自动确定'
+  return '已处理'
+}
+
+export function portList(item,row){
+  if(!item.structure)return ''
+  const ports=row.ports||[]
+  if(row.ring){
+    const ends=row.ring.outside?.filter(p=>p.label).map(p=>'*A'+p.map+' 接 '+p.label+' 侧')||[]
+    return row.ring.label+' · '+(ends.join('　')||'波浪线接其余母核')
+  }
+  return ports.map((p,i)=>{
+    const site=item.labels[item.sites.indexOf(p.slot)]
+    const order=bondNames[item.ends?.[i]?.order||item.order]
+    return '*A'+(p.port||i+1)+' 接母核'+(site?' · '+site:'')+(order&&order!=='单键'?' '+order:'')
+  }).join('　')
+}
+
+function variablePorts(item,s,layout){
+  return (layout[s.site]||[]).map(p=>{
+    const target=item.labels[item.sites.indexOf(p.target)]||p.target
+    return '*'+p.port+' 接'+(target==='骨架'?'母核':target)
+  }).join('　')
+}
+
+export function SegmentFigures({item,cut,layout,notify,inspect}){
+  return <div className="fc-parts">
+    {cut.segments.map((s,i)=><div key={s.site} data-site={s.site} data-atoms={s.atoms.join(',')}
+      style={{borderTopColor:palette[i%palette.length]}}>
+      <strong style={{color:palette[i%palette.length]}}>{item.labels[i]} · {description(s)}</strong>
+      <Diagram mode="segment" alt={item.labels[i]+' 的拆出结构'} value={s.value} onInspect={inspect}
+        onStatus={state=>notify?.(s.site,state)}/>
+      <small>{variablePorts(item,s,layout)}</small>
+    </div>)}
   </div>
 }
 
-export default function FragmentChoices({model,held,busy,changed,onReview,canReview}) {
+export function Source({item,row,record,cut,original}){
+  const anchors=[...new Set(row.ports?.map(p=>p.anchor)||[])]
+  const parts=cut?cut.segments.map(s=>({...s,atoms:s.atoms.map(i=>row.atom_map[i]).filter(a=>a!=null)})):
+    [{atoms:row.atom_map?.filter(a=>a!=null)||[]}]
+  const details=cut?.bonds.map(b=>b.atoms.map(a=>row.atom_map[a]??row.ports.find(p=>p.bond===row.bond_map[b.bond])?.anchor))
+  return <div className="fc-compare">
+    <strong>原分子 {row.id}</strong>　<span>粉色标出连接端{anchors.length?' · 原子 '+anchors.map(a=>a+1).join('、'):''}</span>
+    {record&&<Diagram key={row.id} alt={'原分子 '+row.id} mode="source" value={record.raw||record.key} zoom>
+      {map=><Highlight catalog={map} parts={[...parts,{atoms:anchors,color:'#de3c72'}]}/>}
+    </Diagram>}
+    {row.orientation==='equivalent'&&<small>两个端点等价，可对照原图核实方向。</small>}
+    {details?.length>0&&<small>{original?'原切口':'预览切口'} · 原图原子 {details.map(pair=>pair.map(a=>a+1).join('–')).join('、')}（从 1 编号）</small>}
+  </div>
+}
+
+export function Gallery({items,item,show}){
+  const [failed,setFailed]=useState(new Set())
+  function note(id,state){
+    setFailed(current=>{
+      if(current.has(id)===(state==='failed'))return current
+      const next=new Set(current)
+      if(state==='failed')next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+  const [limit,setLimit]=useState(20)
+  const last=useRef(null)
+  const rail=useRef(null)
+  useEffect(()=>{
+    if(!last.current)return
+    const observer=new IntersectionObserver(([entry])=>{
+      if(entry.isIntersecting)setLimit(n=>n+20)
+    },{root:rail.current,rootMargin:'220px'})
+    observer.observe(last.current)
+    return ()=>observer.disconnect()
+  },[limit,items.length])
+  useEffect(()=>{
+    const i=items.findIndex(f=>f.id===item.id)
+    if(i>=limit)setLimit(i+20)
+    const list=rail.current,node=list.querySelector('[aria-current=true]')
+    if(!node)return
+    const y=node.getBoundingClientRect().top-list.getBoundingClientRect().top
+    if(y<0||y+node.offsetHeight>list.clientHeight)list.scrollTop+=y
+  },[item.id,limit])
+  return <div className="fc-rail" ref={rail} aria-label="完整片段列表">
+    {items.slice(0,limit).map(f=><div className="fc-thumb" key={f.id} aria-current={f.id===item.id} data-id={f.id}>
+      <button type="button" aria-label={groupName(f)+' · '+f.rows.length+' 条 · 示例 '+f.rows[0].id}
+        onClick={()=>show(f)}><b>{groupName(f)}</b><span>{failed.has(f.id)?'待核对':f.state}</span></button>
+      {f.structure?<Diagram alt={groupName(f)+' 完整片段 · '+f.rows[0].id} value={f.ring?.figure||f.structure}
+        onStatus={state=>note(f.id,state)} onInspect={()=>show(f,true)}/>:<small>{f.condition||'证据不足，待核对'}</small>}
+      <small>{f.rows.length} 条 · {f.rows.slice(0,2).map(r=>r.id).join('、')}{f.rows.length>2?' 等':''}</small>
+    </div>)}
+    {items.length>limit&&<span ref={last}>继续载入结构图…</span>}
+  </div>
+}
+
+// Only filter verified complete assignments. Different partitions can use the
+// same physical bond (implicit H or a zero-length connector).
+function Detail({item,model,held,busy,choices,records,canReview,onReview,apply,revise,inspectInitially}){
+  const chosen=model.chosen.get(item.id)
+  const [selected,setSelected]=useState('')
+  const [pins,setPins]=useState([])
+  const [all,setAll]=useState(false)
+  const [compare,setCompare]=useState(inspectInitially)
+  const [source,setSource]=useState('')
+  const [ready,setReady]=useState({})
+  const row=item.rows.find(r=>r.id===source)||item.rows.find(r=>r.state==='available'&&!held(r.id))||item.rows[0]
+  const offered=item.cuts
+  const preferred=offered.find(c=>eligibility(item,c,model,held).ids.length)||offered[0]
+  const options=offered.filter(c=>pins.every(b=>contains(c,b)))
+  const prior=item.saved?.[row.saved]||offered.find(c=>c.id===row.previous_cut||c.options_by_id[row.id]?.includes(choices.get(row.id)))
+  const fixed=chosen?offered.find(c=>c.id===chosen.cut):item.state!=='待选择'?prior:null
+  const canPick=!chosen&&item.state==='待选择'
+  const cut=canPick?(options.find(c=>c.id===selected)||(options.includes(preferred)?preferred:options[0])):fixed
+  const {groups,ids}=cut&&canPick?eligibility(item,cut,model,held):{groups:new Map(),ids:[]}
+  const waiting=groups.get('waiting')?.length||0
+  const skipped=[...groups].filter(([k])=>!['available','waiting'].includes(k))
+  const bonds=[...new Map(offered.flatMap(c=>c.bonds.map(b=>[b.bond,b]))).values()].sort((a,b)=>a.bond-b.bond)
+  const bondNumber=b=>b.bond+1
+  const label=c=>c.bonds.length?'键 '+c.bonds.map(bondNumber).join(' + '):'端点归属'
+  const shown=all?[...options]:options.slice(0,3)
+  if(cut&&!shown.includes(cut))shown.push(cut)
+  const deferred=item.rows.filter(r=>r.deferred)
+  function pickBond({bond}){
+    let next=pins.includes(bond)?pins.filter(b=>b!==bond):[...pins,bond]
+    if(!offered.some(c=>next.every(b=>contains(c,b))))next=[bond]
+    // Clicking a single cut twice must never revert to a different recommendation.
+    if(!next.length&&offered.every(c=>c.bonds.length<=1))next=[bond]
+    const hits=offered.filter(c=>next.every(b=>contains(c,b)))
+    setPins(next)
+    setSelected((hits.find(c=>c.bonds.length===next.length)||hits[0])?.id)
+    setAll(false)
+  }
+  const original=useRef(null)
+  function inspect(id){
+    setSource(id);setCompare(true)
+    requestAnimationFrame(()=>original.current?.scrollIntoView({block:'nearest'}))
+  }
+  function notify(key,state){setReady(old=>({...old,[key]:state}))}
+  const complete=ready.whole==='ready'&&cut?.segments.every(s=>ready[cut.id+s.site]==='ready')
+  const hasError=ready.whole==='failed'||cut?.segments.some(s=>ready[cut.id+s.site]==='failed')
+  const ring=row.ring
+  const displayed=held(row.id)||row.state!=='available'?prior:cut
+  const name=groupName(item)
+  return <div className="fc-detail">
+    <div className="fc-title">
+      <strong>{name} · {item.rows.length} 条来源</strong>
+      <button type="button" className="text-button" onClick={()=>compare?setCompare(false):inspect(row.id)}>
+        {compare?'收起原分子':'对照原分子'} {row.id}
+      </button>
+    </div>
+    <div className="fc-figures">
+      <div className="fc-whole">
+        {item.structure?<Diagram value={ring?.figure||item.structure} alt={name+' 完整片段'} zoom
+          onStatus={state=>notify('whole',state)} onInspect={()=>inspect(row.id)}>
+          {map=>!ring&&<BondLayer catalog={map} preview labels={item.labels} parts={cut?.segments} choices={canPick?bonds:cut?.bonds||[]}
+            chosen={canPick?bonds.filter(b=>cut&&contains(cut,b.bond)):cut?.bonds||[]}
+            disabled={()=>busy||!canPick} select={pickBond}/>}
+        </Diagram>:<p>{item.condition||'缺少位置证据，请核对原分子。'}</p>}
+        <small>{portList(item,row)}</small>
+        {canPick&&<small>点击图上编号换切口，橙色为当前切口。{bonds.length>1&&item.sites.length>2?'可连续点键，再点取消。':''}</small>}
+      </div>
+      {cut&&<SegmentFigures key={cut.id} {...{item,cut}} layout={model.book.layout}
+        notify={(key,state)=>notify(cut.id+key,state)} inspect={()=>inspect(row.id)}/>}
+    </div>
+    {item.topology==='joint'&&ring&&<small>{ring.configurations?.join('、')}　已按完整环显示，无需切开环内键。</small>}
+    {canPick&&cut&&<div className="fc-option">
+      <div className="fc-options">
+        {shown.map(c=><button type="button" key={c.id} className="fc-plan" aria-pressed={c.id===cut.id}
+          aria-label={(c===preferred?'推荐 · ':'')+label(c)+' · '+summary(item,c)}
+          title={summary(item,c)} onClick={()=>{setSelected(c.id);setPins([])}}>
+          {c===preferred?'推荐 · ':''}{label(c)}{offered.some(o=>o!==c&&label(o)===label(c))?' · 方案 '+(offered.indexOf(c)+1):''}
+        </button>)}
+        {options.length>3&&<button type="button" className="text-button" onClick={()=>setAll(!all)}>
+          {all?'收起其他方案':'展开全部 '+options.length+' 个方案'}</button>}
+        {!!pins.length&&<button type="button" className="text-button" onClick={()=>{setPins([]);setAll(false);setSelected('')}}>清除点键筛选</button>}
+      </div>
+      {pins.length>0&&options.length>1&&<small>包含已点键的方案有 {options.length} 种，请核对各段归属再应用。</small>}
+      <small>{cut.preference===true?'符合已填写的偏好。':cut.preference===false?'与填写的偏好不同，请核对。':''}
+        {cut.prior>0&&'已有 '+cut.prior+' 条相同选择。'}{cut.opens_ring&&'涉及环内切口，请确认方向。'}</small>
+      <div className="fc-impact">
+        <details>
+          <summary>可用 {ids.length-waiting} 条{waiting>0&&' · 需联选 '+waiting+' 条'} · 跳过 {item.rows.length-ids.length} 条</summary>
+          {[...groups].map(([key,values])=><p key={key}><b>{reasons[key]} {values.length} 条</b>　{values.join('、')}</p>)}
+        </details>
+        <button type="button" className="button primary small" disabled={busy||!complete||!ids.length}
+          onClick={e=>{if(e.detail<2)apply({fragment:item.id,cut:cut.id,ids})}}>
+          {waiting?'选择此切口':'应用此切口'}（{ids.length} 条）
+        </button>
+      </div>
+      {skipped.map(([reason,values])=><div key={reason} className="fc-warning">
+        {reasons[reason]} · {values.slice(0,5).map(id=><button key={id} type="button" className="text-button"
+          onClick={()=>inspect(id)}>{id} 查看差异</button>)}{values.length>5&&' 等 '+values.length+' 条，展开上方明细查看全部'}
+      </div>)}
+    </div>}
+    {chosen&&<button type="button" className="text-button" disabled={busy} onClick={()=>revise(chosen)}>重新选择此片段的切口</button>}
+    {(hasError||item.state==='待核对')&&<p role="alert">待核对 · {evidenceReasons[row.reason]||reasons[row.state]||'未证明可用切口'}。请对照原分子，按编号单独核对。</p>}
+    {!!deferred.length&&<details><summary>{deferred.length} 条另有对称切法，无法唯一定位的切口未列入批选</summary>
+      {deferred.map(r=>r.id).join('、')}。如需采用这些切法，请按编号单独核对。
+    </details>}
+    <div className="fc-source">
+      <details><summary>按编号核对或单独调整 · {item.rows.slice(0,4).map(r=>r.id).join('、')}{item.rows.length>4?' 等':''}</summary>
+        <div>{item.rows.map(r=><div key={r.id}>
+          <button type="button" className="text-button" onClick={()=>inspect(r.id)}>{r.id} 对照原图</button>
+          <span>{reasons[r.state==='available'?(held(r.id)||(model.options.has(r.id)?'adopted':model.reserved.has(r.id)?'waiting':'available')):r.state]}</span>
+          {canReview(r.id)&&['available','previous','mapping','review'].includes(r.state)&&
+            <button type="button" className="text-button" disabled={busy} onClick={()=>onReview(r.id)}>单独调整 {r.id}</button>}
+        </div>)}</div>
+      </details>
+    </div>
+    {compare&&<>
+      <div ref={original}><Source {...{item,row}} record={records.get(row.id)} cut={displayed} original={displayed===prior&&!!prior}/></div>
+      {prior&&prior.id!==cut?.id&&<><strong>{row.id} 原有归属 · 保持不变</strong>
+        <SegmentFigures item={item} cut={prior} layout={model.book.layout}/></>}
+      {!prior&&['protected','previous','mapping'].includes(row.state)&&<p>未能唯一定位原切口，保留原记录，请按编号核对。</p>}
+    </>}
+  </div>
+}
+
+
+export default function FragmentChoices({model,held,busy,changed,onReview,canReview,records,choices,site,onSite,focusGroup}){
   const {book,picks,redo}=model
   const [focus,setFocus]=useState('')
-  const [all,setAll]=useState(false)
-  const items=book?.fragments||[]
-  const next=items.find(f=>!model.chosen.has(f.id)&&f.cuts.some(c=>eligibility(f,c,model,held).ids.length))
-  const item=items.find(f=>f.id===focus)||next||items[0]
-  const chosen=item&&model.chosen.get(item.id)
-  const deferred=item?.rows.filter(r=>r.deferred)||[]
-  function update(fn){fn();setFocus('');setAll(false);changed()}
+  const [done,setDone]=useState(false)
+  const [inspect,setInspect]=useState(false)
+  const [issue,setIssue]=useState('')
+  const [expandedIssues,setExpandedIssues]=useState(false)
+  const [query,setQuery]=useState('')
+  const items=useMemo(()=>book?joinGallery(book):[],[book])
+  const groups=useMemo(()=>[...new Map(items.map(f=>[f.sites.join(','),f])).values()],[items])
+  const matches=f=>site.includes(',')?site===f.sites.join(','):f.sites.includes(site)
+  const visible=items.filter(f=>!site||matches(f)).map(f=>({...f,state:status(f,model,held)}))
+  const pending=visible.filter(f=>f.state==='待选择')
+  const check=visible.filter(f=>f.state==='待核对')
+  const completed=visible.filter(f=>!['待选择','待核对'].includes(f.state))
+  const list=done?completed:[...pending,...check]
+  const item=list.find(f=>f.id===focus)||list[0]
+  const group=item?.sites.join(',')||''
+  useEffect(()=>{focusGroup(group?group.split(','):[])},[group,focusGroup])
+  useEffect(()=>{
+    setFocus('')
+    setInspect(!!site)
+    setDone(!!site&&visible.length>0&&!pending.length&&!check.length)
+  },[site,book])
+  function update(fn,refocus=''){
+    fn();changed();setFocus(refocus);setDone(false);setInspect(false)
+    if(!refocus)onSite('')
+  }
+  function show(f,source=false){setFocus(f.id);setInspect(source)}
+  const issues=book?.issues||[]
+  const hits=query.trim()?issues.filter(r=>r.id.includes(query.trim())):issues
+  const issueRow=records.get(issue)
   return <section className="fc-panel" aria-label="按完整片段选择">
     <div className="fc-heading">
       <button type="button" className="text-button" aria-label="按完整片段选择" aria-expanded={model.open}
-        onClick={()=>model.setOpen(!model.open)}>按完整片段选择</button>
+        onClick={()=>model.setOpen(!model.open)}>按片段确认</button>
+      {model.open&&book&&<span>待选 {pending.length} 种 · {new Set(pending.flatMap(f=>f.rows.map(r=>r.id))).size} 个来源分子
+        {!!check.length&&' · 待核对 '+check.length+' 种'}</span>}
+      {!model.open&&<span>查看完整结构、切口与来源</span>}
       {!!picks.length&&<span role="status">已选 {picks.length} 种 · 已填入 {model.options.size} 条
         {model.reserved.size>model.options.size&&' · 需联选 '+(model.reserved.size-model.options.size)+' 条'}</span>}
       {!!picks.length&&<button type="button" className="text-button" disabled={busy}
@@ -175,44 +417,29 @@ export default function FragmentChoices({model,held,busy,changed,onReview,canRev
         :model.invalid?<p role="alert">原片段与当前候选不符。请重新预览或
           <button type="button" onClick={()=>update(model.reset)}>清除失效的片段选择</button></p>
         :<>
-        {!item?<p>当前没有可按完整片段批选的切口。已验证的唯一结果保持不变。</p>
-        :<>
-          <label>选择片段（{items.length} 种）
-            <select aria-label="选择完整片段" value={item.id} onChange={e=>{setFocus(e.target.value);setAll(false)}}>
-              {items.map((f,i)=><option key={f.id} value={f.id}>
-                {i+1} · {f.labels.join('—')} · {f.rows.length} 条 · 示例 {f.rows[0].id}{model.chosen.has(f.id)?' · 已选':''}
-              </option>)}
-            </select>
-          </label>
-          <div className="fc-body">
-            <div className="fc-source">
-              <Mol monochrome substituent smiles={item.structure} alt={item.labels.join('—')+' 完整片段'}/>
-              <b>{item.labels.join('—')} · {item.rows.length} 条来源</b>
-              <details><summary>按编号核对或单独调整</summary>
-                {item.rows.map(r=><button type="button" key={r.id} className="text-button"
-                  disabled={busy||!canReview(r.id)||!['available','previous'].includes(r.state)} onClick={()=>onReview(r.id)}>
-                  {r.id} {reasons[r.state==='available'?(held(r.id)||(model.options.has(r.id)?'adopted':model.reserved.has(r.id)?'waiting':'available')):r.state]}
-                </button>)}
-              </details>
-            </div>
-            <div className="fc-options">
-              {chosen?<Option key={chosen.cut} cut={item.cuts.find(c=>c.id===chosen.cut)} {...{item,model,held,busy}}/>
-                :!item.cuts.length?<p>暂未证明可用的切口，请逐条核对。</p>
-                :(all?item.cuts:item.cuts.slice(0,3)).map(c=>
-                  <Option key={c.id} cut={c} {...{item,model,held,busy}} apply={pick=>update(()=>model.apply(pick))}/>)}
-              {!chosen&&item.cuts.length>3&&<button type="button" className="text-button" onClick={()=>setAll(!all)}>
-                {all?'收起其他切口':'展开全部 '+item.cuts.length+' 个切口'}
-              </button>}
-            </div>
+          <div className="fc-filters">
+            <button type="button" aria-pressed={!site&&!done} onClick={()=>{onSite('');setDone(false);show({id:''})}}>全部待处理</button>
+            {groups.map(f=><button type="button" key={f.sites.join(',')} aria-pressed={matches(f)}
+              onClick={()=>{onSite(f.sites.join(','));setInspect(true)}}>{groupName(f)}</button>)}
+            {completed.length>0&&<button type="button" className="fc-done" aria-pressed={done}
+              onClick={()=>{setDone(!done);setFocus('');setInspect(false)}}>{done?'返回待处理':'查看已完成'}（{done?pending.length+check.length:completed.length} 种）</button>}
           </div>
-          {!!deferred.length&&<details><summary>{deferred.length} 条另有对称切法，无法唯一定位的切口未列入批选</summary>
-            {deferred.map(r=>r.id).join('、')}。如需采用这些切法，请按编号单独核对。
+          {item?<div className="fc-body">
+            <Gallery items={list} item={item} show={show}/>
+            <Detail key={item.id+'-'+inspect+'-'+!!model.chosen.has(item.id)}
+              {...{item,model,held,busy,choices,records,canReview,onReview}} inspectInitially={inspect}
+              apply={pick=>update(()=>model.apply(pick))} revise={pick=>update(()=>model.revise(pick),item.id)}/>
+          </div>:<p>{items.length?'当前范围没有待选切口。可查看已完成的结构与例外，或检查保存影响。':'没有可定位的完整片段，请对照原图核对。'}</p>}
+          {!!issues.length&&<details className="fc-issues" onToggle={e=>setExpandedIssues(e.currentTarget.open)}>
+            <summary>位置或证据待核对（{issues.length} 处）</summary>
+            {expandedIssues&&issues.length>30&&<label>查找编号 <input type="search" value={query} onChange={e=>setQuery(e.target.value)}/></label>}
+            <div>{expandedIssues&&hits.map((r,i)=><button type="button" className="text-button" key={i} onClick={()=>setIssue(r.id)}>
+              {r.id} · {r.sites.join('—')} · {evidenceReasons[r.reason]||'证据待核对'} · 查看原分子
+            </button>)}</div>
+            {issueRow&&<><Diagram mode="source" value={issueRow.raw||issueRow.key} alt={'待核对原分子 '+issue} zoom/>
+              {canReview(issue)&&<button type="button" onClick={()=>onReview(issue)}>单独核对 {issue}</button>}</>}
           </details>}
         </>}
-        {!!book.unresolved.length&&<details><summary>位置或证据待核对（{book.unresolved.length} 处）</summary>
-          {book.unresolved.map((r,i)=><span key={i}>{r.id} · {r.sites.join('—')} · {evidenceReasons[r.reason]||'证据待核对'}　</span>)}
-        </details>}
-      </>}
     </>}
   </section>
 }

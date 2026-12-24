@@ -1,45 +1,99 @@
 .fc-panel {
-  color: #203745;
-  background: #f7fbfc;
-  border: 1px solid #b9d8d6;
-  border-radius: 9px;
-  padding: 10px 14px;
-  margin: 10px 0;
-  font-size: 14px;
+  color:#203745; background:#f6faf9; border:1px solid #bad8d4; border-radius:10px;
+  padding:10px 14px; font-size:14px; min-width:0; container-type:inline-size;
 }
-.fc-panel .fc-heading, .fc-panel label {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 16px;
+.fc-panel :is(.fc-heading,.fc-filters,.fc-title,.fc-options,.fc-impact,.fc-warning) {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px
 }
-.fc-heading button:first-child {font-weight: 700}
-.fc-heading button:first-child::before {content: '▸'; padding-right: 8px}
-.fc-heading button[aria-expanded=true]:first-child::before {content: '▾'}
-.fc-heading span {color: #076259}
-.fc-panel label {margin: 10px 0; font-weight: 600}
-.fc-panel select {max-width: 100%; padding: 5px}
-.fc-panel .fc-body {display: grid; grid-template-columns: minmax(170px, 21%) 1fr; gap: 12px}
-.fc-source {text-align: center; min-width: 0}
-.fc-source img, .fc-source svg {height: 114px; max-width: 100%}
-.fc-panel summary {cursor: pointer; color: #166463; line-height: 1.8}
-.fc-panel details {margin: 4px 0; overflow-wrap: anywhere}
-.fc-source details[open] {max-height: 165px; overflow: auto}
-.fc-options {
-  display: grid;
-  grid-template-columns: repeat(auto-fit,minmax(min(222px, 100%),1fr));
-  align-items: start;
-  gap: 10px;
-  min-width: 0;
+.fc-heading button:first-child {font-weight:700;font-size:15px}
+.fc-heading button:first-child::before {content:'▸';padding-right:8px}
+.fc-heading button[aria-expanded=true]:first-child::before {content:'▾'}
+.fc-heading span,.fc-detail strong {color:#075d53}
+.fc-heading span {font-size:13px}
+.fc-panel .fc-filters,.fc-panel .fc-options {gap:6px;margin:8px 0}
+.fc-filters button,.fc-plan,.fc-tools button {
+  color:#34584f;background:white;border:1px solid #cfdedb;border-radius:6px;
+  font:inherit;font-size:13px;padding:5px 10px;cursor:pointer
 }
-.fc-option {border: 1px solid #d7e4e9; border-radius: 8px; background: white; padding: 12px; min-width: 0}
-.fc-option p {font-size: 13px; max-height: 135px; overflow: auto}
-.fc-option small {display: block; color: #805315}
-.fc-parts {display: grid;grid-template-columns: repeat(auto-fit,minmax(86px,1fr)); gap: 6px; margin: 6px 0}
-.fc-parts > div {display: grid; justify-items: center; min-width: 0; background: #f6f8fa; padding: 4px}
-.fc-parts img, .fc-parts svg {height: 72px; max-width: 100%}
-.fc-parts span {font-size: 13px; font-weight: 600; color: #096a63}
-@media(max-width:720px) {
-  .fc-panel .fc-body {grid-template-columns: 1fr}
-  .fc-source img,.fc-source svg {height: 90px}
+.fc-filters .fc-done {margin-left:auto}
+.fc-filters button[aria-pressed=true],.fc-plan[aria-pressed=true] {
+  color:#075a4e;border-color:#07806d;background:#e0f5ec;font-weight:650
+}
+.fc-body {display:grid;grid-template-columns:clamp(165px,21%,240px) minmax(0,1fr);gap:12px}
+.fc-rail {display:grid;gap:7px;align-content:start;overflow:auto;max-height:clamp(300px,42vh,515px);padding-right:4px;scrollbar-gutter:stable}
+.fc-thumb,.fc-detail {background:#fff;border:1px solid #d7e4e2;border-radius:8px;padding:9px;min-width:0}
+.fc-thumb {position:relative;display:grid;gap:3px;justify-items:stretch}
+.fc-thumb>button {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;border:0;background:none;padding:0;color:#22514d;font-size:13px;cursor:pointer}
+.fc-thumb>button::after {content:'';position:absolute;inset:0;z-index:1;border-radius:8px}
+.fc-thumb>button span {color:#955316;font-size:12px}
+.fc-thumb .fc-failure {position:relative;z-index:2}
+.fc-thumb[aria-current=true] {border-color:#087860;box-shadow:inset 0 0 0 1px #087860}
+.fc-thumb:hover,.fc-plan:hover,.fc-filters button:hover {border-color:#087860;background:#f4fbf8}
+.fc-thumb small,.fc-panel .fc-detail small {font-size:12px;color:#526664;line-height:1.5;display:block}
+.fc-detail {padding:12px 15px;align-self:start}
+.fc-title,.fc-impact {justify-content:space-between}
+.fc-panel summary {cursor:pointer;color:#166463;line-height:1.8}
+.fc-panel details {margin:4px 0;overflow-wrap:anywhere}
+.fc-panel .fc-source details>div,.fc-issues>div:first-of-type,.fc-impact details[open] {max-height:158px;overflow:auto}
+.fc-source details>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:5px}
+.fc-source details>div>div {display:flex;gap:7px;font-size:12px;align-items:center;justify-content:space-between;padding:5px;background:#f6faf9}
+.fc-figures {display:grid;grid-template-columns:minmax(0,1.16fr) minmax(0,1fr);align-items:center;gap:12px;margin:8px 0}
+.fc-whole {text-align:center;min-width:0}
+.fc-whole:only-child {grid-column:1/-1;width:min(100%,480px);justify-self:center}
+.fc-parts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,106px),1fr));gap:6px;min-width:0}
+.fc-parts>div {text-align:center;min-width:0;background:#f7f9fc;padding:7px 3px;border-top:3px solid;border-radius:5px}
+.fc-parts strong {font-size:13px}
+.fc-option {min-width:0;border-top:1px solid #e4edeb}
+.fc-option p {font-size:13px}
+.fc-impact {margin-top:5px}
+.fc-warning,.fc-panel .fc-warning button,.fc-failure {color:#8e4617;font-size:13px}
+.fc-compare {background:#f4f8fa;border-radius:8px;padding:10px;text-align:center}
+.fc-compare .fc-diagram,.fc-issues .fc-diagram {width:min(100%,580px);margin:auto}
+.fc-diagram {position:relative;display:grid;place-items:center;width:100%;aspect-ratio:840/340;overflow:hidden}
+.fc-stage,.fc-frame,.fc-frame>img,.fc-lines,.fc-diagram .ws-overlay {width:100%;height:100%;display:block;position:absolute;inset:0}
+.fc-frame>img {user-select:none;pointer-events:none;max-height:none;object-fit:contain}
+.fc-diagram .ws-overlay {opacity:.31;mix-blend-mode:multiply;pointer-events:none}
+.fc-lines {pointer-events:none}
+.fc-hit {pointer-events:stroke;stroke:transparent;stroke-width:31;cursor:pointer}
+.fc-hit:hover {stroke:#3167602b}
+.fc-frame .fc-bond,.fc-site {position:absolute;transform:translate(-50%,-50%);width:22px;height:22px;border-radius:50%;background:#fff;border:1px solid #08725a;color:#05543e;cursor:pointer;font-size:12px;font-weight:700;padding:0}
+.fc-frame .fc-bond[aria-pressed=true] {background:#b9470b;border-color:#aa4008;color:white}
+.fc-frame .fc-bond:hover {box-shadow:0 0 0 4px #8dccae85;z-index:2}
+.fc-tools {position:absolute;right:1px;top:1px;display:flex;gap:2px}
+.fc-tools button {display:grid;place-items:center;padding:3px;background:#ffffffed}
+.fc-tools button:disabled {opacity:.45;cursor:default}
+.fc-stage[data-pan=true] {cursor:grab;touch-action:none}
+.fc-stage[data-pan=true]:active {cursor:grabbing}
+.fc-failure {text-align:center;display:flex;justify-content:center;flex-wrap:wrap;gap:6px}
+.fc-formula {text-align:center}
+.fc-site {width:8.5%;height:18%;border-radius:6px;border-color:transparent;background:transparent;min-width:15px;min-height:15px}
+.fc-site:hover,.fc-site[aria-pressed=true] {border-color:#07806d;background:#2ca99015}
+.fc-formula .fc-diagram {width:min(100%,360px);margin:auto}
+.expanded .fc-formula .fc-diagram {width:min(100%,124vh)}
+.fc-formula .text-button {font-size:12px}
+@container (max-width:820px) {
+  .fc-figures {grid-template-columns:1fr}
+  .fc-whole {width:min(100%,445px);justify-self:center}
+  .fc-rail {max-height:480px}
+}
+@container (max-width:550px) {
+  .fc-body {grid-template-columns:1fr}
+  .fc-rail {grid-template-columns:repeat(2,minmax(0,1fr));max-height:153px}
+  .fc-frame .fc-bond {width:18px;height:18px;font-size:11px}
+}
+
+.fc-saved {margin:14px}
+.fc-saved .fc-heading {margin:4px 0 12px}
+.fc-saved .fc-rail {max-height:62vh}
+.fc-saved .fc-title select {max-width:180px}
+.fc-saved .fc-bond:disabled {cursor:default;opacity:1}
+
+
+@media(max-height:840px) {
+  .drawing-overview:not(.expanded) .fc-formula .fc-diagram {width:min(100%,245px)}
+  .fc-panel .fc-heading,.fc-panel .fc-options,.fc-panel .fc-filters {gap:4px 9px}
+  .fc-detail {padding:8px 12px}
+  .fc-figures {margin:4px 0}
+  .fc-panel .fc-filters {margin:5px 0}
+  .drawing-results {gap:7px}
 }

@@ -10,6 +10,12 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class CutMap(Strict):
+    smiles: str = Field(min_length=1, max_length=4000)
+    mode: Literal["fragment", "segment", "formula", "source"] = "fragment"
+    x_sites: int = Field(default=0, ge=0, le=12)
+
+
 class Credentials(Strict):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=300)

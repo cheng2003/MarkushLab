@@ -3,6 +3,7 @@ import {Sparkles} from 'lucide-react'
 import {api} from './api'
 import {Mol} from './common'
 import './NetworkCheck.css'
+import {reviewGuide} from './reviewReason'
 
 const kind = {bridge:'独立连接基',chain:'连续变量',terminal:'末端取代基',detached:'缺少骨架端点',ring:'环内变量',atom:'原子变量'}
 
@@ -62,15 +63,15 @@ export function NetworkCheck({check,active,focus,enabled,path,jobId,expectedHead
 function FailedGroup({group,records,blocked}) {
   const [limit,more]=useState(6)
   const {items,reason,retained}=group
-  const timedOut=['timeout','search_limited','mapping_limit','calculation_failed'].includes(items[0].code)
+  const guide=reviewGuide(items[0].code)
   return <section>
-    <strong>{retained?'沿用原分配 · ':''}{reason}（{items.length}）</strong>
-    <p>{blocked?'请先修正通式中的连接。':timedOut?'本次计算未完成，可重新预览。':'请对照原始结构检查固定骨架和外接位置。'}</p>
+    {!blocked&&<><strong>{retained?'沿用原分配 · ':''}{guide&&guide[0]+' · '}{reason}（{items.length}）</strong>
+      <p>{guide?.[1]||'请对照原始结构检查固定骨架和外接位置。'}</p></>}
     <div className="network-grid">
       {items.slice(0,limit).map(item=>{
         const row=records.get(item.id)
         return <div key={item.id}>
-          <b>{item.id}</b>
+          <b>{item.id}</b><small>原表第 {row?.line} 行</small>
           {row?.key?<Mol compact smiles={row.raw||row.key} alt={'未匹配结构 '+item.id}/>:<small>原表第 {row?.line} 行 · 无可用结构</small>}
           {item.kept?.length>0&&<small>沿用 {item.kept.join('、')}</small>}
         </div>

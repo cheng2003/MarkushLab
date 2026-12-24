@@ -39,6 +39,10 @@ export default function BatchDrawing({root,batchId,revisionId,records,formulas,o
   return <>
     {opened?.source===source&&<DrawingDialog key={source} selectedFormula={opened.group} canvas={opened.canvas}
       {...{root,batchId,expectedHead,records,formulas,openEditor,disabled,autoAdvice,initialFormula,saveIdea,structureLocks,actor,resumeActor,mode}} onClose={close}
-      onSaved={async (result,options)=>{close();await onSaved(result,options)}}/>}
+      onSaved={async (result,options)=>{
+        // The old step buttons would otherwise send a cursor for the previous
+        // revision between a successful apply and the workspace refresh.
+        try{await onSaved(result,options)}finally{close()}
+      }}/>}
   </>
 }

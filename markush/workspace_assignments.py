@@ -185,6 +185,12 @@ def install_assignments(api, edits, current):
         request = DrawingPreview(job_id="workspace", expected_head=revision, selections=selections, excluded_ids=[])
         plan = trial_plan(rules["batch_id"], rules, records, prior, history, decisions, trial, request,
                           rematch=body.operation == "undo")
+        if body.operation == "undo":
+            from .workspace_recovery import evidence
+            with edits.store.connection() as db:
+                events = evidence(db, project, revision, rules, records, history)["exceptions"]
+            plan["recovery"] = {"closed": [e["token"] for e in events if e["line"] == body.line
+                                           and e["target"] == group["name"] and e["disposition"] == "undo"]}
         summary = plan["summary"]
         applied = set(summary["applied_ids"])
         if summary["lost"] or applied - {key} or (swap and applied != {key}):

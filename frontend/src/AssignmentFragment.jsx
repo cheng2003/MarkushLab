@@ -20,6 +20,7 @@ export default function AssignmentFragment({term, labels, rings, ring:variant}) 
     : bond ? ({'=':'双键','#':'三键'}[bond[1]] || '单键')+'直连' : null
   return <div className="drawing-term" title={linked?label+"="+value:term}>
     <strong>{label}</strong>
-    {short ? <span>{short}</span> : <Mol compact monochrome substituent smiles={value} alt={label+' 取值图'}/>}
+    {short&&<span>{short}</span>}
+    {short!=='不存在'&&<Mol compact monochrome substituent smiles={value} alt={label+' 取值图'}/>}
   </div>
 }

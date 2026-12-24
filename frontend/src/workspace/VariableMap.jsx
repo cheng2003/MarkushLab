@@ -7,19 +7,29 @@ export function VariableMap({workspace,group,active,onChoose,monochrome=true}){
   const index=version.revision.data.groups.findIndex(g=>g.name===group.name)
   const path=root+'/revisions/'+version.revision.id+'/workspace/figures/'+index+'?monochrome='+monochrome
   const [map,setMap]=useState(null)
+  const [retry,repeat]=useState(0)
+  const chosen=Array.isArray(active)?active:[active]
   useEffect(()=>{
     const controller=new AbortController()
     api(path,{signal:controller.signal}).then(result=>{
       if(!controller.signal.aborted)setMap({...result,path})
-    }).catch(()=>{if(!controller.signal.aborted)setMap(null)})
+    }).catch(()=>{if(!controller.signal.aborted)setMap({failed:true,path})})
     return ()=>controller.abort()
-  },[path])
+  },[path,retry])
+  if(map?.path===path&&map.failed)return <span role="alert">变量位置图绘制失败 <button className="text-button" onClick={()=>{setMap(null);repeat(n=>n+1)}}>重试绘图</button></span>
   if(!map||map.path!==path)return <Mol smiles={group.core} xSites={group.x_sites||Number(!!group.x1)}
     monochrome={monochrome} alt={group.name}/>
   return <svg className="vf-graph" viewBox="0 0 680 410" aria-label={group.name+' 变量位置'}>
-    <image width="680" height="410" href={'data:image/svg+xml;base64,'+map.svg}/>
+    <image width="680" height="410" href={'data:image/svg+xml;base64,'+map.svg}
+      onError={()=>setMap({path,failed:true})}/>
+    {map.sites.filter(p=>chosen.includes(p.key)).map(p=><g key={p.key} pointerEvents="none">
+      {p.anchors?.map(([x,y],i)=><g key={i}>
+        <line x1={x} x2={p.x} y1={y} y2={p.y} stroke="#109979" opacity=".4" strokeWidth="13"/>
+        <circle cx={x} cy={y} r="17" fill="#ffb240" fillOpacity=".52" stroke="#bc6b05" strokeWidth="3"/>
+      </g>)}
+    </g>)}
     {map.sites.map(p=><g key={p.key} transform={'translate('+p.x+' '+p.y+')'} className="vf-point"
-      aria-label={'定位变量 '+p.label} role="button" tabIndex={0} aria-pressed={active===p.key}
+      aria-label={'定位变量 '+p.label} role="button" tabIndex={0} aria-pressed={chosen.includes(p.key)}
       onClick={()=>onChoose(p.key)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onChoose(p.key)}}}>
       <title>{p.label} · 点击查看取值与来源</title>
       <circle r={p.label.length>3?36:27} strokeWidth="2.5"/>
@@ -84,7 +94,8 @@ export function SavedPanel({control,row,onRename,onRules,locked}){
       <div className="vf-items" ref={list}>{current.values.map((item,i)=><div key={item.id}>
         <button className={'vf-value'+(actual.includes(item)?' vf-current':'')} title={'核对编号 '+item.ids.join('、')}
           onClick={()=>visit(item.lines.includes(row.line)?row.line:item.lines[0])}>
-          {item.text||<Mol smiles={item.value} compact substituent alt={current.label+' 取值 '+(i+1)}/>}
+          {item.text}
+          {(!item.text||['hydrogen','repeat_zero','single_bond','double_bond','triple_bond'].includes(item.kind))&&<Mol smiles={item.ring?.figure||item.value} compact substituent alt={current.label+' 取值 '+(i+1)}/>}
           <small>核对取值{item.pending.length?' · 待核对':''}</small>
         </button>
         <details><summary>{item.ids.length} 条来源</summary>

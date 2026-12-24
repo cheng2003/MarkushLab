@@ -6,18 +6,7 @@ import {useReviewChange} from './useReviewChange'
 
 import ChemicalAdvice,{Description} from './ChemicalAdvice'
 
-const palette=['#0a957d','#cf721b','#6863c2','#3685b7','#ba4b75']
-function Highlight({catalog,parts}){
-  if(!parts?.length)return null
-  return <svg viewBox="0 0 840 340" aria-hidden="true" className="ws-overlay">
-    {parts.map((part,i)=><g key={i} stroke={palette[i%palette.length]} fill={palette[i%palette.length]}>
-      {catalog.lines.map(([a,b],j)=>part.atoms.includes(a)&&part.atoms.includes(b)&&
-        <line key={j} x1={catalog.points[a][0]} y1={catalog.points[a][1]} x2={catalog.points[b][0]} y2={catalog.points[b][1]}
-          strokeWidth="24" strokeLinecap="round"/>)}
-      {part.atoms.map(a=><circle key={a} cx={catalog.points[a][0]} cy={catalog.points[a][1]} r="13"/>)}
-    </g>)}
-  </svg>
-}
+import {BondLayer,palette} from '../CutDiagram'
 
 export default function CutDialog({workspace,row,column,onClose}) {
   const {root,state:{version}}=workspace
@@ -74,10 +63,7 @@ export default function CutDialog({workspace,row,column,onClose}) {
           {multi&&<small>已选 {chosen.length} 条键，至少选择 {catalog.minimum} 条。再次点击可取消，预览时按母核向外排序，分支分别标明上游变量。</small>}
           <div className="ws-bonds">
             <img alt="切分位置候选图" src={'data:image/png;base64,'+catalog.image}/>
-            <Highlight catalog={catalog} parts={parts}/>
-            {catalog.choices.map((item,i)=><button key={item.bond} disabled={!!busy||!matches.includes(item)} aria-pressed={chosen.includes(item)}
-              aria-label={'选择切分位置 '+(i+1)} onClick={()=>select(item)}
-              style={{left:item.x+'%',top:item.y+'%'}}>{i+1}</button>)}
+            <BondLayer {...{catalog,parts,chosen,select}} choices={catalog.choices} disabled={item=>!!busy||!matches.includes(item)}/>
           </div>
           <div className="ws-buttons">
             {catalog.choices.map((item,i)=><button key={item.bond} className="ws-pill" disabled={!!busy||!matches.includes(item)}

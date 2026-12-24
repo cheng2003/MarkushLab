@@ -39,7 +39,7 @@ export function DraftTools({workspace,group,locked,onEdit,merge,onLocks}){
   if(!version)return null
   const canMerge=version.revision.data.groups.length>1&&!locked
   const lockCount=version.structure_locks?.length||0
-  const hasActions=canMerge||lockCount>0
+  const hasActions=!locked||lockCount>0
   if(!hasActions&&!onEdit)return null
   return <div className={'vb-tools'+(hasActions?'':' vb-edit-only')}>
     {!group&&<span className="v2-meta">当前稿</span>}
@@ -47,7 +47,7 @@ export function DraftTools({workspace,group,locked,onEdit,merge,onLocks}){
       <button className="text-button" onClick={onLocks}>管理骨架锁（{lockCount}）</button>)}
     {onEdit&&<button className="button primary small vb-compact-edit"
       onClick={onEdit}>编辑当前通式</button>}
-    {canMerge&&<Organize key={version.revision.id} {...{workspace,group}}/>}
+    {!locked&&<Organize key={version.revision.id} {...{workspace,group}}/>}
     {canMerge&&<button className="text-button" onClick={merge}>合并通式</button>}
   </div>
 }

@@ -1,5 +1,7 @@
 import React,{useEffect,useState} from 'react'
 import {api} from '../api'
+import {CandidatePositions} from './ReviewOptions'
+import {VariableMap} from './VariableMap'
 import {simpleFragmentName} from '../FormulaSubstituents'
 import {Busy,Modal,Mol} from '../common'
 import {SaveImpact} from '../Stage1Save'
@@ -17,6 +19,10 @@ export default function AssignmentDialog({workspace,row,group,scope,onClose}) {
   const [lines,setLines]=useState([line])
   const [query,setQuery]=useState('')
   const [highlight,setHighlight]=useState(null)
+  const [example,mark]=useState(null)
+  const position=example?.term===highlight?example.position:null
+  const formula=version.revision.data.groups.find(g=>g.name===group)
+  const prefix=version.revision.data.groups.indexOf(formula)+'/'
   const [lock,setLock]=useState(false)
   const [plan,setPlan]=useState(null)
   const {busy,setBusy,error,setError,preview:loadPreview,save:commit,cancel}=useReviewChange(workspace,onClose,plan?.preview_id)
@@ -47,7 +53,7 @@ export default function AssignmentDialog({workspace,row,group,scope,onClose}) {
       const other=option.rows.find(r=>r.line===focus)?.terms[n]
       return other?.value!==term.value||other?.text!==term.text
     }))
-    setHighlight(different.find(t=>t.alignment==='unique'&&t.atom_indices?.length)||different[0]||null)
+    setHighlight(different.find(t=>t.alignment==='unique'&&t.atom_indices?.length)||different[0]||terms[0]||null)
     if(scope)setLines(scope==='family'?members.map(r=>r.line):[line])
   }
   function submit(){
@@ -64,10 +70,15 @@ export default function AssignmentDialog({workspace,row,group,scope,onClose}) {
           <p>{packet.reason==='有多种可回拼的归属，请确认各位置的取值。'||!packet.reason?
             '各方案均可还原原分子，请选择取代基对应的位置。':packet.reason}</p>
           <div className="ws-pair"><div><strong>原始结构</strong>
-            <Mol smiles={record.raw||record.key} atoms={highlight?.atom_indices} alt="候选对应原图"/></div>
-            <div><strong>{group}</strong><Mol smiles={packet.core}
-              xSites={version.revision.data.groups.find(g=>g.name===group)?.x_sites||0}/></div></div>
-          {highlight&&<small>{highlight.alignment==='unique'?'已高亮原图对应原子':'位置映射不唯一或无独立原子，未推测高亮。'}</small>}
+            <Mol smiles={record.raw||record.key} atoms={highlight?.atom_indices}
+              ownership={{atoms:(position||highlight)?.atom_indices,attachments:(position||highlight)?.attachment_atoms}} alt="候选对应原图"/></div>
+            <div><strong>{group}</strong><VariableMap workspace={workspace} group={formula} active={highlight?.slots.map(s=>prefix+s)||[]}
+              onChoose={key=>{
+                const term=packet.choices[picked??0].rows.find(r=>r.line===focus).terms.find(t=>t.slots.some(s=>prefix+s===key))
+                setHighlight(term||null)
+              }}/></div></div>
+          <CandidatePositions term={highlight} position={position} onChoose={position=>mark({term:highlight,position})}/>
+          {highlight&&!highlight.mapping_examples&&<small>{highlight.alignment==='unique'?'已高亮原图对应原子':'位置映射不唯一或无独立原子，未推测高亮。'}</small>}
           <div className="ws-options">{packet.choices.map((option,i)=><div className="ws-option" key={option.id} data-selected={picked===i}>
             <label><input type="radio" name="ws-assignment" disabled={!!busy} checked={picked===i} onChange={()=>pick(i)}/>
               方案 {i+1}</label>

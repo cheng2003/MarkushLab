@@ -12,16 +12,16 @@ async function trial(page,title) {
     buffer:Buffer.from('编号,SMILES\nA,N#Cc1cc(F)cc(CNC)c1\nB,N#Cc1cc(F)cc(CNO)c1'),
   })
   await openAdvanced(page)
-  const entry=button(page,'自定义通式并批量拆分')
-  const modal=page.getByRole('dialog',{name:'自定义通式并批量拆分'})
+  const entry=button(page,'自定义通式并批量提取取代基')
+  const modal=page.getByRole('dialog',{name:'自定义通式并批量提取取代基'})
   const warning=page.getByRole('dialog',{name:'还有未暂存的选择'})
   const input=modal.getByLabel('整批通式 SMILES')
-  const choices=modal.getByRole('region',{name:'批量拆分结果'})
+  const choices=modal.getByRole('region',{name:'匹配结果'})
   const core='N#Cc1cc(F)cc([*:1][*:2])c1'
   await expect(page.getByRole('region',{name:'基础权利要求草稿'})).toBeVisible()
   await entry.click()
   await input.fill(core)
-  await button(modal,'预览批量拆分结果').click()
+  await button(modal,'预览匹配结果').click()
   await expect(choices).toContainText('待选拆分方式 2 条')
   await expect(input).toBeHidden()
   async function reopen(label) {

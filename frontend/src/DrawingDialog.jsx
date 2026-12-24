@@ -285,7 +285,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
       {!trial&&error&&<div role="alert" className="alert error">{error}</div>}
       {trial&&<DrawingResults key={trial.jobId} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore}
         retryNetwork={!needsMatch ? strategy=>run(core,true,atoms,pins,false,null,strategy) : null}
-        {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError,actor}}/>}
+        {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError,actor,formulas}}/>}
       </div>
     </fieldset>
     {closing&&<DecisionDialog title="还有未暂存的选择" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setClosing(null)}>

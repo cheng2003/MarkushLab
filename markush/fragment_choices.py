@@ -6,7 +6,7 @@ can be selected. Another region narrows the same set, never splices terms.
 from collections import Counter, defaultdict
 
 from .assignment_trace import _trace_assignment
-from .chemistry import molecule
+from .chemistry import linked_r_layout, molecule
 from .cut_preferences import check_preference
 from .fragment_index import SCHEMA, fragment_index
 from .stage1_changes import Stage1Conflict
@@ -126,6 +126,58 @@ def _evaluate(row, formula, trial, parts, landing):
     return trace["terms"]
 
 
+def _gallery(index, payload, trial, records):
+    """Display-only source evidence. Never add a saved or automatic cut to the allowed options."""
+    gallery, issues = [], []
+    try:
+        layout = linked_r_layout(molecule(payload["formula"]["core"]))
+    except (ValueError, RuntimeError):
+        layout = {}
+    for group in index["groups"]:
+        for row in group["unresolved"]:
+            issues.append(dict(id=row["id"], sites=group["labels"], reason=row["reason"]))
+        sites = group["sites"]
+        for f in group["fragments"]:
+            item = {k: f[k] for k in ("id", "kind", "structure", "ends", "condition", "order") if k in f}
+            item.update(labels=group["labels"], sites=sites, topology=group["kind"], rows=[])
+            saved = {}
+            for row in f["sources"]:
+                key = row["id"]
+                state = _status(row, trial)
+                source = {k: row[k] for k in ("id", "line", "atom_map", "bond_map", "ports",
+                                               "orientation", "reason") if k in row}
+                item["rows"].append(source)
+                source["state"] = state
+                if len(sites) < 2 or f["kind"] != "structure":
+                    continue
+                # Joint closures have no interior cut. Use the already verified
+                # full ring, including its scaffold atom(s) and actual stereo.
+                parts = trial["auto"].get(key) or payload.get("fragment_locks", {}).get(key)
+                if group["kind"] == "joint":
+                    variants = trial.get("stereo_rings", {}).get(key, {})
+                    for term in parts or ():
+                        ring = variants.get(term, trial.get("rings", {}).get(term))
+                        if ring and set(ring["slots"]) == set(sites):
+                            source["ring"] = ring
+                            item.setdefault("ring", ring)
+                    continue
+                if not parts or key not in records:
+                    continue
+                try:
+                    terms = _evaluate(records[key], payload["formula"], trial, parts, row.get("landing"))
+                    cut = terms and _partition(f, row, sites, terms)
+                    if cut and _mapped_source(f, row, records[key]):
+                        saved[cut["id"]] = cut
+                        source["saved"] = cut["id"]
+                except (ValueError, RuntimeError, IndexError, KeyError, TypeError):
+                    # Leave the boundary visible without inferring a cut.
+                    source["reason"] = "mapping"
+            if saved:
+                item["saved"] = saved
+            gallery.append(item)
+    return dict(gallery=gallery, issues=issues, layout=layout)
+
+
 def build_book(payload, trial):
     """Build a local, read-only menu on demand. Never alter auto/choices."""
     index = trial.get("_fragment_index")
@@ -202,6 +254,10 @@ def build_book(payload, trial):
             if problem or len({c["id"] for c, _, _ in candidates}) + len(deferred) != row["choices"]:
                 source["state"] = problem or "review"
                 continue
+            if source["state"] == "previous":
+                prior = {c["id"] for c, opt, _ in candidates if key in opt.get("suggested_ids", ())}
+                if len(prior) == 1:
+                    source["previous_cut"] = next(iter(prior))
             for candidate, opt, parts in candidates:
                 cut = cuts.setdefault(candidate["id"], dict(candidate, options_by_id={}, prior=0, sample=parts))
                 if source["state"] == "available":
@@ -242,7 +298,7 @@ def build_book(payload, trial):
             cut["opens_ring"] = any(graph.GetBondWithIdx(b["bond"]).IsInRing() for b in cut["bonds"])
             cut["reuse"] = sum(frequency[s["site"], s["value"]] for s in cut["segments"])
     items.sort(key=lambda f: (-sum(r["state"] == "available" for r in f["rows"]), f["rows"][0]["line"]))
-    return dict(fragments=items, unresolved=unresolved)
+    return dict(fragments=items, unresolved=unresolved, **_gallery(index, payload, trial, rows))
 
 
 def menu(book, formula, instruction):
@@ -261,7 +317,7 @@ def menu(book, formula, instruction):
         cuts.sort(key=lambda c: (c["preference"] is not True, c["preference"] is False, -c["prior"],
                                   c["opens_ring"], -len(c["options_by_id"]), -c["reuse"], c["id"]))
         fragments.append(dict(item, cuts=cuts))
-    return dict(fragments=fragments, unresolved=book["unresolved"])
+    return dict(book, fragments=fragments)
 
 
 def resolve(book, picks):
@@ -311,3 +367,16 @@ def validate(trial, body):
 def provenance(body, applied):
     return [dict(fragment=p.fragment, cut=p.cut, ids=[k for k in p.ids if k in applied])
             for p in body.fragment_picks if any(k in applied for k in p.ids)]
+
+
+def saved_gallery(index, formula, records, protected):
+    """Reproject the actual saved assignment only. Never run the candidate search."""
+    from .joint_values import trial_rings
+
+    assignments = formula["assignments"]
+    trial = dict(auto=assignments, protected_ids=protected, excluded_ids=[])
+    if any(g["kind"] == "joint" for g in index["groups"]):
+        rings, variants, _ = trial_rings(formula, assignments, [], records)
+        trial.update(rings=rings, stereo_rings=variants)
+    rows = {r["id"]: r for r in records if not r["problems"] and r["id"] in assignments}
+    return _gallery(index, dict(formula=formula), trial, rows)

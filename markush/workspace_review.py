@@ -28,7 +28,9 @@ from .stage1_changes import edit_alignment, summarize_change
 from .work import calculate
 from .stage1_mutations import term_key
 from .storage import audit, decode, encode
+from .workspace_stereo import StereoPreference, stereo_preference, update as update_stereo
 from .workspace_formula import inspect_formula
+from . import workspace_recovery
 from .stage1_api.selection import Choices
 from .workspace_sites import resolve_sites, ResolveFormula
 from .workspace_word_audit import save_checked
@@ -47,17 +49,6 @@ class Rename(Strict):
     group: str = Field(min_length=1, max_length=100)
     slot: str = Field(pattern=r"^R[1-9]\d{0,8}$")
     label: str = Field(min_length=1, max_length=12)
-
-
-class StereoPreference(Strict):
-    generation: int = Field(ge=0, strict=True)
-    skip: bool = Field(strict=True)
-
-
-def stereo_preference(db, project, batch):
-    row = db.execute("""SELECT generation,skip FROM workspace_stereo_preferences
-                        WHERE project_id=? AND batch_id=?""", (project, batch)).fetchone()
-    return dict(generation=row[0], skip=bool(row[1])) if row else dict(generation=0, skip=False)
 
 
 class Selection(Strict):
@@ -97,6 +88,12 @@ def _directions(term, labels, layout):
         return [], "连接顺序尚未核实"
 
 
+_INCOMPLETE = frozenset({
+    "search_limited", "calculation_failed", "prior_unresolved", "mapping_limit", "timeout",
+    "ambiguous_assignment", "stereo_missing", "ambiguous_chain_length",
+})
+
+
 def review_data(records, rules, result, decisions):
     report = result["validation"]
     traces = {row["line"]: row for row in report["rows"]}
@@ -106,16 +103,20 @@ def review_data(records, rules, result, decisions):
     reasons = defaultdict(list)
     for issue in report["issues"]:
         reasons[issue.get("line")].append(issue["reason"])
-    retained = {}
+    retained, retained_issues = {}, {}
     verified = set(result["verified_ids"])
     for item in result.get("drawing_summary", {}).get("rows", []):
         trace = traces.get(item["line"], {})
         if (item["status"] == "unmatched" and item.get("retained") and trace.get("id") == item["id"]
                 and item["id"] in verified and trace.get("status") == "rebuilt"
                 and set(item["retained"]) == {a["group"] for a in trace["assignments"]}):
-            # An unsuccessful trial against a different formula is history only.
-            # Validation issues and the input's own warnings are still assessed.
+            # A plain miss on a different formula leaves the old assignment intact.
+            # Incomplete trials and conflicting stereo still require review.
             retained[item["line"]] = item["retained"]
+            code = item.get("code")
+            if code in _INCOMPLETE or code in ("stereo_conflict", "drawing_blocked"):
+                retained_issues[item["line"]] = code
+                reasons[item["line"]].append(item.get("reason") or "本次试算尚未完成，请重新核对。")
             continue
         if item.get("review") or item["status"] == "unmatched":
             reasons[item["line"]].append(item.get("reason") or "存在多个切分选择，请确认。")
@@ -150,7 +151,7 @@ def review_data(records, rules, result, decisions):
         info = deferred.get(identifier, {}) if not trace["assignments"] and not record["problems"] else {}
         if info and info["line"] != line:
             raise HTTPException(409, "待确认记录与原始行不一致，请重新核算。")
-        disposition, code = info.get("disposition"), info.get("code")
+        disposition, code = info.get("disposition"), retained_issues.get(line, info.get("code"))
         if info.get("reason"):
             errors.append(info["reason"])
         if record["problems"]:
@@ -162,8 +163,7 @@ def review_data(records, rules, result, decisions):
         elif disposition in ("excluded", "undo"):
             status = "excluded"
             errors.append("已手动排除，未参与本次提取。" if disposition == "excluded" else "已撤回之前的拆分选择。")
-        elif code in ("search_limited", "calculation_failed", "prior_unresolved", "mapping_limit", "timeout",
-                      "ambiguous_assignment", "stereo_missing", "ambiguous_chain_length"):
+        elif not trace["assignments"] and code in _INCOMPLETE:
             status = "incomplete"
         elif not trace["assignments"]:
             status = "unassigned" if disposition == "unmatched" else "incomplete"
@@ -238,6 +238,8 @@ def review_data(records, rules, result, decisions):
                         id=value["id"], atoms=term.get("atom_indices", []) if unique else [],
                         attachments=term.get("attachment_atoms", []) if unique else [],
                         alignment=term.get("alignment"),
+                        **{k: term[k] for k in ("mapping_count", "mapping_examples", "equivalence_reason",
+                                              "bond_indices") if k in term},
                         **({"attachment_by_slot": term["attachment_by_slot"]} if unique and
                            term.get("attachment_by_slot") else {})))
             row["missing"].extend(f"{number}/{slot}" for slot in sorted(required[number]-seen))
@@ -252,7 +254,7 @@ def review_data(records, rules, result, decisions):
         if (row["status"] == "review" and row["rebuilt"] and not row["reasons"]
                 and record.get("warnings") == ["unspecified_stereo"]):
             row["stereo_only"] = True
-            if preference["skip"]:
+            if preference.get("records", {}).get(str(row["line"]), preference["skip"]):
                 row["status"] = "skipped"
     # Mark pending occurrences only after all terms of the row have been checked.
     by_line = {r["line"]: r for r in rows}
@@ -261,7 +263,7 @@ def review_data(records, rules, result, decisions):
     counts = {status: sum(r["status"] == status for r in rows) for status in
               ("verified", "skipped", "ambiguous", "unconfirmed", "review", "unverified", "invalid", "unassigned", "incomplete", "excluded")}
     diagrams = [dict(name=name, assigned=sum(name in r["groups"] for r in rows),
-                     confirmed=sum(name in r["groups"] and r["status"] == "verified" for r in rows),
+                     confirmed=sum(name in r["groups"] and r["status"] in ("verified", "skipped") for r in rows),
                      fixed=not required[n]) for name, n in groups.items()]
     snapshot = dict(rows=rows, variables=list(columns.values()), counts=counts, diagrams=diagrams,
                     stereo_preference=preference)
@@ -424,6 +426,7 @@ def bound_review(records, rules, checked, decisions):
 
 def install_review(api, edits, current, access, scoped, word_attachment):
     store = edits.store
+    workspace_recovery.install(api, edits, current)
 
     @api.post("/api/workspace/formula/resolve")
     def resolve(body: ResolveFormula, user=Depends(current)):
@@ -476,14 +479,24 @@ def install_review(api, edits, current, access, scoped, word_attachment):
                 continue
             slot = ("X" if atom.GetAtomicNum() else "R")+str(n)
             coordinate = drawer.GetDrawCoords(atom.GetIdx())
+            anchors = []
+            for neighbor in atom.GetNeighbors():
+                if not atom.GetAtomicNum():
+                    point = drawer.GetDrawCoords(neighbor.GetIdx())
+                    anchors.append([round(point.x, 2), round(point.y, 2)])
             positions.append(dict(key=f"{index}/{slot}", label=slot if atom.GetAtomicNum() else labels[n],
+                                  anchors=anchors,
                                   x=round(coordinate.x, 2), y=round(coordinate.y, 2)))
         svg = _svg_ring_labels(drawer.GetDrawingText(), ring_labels(mol))
         return {"sites": positions, "svg": b64encode(svg.encode()).decode("ascii")}
 
     @api.get(path)
     def variables(project: str, revision: str, user=Depends(current)):
-        return display_review(read(project, revision, user))
+        data = display_review(read(project, revision, user))
+        with store.connection() as db:
+            db.execute("BEGIN")
+            row = current_base(db, project, revision, user, access, scoped, "当前基础稿已更新，请重新读取。")
+            return {**data, **workspace_recovery.evidence(db, project, revision, decode(row["data"]), data["rows"])}
 
     @api.put(path+"/stereo")
     def set_stereo(project: str, revision: str, body: StereoPreference, user=Depends(current)):
@@ -492,14 +505,9 @@ def install_review(api, edits, current, access, scoped, word_attachment):
             batch = row["batch_id"]
             if row["reviewed_at"]:
                 raise HTTPException(409, "此稿已审核，请建立新版本后调整构型提醒。")
-            if stereo_preference(db, project, batch)["generation"] != body.generation:
-                raise HTTPException(409, "本批构型提醒已由其他窗口调整，请刷新后重试。")
-            db.execute("""INSERT INTO workspace_stereo_preferences(project_id,batch_id,generation,skip)
-                          VALUES(?,?,?,?) ON CONFLICT(project_id,batch_id)
-                          DO UPDATE SET generation=excluded.generation,skip=excluded.skip""",
-                       (project, batch, body.generation+1, body.skip))
-            audit(db, project, user["id"], "batch.skip_stereo" if body.skip else "batch.restore_stereo", batch)
-        return display_review(read(project, revision, user))
+            update_stereo(db, project, batch, user["id"], body, lambda: bound_review(
+                *read_review_basis(db, project, revision, row, edits.assessments, scoped))["rows"])
+        return variables(project, revision, user)
 
     @api.post(path+"/organize")
     def organize(project: str, revision: str, body: Organize, user=Depends(current)):
@@ -556,7 +564,8 @@ def install_review(api, edits, current, access, scoped, word_attachment):
         owner = edits.commits.owner(project, revision, user, "changes")
         preview = edits.commits.put(owner, source, "revision.workspace_organize", {
             "strict": dict(summary=impact, rules=draft, outcome=result)})
-        return {**preview, "removed": names, "transferred": moved, "unassigned": sorted(orphan-set(moved))}
+        return {**preview, "removed": names, "transferred": moved, "unassigned": sorted(orphan-set(moved)),
+                "changes": workspace_recovery.destinations(records, rules, draft, affected)}
 
     @api.post(path+"/rename")
     def rename(project: str, revision: str, body: Rename, user=Depends(current)):
@@ -606,9 +615,12 @@ def install_review(api, edits, current, access, scoped, word_attachment):
 
     @api.post(path+"/word")
     def export_variables(project: str, revision: str, body: Selection, user=Depends(current)):
-        data, fmt = variable_word(read(project, revision, user), body)
+        snapshot = read(project, revision, user)
+        data, fmt = variable_word(snapshot, body)
         with store.connection(write=True) as db:
-            if access(db, project, user)["head_id"] != revision:
+            state = access(db, project, user)
+            if (state["head_id"] != revision or
+                    stereo_preference(db, project, state["batch_id"]) != snapshot["stereo_preference"]):
                 raise HTTPException(409, "导出过程中当前稿已变化，请重新预览。")
             audit(db, project, user["id"], "workspace.variables.export", revision+" "+",".join(body.variables))
         return word_attachment(data, f"variables-{revision[:12]}", fmt)

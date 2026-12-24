@@ -1,4 +1,5 @@
 import { downloadWordFile } from '../wordDownload'
+import {SavedFragments} from './SavedFragments'
 import React, { useEffect, useRef, useState } from 'react'
 import { Check, Download, FileText, History, Layers } from 'lucide-react'
 import { api } from '../api'
@@ -165,6 +166,7 @@ function WorkspaceContent({actions,workspace,path,view,setView,scopeView,inspect
         (selected.length===1?variableName(selected[0])+' · ':selected.length+' / '+view.variables.length+' 个变量 · ')}
         {sections.map(k=>labels[k]).join('、')||'尚未选择内容'}</strong>
       <span>{format==='chemdraw'?'ChemDraw 对象':'图片版 Word'}{(hasEdits||oneValue)&&!view.reviewed&&' · 待核对'}</span>
+      {!!view.variables.length&&<SavedFragments workspace={workspace} column={oneValue?selected[0]:active}/>}
       {oneValue&&active&&active!==selected[0]&&<button className="text-button v2-warn" onClick={()=>{setPicks([active.key]);setNotice('')}}>
         改为导出当前查看的 {variableName(active)}</button>}
       {hasConditions&&<span className={sections.includes('definition')?'':'v2-warn'}>

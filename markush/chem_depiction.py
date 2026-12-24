@@ -1,5 +1,6 @@
 """Prepare chemical figures, atom coordinates and editable drawings."""
 import re
+from base64 import b64encode
 from functools import lru_cache
 from itertools import combinations
 from math import atan2, cos, hypot, isfinite, pi, sin
@@ -226,17 +227,28 @@ def fragment_endpoint_order(smiles):
     return tuple(site for site, _, _ in attachments)
 
 
-def draw_substituent(drawer, mol, *, highlight=None):
+def draw_substituent(drawer, mol, *, highlight=None, port_prefix=None):
     """Use cut-bond marks for mapped attachment atoms in the fragment drawing."""
     depiction, attachments = prepare_substituent_depiction(mol)
     options = drawer.drawOptions()
     options.padding = 0.17
     cuts = {index for _, index, _ in attachments}
+    if port_prefix is not None and len(attachments) == 1:
+        # Face the external end towards the left. Rotate, never reflect a wedge.
+        _, index, _ = attachments[0]
+        conf = depiction.GetConformer()
+        if conf.GetAtomPosition(index).x > 0:
+            for i in range(depiction.GetNumAtoms()):
+                p = conf.GetAtomPosition(i)
+                conf.SetAtomPosition(i, (-p.x, -p.y, 0))
     for atom in mol.GetAtoms():
         if atom.GetAtomicNum() == 0 and (site := atom.GetAtomMapNum()):
             index = atom.GetIdx()
             label = substituent_variable_label(atom) or f"R{site}"
-            options.atomLabels[index] = "" if index in cuts else format_svg_variable_label(label)
+            if index in cuts:
+                options.atomLabels[index] = f"*<sub>{port_prefix}{site}</sub>" if port_prefix is not None else ""
+            else:
+                options.atomLabels[index] = format_svg_variable_label(label)
     drawer.DrawMolecule(depiction, highlightAtoms=highlight or [])
     black = (0., 0., 0.)
     drawer.SetColour(black)
@@ -249,11 +261,65 @@ def draw_substituent(drawer, mol, *, highlight=None):
         if not length:
             continue
         ux, uy = dx / length, dy / length
-        cx, cy = start.x + FRAGMENT_CUT_FRACTION * dx, start.y + FRAGMENT_CUT_FRACTION * dy
+        fraction = 0.64 if port_prefix is not None else FRAGMENT_CUT_FRACTION
+        if port_prefix is not None and attached in cuts:
+            # A direct bond already has two labelled endpoints.
+            continue
+        cx, cy = start.x + fraction * dx, start.y + fraction * dy
         half_width = min(14.0, 0.40 * length)
         p1 = Point2D(cx + uy * half_width, cy - ux * half_width)
         p2 = Point2D(cx - uy * half_width, cy + ux * half_width)
         drawer.DrawWavyLine(p1, p2, black, black, 6, min(2.4, 0.09 * length), True)
+
+
+def draw_cut_geometry(mol, mode="saved", x_sites=0):
+    """Use one RDKit drawing pass for the picture, atom masks and clickable bonds."""
+    width, height = 840, 340
+    saved = mode == "saved"
+    drawer = (rdMolDraw2D.MolDraw2DCairo if saved else rdMolDraw2D.MolDraw2DSVG)(width, height)
+    options = drawer.drawOptions()
+    options.padding = .13
+    options.bondLineWidth = 3
+    sites = {}
+    if not saved:
+        options.useBWAtomPalette()
+        options.clearBackground = False
+        options.maxFontSize = 54
+    if mode in ("fragment", "segment"):
+        # The canonical exterior is numbered independently of term ports.
+        # Keep visibly different namespaces, e.g. *A1 vs *1 for internal bonds.
+        draw_substituent(drawer, mol, port_prefix="A" if mode == "fragment" else "")
+    else:
+        if saved:
+            for atom in mol.GetAtoms():
+                if not atom.GetAtomicNum():
+                    options.atomLabels[atom.GetIdx()] = "*"
+        elif mode == "formula":
+            draw_variable_labels(mol, options, x_sites=x_sites)
+            sites = {f"R{a.GetAtomMapNum()}": a.GetIdx() for a in mol.GetAtoms()
+                     if not a.GetAtomicNum() and a.GetAtomMapNum()}
+            sites.update({f"X{n}": a.GetIdx() for n, a in atom_variable_positions(mol, x_sites, drawing=True).items()})
+        drawer.DrawMolecule(mol)
+    points = [(drawer.GetDrawCoords(i).x, drawer.GetDrawCoords(i).y) for i in range(mol.GetNumAtoms())]
+    lines = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()]
+    if not points or any(not isfinite(v) for p in points for v in p):
+        raise ValueError("无法定位结构图。")
+    drawer.FinishDrawing()
+    image = drawer.GetDrawingText()
+    if not saved:
+        if mode == "formula":
+            image = svg_ring_labels(image, ring_labels(mol))
+        image = image.encode()
+    return dict(image=b64encode(image).decode(), points=points, lines=lines, sites=sites,
+                orders=[str(b.GetBondType()) for b in mol.GetBonds()],
+                ports={a.GetIdx(): a.GetAtomMapNum() for a in mol.GetAtoms() if not a.GetAtomicNum()})
+
+
+def cut_map(smiles, mode="fragment", x_sites=0):
+    graph = molecule(smiles)
+    if not graph:
+        raise ValueError("无法绘制结构。")
+    return draw_cut_geometry(graph, mode, x_sites)
 
 
 def ring_labels(mol):
@@ -289,7 +355,7 @@ def svg_ring_labels(drawing, names):
 
 
 @lru_cache(maxsize=4096)
-def svg_cached(smiles, highlight_key, width, height, monochrome, x1, x_sites, substituent):
+def svg_cached(smiles, highlight_key, width, height, monochrome, x1, x_sites, substituent, fragment=(), anchors=()):
     mol = molecule(smiles) or draft_smiles_molecule(smiles, auto_number=True)
     if not mol:
         raise ValueError("无法绘制结构。")
@@ -305,7 +371,16 @@ def svg_cached(smiles, highlight_key, width, height, monochrome, x1, x_sites, su
         draw_substituent(drawer, mol, highlight=visible)
     else:
         draw_variable_labels(mol, options, x1=x1, x_sites=x_sites)
-        drawer.DrawMolecule(mol, highlightAtoms=visible)
+        if fragment or anchors:
+            colors = {i: (.49, .87, .78) for i in fragment if 0 <= i < mol.GetNumAtoms()}
+            colors.update({i: (1., .74, .32) for i in anchors if 0 <= i < mol.GetNumAtoms()})
+            bonds = {b.GetIdx(): (.49, .87, .78) for b in mol.GetBonds()
+                     if b.GetBeginAtomIdx() in fragment and b.GetEndAtomIdx() in fragment}
+            drawer.DrawMolecule(mol, highlightAtoms=list(colors), highlightAtomColors=colors,
+                                highlightBonds=list(bonds), highlightBondColors=bonds)
+            visible = list(colors)
+        else:
+            drawer.DrawMolecule(mol, highlightAtoms=visible)
     drawer.FinishDrawing()
     drawing = svg_ring_labels(drawer.GetDrawingText(), ring_labels(mol))
     if monochrome and not visible:
@@ -317,10 +392,10 @@ def svg_cached(smiles, highlight_key, width, height, monochrome, x1, x_sites, su
 
 
 def svg(smiles, highlight=None, width=340, height=205, *, monochrome=False, x1=False, x_sites=0,
-        substituent=False):
+        substituent=False, fragment=(), anchors=()):
     key = tuple(highlight) if highlight else ()
     return svg_cached(str(smiles), key, int(width), int(height), bool(monochrome), bool(x1), int(x_sites),
-                       bool(substituent))
+                       bool(substituent), tuple(fragment), tuple(anchors))
 
 
 def svg_cache_info():

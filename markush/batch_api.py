@@ -165,7 +165,7 @@ def install_batches(api, store, worker, current):
 
     @api.get("/api/projects/{project}/revisions/{revision}/drawing-fragments")
     def revision_fragments(project: str, revision: str, site: str | None = None, fragment: str | None = None,
-                           identifier: str | None = None, user=Depends(current)):
+                           identifier: str | None = None, diagrams: bool = False, user=Depends(current)):
         from .fragment_index import saved_index, select
         from .stage1_decisions import decisions_for
 
@@ -182,8 +182,11 @@ def install_batches(api, store, worker, current):
         for group in rules["groups"]:
             assigned.update(group["assignments"])
             index = saved_index(group, records, locked)
-            groups.append(dict(name=group["name"], **select(index, site=site, fragment=fragment,
-                                                            identifier=identifier)))
+            selected = select(index, site=site, fragment=fragment, identifier=identifier)
+            if diagrams:
+                from .fragment_choices import saved_gallery
+                selected = saved_gallery(selected, group, records, locked)
+            groups.append(dict(name=group["name"], **selected))
         return dict(project=project, batch=row["batch_id"], revision=revision, reconstructed=True,
                     historical=current_project["head_id"] != revision, formulas=groups,
                     inputs=len(records), assigned=sum(r["id"] in assigned for r in records),

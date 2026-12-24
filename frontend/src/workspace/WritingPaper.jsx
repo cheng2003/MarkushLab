@@ -96,7 +96,8 @@ export function Values({desk,column}){
     <div className="wd-values">
       {values.map(({item,index})=><div key={item.id}>
         <button className="wd-value" onClick={()=>desk.trace(column,item.lines[id?item.ids.indexOf(id):0])} title="返回取代基核对并调整结构">
-          {item.text?<b>{item.text}</b>:<Mol compact smiles={item.ring?.figure||item.value} substituent alt={'实际取值 '+(index+1)}/>}
+          {item.text&&<b>{item.text}</b>}
+          {(!item.text||['hydrogen','repeat_zero','single_bond','double_bond','triple_bond'].includes(item.kind))&&<Mol compact smiles={item.ring?.figure||item.value} substituent alt={'实际取值 '+(index+1)}/>}
           <small>{item.display&&!item.text?item.display+' · ':''}{item.lines.length} 条来源{item.pending.length?' · 待核对':''}</small>
         </button>
         {item.ring?<small>{item.ring.label} · {item.ring_note}</small>:item.direction&&<small>{item.direction}</small>}

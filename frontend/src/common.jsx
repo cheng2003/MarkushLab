@@ -198,14 +198,14 @@ export function Empty({ title, children, Icon = Box }) {
     <h3>{title}</h3>{children}</div>
 }
 
-export function Mol({ smiles, atoms, compact = false, monochrome = true, xSites = 0, substituent = false, alt,
+export function Mol({ smiles, atoms, ownership, compact = false, monochrome = true, xSites = 0, substituent = false, alt,
                       onEdit, editLabel }) {
   if (!smiles) return <div className="mol empty-mol">结构待确认</div>
   const Tag = onEdit ? 'button' : 'div'
   const controls = onEdit ? {type:'button', onClick:onEdit, 'aria-label':editLabel, title:editLabel} : {}
   return <Tag className={'mol' + (compact ? ' compact' : '') + (monochrome ? ' monochrome' : '') + (onEdit ? ' mol-editable' : '')}
     {...controls}>
-    <img src={structureUrl(smiles, atoms, monochrome, xSites, substituent)} alt={alt || smiles} loading="lazy"/>
+    <img src={structureUrl(smiles, atoms, monochrome, xSites, substituent, ownership)} alt={alt || smiles} loading="lazy"/>
   </Tag>
 }
 

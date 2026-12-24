@@ -31,7 +31,8 @@ test('无项目导入校验、清单查看和进入通式设计',async({page},in
 
   for(const name of ['基础通式','分层撰写','现有技术对照'])
     await expect(nav(page).getByRole('button',{name,exact:true})).toBeVisible()
-  await expect(page.getByRole('navigation',{name:'工作步骤'}).getByRole('button')).toHaveCount(3)
+  await expect(page.getByRole('navigation',{name:'工作步骤'}).getByRole('button')).toHaveCount(4)
+  await expect(step(page,'正文与导出')).toBeVisible()
   await nav(page).getByRole('button',{name:'分层撰写',exact:true}).click()
   await expect(page.getByRole('status')).toContainText('请先新建项目或导入化合物')
   const template=page.getByRole('link',{name:'下载空白 Excel 模板'})

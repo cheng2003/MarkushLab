@@ -264,7 +264,7 @@ class Stage1Commits:
             result = save_revision(db, project, actor, rules, records, [], entry.action, outcome=plan["outcome"],
                                    decision_change=plan.get("decision_change"), lock_proof=plan.get("lock_proof"),
                                    teaching=plan.get("teaching"), structure_add=plan.get("structure_add"),
-                                   structure_release=plan.get("structure_release"))
+                                   structure_release=plan.get("structure_release"), recovery=plan.get("recovery"))
             target = result["revision_id"]
             if entry.action=="revision.save" and revision and not entry.source.reviewed_at:
                 from .drawing_scratch import inherit_title_edit

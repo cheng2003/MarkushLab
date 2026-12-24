@@ -47,10 +47,12 @@ export async function api(path, { method = 'GET', body, signal, previewId, keepa
   return data
 }
 
-export const structureUrl = (smiles, atoms, monochrome, xSites, substituent) => '/api/structure?smiles=' + encodeURIComponent(smiles)
+export const structureUrl = (smiles, atoms, monochrome, xSites, substituent, ownership) => '/api/structure?smiles=' + encodeURIComponent(smiles)
   + (monochrome ? '&monochrome=true' : '')
   + (xSites === 1 ? '&x1=true' : xSites ? '&x_sites=' + xSites : '')
   + (substituent ? '&substituent=true' : '')
+  + (ownership?.atoms?.length ? '&fragment=' + ownership.atoms.join(',') : '')
+  + (ownership?.attachments?.length ? '&anchors=' + ownership.attachments.join(',') : '')
   + (atoms?.length ? '&highlight=' + atoms.join(',') : '')
 export const revisionWordUrl = (root, id) =>
   '/api' + root + '/revisions/' + id + '/word?chemdraw=true&image_fallback=true'
