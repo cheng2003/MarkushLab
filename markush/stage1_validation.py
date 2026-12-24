@@ -3,12 +3,12 @@ from collections import defaultdict
 
 from rdkit import rdBase
 
-from .assignment_trace import input_assignment_trace
+from markush.substituents.review.assignment_trace import input_assignment_trace
 from .chemistry import chain_length_sites, identity, molecule, validate_chain_terms, ChainDomainError
 from .export import stage1_claim_body, stage1_draft
-from .fragment_split import sub_definition_status
+from markush.substituents.fragments.split import sub_definition_status
 from .stage1_mutations import combo_key, term_key
-from .stage1_names import naming_issues
+from markush.formulas.names import naming_issues
 from .stage1_scope import audit_stage1_scope
 from .stage1_text import rendered_digest
 from .upper_layering import option_values

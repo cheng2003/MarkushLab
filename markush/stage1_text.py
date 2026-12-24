@@ -5,7 +5,7 @@ from itertools import product
 
 from .chemistry import (ATOM_VARIABLE, DIRECT_BONDS, ELEMENT_VALUES, LINKED_R_VALUE, core_site_labels,
                         direct_bond_type, fragment_endpoint_order, labels, linked_r_layout, linked_r_outer_bonds, molecule)
-from .term_semantics import absent_site
+from markush.chem.term_semantics import absent_site
 
 
 CHOICE_INTRO = "其中，各变量满足以下任一组限定。组内各项同时满足。"

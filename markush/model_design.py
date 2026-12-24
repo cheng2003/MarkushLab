@@ -1,7 +1,7 @@
 """Bounded, local comparison of alternative drawings suggested in one WorkBuddy turn."""
 from time import monotonic
 
-from .total_formula import same_formula
+from markush.formulas.total_formula import same_formula
 
 STRATEGY = {
     "rings": "保留环系", "linker": "改变桥接位置", "boundary": "调整切分边界",
@@ -49,7 +49,7 @@ def _comparison(response, comparison):
 
 
 def evaluate(records, candidates, response, context, comparison, invalid, deadline):
-    from .formula_design import assess, check_ownership
+    from markush.formulas.design import assess, check_ownership
 
     options = []
     equivalent = 0

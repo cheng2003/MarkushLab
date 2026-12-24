@@ -22,10 +22,11 @@ def sha(data):
 def chemistry_module_hashes():
     """Record the extracted implementations alongside the original public-module digest."""
     root = Path(chemistry.__file__).parent
-    sources = [root / name for name in ("chemistry.py", "shared_layout.py", "term_semantics.py")]
-    sources.extend(root.glob("chem_*.py"))
-    sources.extend(root.glob("linked_*.py"))
-    return {source.name: sha(source.read_bytes()) for source in sorted(sources)}
+    sources = [root / name for name in ("chemistry.py", "formulas/shared_layout.py")]
+    sources.extend((root / "chem").glob("*.py"))
+    sources.append(root / "linked_r_batch.py")
+    sources.extend((root / "substituents/matching").glob("linked_*.py"))
+    return {source.relative_to(root).as_posix(): sha(source.read_bytes()) for source in sorted(sources)}
 
 
 def load_batch(suite, split, name, path, *, manifest=None, keep_stereo=False, references=None):

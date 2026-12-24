@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 
-from .partial_evidence import read_partial_evidence
+from markush.substituents.review.partial_evidence import read_partial_evidence
 from .stage1_decisions import decisions_for
 from .storage import decode
 
@@ -61,7 +61,7 @@ def trace_sources(db, revision, rules, names):
                         or old.get("partial_evidence", {}).get(key) != latest.get("partial_evidence", {}).get(key)):
                     rejected.add(key)
         parent = row["parent_id"]
-    from .stage1_drawing import excluded_drawings, history_for
+    from markush.substituents.drawing.catalog import excluded_drawings, history_for
     exceptions = {k:signatures for k,item in history_for(db, revision["id"]).items()
                   if (signatures := excluded_drawings(item))}
     return Lineage(sources, frozenset(rejected), exceptions)

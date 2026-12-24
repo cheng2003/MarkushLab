@@ -288,11 +288,11 @@ def saved_manuscript(db, project, batch, revision):
 
 def _prepare_rules(rules):
     if rules["stage"] == 1:
-        from .stage1_names import naming_issues
+        from markush.formulas.names import naming_issues
         if conflicts := naming_issues(rules):
             raise ValueError(conflicts[0]["reason"])
     if any(group.get("partial_evidence") for group in rules["groups"]):
-        from .partial_evidence import clear_stale_partial_evidence
+        from markush.substituents.review.partial_evidence import clear_stale_partial_evidence
         rules = {**rules, "groups": [clear_stale_partial_evidence(group) for group in rules["groups"]]}
     return rules
 
@@ -303,7 +303,7 @@ def _inherit_revision(db, project, identifier, rules, records, action, outcome, 
     # from a different revision of the same batch, including a blank snapshot.
     if rules["stage"] == 1 and (rules["parent_id"] or decision_change or teaching or structure_add or structure_release):
         from .stage1_decisions import inherit_decisions
-        from .stage1_drawing import inherit_teaching
+        from markush.substituents.drawing.catalog import inherit_teaching
         from . import structure_locks
         parent = inherit_decisions(db, project, identifier, rules, records, outcome, decision_change, lock_proof,
                                    restoring=action == "revision.restore")
@@ -324,7 +324,7 @@ def _coverage_payload(db, project, rules, records, prior, outcome, auto_total, a
     if rules["stage"] == 1:
         # Keep the reason a row was deferred separate from the chemistry verdict.
         # A later calculation must never silently promote a candidate to an assignment.
-        from .workspace_evidence import carry_deferred
+        from markush.substituents.review.deferred import carry_deferred
         if deferred := carry_deferred(db, project, rules, records, outcome, disposition_source):
             payload["deferred"] = deferred
     if alignment is not None:
@@ -347,7 +347,7 @@ def save_revision(db, project, actor, rules, records, prior, action="revision.sa
     db.execute("UPDATE projects SET head_id=? WHERE id=?", (identifier, project))
     payload = _coverage_payload(db, project, rules, records, prior, outcome, auto_total, alignment, disposition_source)
     if rules["stage"] == 1:
-        from .workspace_recovery import carry
+        from markush.substituents.review.recovery import carry
         state = carry(db, project, identifier, rules, outcome, disposition_source, action, recovery or {})
         if state:
             payload["recovery"] = state

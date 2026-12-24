@@ -7,7 +7,7 @@ from rdkit import Chem
 
 from .chemistry import (ATOM_VARIABLE, LINKED_R_VALUE, atom_variable_count, labels, linked_r_layout,
                         linked_r_outer_bonds, molecule, rebuild)
-from .term_semantics import ChemicalExclusion, absent_site, vacant_endpoint
+from markush.chem.term_semantics import ChemicalExclusion, absent_site, vacant_endpoint
 
 
 def scope_slots(definition, additional=()):

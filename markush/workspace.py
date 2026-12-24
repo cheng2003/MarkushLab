@@ -9,7 +9,7 @@ from .linked_r_batch import chain_advice_enabled
 from .stage1_api.selection import Choices, StructurePin
 from .storage import audit, decode, encode, enqueue, now, uid
 from .work import save_first_groups
-from .workspace_runs import DesignRequest, identities, identify, read_runs, slot_for
+from markush.formulas.designs.runs import DesignRequest, identities, identify, read_runs, slot_for
 
 
 class Cursor(Strict):
@@ -71,7 +71,7 @@ def initialize(store):
             project_id TEXT NOT NULL REFERENCES projects(id), batch_id TEXT NOT NULL REFERENCES batches(id),
             generation INTEGER NOT NULL, skip INTEGER NOT NULL CHECK(skip IN (0, 1)),
             PRIMARY KEY(project_id,batch_id))""")
-        from .workspace_stereo import initialize as initialize_stereo
+        from markush.substituents.review.stereo import initialize as initialize_stereo
         initialize_stereo(db)
         db.execute("""CREATE TABLE IF NOT EXISTS workspace_canvases(
             project_id TEXT NOT NULL REFERENCES projects(id), batch_id TEXT NOT NULL REFERENCES batches(id),
@@ -178,7 +178,7 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
     @api.put(canvases)
     def save_canvas(project: str, batch: str, body: CanvasDraft, user=Depends(current)):
         from .chemistry import draft_formula_molfile_to_smiles, molecule
-        from .chem_sites import checked_atom_sites
+        from markush.chem.sites import checked_atom_sites
         from .structure_locks import validate
 
         with store.connection() as db:
@@ -275,8 +275,8 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
 
     @api.post(ideas)
     def save_idea(project: str, batch: str, body: SaveIdea, user=Depends(current)):
-        from .drawing_scratch import job_key
-        from .stage1_drawing import catalog_version
+        from markush.substituents.drawing.scratch import job_key
+        from markush.substituents.drawing.catalog import catalog_version
         with store.connection(write=True) as db:
             state = active(db, project, batch, user)
             job = scoped(db, "jobs", project, body.job_id)

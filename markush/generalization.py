@@ -1083,7 +1083,7 @@ def generalize_rules(rules, definitions=(), *, rule_config=None, split_variables
     total_uncovered = 0
     split_warnings = []
 
-    from .nested_peeling import peel_variable_hierarchy
+    from markush.substituents.fragments.nested_peeling import peel_variable_hierarchy
 
     for group in rules.get("groups", []):
         name = group["name"]

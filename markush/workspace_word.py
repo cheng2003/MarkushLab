@@ -13,9 +13,9 @@ from .export import (add_claim_definition, add_structure_image, add_word_text,
                      claim_display_parts, configure_draft_styles, draft_word_variables)
 from .upper_layering import option_values
 from .workspace_word_audit import save_checked
-from .workspace_proof import verify_columns
-from .joint_values import display_columns
-from .workspace_fragments import selection
+from markush.substituents.review.proof import verify_columns
+from markush.substituents.review.joint_values import display_columns
+from markush.substituents.review.fragments import selection
 from .workspace_fragment_word import append_definitions, append_fragments, definition_graphics, figure_value
 
 

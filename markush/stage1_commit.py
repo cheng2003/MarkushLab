@@ -267,7 +267,7 @@ class Stage1Commits:
                                    structure_release=plan.get("structure_release"), recovery=plan.get("recovery"))
             target = result["revision_id"]
             if entry.action=="revision.save" and revision and not entry.source.reviewed_at:
-                from .drawing_scratch import inherit_title_edit
+                from markush.substituents.drawing.scratch import inherit_title_edit
                 inherit_title_edit(db, project, actor, rules["batch_id"], revision, target, records)
             if (entry.action.startswith(("assignment.", "structure.")) and entry.source.scope_generation
                     and plan["outcome"].get("draft_scope", {}).get("continuation")):

@@ -12,7 +12,7 @@ from .chemistry import (ATOM_VARIABLE, LINKED_R_VALUE, atom_variable_count, atom
                         molecule, rebuild_molecule, site_display_name)
 from .stage1_changes import Stage1Conflict
 from .storage import decode, encode, fingerprint, uid
-from .term_semantics import absent_site
+from markush.chem.term_semantics import absent_site
 
 
 def for_revision(db, revision):

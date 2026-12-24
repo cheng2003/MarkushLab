@@ -17,7 +17,7 @@ from .chemdraw import cdxml
 from .linked_r_batch import chain_sites, linked_r_chain, linked_r_graph
 from .chemistry import (core_site_labels, draft_figure_molfile_with_labels, draft_formula_molfile_to_smiles, draft_smiles_molecule,
                         linked_r_layout, molecule, svg, svg_cache_info)
-from .fragment_split import molfile_to_mapped_smiles
+from markush.substituents.fragments.split import molfile_to_mapped_smiles
 from .formula_image import IMAGE_LIMIT, recognize_formula_image
 from .routes import install_routes
 from .stage1_api.previews import install_previews, preview_user
@@ -260,7 +260,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
 
     @api.post("/api/structure/cut-map")
     def structure_cut_map(body: c.CutMap, user=Depends(current)):
-        from .chem_depiction import cut_map
+        from markush.chem.depiction import cut_map
         try:
             return cut_map(body.smiles, body.mode, body.x_sites)
         except (ValueError, RuntimeError, IndexError, OverflowError):

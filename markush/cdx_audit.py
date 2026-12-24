@@ -1,7 +1,7 @@
 """Compare embedded chemical drawings with the molecules supplied before rendering."""
 from rdkit import Chem
 
-from .chem_depiction import FRAGMENT_CUT_FRACTION, prepare_substituent_depiction, substituent_variable_label
+from markush.chem.depiction import FRAGMENT_CUT_FRACTION, prepare_substituent_depiction, substituent_variable_label
 
 
 class DraftRenderingError(ValueError):

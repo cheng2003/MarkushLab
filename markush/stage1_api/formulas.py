@@ -10,19 +10,19 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from .. import contracts as c
 from .. import stage1_assist
-from .. import stage1_drawing
+from markush.substituents.drawing import catalog as stage1_drawing
 from .. import structure_locks
 from ..chemistry import coverage
 from ..export import structure_references
-from ..formula_design import public_result
+from markush.formulas.design import public_result
 from ..layout_sampling import check_instruction
 from ..model_design import refinement_context
 from ..stage1_assessments import assessment_identity
 from ..stage1_decisions import decisions_for
-from ..shared_layout import absorb_fixed_structures
+from markush.formulas.shared_layout import absorb_fixed_structures
 from ..stage1_validation import clean_stage1, consistent_reference, stage1_preview
 from ..storage import audit, decode, encode, enqueue, now, save_revision, uid
-from ..total_formula import ALIGNMENT_VERSION
+from markush.formulas.total_formula import ALIGNMENT_VERSION
 from ..claim_coverage import calculate
 from ..job_structures import enqueue_total_formula
 from ..project_access import action_access, access, scoped

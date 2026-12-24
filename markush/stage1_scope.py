@@ -9,8 +9,8 @@ from .storage import encode
 from .stage1_clause import has_all_slots, scope_slots
 from .chemistry import molecule, rebuild
 from .export import stage1_claim_body, stage1_draft
-from .fragment_split import rejoin_template
-from .term_semantics import ChemicalExclusion
+from markush.substituents.fragments.split import rejoin_template
+from markush.chem.term_semantics import ChemicalExclusion
 from .upper_layering import canonical, option_values
 
 MAX_SCOPE_COMBINATIONS = 2400
@@ -319,7 +319,7 @@ def audit_stage1_scope(records, rules, listed_structures, *, limit=MAX_SCOPE_COM
     comparable = {k:v for k,v in targets.items() if not ranges.get(k, {}).get("listing_truncated")}
     audit = _Audit(comparable,limit,matrix,memo)
     if input_chirality:
-        from .input_chirality import listed_products
+        from markush.chem.input_chirality import listed_products
         audit.listed = {(g["name"], g["core"]): listed_products(g, input_chirality, expected)
                         for g in rules["groups"]}
     for domain in prepared:

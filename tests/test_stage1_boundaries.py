@@ -11,6 +11,25 @@ ROOT = Path(__file__).parents[1] / "markush"
 
 DOMAIN_FILES = ("stage1_", "chain_", "drawing_", "cut_", "linked_", "scope_", "chemistry",
                 "chem_", "claim_coverage", "fragment_split", "core_edit", "site_mapping")
+# Track responsibilities across moves. HTTP adapters (for example cut_preview)
+# live next to their business feature but are not calculation modules.
+DOMAIN_MODULES = {
+    "formulas": {"core_edit", "names", "selection"},
+    "formulas/designs": {"chain_length"},
+    "substituents/matching": {
+        "cut_preferences", "cut_rules", "linked_positions", "linked_graph", "linked_review",
+        "linked_solver", "linked_topology", "site_mapping", "candidates", "repair",
+    },
+    "substituents/fragments": {"split"},
+    "substituents/review": {"anchors"},
+    "revisions": {"assessments", "changes", "commit", "decisions", "lineage",
+                  "constraint_transfer", "mutations", "validation"},
+    "claims": {"coverage", "scope_combinations", "scope_progress", "clauses", "scope_audit",
+               "subdefinitions", "text_audit"},
+    "agents": {"chain_advisor", "chain_session", "chain_tools", "drawing_advisor",
+               "drawing_assist", "scaffold_assist"},
+    "exports": {"claim_readback"},
+}
 FORBIDDEN = {"fastapi", "routes", "stage1_api", "markush.routes", "markush.api", "markush.stage1_api"}
 
 
@@ -35,7 +54,10 @@ def test_domain_boundaries():
     violations = []
     for file in ROOT.rglob("*.py"):
         path = file.relative_to(ROOT)
-        if not file.stem.startswith(DOMAIN_FILES) and path.parts[0] != "chem":
+        group = path.parent.as_posix()
+        legacy = group == "." and file.stem.startswith(DOMAIN_FILES)
+        domain = path.parts[0] == "chem" or group.startswith("substituents/drawing")
+        if not (legacy or domain or file.stem in DOMAIN_MODULES.get(group, set())):
             continue
         package = ".".join(("markush", *path.parts[:-1]))
         for line in invalid_imports(file.read_text("utf8"), package):

@@ -218,7 +218,7 @@ class Group(Strict):
     @model_validator(mode="after")
     def fragments(self):
         if self.attachment:
-            from .variable_attachment import validate_case
+            from markush.formulas.variable_attachment import validate_case
             validate_case(self.model_dump())
         for combo in list(self.assignments.values()) + (self.combinations or []):
             if len(combo) > 100 or any(not part or len(part) > 4000 for part in combo):

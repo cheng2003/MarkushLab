@@ -3,8 +3,8 @@ import re
 from time import monotonic
 
 from . import workbuddy_sdk
-from .network_check import STRATEGIES, ordered_search
-from .stage1_candidates import solve_rows
+from markush.formulas.network_check import STRATEGIES, ordered_search
+from markush.substituents.matching.candidates import solve_rows
 from .storage import encode
 from .workspace_advice import can_advise
 

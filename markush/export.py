@@ -17,10 +17,10 @@ from .chemistry import (DIRECT_BONDS, LINKED_R_VALUE, atom_variable_count, core_
                         draw_substituent, draw_variable_labels, ring_label_boxes, ring_labels,
                         fragment_endpoint_order, is_atom_variable, labels, linked_r_layout, linked_r_outer_bonds, molecule,
                         split_linked_r_values, validate_linked_r_values)
-from .fragment_split import prune_group_sub_definitions, sub_definition_option_matches
-from .stage1_names import naming_issues
+from markush.substituents.fragments.split import prune_group_sub_definitions, sub_definition_option_matches
+from markush.formulas.names import naming_issues
 from .linked_r_batch import chain_sites, linked_r_chain, linked_r_graph
-from .partial_evidence import read_partial_evidence
+from markush.substituents.review.partial_evidence import read_partial_evidence
 from .stage1_clause import ApplicabilityLimit, clause_limits, inherited_restrictions, vacancy_requirements
 from .stage1_subdefinition import read_manual_definitions
 from .stage1_word import WordCheck
@@ -1542,7 +1542,7 @@ def stage1_claim_body(rules, draft, inherit=False, *, upper=(), generalization=N
                        "site_labels": {str(site): label for site, label in site_names.items()}}
             body.append(formula)
             if group.get("attachment"):
-                from .variable_attachment import validate_case
+                from markush.formulas.variable_attachment import validate_case
                 validate_case(group)
                 ref = group["attachment"]
                 moved_names = list(dict.fromkeys(site_names[e["site"]] for e in ref["rule"]["ends"]))

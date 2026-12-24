@@ -9,18 +9,19 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 
 from .. import contracts as c
-from .. import ai_preview, stage1_drawing, structure_locks
-from ..formula_display import drawing_caption
+from markush import ai_preview, structure_locks
+from markush.substituents.drawing import catalog as stage1_drawing
+from markush.formulas.display import drawing_caption
 from .. import workbuddy_sdk
 from ..chemistry import molecule, normalize_markush_smiles
-from ..chem_sites import checked_atom_sites
+from markush.chem.sites import checked_atom_sites
 from ..linked_r_batch import CHAIN_AI_SETTING
 from ..stage1_commit import Source, fingerprint
 from ..stage1_decisions import decisions_for
 from ..storage import decode, digest, encode, enqueue
 from ..chain_advisor import compare_tools
 from ..drawing_advisor import DrawingTools
-from ..drawing_scratch import job_key, job_payload
+from markush.substituents.drawing.scratch import job_key, job_payload
 from ..project_access import access, scoped
 from .previews import preview_user
 from .selection import StructurePin
@@ -63,7 +64,7 @@ def drawing_router(edits, worker, current, local_trials):
     books, book_lock = OrderedDict(), Lock()
 
     def fragment_book(source, payload, trial):
-        from ..fragment_choices import build_book
+        from markush.substituents.fragments.choices import build_book
         key = source.drawing_digest
         with book_lock:
             if key in books:
@@ -94,7 +95,7 @@ def drawing_router(edits, worker, current, local_trials):
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/sites")
     def attachment_sites(project: str, batch: str, body: c.Drawing, user=Depends(current)):
-        from ..variable_attachment import diagram
+        from markush.formulas.variable_attachment import diagram
         with store.connection() as db:
             current_project = access(db,project,user)
             if current_project["batch_id"]!=batch or current_project["head_id"]!=body.expected_head:
@@ -111,7 +112,7 @@ def drawing_router(edits, worker, current, local_trials):
         formula = dict(core=core,x_sites=count or None,atom_choices=body.atom_choices)
         source, previous, records, _, history, decisions = drawing_source(project,batch,body.expected_head,user)
         if body.positions:
-            from ..variable_attachment import validate_rule
+            from markush.formulas.variable_attachment import validate_rule
             formula["positions"] = body.positions.model_dump()
             validate_rule(formula,formula["positions"])
         context = stage1_drawing.drawing_context(previous,decisions,history)
@@ -180,7 +181,7 @@ def drawing_router(edits, worker, current, local_trials):
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/fragment-choices")
     def fragment_choices(project: str, batch: str, body: c.DrawingAssist, user=Depends(current)):
-        from ..fragment_choices import menu
+        from markush.substituents.fragments.choices import menu
         source, *_, trial = drawing_snapshot(project, batch, body, user, fragments=True)
         result = menu(trial["_fragment_book"], trial, body.instruction)
         if drawing_snapshot(project, batch, body, user)[0] != source:
@@ -191,7 +192,7 @@ def drawing_router(edits, worker, current, local_trials):
     def read_drawing_draft(project: str, batch: str, candidate: str | None = Query(None, max_length=64),
                            mode: c.DesignMode = "provided", include_previous: bool = False,
                            user=Depends(current)):
-        from ..drawing_scratch import previous_formula, read
+        from markush.substituents.drawing.scratch import previous_formula, read
         with store.connection() as db:
             proj = access(db,project,user)
             if proj["batch_id"] != batch:
@@ -212,7 +213,7 @@ def drawing_router(edits, worker, current, local_trials):
     @api.post("/api/projects/{project}/batches/{batch}/drawing/draft")
     def save_drawing_draft(project: str, batch: str, body: c.DrawingScratch,
                            mode: c.DesignMode = "provided", user=Depends(current)):
-        from ..drawing_scratch import write
+        from markush.substituents.drawing.scratch import write
         source, *_, trial = drawing_snapshot(project,batch,body,user)
         with store.connection(write=True) as db:
             proj = access(db,project,user)
@@ -228,7 +229,7 @@ def drawing_router(edits, worker, current, local_trials):
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/illustrate")
     def illustrate_drawing(project: str, batch: str, body: c.DrawingIllustration, user=Depends(current)):
-        from ..drawing_illustration import illustrate
+        from markush.substituents.drawing.illustration import illustrate
         _, _, records, _, _, _, trial = drawing_snapshot(project,batch,body,user)
         return illustrate(trial,records,body)
 
@@ -310,7 +311,7 @@ def drawing_router(edits, worker, current, local_trials):
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/learn")
     def learn_drawing(project: str, batch: str, body: c.DrawingLesson, user=Depends(preview_user(current))):
-        from ..drawing_lesson import learn
+        from markush.substituents.drawing.lesson import learn
         from ..workspace_advice import can_advise
         if body.use_model and not (body.consent and can_advise("assignments")):
             raise HTTPException(403, "未授权本次 AI 分析，请使用本机核对。")

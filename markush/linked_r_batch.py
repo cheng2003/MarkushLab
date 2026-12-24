@@ -1,5 +1,5 @@
 """Public linked R API, model budgets, proposals and batch orchestration."""
-from . import linked_solver
+from markush.substituents.matching import linked_solver
 import json
 from collections import Counter, defaultdict
 from contextlib import contextmanager
@@ -12,18 +12,18 @@ from . import workbuddy_sdk
 from .model_policy import deepseek_key
 from .ai_preview import checkpoint, set_stage
 from .stage1_mutations import apply_linked_edit, combo_key
-from .term_semantics import CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain
+from markush.chem.term_semantics import CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain
 from .chemistry import (
     atom_variable_count, core_site_labels, linked_r_layout, molecule, rebuild, ring_atom_systems,
     serialize_draft_mol, split_linked_r_values,
 )
-from .linked_topology import (
+from markush.substituents.matching.linked_topology import (
     SplitConnection, LinkedRGraph, LinkedRForest, UnsupportedLinkedTopology,
     linked_r_components as _linked_r_components, orient_component as _orient_component, is_chain as _is_chain,
     linked_r_chain, linked_r_graph, split_connection, cut_bond_pair as _cut_bond_pair, hydrogen_cut_pairs,
     isotope_hydrogen as _isotope_hydrogen, split_fragments,
 )
-from .linked_positions import (
+from markush.substituents.matching.linked_positions import (
     acyclic_functional_groups as _acyclic_functional_groups, segment_fragment_units,
     choose_cut_for_strategy as _choose_cut_for_strategy, prepare_unsplit_context as _prepare_unsplit_context,
     cut_terms as _cut_terms, verify_cut_assignment as _verify_cut_assignment,
@@ -31,13 +31,13 @@ from .linked_positions import (
     evaluate_position_strategies as _evaluate_position_strategies, position_choices, apply_position_split,
     remerge_linked_r_assignments,
 )
-from .linked_solver import (
+from markush.substituents.matching.linked_solver import (
     chain_sites, skip_linker, chain_candidates, terminal_hydrogen_paths, pending_terminal_hydrogen_paths,
     number_terminal_atoms, execute_terminal_hydrogen_rule, matches_before_chain_extension,
     chain_value as _chain_value, chain_pattern, reference_matcher as _reference_matcher, cut_review,
     verified_cut,
 )
-from .linked_review import (
+from markush.substituents.matching.linked_review import (
     chain_review_summary, chain_cut_end, cut_environments, describe_cut_environments,
     summarize_applied_chain_cuts, chain_cut_families, pending_ring_exceptions, verify_reviewed_cut,
     fragment_with_port_signature, exceptional_cut_matches, preview_similar_chain_cuts,
@@ -480,7 +480,7 @@ def verify_chain_families(group, records, edges, pending, submitted, proposals, 
                 elif graph is None:
                     verified = chain_split_plan(trial_group, records, edges, review_cut=member["cut"])["assignments"]
                 else:
-                    from .linked_r_graph import graph_split_plan
+                    from markush.substituents.matching.linked_graph import graph_split_plan
                     verified = graph_split_plan(trial_group, records, graph, review_cut=member["cut"])["assignments"]
                 checked.update(subset)
                 if progress and (len(checked) - last_reported >= interval
@@ -514,7 +514,7 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
     max_rounds = max(1, min(int(max_rounds), 3))
     single_edge = len(edges) == 1
     if graph is not None:
-        from .linked_r_graph import graph_split_plan
+        from markush.substituents.matching.linked_graph import graph_split_plan
         pending_groups = graph_split_plan(group, records, graph)["pending_groups"]
     elif exceptions and single_edge:
         group = {**group, "assignments": remerge_linked_r_assignments(group)}

@@ -2,7 +2,7 @@
 from .candidate_comparison import assess_candidates, compare_demo
 from .chemistry import coverage, decompose
 from .contracts import Revision
-from .total_formula import ALIGNMENT_VERSION, checked_total_candidate, formula_metrics, same_formula
+from markush.formulas.total_formula import ALIGNMENT_VERSION, checked_total_candidate, formula_metrics, same_formula
 from .storage import decode, enqueue, save_revision, uid
 
 
@@ -79,7 +79,7 @@ def scaffold_candidates(payload, progress, propose, calculate, *, previous=None)
         assess_candidates(payload["records"], candidates, calculate)
     result = {"candidates": candidates}
     if payload.get("workspace_compare"):
-        from .workspace_design import compare_designs
+        from markush.formulas.designs.comparison import compare_designs
         try:
             spec = payload.get("design", {})
             result["shelf"] = compare_designs(payload["records"], candidates, progress,
@@ -111,7 +111,7 @@ def total_formula(store, row, payload, progress, propose_total_formula):
             db, row, payload["records"])
     limits = rules.get("write_combination_limits", False)
     if result:
-        from .formula_design import recheck_drawing
+        from markush.formulas.design import recheck_drawing
         progress("重验相同输入的已核对通式", completed=2, total=3)
         result = recheck_drawing(result, payload["records"], rules.get("groups", []), limits)
     if not result:
@@ -126,13 +126,13 @@ def total_formula(store, row, payload, progress, propose_total_formula):
 
 def local_job(kind, payload, progress, calculate):
     if kind == "stage1_draw":
-        from .stage1_drawing import catalog
+        from markush.substituents.drawing.catalog import catalog
         progress("按手绘通式逐条核对结构与切分候选")
-        from .drawing_diagnostics import DrawingResult, DrawingTrace
+        from markush.substituents.drawing.diagnostics import DrawingResult, DrawingTrace
         trace = DrawingTrace(payload)
         result = catalog(payload, trace=trace)
         diagnostics = trace.finish(result)
-        from .fragment_index import fragment_index
+        from markush.substituents.fragments.index import fragment_index
         result["_fragment_index"] = fragment_index(payload, result)
         return DrawingResult(result, diagnostics)
     elif kind in {"decompose", "decompose_selection"}:

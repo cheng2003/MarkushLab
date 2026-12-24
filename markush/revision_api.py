@@ -3,7 +3,7 @@ from fastapi import Depends, HTTPException
 from . import contracts as c
 from . import scope_progress
 from . import structure_locks
-from .assignment_trace import input_assignment_trace
+from markush.substituents.review.assignment_trace import input_assignment_trace
 from .chemistry import molecule, normalize_markush_smiles
 from .export import claim_content
 from .linked_r_batch import CHAIN_AI_JOB, linked_r_chain, summarize_applied_chain_cuts

@@ -4,10 +4,10 @@ from time import monotonic
 from .stage1_changes import Stage1Conflict
 
 from .chain_advisor import MAX_TRIALS
-from .cut_preferences import check_preference, needs_separate_choices, site_instruction
+from markush.substituents.matching.cut_preferences import check_preference, needs_separate_choices, site_instruction
 from .contracts import DrawingComparison, DrawingPreview
-from .stage1_drawing import trial_plan
-from .drawing_rules import MAX_OPTION_CHECKS, shared_questions
+from markush.substituents.drawing.catalog import trial_plan
+from markush.substituents.drawing.rules import MAX_OPTION_CHECKS, shared_questions
 from .stage1_validation import clean_stage1
 
 
@@ -167,7 +167,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     summary = plan["summary"] if plan else {}
     alternatives = []
     if plan and summary["extra_count"] and not summary.get("blocked_reasons"):
-        from .drawing_alternatives import scope_options
+        from markush.substituents.drawing.alternatives import scope_options
         alternatives = scope_options(batch,previous,records,prior,history,decisions,trial,request,plan)
     # Only a clean, unchanged proposal may skip the extra preview click.
     ready = (plan and not questions and not shared and not summary["extra_count"]
@@ -177,13 +177,13 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     missing_site, refinements = None, []
     if (previous is None and body.expected_head is None and trial.get("pending")
             and not trial.get("network", {}).get("blocked")):
-        from .stage1_candidates import suggest_missing_site
+        from markush.substituents.matching.candidates import suggest_missing_site
         missing_site = suggest_missing_site(trial, records)
         if not missing_site:
-            from .workspace_length import suggest_length
+            from markush.formulas.designs.chain_length import suggest_length
             missing_site = suggest_length(trial, records)
         if not missing_site and not getattr(body, "pins", None):
-            from .workspace_refine import refinements as refine
+            from markush.formulas.designs.refinement import refinements as refine
             refinements = refine(trial, records)
     return dict(ready_plan=plan if ready else None, missing_site=missing_site, refinements=refinements,
                 selections=selections, questions=questions, shared=shared, question_count=len(questions)+len(shared),

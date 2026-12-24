@@ -7,12 +7,12 @@ from .stage1_changes import Stage1Conflict
 from .chain_tools import CutEvidence, POSITION_LABELS, describe_cut, cut_signature
 from .chemistry import split_linked_r_values
 from .contracts import DrawingChoice
-from .cut_preferences import check_preference, preference_veto
-from .cut_rules import lesson_boundary
-from .drawing_rules import (fact_vocabulary, match_options, measure_options, repairable_conditions,
+from markush.substituents.matching.cut_preferences import check_preference, preference_veto
+from markush.substituents.matching.cut_rules import lesson_boundary
+from markush.substituents.drawing.rules import (fact_vocabulary, match_options, measure_options, repairable_conditions,
                             teaching_conditions, teaching_picks)
-from .stage1_candidates import MAX_ROW_CHOICES
-from .stage1_drawing import resolve_choices, history_protection, trial_plan
+from markush.substituents.matching.candidates import MAX_ROW_CHOICES
+from markush.substituents.drawing.catalog import resolve_choices, history_protection, trial_plan
 from .stage1_validation import trial_summary, verified_cut_plan
 
 
@@ -185,7 +185,7 @@ class DrawingTools(CutEvidence):
         return fact_vocabulary(self.rows)
 
     def repairs(self, conditions, vocabulary, resolved):
-        from .cut_preferences import correction_terms
+        from markush.substituents.matching.cut_preferences import correction_terms
         return correction_terms(repairable_conditions(self.rows, conditions), vocabulary, resolved)
 
     def test_rule(self, conditions, deadline):
@@ -238,7 +238,7 @@ class DrawingTools(CutEvidence):
 def combined_interpretation(tools, report, began):
     """Test the same proposed conditions locally. Never use one family's option ID in another."""
     from .chain_advisor import BUDGET_SECONDS
-    from .cut_preferences import verify_interpretation
+    from markush.substituents.matching.cut_preferences import verify_interpretation
 
     trial, request = tools.drawing, tools.body
     displayed = report["interpretation"]["conditions"]

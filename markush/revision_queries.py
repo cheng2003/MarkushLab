@@ -20,7 +20,7 @@ def job_view(row, full=True):
     if result and row["kind"] == "scaffolds":
         result.get("shelf", {}).pop("_search", None)
     if result and row["kind"] in ("total_formula", stage1_assist.JOB_KIND):
-        from .formula_design import public_result
+        from markush.formulas.design import public_result
         result = public_result(result)
     return {**{key: row[key] for key in ("id", "kind", "status", "target", "progress", "error", "created")},
             "timing": {key: value for key, value in (decode(row["timing"]) or {}).items() if key != "workload"} or None,

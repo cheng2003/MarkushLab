@@ -17,8 +17,8 @@ from .chemistry import (
 from .contracts import Strict
 from .layout_sampling import check_instruction, representative_smiles
 from .model_design import evaluate, model_comparison
-from .term_semantics import CandidateSearchLimit, ReconstructionUncertain
-from .total_formula import (
+from markush.chem.term_semantics import CandidateSearchLimit, ReconstructionUncertain
+from markush.formulas.total_formula import (
     MAX_MATCHES, MAX_SITES, checked_total_candidate, cut_fragments, find_placements,
 )
 

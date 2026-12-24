@@ -143,7 +143,7 @@ def install_batches(api, store, worker, current):
     @api.get("/api/projects/{project}/jobs/{job}/drawing-fragments")
     def drawing_fragments(project: str, job: str, site: str | None = None, fragment: str | None = None,
                           identifier: str | None = None, user=Depends(current)):
-        from .fragment_index import SCHEMA, fragment_index, select
+        from markush.substituents.fragments.index import SCHEMA, fragment_index, select
 
         with store.connection() as db:
             current_project = access(db, project, user)
@@ -166,7 +166,7 @@ def install_batches(api, store, worker, current):
     @api.get("/api/projects/{project}/revisions/{revision}/drawing-fragments")
     def revision_fragments(project: str, revision: str, site: str | None = None, fragment: str | None = None,
                            identifier: str | None = None, diagrams: bool = False, user=Depends(current)):
-        from .fragment_index import saved_index, select
+        from markush.substituents.fragments.index import saved_index, select
         from .stage1_decisions import decisions_for
 
         with store.connection() as db:
@@ -184,7 +184,7 @@ def install_batches(api, store, worker, current):
             index = saved_index(group, records, locked)
             selected = select(index, site=site, fragment=fragment, identifier=identifier)
             if diagrams:
-                from .fragment_choices import saved_gallery
+                from markush.substituents.fragments.choices import saved_gallery
                 selected = saved_gallery(selected, group, records, locked)
             groups.append(dict(name=group["name"], **selected))
         return dict(project=project, batch=row["batch_id"], revision=revision, reconstructed=True,
@@ -223,7 +223,7 @@ def install_batches(api, store, worker, current):
             if row["status"] != "failed":
                 raise HTTPException(409, "仅失败任务可重新排队。")
             if row["kind"]=="scaffolds" and (row["request_key"] or "").startswith("workspace:"):
-                from .workspace_runs import identify, identities
+                from markush.formulas.designs.runs import identify, identities
                 batch = state["batch_id"]
                 if batch!=row["target"]:
                     raise HTTPException(409, "原始输入已变更，不能重试旧批次。")

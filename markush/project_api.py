@@ -14,7 +14,7 @@ from .stage1_validation import RENDER_VERSION, VERSION as VALIDATION_VERSION
 from .storage import audit, decode, now, uid
 from .project_access import missing, access, scoped, evidence_rows, layering_enabled_for
 from .revision_queries import add_review_flags, job_view, version_view
-from .formula_display import version_caption
+from markush.formulas.display import version_caption
 
 
 def _project_name_key(name):

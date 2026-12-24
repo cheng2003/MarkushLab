@@ -2,8 +2,8 @@
 from collections import defaultdict
 
 from .stage1_changes import Stage1Conflict
-from .stage1_names import naming_issues
-from .partial_evidence import read_partial_evidence
+from markush.formulas.names import naming_issues
+from markush.substituents.review.partial_evidence import read_partial_evidence
 from .storage import decode
 
 
@@ -71,7 +71,7 @@ def lock_error(keys):
 def _equivalent_locks(previous, draft, decisions, *, restore_records=None):
     """Recheck both products on restore, where there is no fresh coverage result yet."""
     from .chemistry import atom_variable_count, rebuild
-    from .site_mapping import remap_terms, site_map
+    from markush.substituents.matching.site_mapping import remap_terms, site_map
     from .stage1_mutations import combo_key
 
     old, new = _owners(previous["groups"]), _owners(draft["groups"])

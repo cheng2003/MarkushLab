@@ -18,8 +18,8 @@ from .generalization import generalize_rules, load_rule_config
 from .workspace_advice import can_advise, request_advice
 from .storage import saved_manuscript, audit, decode, encode, fingerprint, now
 from .upper_layering import complete_definitions, upper_candidates
-from .workspace_review import bound_review, current_base, read_review_basis, stereo_preference
-from .workspace_proof import assess_final, display_value
+from markush.substituents.review.handlers import bound_review, current_base, read_review_basis, stereo_preference
+from markush.substituents.review.proof import assess_final, display_value
 
 SECTIONS = ("figures", "definition", "actual", "layers", "maximum", "preferred", "audit")
 FRAGMENT = re.compile(r"片段 A[1-9]\d*")
@@ -221,7 +221,7 @@ def projection(data, rules, checked, config):
                   generalization=generation["summary"], notes=notes, word_available=word_available(),
                   agent=can_advise("examples"))
     if any(v.get("ring") for c in columns for v in c["values"]):
-        from .joint_values import display_columns, ring_note
+        from markush.substituents.review.joint_values import display_columns, ring_note
         for column in columns:
             for value in column["values"]:
                 if value.get("ring"):

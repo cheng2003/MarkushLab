@@ -40,9 +40,9 @@ def install_routes(api, store, worker, current):
     from .stage1_api.linked import linked_router
     from .workspace import install_workspace
     from .workspace_compare import install_compare
-    from .workspace_cut import install_cuts
-    from .workspace_review import install_review as install_variable_review
-    from .workspace_assignments import install_assignments
+    from markush.substituents.review.cut_preview import install_cuts
+    from markush.substituents.review.handlers import install_review as install_variable_review
+    from markush.substituents.review.assignments import install_assignments
     from .workspace_merge import install_merge
     from .workspace_manuscript import install_manuscript
 

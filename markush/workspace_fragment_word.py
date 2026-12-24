@@ -93,9 +93,9 @@ def definition_graphics(claims, columns, fragments):
     """Resolve only complete, audited series in one formula. Do not match names across claims."""
     from collections import Counter
     from .export import _direction_note, short_divalent_name
-    from .joint_values import display_columns
+    from markush.substituents.review.joint_values import display_columns
     from .stage1_mutations import term_key
-    from .workspace_proof import display_value
+    from markush.substituents.review.proof import display_value
 
     links, extras = {}, []
     shown = display_columns(columns)

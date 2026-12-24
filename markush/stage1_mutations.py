@@ -179,7 +179,7 @@ def migrate_limits(before, after, previous_claims, claims, records, *, port_map=
     if site_mapping is not None and before["core"] != after["core"]:
         # A proven relabeling applies to the written rows independently of CSV coverage,
         # including an allowed row whose associated input is currently under review.
-        from .site_mapping import remap_terms
+        from markush.substituents.matching.site_mapping import remap_terms
         for key, parts in listed.items():
             candidate = remap_terms(parts, site_mapping)
             target = old_product(tuple(parts))
@@ -241,7 +241,7 @@ def _match_limits(before, after, records, old_product, new_product, listed, port
 
 
 def migrate_revision_limits(previous, current, records):
-    from .site_mapping import site_map
+    from markush.substituents.matching.site_mapping import site_map
     groups = {g["name"]: g for g in previous["groups"]}
     for group in current["groups"]:
         old = groups.get(group["name"])

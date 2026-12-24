@@ -4,23 +4,23 @@ from time import perf_counter
 from fastapi import APIRouter, Depends, HTTPException
 
 from .. import contracts as c
-from .. import stage1_drawing
+from markush.substituents.drawing import catalog as stage1_drawing
 from .. import workbuddy_sdk
 from ..chemistry import atom_variable_count, molecule, rebuild
-from ..fragment_split import prune_group_sub_definitions
+from markush.substituents.fragments.split import prune_group_sub_definitions
 from ..linked_r_batch import (
     CHAIN_AI_JOB, ai_split_linked_r, apply_position_split, apply_review_cut, batch_split,
     chain_review_summary, chain_split_plan, classify_chain_cuts, linked_r_chain, linked_r_graph,
     matches_before_chain_extension, pending_terminal_hydrogen_paths, preview_similar_chain_cuts,
     remerge_linked_r_assignments, suggest_chain_cuts,
 )
-from ..linked_r_graph import graph_split_plan
+from markush.substituents.matching.linked_graph import graph_split_plan
 from ..stage1_commit import Source, completed_coverage
 from ..stage1_decisions import decisions_for
 from ..stage1_lineage import trace_sources
 from ..storage import decode, digest, encode
 from ..chain_advisor import compare_chain_plans
-from ..stage1_repair import RepairFeedback, evaluate_repair, preview_repair, repair_group, selected_classes
+from markush.substituents.matching.repair import RepairFeedback, evaluate_repair, preview_repair, repair_group, selected_classes
 from ..claim_coverage import coverage_snapshot
 from ..project_access import scoped
 from .previews import preview_user

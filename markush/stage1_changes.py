@@ -6,9 +6,9 @@ of additional examples from the (usually incomplete) free-combination search.
 from collections import Counter
 
 from .chemistry import linked_r_layout, molecule
-from .partial_evidence import clear_stale_partial_evidence
-from .site_mapping import pair_groups, verified_relabeling
-from .stage1_anchor_review import review_anchors
+from markush.substituents.review.partial_evidence import clear_stale_partial_evidence
+from markush.substituents.matching.site_mapping import pair_groups, verified_relabeling
+from markush.substituents.review.anchors import review_anchors
 from .stage1_mutations import combo_key
 from .stage1_validation import clean_stage1, consistent_reference
 

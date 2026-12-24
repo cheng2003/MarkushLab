@@ -117,7 +117,7 @@ def install_delivery(api, store, worker, current, assessments, working_copy, che
                 if assessment.summary["reassessed"] and not body.expected_result_digest:
                     raise HTTPException(409, "旧版核验已重新计算，请先查看当前复评结果再确认。")
                 if body.stereo_generation is not None:
-                    from .workspace_review import stereo_preference
+                    from markush.substituents.review.handlers import stereo_preference
                     if stereo_preference(db, project, version["batch_id"])["generation"] != body.stereo_generation:
                         raise HTTPException(409, "本批构型提醒已变化，请重新打开审核窗口。")
                 serial, manual = check_review_text(db, project, version, body)
@@ -188,7 +188,7 @@ def install_delivery(api, store, worker, current, assessments, working_copy, che
                 row.update(reviewed_at=None, review_matches=False)
             if row["stage"] == 1 and result and result["status"] == "done":
                 from .chemistry import linked_r_layout, molecule
-                from .workspace_review import bound_review, review_basis, workspace_fragments
+                from markush.substituents.review.handlers import bound_review, review_basis, workspace_fragments
                 if any(linked_r_layout(molecule(g["core"])) or any(
                         t.count("*") > 1 for parts in g["assignments"].values() for t in parts)
                        for g in rules["groups"]):
@@ -204,7 +204,7 @@ def install_delivery(api, store, worker, current, assessments, working_copy, che
         with store.connection(write=True) as db:
             current_project = access(db, project, user)
             if "fragment_selection" in row:
-                from .workspace_stereo import stereo_preference
+                from markush.substituents.review.stereo import stereo_preference
                 if (current_project["head_id"] != p["head_id"]
                         or saved_manuscript(db, project, row["batch_id"], revision)[0] != serial
                         or stereo_preference(db, project, row["batch_id"]) != preference):

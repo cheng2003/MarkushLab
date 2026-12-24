@@ -5,16 +5,16 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from .. import contracts as c
 from .. import ai_preview
-from ..core_edit import plan_edit, prepare_form_changes
+from markush.formulas.core_edit import plan_edit, prepare_form_changes
 from .. import scope_progress
 from ..chemistry import draft_attachment_atoms, molecule, validate_draft_structure
 from ..export import stage1_claim_body, stage1_draft
-from ..chem_sites import draft_smiles_molecule, read_molfile_with_custom_labels, serialize_draft_mol
-from ..stage1_names import available_r, variable_locations
-from ..fragment_split import (
+from markush.chem.sites import draft_smiles_molecule, read_molfile_with_custom_labels, serialize_draft_mol
+from markush.formulas.names import available_r, variable_locations
+from markush.substituents.fragments.split import (
     preview_fragment_split, prune_group_sub_definitions, replace_sub_definition_structure,
 )
-from ..fragment_tree import propose_tree
+from markush.substituents.fragments.tree import propose_tree
 from ..stage1_changes import edit_alignment, normalize_evidence, summarize_change
 from ..stage1_commit import Source, completed_coverage, fingerprint
 from ..stage1_lineage import trace_sources

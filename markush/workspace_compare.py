@@ -14,7 +14,7 @@ from rdkit.Chem.Scaffolds import MurckoScaffold
 from .contracts import Strict
 from .chemistry import ring_atom_systems
 from .storage import decode, encode, fingerprint
-from .workspace_boundaries import boundaries
+from markush.formulas.designs.boundaries import boundaries
 
 Line = Annotated[int, Field(strict=True, ge=1)]
 Atom = Annotated[int, Field(strict=True, ge=0, lt=1000)]
@@ -302,7 +302,7 @@ def align(rows, body, pictures=True):
 
 def install_compare(api, store, current, access, scoped):
     from .workspace_advice import can_advise
-    from .workspace_proposals import experiment
+    from markush.formulas.designs.proposals import experiment
     base = "/api/projects/{project}/batches/{batch}/representatives"
 
     def source(project, batch, user, body=None, *, constraints=None):
@@ -312,7 +312,8 @@ def install_compare(api, store, current, access, scoped):
             if state["batch_id"] != batch or (body and body.expected_head != state["head_id"]):
                 raise HTTPException(409, "批次或当前版本已更新，请重新对齐。")
             if constraints is not None and body.expected_head:
-                from . import stage1_drawing, structure_locks
+                from markush.substituents.drawing import catalog as stage1_drawing
+                from . import structure_locks
                 from .stage1_changes import Stage1Conflict
                 from .stage1_decisions import decisions_for
                 revision = scoped(db, "revisions", project, body.expected_head)

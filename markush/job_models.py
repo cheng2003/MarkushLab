@@ -3,7 +3,7 @@ from . import stage1_assist
 from .chemistry import molecule
 from .job_consent import authorized_user
 from .linked_r_batch import CHAIN_AI_SETTING, classify_chain_cuts, linked_r_chain
-from .total_formula import same_formula
+from markush.formulas.total_formula import same_formula
 from .storage import decode
 
 

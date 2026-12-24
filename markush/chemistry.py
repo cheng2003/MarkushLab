@@ -1,5 +1,5 @@
 """Public chemistry API and ordered proposal passes. Keep the existing import paths for clients."""
-from . import chem_decomposition
+from .chem import decomposition as chem_decomposition
 import csv
 import io
 import json
@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from itertools import combinations, count, product
 from math import atan2, cos, hypot, pi, prod, sin
-from .term_semantics import (
+from markush.chem.term_semantics import (
     CH_SITE, CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain, absent_site,
     remove_vacant, validate_ch_sites,
 )
@@ -20,8 +20,8 @@ from rdkit.Chem import rdFMCS, rdRGroupDecomposition as rgd
 from rdkit.Chem.Draw import rdMolDraw2D
 from rdkit.Chem.Scaffolds import MurckoScaffold
 from rdkit.Geometry import Point2D
-from .chem_input import MAX_ROWS, MOLECULE_ID_HEADERS, molecule, identity, import_csv, validate_molecule_rows
-from .chem_sites import (
+from markush.chem.inputs import MAX_ROWS, MOLECULE_ID_HEADERS, molecule, identity, import_csv, validate_molecule_rows
+from markush.chem.sites import (
     ATOM_VALUES, ELEMENT_VALUES, ATOM_VARIABLE, LINKED_R_VALUE, x1_atom, atom_variable_count,
     atom_variable_positions, is_atom_variable, set_x1_element, validate_core_components, labels,
     attachment_bond_types, FULLWIDTH_SMILES, RING_LABEL, CUSTOM_VAR_LABEL, CHAIN_LENGTH_LABEL,
@@ -31,20 +31,20 @@ from .chem_sites import (
     draft_attachment_atoms, validate_draft_site_names as _validate_draft_site_names,
     draft_formula_molfile_to_smiles, validated_formula_smiles,
 )
-from .chem_links import (
+from markush.chem.links import (
     linked_r_layout, linked_scaffold_notes, split_linked_r_values, linked_r_outer_bonds, DIRECT_BONDS,
     direct_bond_type, LinkedValueMismatch, validate_linked_r_values, cut_linked_r_sites,
     validate_draft_structure,
 )
-from .chem_rebuild import (
+from markush.chem.rebuild import (
     rebuild, ASSIGNMENT_TERM, DIRECT_ASSIGNMENT_TERMS, zip_direct_fragments as _zip_direct_fragments,
     ChainDomainError, validate_chain_terms, rebuild_molecule,
 )
-from .chem_coverage import MAX_COMBINATIONS, coverage
-from .chem_decomposition import (
+from markush.chem.coverage import MAX_COMBINATIONS, coverage
+from markush.chem.decomposition import (
     fold_constant_substituents, scaffold, instantiate_chain_sites as _instantiate_chain_sites,
 )
-from .chem_candidates import (
+from markush.chem.candidates import (
     MAX_CROSS_SERIES_TRIALS, MAX_ATOM_VARIABLE_TRIALS, MAX_BRANCH_TRIALS, MAX_REFINEMENT_SEEDS,
     MAX_BONDS_FOR_TWO_CUTS, MAX_BRIDGE_TRIALS, MAX_OPTIONAL_SITE_TRIALS, PROBE_ISOTOPES, DUMMY_ATOM,
     POLAR_ATOM, validate_candidates, fixed_candidates, retain_verified_partition, ring_atom_systems,
@@ -52,12 +52,12 @@ from .chem_candidates import (
     probe_carbons, attachment_anchor_fragments, variable_anchors, atom_variable_candidates, bridge_cut_pairs,
     bridge_signatures, bridge_candidates, merge_bridges as _merge_bridges,
 )
-from .chem_refinement import (
+from markush.chem.refinement import (
     split_at_consistent_sites, optional_site_candidates, shortened_ring_cores,
     refine_weak_ring_groups, separate_verified_groups, add_variable_branch,
     keep_distinct_aryl_structures,
 )
-from .chem_depiction import (
+from markush.chem.depiction import (
     prepare_formula_layout, draft_figure_molfile_with_labels, draft_figure_molfile, format_svg_variable_label,
     draw_variable_labels, FRAGMENT_CUT_FRACTION, substituent_variable_label, prepare_substituent_depiction,
     fragment_endpoint_order, draw_substituent, ring_labels, ring_label_boxes,
@@ -85,7 +85,7 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
 
 
 def propose(records, *, passes=None, trace=None, progress=None):
-    from .shared_layout import absorb_fixed_structures, compact_verified_layouts
+    from markush.formulas.shared_layout import absorb_fixed_structures, compact_verified_layouts
 
     def report(text, completed):
         if progress:

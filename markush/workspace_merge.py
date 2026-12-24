@@ -7,10 +7,10 @@ from fastapi import Depends, HTTPException
 
 from . import structure_locks
 from .contracts import Revision, Strict
-from .formula_hierarchy import plan_hierarchy
+from markush.formulas.hierarchy import plan_hierarchy
 from .stage1_changes import Stage1Conflict, normalize_evidence, summarize_change
 from .stage1_decisions import decisions_for
-from .stage1_drawing import _eligible, history_for
+from markush.substituents.drawing.catalog import _eligible, history_for
 from .stage1_validation import consistent_reference
 from .storage import encode, fingerprint
 from .work import calculate

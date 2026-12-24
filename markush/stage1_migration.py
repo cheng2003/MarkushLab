@@ -1,8 +1,8 @@
 """Account for inherited limitations independently of input reconstruction."""
 from dataclasses import dataclass, field
 
-from .fragment_split import prune_group_sub_definitions
-from .site_mapping import migrate_definitions
+from markush.substituents.fragments.split import prune_group_sub_definitions
+from markush.substituents.matching.site_mapping import migrate_definitions
 from .stage1_mutations import unresolved_limits
 
 

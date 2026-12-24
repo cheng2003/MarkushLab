@@ -60,3 +60,15 @@ flowchart TD
 ## 演进原则
 
 从入口跟到具体业务，再到独立计算。历史上兼有路由和业务的模块先按行为分层，新增纯计算不导入 HTTP、模型或持久化。移动公开函数要检验旧导入是否仍指向同一个实现，特别是运行时替换和模块缓存。路径调整不得改变 URL、数据库、JSON、命令参数、资源定位或请求模型标识。前端按页面和功能归属拆分，跨页共享控件不依赖具体业务页面。
+
+## 业务目录
+
+主入口保持稳定。旧 Python 模块名由 `markush/_compat` 里的轻量转发按需解析，与新调用共享模块对象。只在已确认外部脚本、历史工具和安装入口都完成迁移后撤除。
+
+- [chem](../markush/chem/__init__.py) 负责化学输入、位点、分解和逐号覆盖。
+- [formulas](../markush/formulas/__init__.py) 负责通式、母核、拓扑与变量命名。
+- [formulas/designs](../markush/formulas/designs/__init__.py) 负责设计起点、候选试算和方案比较。
+- [substituents/matching](../markush/substituents/matching/__init__.py) 负责匹配、对称、成环与切口约束。
+- [substituents/fragments](../markush/substituents/fragments/__init__.py) 负责完整片段提取、分组、投影与批选。
+- [substituents/drawing](../markush/substituents/drawing/__init__.py) 负责手绘匹配、示教、诊断与暂存。
+- [substituents/review](../markush/substituents/review/__init__.py) 负责已保存版本的核对、证据、切口和恢复。
