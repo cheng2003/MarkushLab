@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from ...chemistry import atom_variable_count, chain_length_sites, core_site_labels, linked_r_layout, molecule
-from ...stage1_mutations import term_key
+from markush.revisions.mutations import term_key
 from ...export import short_substituent_name
 from ...storage import encode, fingerprint
 from .joint_values import source_ring

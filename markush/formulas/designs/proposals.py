@@ -5,14 +5,15 @@ from time import monotonic
 from rdkit import Chem
 
 from markush.substituents.drawing import catalog as stage1_drawing
-from markush import structure_locks, workbuddy_sdk
+from markush.revisions import structure_locks
+from markush import workbuddy_sdk
 from markush.chemistry import atom_variable_positions, core_site_labels, molecule, validated_formula_smiles
 from .boundaries import boundaries
 from markush.substituents.fragments.quality import fragment_profile
 from .series import domain as _domain, continue_series
 from markush.formulas.selection import selection_candidate, split_selection
 from markush.substituents.matching.candidates import solve_rows, suggest_missing_site
-from markush.stage1_changes import Stage1Conflict
+from markush.revisions.changes import Stage1Conflict
 from markush.workspace_advice import can_advise, request_advice
 from markush.storage import encode, fingerprint
 

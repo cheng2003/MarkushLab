@@ -1,1 +1,1 @@
-"""HTTP endpoints for drawing and revising Stage 1 drafts."""
+"""Legacy names for the formula API. New callers use markush.api.formulas."""

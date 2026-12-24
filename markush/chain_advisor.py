@@ -11,7 +11,7 @@ from .chain_tools import CutTools
 from markush.substituents.matching.cut_preferences import (INTERPRETABLE, available_conditions, check_preference, fact_conditions, fact_grounded,
                               needs_separate_choices, site_instruction,
                               site_names, verify_interpretation)
-from .stage1_mutations import combo_key
+from markush.revisions.mutations import combo_key
 
 MAX_ROUNDS = 3
 MAX_TRIALS = 5

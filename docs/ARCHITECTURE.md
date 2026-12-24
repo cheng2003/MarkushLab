@@ -72,3 +72,8 @@ flowchart TD
 - [substituents/fragments](../markush/substituents/fragments/__init__.py) 负责完整片段提取、分组、投影与批选。
 - [substituents/drawing](../markush/substituents/drawing/__init__.py) 负责手绘匹配、示教、诊断与暂存。
 - [substituents/review](../markush/substituents/review/__init__.py) 负责已保存版本的核对、证据、切口和恢复。
+- [projects](../markush/projects/__init__.py) 负责项目、导入、成员、导航和反馈。
+- [api](../markush/api/__init__.py) 负责跨模块的 HTTP 接口和通式相关请求。
+- [revisions](../markush/revisions/__init__.py) 负责版本校验、决策复用和写入边界。
+- [jobs](../markush/jobs/__init__.py) 负责后台任务、进度与授权。
+- [infrastructure](../markush/infrastructure/__init__.py) 负责数据归档和恢复。

@@ -1,14 +1,14 @@
 """Read-only first-drawing coordinator. All picks still pass the normal preview and commit path."""
 from time import monotonic
 
-from .stage1_changes import Stage1Conflict
+from markush.revisions.changes import Stage1Conflict
 
 from .chain_advisor import MAX_TRIALS
 from markush.substituents.matching.cut_preferences import check_preference, needs_separate_choices, site_instruction
 from .contracts import DrawingComparison, DrawingPreview
 from markush.substituents.drawing.catalog import trial_plan
 from markush.substituents.drawing.rules import MAX_OPTION_CHECKS, shared_questions
-from .stage1_validation import clean_stage1
+from markush.revisions.validation import clean_stage1
 
 
 def _lessons(trial):

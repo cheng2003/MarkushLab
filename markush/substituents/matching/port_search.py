@@ -6,7 +6,7 @@ from rdkit import Chem
 
 from markush.chemistry import LINKED_R_VALUE, is_atom_variable, molecule, split_linked_r_values
 from .site_equivalence import _projected, _sibling_sets, branch_rank, free_permutations
-from markush.stage1_mutations import combo_key
+from markush.revisions.mutations import combo_key
 
 
 def _branch(mol, matched, anchor, index):

@@ -7,7 +7,7 @@ from markush.substituents.fragments.choices import _mapped_source, _partition
 from markush.substituents.fragments.index import saved_index
 from markush.substituents.fragments.projection import regions
 from ...storage import encode, fingerprint
-from ...stage1_mutations import term_key
+from markush.revisions.mutations import term_key
 
 
 def _order(names):

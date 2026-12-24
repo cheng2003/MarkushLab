@@ -1,12 +1,12 @@
 """Compare and explicitly teach whole-batch recuts of a verified two-site split."""
-from markush.stage1_changes import Stage1Conflict
+from markush.revisions.changes import Stage1Conflict
 
 from markush.chemistry import atom_variable_count, core_site_labels, labels, molecule, rebuild, split_linked_r_values
 from markush.contracts import DrawingChoice
 from markush.linked_r_batch import (hydrogen_cut_pairs, skip_linker, linked_r_chain,
                              remerge_linked_r_assignments)
 from .catalog import assignment_owner, drawing_key, make_plan, same_formula
-from markush.stage1_mutations import combo_key, term_key
+from markush.revisions.mutations import combo_key, term_key
 
 
 MAX_COMPARE_ROWS = 64

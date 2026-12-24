@@ -11,7 +11,7 @@ from rdkit.Chem import rdFMCS
 from rdkit.Chem.rdFingerprintGenerator import GetMorganGenerator
 
 from markush.chemistry import molecule
-from markush.stage1_validation import consistent_reference
+from markush.revisions.validation import consistent_reference
 from markush.chem.term_semantics import CandidateSearchLimit
 from .topology_candidates import _columns, _draw, _element_class, _tick, _TrialLimit, _validate
 

@@ -7,12 +7,12 @@ from pydantic import Field
 
 from .assignment_trace import input_assignment_trace
 from markush.contracts import Strict
-from markush.stage1_changes import edit_alignment, normalize_evidence, summarize_change
-from markush.stage1_decisions import decisions_for
+from markush.revisions.changes import edit_alignment, normalize_evidence, summarize_change
+from markush.revisions.decisions import decisions_for
 from markush.substituents.matching.site_mapping import pair_groups
 from markush.substituents.drawing.catalog import (_eligible, _exceptions, _formula, catalog, drawing_context, drawing_key,
                              excluded_drawings, history_for, same_formula)
-from markush.stage1_mutations import combo_key
+from markush.revisions.mutations import combo_key
 from markush.storage import decode, encode, fingerprint
 from markush.work import calculate
 from .deferred import deferred_for

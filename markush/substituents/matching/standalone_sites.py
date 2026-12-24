@@ -16,7 +16,7 @@ from markush.chemistry import (
     rebuild,
     serialize_draft_mol,
 )
-from markush.stage1_mutations import combo_key
+from markush.revisions.mutations import combo_key
 from markush.chem.term_semantics import CandidateSearchLimit, ChemicalExclusion
 from markush.chem.links import LinkedValueMismatch, validate_linked_r_values
 from .linked_topology import variable_networks

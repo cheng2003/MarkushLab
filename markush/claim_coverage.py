@@ -50,7 +50,7 @@ def coverage_snapshot(db, project, revision, records):
         (project, revision["id"]),
     ).fetchone()
     result = decode(row["result"]) if row else None
-    from .stage1_validation import current_validation
+    from markush.revisions.validation import current_validation
     if result and ((revision["stage"] == 1 and not current_validation(result))
                    or any("structures" not in claim for claim in result["claim_ranges"])):
         return calculate(records, decode(revision["data"]), [], lambda _: None, alignment=result.get("alignment"))
@@ -184,7 +184,7 @@ def calculate(records, rules, prior, progress, *, alignment=None):
     if claim_problems:
         result["exact"] = False
     if stage_one:
-        from .stage1_validation import validate_stage1
+        from markush.revisions.validation import validate_stage1
 
         progress("逐分子核对变量、片段来源与成文范围")
         if alignment is not None:

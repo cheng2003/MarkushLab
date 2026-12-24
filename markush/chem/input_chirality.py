@@ -92,7 +92,7 @@ def retain_input_centers(product, core, key, evidence):
 
 def listed_products(group, evidence, expected):
     """Resolve a listed combination only within its own group and verified base graph."""
-    from markush.stage1_mutations import combo_key
+    from markush.revisions.mutations import combo_key
 
     rows = group["assignments"]
     index = {}

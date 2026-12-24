@@ -6,10 +6,10 @@ from pydantic import Field, StrictInt
 
 from .assignment_trace import input_assignment_trace
 from markush.contracts import DrawingChoice, DrawingPreview, Strict
-from markush.stage1_decisions import decisions_for
+from markush.revisions.decisions import decisions_for
 from markush.substituents.drawing.catalog import (_eligible, _formula, catalog, drawing_context, drawing_key,
                              history_for, same_formula, trial_plan)
-from markush.stage1_mutations import combo_key, term_key
+from markush.revisions.mutations import combo_key, term_key
 from markush.storage import encode, fingerprint
 from markush.workspace_advice import can_advise
 from markush.workspace_agent import advise, features, guard

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from markush.chemistry import core_site_labels
 from markush.substituents.matching.site_mapping import pair_groups, same_mapped_cut, site_map
 from markush.substituents.matching.candidates import solve_rows
-from markush.stage1_mutations import combo_key, term_key
+from markush.revisions.mutations import combo_key, term_key
 
 
 @dataclass

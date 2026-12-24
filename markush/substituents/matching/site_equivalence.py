@@ -8,7 +8,7 @@ from rdkit import Chem
 
 from markush.chemistry import (LINKED_R_VALUE, atom_variable_count, chain_length_sites, core_site_labels,
                         custom_variable_label, is_atom_variable, molecule, rebuild)
-from markush.stage1_mutations import combo_key, term_key
+from markush.revisions.mutations import combo_key, term_key
 from .adjacent_rings import interchangeable_pairs, orientation_key
 
 

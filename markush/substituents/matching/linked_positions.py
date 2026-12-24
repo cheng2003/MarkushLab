@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from rdkit import Chem, rdBase
 from markush.ai_preview import checkpoint
-from markush.stage1_mutations import combo_key
+from markush.revisions.mutations import combo_key
 from markush.chemistry import (
     atom_variable_count, core_site_labels, molecule, rebuild, ring_atom_systems, split_linked_r_values,
 )

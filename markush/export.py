@@ -1937,7 +1937,7 @@ def add_coverage_summary(doc, result):
 
 
 def add_stage1_document(doc, revision, rules, result, draw):
-    from .stage1_validation import clean_stage1
+    from markush.revisions.validation import clean_stage1
 
     draft = stage1_draft(rules)
     content = stage1_claim_body(rules, draft)

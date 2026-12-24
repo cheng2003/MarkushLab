@@ -3,19 +3,19 @@ from time import monotonic
 from .chemdraw import EditableFigures, word_available
 from .export import draft_docx
 from .word_delivery import render_word, word_attachment
-from .stage1_commit import Stage1Commits
+from markush.revisions.commit import Stage1Commits
 from .managed_agents import available as workbuddy_api_available
-from .stage1_assessments import Stage1Assessments
-from .project_access import (
+from markush.revisions.assessments import Stage1Assessments
+from markush.projects.access import (
     missing, access, scoped, evidence_rows, layering_enabled_for, require_layering_access, _ACTIONS,
     action_access,
 )
-from .revision_queries import (
+from markush.revisions.queries import (
     job_view, _formula_job_view, _cached_stage1_preview, validation_summary, grouping_check,
     group_has_variables, revision_scheme, stage1_scheme_tracks, grouped_stage1_reference,
     version_view, check_review_text, revision_comparison, review_note,
 )
-from .stage1_api.edits import update_group_fragment_references
+from markush.api.formulas.edits import update_group_fragment_references
 
 
 def checked_draft_docx(*args, chemdraw=False, image_fallback=False, **kwargs):
@@ -24,26 +24,26 @@ def checked_draft_docx(*args, chemdraw=False, image_fallback=False, **kwargs):
 
 
 def install_routes(api, store, worker, current):
-    from .feedback import install_feedback
+    from markush.projects.feedback import install_feedback
     from .layering import install_layering
     from .materials import install_materials
     from .prior_art import install_prior_art
     from .review import install_review as install_layer_review
-    from .project_api import install_projects
-    from .batch_api import install_batches
-    from .revision_api import install_revisions
-    from .revision_delivery import install_delivery
+    from markush.api.projects import install_projects
+    from markush.api.batches import install_batches
+    from markush.api.revisions import install_revisions
+    from markush.api.delivery import install_delivery
     from .chain_advisor import LocalTrialCache
-    from .stage1_api.drawing import drawing_router
-    from .stage1_api.edits import Stage1Edits, edit_router
-    from .stage1_api.formulas import editable_stage1_rules, formula_router, total_formula_job
-    from .stage1_api.linked import linked_router
-    from .workspace import install_workspace
-    from .workspace_compare import install_compare
+    from markush.api.formulas.drawing import drawing_router
+    from markush.api.formulas.edits import Stage1Edits, edit_router
+    from markush.api.formulas.schemes import editable_stage1_rules, formula_router, total_formula_job
+    from markush.api.formulas.linked import linked_router
+    from markush.projects.navigation import install_workspace
+    from markush.api.design_comparison import install_compare
     from markush.substituents.review.cut_preview import install_cuts
     from markush.substituents.review.handlers import install_review as install_variable_review
     from markush.substituents.review.assignments import install_assignments
-    from .workspace_merge import install_merge
+    from markush.api.formula_merge import install_merge
     from .workspace_manuscript import install_manuscript
 
     assessments = Stage1Assessments()

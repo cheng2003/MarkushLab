@@ -6,8 +6,8 @@ from markush.ai_preview import checkpoint
 from markush.chemistry import atom_variable_count, rebuild
 from .cut_preferences import site_names
 from .candidates import MAX_ROW_CHOICES
-from markush.stage1_changes import Stage1Conflict
-from markush.stage1_mutations import combo_key
+from markush.revisions.changes import Stage1Conflict
+from markush.revisions.mutations import combo_key
 from markush.formulas.variable_attachment import expand, scope_diagram
 
 # A fully checked result is required even if an earlier variant was unique.
@@ -41,7 +41,7 @@ def _collect(payload, rows, cases):
         group = concrete(payload["formula"],case)
         group.pop("attachment")
         if payload.get("pins"):
-            from markush.structure_locks import validate
+            from markush.revisions.structure_locks import validate
             try:
                 group_pins = [validate(pin,group) for pin in payload["pins"]]
             except (Stage1Conflict,ValueError) as exc:

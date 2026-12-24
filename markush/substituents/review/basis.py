@@ -1,9 +1,9 @@
 """Read one revision and the evidence that belongs to it in the caller's transaction."""
 from ...chemistry import linked_r_layout, molecule
-from ...stage1_commit import completed_coverage
-from ...stage1_decisions import decisions_for
+from markush.revisions.commit import completed_coverage
+from markush.revisions.decisions import decisions_for
 from markush.substituents.drawing.catalog import drawing_key, history_for
-from ...stage1_mutations import combo_key
+from markush.revisions.mutations import combo_key
 from ...storage import decode
 from .deferred import checked_with_evidence
 from .stereo import stereo_preference

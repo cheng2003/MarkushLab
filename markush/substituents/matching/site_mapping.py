@@ -12,7 +12,7 @@ from markush.chemistry import (ATOM_VARIABLE, ELEMENT_VALUES, LINKED_R_VALUE, at
 from markush.contracts import SubDefinition
 from markush.substituents.fragments.split import (site_fragments_in_group, named_sub_definition, sub_definition_sources,
                              sub_definition_status, sub_variable_name)
-from markush.stage1_mutations import combo_key, remap_ports, term_key
+from markush.revisions.mutations import combo_key, remap_ports, term_key
 from markush.chem.term_semantics import absent_site
 
 

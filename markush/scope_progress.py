@@ -2,13 +2,13 @@
 from dataclasses import dataclass, field
 import zlib
 
-from .stage1_changes import Stage1Conflict
+from markush.revisions.changes import Stage1Conflict
 
 from .export import stage1_claim_body, stage1_draft
-from .stage1_assessments import assessment_identity
+from markush.revisions.assessments import assessment_identity
 from .stage1_scope import audit_stage1_scope
 from .stage1_text import rendered_digest
-from .stage1_validation import current_validation, scope_status
+from markush.revisions.validation import current_validation, scope_status
 from .storage import decode, digest, encode, now, uid
 
 # Each request is one short, interruptible unit of work. Only the server

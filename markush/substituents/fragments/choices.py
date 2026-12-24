@@ -9,8 +9,8 @@ from markush.substituents.review.assignment_trace import _trace_assignment
 from markush.chemistry import linked_r_layout, molecule
 from markush.substituents.matching.cut_preferences import check_preference
 from .index import SCHEMA, fragment_index
-from markush.stage1_changes import Stage1Conflict
-from markush.stage1_mutations import combo_key
+from markush.revisions.changes import Stage1Conflict
+from markush.revisions.mutations import combo_key
 from markush.storage import encode, fingerprint
 
 

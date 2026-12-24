@@ -21,7 +21,7 @@ from markush.chemistry import (
 from markush.substituents.fragments.split import child_ownership_query, trace_sub_definitions
 from markush.substituents.matching.local_symmetry import equivalent_hydrogen_anchors, equivalent_local_terms
 from .partial_evidence import read_partial_evidence
-from markush.stage1_mutations import combo_key
+from markush.revisions.mutations import combo_key
 
 MAX_ALIGNMENTS = 1024
 

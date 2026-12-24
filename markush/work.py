@@ -10,20 +10,20 @@ from .claim_coverage import (
     calculate, compare_prior, coverage_snapshot, groups_for_claim, independent_expanded, range_comparison,
     structure_delta,
 )
-from .job_consent import authorized_user, revoke_pending
+from markush.jobs.consent import authorized_user, revoke_pending
 from .linked_r_batch import CHAIN_AI_JOB
 from .ocr import recognize_pages
-from .progress import start_timing, update_timing
+from markush.jobs.progress import start_timing, update_timing
 from markush.formulas.total_formula import propose_total_formula
 from .storage import decode, encode, save_revision
-from . import job_structures, job_documents, job_models
-from .job_documents import (
+from .jobs import structures as job_structures, documents as job_documents, models as job_models
+from markush.jobs.documents import (
     CLAIM, EXAMPLE, MAX_PAGES, EXCERPT_LIMIT, evidence_chunks, page_sections, vision_replacements,
     parse_document, reindex_case_documents, replace_pdf_evidence, prioritize_ocr_waves,
     infer_document_language, DocumentResult,
 )
-from .job_models import active_chain_draft, UPPER_LAYERING_JOB
-from .job_structures import save_first_groups, enqueue_total_formula, verified_formula_for_input
+from markush.jobs.models import active_chain_draft, UPPER_LAYERING_JOB
+from markush.jobs.structures import save_first_groups, enqueue_total_formula, verified_formula_for_input
 
 
 log = logging.getLogger(__name__)

@@ -7,7 +7,7 @@ from markush.chemistry import atom_variable_count, core_site_labels, molecule, x
 from markush.substituents.matching.candidates import scaffold_query
 from markush.storage import encode, fingerprint
 from markush.formulas.total_formula import propose_total_formula
-from markush.workspace_compare import align, recommend, valid_rows, Selection, Experiment
+from markush.api.design_comparison import align, recommend, valid_rows, Selection, Experiment
 from .proposals import experiment, evaluate
 
 

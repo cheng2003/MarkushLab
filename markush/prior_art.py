@@ -3,7 +3,7 @@ from fastapi import Depends, HTTPException
 from . import contracts as c
 from .chemistry import atom_variable_count, rebuild
 from .export import stage1_draft
-from .project_access import action_access, evidence_rows, scoped
+from markush.projects.access import action_access, evidence_rows, scoped
 from .storage import decode, digest, encode, save_revision
 from .work import calculate, compare_prior, coverage_snapshot, groups_for_claim, range_comparison
 

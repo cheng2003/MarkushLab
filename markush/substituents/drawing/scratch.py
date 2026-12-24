@@ -2,8 +2,8 @@
 from typing import get_args
 
 from markush.contracts import DesignMode, DrawingScratch
-from markush.stage1_changes import Stage1Conflict
-from markush.stage1_decisions import decisions_for
+from markush.revisions.changes import Stage1Conflict
+from markush.revisions.decisions import decisions_for
 from .catalog import catalog_version, drawing_context, history_for
 from markush.storage import decode, encode, enqueue, fingerprint, now, uid
 

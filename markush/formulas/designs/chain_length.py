@@ -5,7 +5,7 @@ from markush.chemistry import (atom_variable_count, chain_length_sites, core_sit
                         linked_r_layout, molecule, rebuild)
 from markush.formulas.selection import selection_candidate
 from markush.substituents.matching.candidates import MAX_GAP_ROWS, solve_rows
-from markush.stage1_mutations import combo_key
+from markush.revisions.mutations import combo_key
 from .proposals import chain_segments
 
 

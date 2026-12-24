@@ -7,7 +7,7 @@ from pydantic import Field
 from rdkit import Chem, rdBase
 
 from ..contracts import Strict
-from .. import structure_locks
+from markush.revisions import structure_locks
 from ..chemistry import (CUSTOM_VAR_LABEL, draft_attachment_atoms, draft_smiles_molecule,
                          parse_chain_length_label, read_molfile_with_custom_labels,
                          serialize_draft_mol, site_display_name, validated_formula_smiles)

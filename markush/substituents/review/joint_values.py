@@ -4,7 +4,7 @@ from collections import defaultdict
 from rdkit import Chem
 
 from ...chemistry import LINKED_R_VALUE, core_site_labels, is_atom_variable, molecule
-from ...stage1_mutations import term_key
+from markush.revisions.mutations import term_key
 from markush.substituents.matching.adjacent_rings import adjacent_pair, adjacent_ring, orientation_key, source_product
 
 

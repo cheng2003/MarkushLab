@@ -8,9 +8,9 @@ from markush.contracts import DrawingChoice
 from markush.substituents.matching.cut_preferences import check_preference, needs_separate_choices, preference_veto, site_instruction
 from markush.substituents.matching.cut_rules import lesson_boundary
 from .rules import measure_options
-from markush.stage1_changes import Stage1Conflict
+from markush.revisions.changes import Stage1Conflict
 from .catalog import batch_sources, resolve_choices, trial_plan
-from markush.stage1_validation import verified_cut_plan
+from markush.revisions.validation import verified_cut_plan
 from markush.storage import encode
 from markush.workspace_advice import request_advice
 

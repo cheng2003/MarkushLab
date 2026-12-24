@@ -7,7 +7,7 @@ from . import contracts as c
 from .chemdraw import EditableFigures, word_available
 from .export import fragment_sites, stage1_claim_body, stage1_draft, upper_draft_docx
 from .generalization import default_rule_config, generalize_rules, load_rule_config, save_rule_config, validate_rule_config
-from .project_access import access, action_access, evidence_rows, require_layering_access, scoped
+from markush.projects.access import access, action_access, evidence_rows, require_layering_access, scoped
 from .word_delivery import render_word, word_attachment
 from .storage import audit, decode, encode, fingerprint, now, save_revision
 from .work import calculate, coverage_snapshot, groups_for_claim, independent_expanded, range_comparison

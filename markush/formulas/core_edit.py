@@ -13,10 +13,10 @@ from markush.linked_r_batch import (apply_position_split, auto_split_linked_r, c
 from markush.substituents.matching.linked_graph import update_linked_graph
 from markush.substituents.review.partial_evidence import attach_partial_evidence, read_partial_evidence
 from markush.substituents.matching.site_mapping import LinkedMapping, remap_terms, site_map, terminal_expansion
-from markush.stage1_changes import edit_alignment, normalize_evidence, summarize_change
-from markush.stage1_lineage import Lineage, remember_cut, source_for
-from markush.stage1_migration import Migration
-from markush.stage1_mutations import combo_key, inherited_limit_owners, migrate_limits
+from markush.revisions.changes import edit_alignment, normalize_evidence, summarize_change
+from markush.revisions.lineage import Lineage, remember_cut, source_for
+from markush.revisions.constraint_transfer import Migration
+from markush.revisions.mutations import combo_key, inherited_limit_owners, migrate_limits
 from markush.substituents.matching.candidates import concrete_core, possible_absences, solve_rows, split_concrete
 
 

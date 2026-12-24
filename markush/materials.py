@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from . import contracts as c, pdf_vision
 from .chemistry import identity, molecule
 from .pdf_quality import PDF_TEXT_VERSION
-from .project_access import access, evidence_rows, missing, scoped
+from markush.projects.access import access, evidence_rows, missing, scoped
 from .storage import add_evidence, audit, decode, encode, enqueue, now, reusable_guidance, tokens, uid
 
 MAX_PDF = 250 * 1024 * 1024

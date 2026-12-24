@@ -140,7 +140,7 @@ def _one(row, formula, base, options, reason):
         if row["id"] in (formula.get("partial_evidence") or {}):
             raise Unresolved("partial_evidence")
         if formula.get("combinations") is not None:
-            from markush.stage1_mutations import combo_key
+            from markush.revisions.mutations import combo_key
             if not any(combo_key(parts) == combo_key(c) for c in formula["combinations"]):
                 raise Unresolved("out_of_scope")
         if formula.get("sub_definitions"):

@@ -136,7 +136,7 @@ def instantiate_chain_sites(core, chain_choices, layout):
 def decompose_chain_length_core(records, core_text, *, name="系列", selected_ids=None,
                                 x_sites=0, atom_choices=None, max_trials=64, collect_choices=False, join=rebuild, search=None):
     """Keep every verified allocation until the length search proves uniqueness."""
-    from markush.stage1_mutations import combo_key
+    from markush.revisions.mutations import combo_key
 
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:

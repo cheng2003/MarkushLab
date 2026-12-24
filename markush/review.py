@@ -14,7 +14,7 @@ from .export import claim_content, fragment_sites
 from .generalization import generalize_rules, load_rule_config
 from .layering import program_layering
 from .pdf_quality import ocr_needs_vision_review
-from .project_access import access, action_access, evidence_rows, require_layering_access, scoped
+from markush.projects.access import access, action_access, evidence_rows, require_layering_access, scoped
 from .storage import audit, decode, encode, enqueue, now, uid
 from .upper_layering import (MAX_DEFINITIONS, case_claim_links, case_image_pages, case_images,
                              complete_definitions, option_values, select_definitions, upper_candidates, upper_case_ids)
@@ -337,7 +337,7 @@ def _validate_upper_request(store, project, revision_id, user, requested_model=N
         coverage = coverage_snapshot(db, project, base, records)
         if not coverage:
             raise HTTPException(409, "请先等待基础稿完成结构核算。")
-        from .stage1_validation import clean_stage1
+        from markush.revisions.validation import clean_stage1
         partial_base = not clean_stage1(coverage)
         approved = approved_documents(batch, store.root) if provider == "deepseek" else None
         if provider == "deepseek" and not deepseek_available(batch, store.root):

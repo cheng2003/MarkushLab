@@ -7,7 +7,7 @@ from markush.substituents.review.assignment_trace import input_assignment_trace
 from markush.chemistry import molecule
 from markush.substituents.matching.linked_solver import chain_sites
 from markush.substituents.matching.linked_topology import linked_r_components
-from markush.stage1_changes import Stage1Conflict
+from markush.revisions.changes import Stage1Conflict
 
 _COLORS = ("#57cfa5", "#83adff", "#f8bf5e", "#c4a3f6", "#eb93bb", "#8dd4df", "#b2d764")
 

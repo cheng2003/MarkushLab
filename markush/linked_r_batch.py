@@ -11,7 +11,7 @@ from rdkit import Chem, rdBase
 from . import workbuddy_sdk
 from .model_policy import deepseek_key
 from .ai_preview import checkpoint, set_stage
-from .stage1_mutations import apply_linked_edit, combo_key
+from markush.revisions.mutations import apply_linked_edit, combo_key
 from markush.chem.term_semantics import CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain
 from .chemistry import (
     atom_variable_count, core_site_labels, linked_r_layout, molecule, rebuild, ring_atom_systems,

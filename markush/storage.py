@@ -302,9 +302,9 @@ def _inherit_revision(db, project, identifier, rules, records, action, outcome, 
     # Locks and decisions always follow the parent. Restored teaching may come
     # from a different revision of the same batch, including a blank snapshot.
     if rules["stage"] == 1 and (rules["parent_id"] or decision_change or teaching or structure_add or structure_release):
-        from .stage1_decisions import inherit_decisions
+        from markush.revisions.decisions import inherit_decisions
         from markush.substituents.drawing.catalog import inherit_teaching
-        from . import structure_locks
+        from .revisions import structure_locks
         parent = inherit_decisions(db, project, identifier, rules, records, outcome, decision_change, lock_proof,
                                    restoring=action == "revision.restore")
         lesson_source = parent

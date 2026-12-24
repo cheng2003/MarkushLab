@@ -17,7 +17,7 @@ from markush.substituents.matching.linked_solver import (NonIndependentFragment,
                             single_anchor_fragment, skip_linker, verified_cut)
 from markush.substituents.matching.linked_topology import linked_r_chain, linked_r_components
 from markush.substituents.matching.candidates import MAX_ROW_CHOICES, solve_rows
-from markush.stage1_mutations import combo_key, remap_ports
+from markush.revisions.mutations import combo_key, remap_ports
 from markush.chem.term_semantics import CandidateSearchLimit, ReconstructionUncertain
 
 

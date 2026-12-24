@@ -2,7 +2,7 @@
 from collections import defaultdict
 from time import monotonic
 
-from markush.stage1_changes import Stage1Conflict
+from markush.revisions.changes import Stage1Conflict
 
 from markush.chemistry import molecule, split_linked_r_values
 from markush.contracts import DrawingPreview
@@ -10,7 +10,7 @@ from markush.substituents.matching.cut_preferences import check_preference
 from markush.substituents.matching.cut_rules import atoms, crossing, trace
 from markush.linked_r_batch import linked_r_chain, chain_sites
 from .catalog import trial_plan
-from markush.stage1_validation import verified_cut_plan
+from markush.revisions.validation import verified_cut_plan
 
 
 MAX_OPTION_CHECKS = 600

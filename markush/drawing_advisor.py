@@ -2,7 +2,7 @@
 from collections import defaultdict
 from time import monotonic
 
-from .stage1_changes import Stage1Conflict
+from markush.revisions.changes import Stage1Conflict
 
 from .chain_tools import CutEvidence, POSITION_LABELS, describe_cut, cut_signature
 from .chemistry import split_linked_r_values
@@ -13,7 +13,7 @@ from markush.substituents.drawing.rules import (fact_vocabulary, match_options, 
                             teaching_conditions, teaching_picks)
 from markush.substituents.matching.candidates import MAX_ROW_CHOICES
 from markush.substituents.drawing.catalog import resolve_choices, history_protection, trial_plan
-from .stage1_validation import trial_summary, verified_cut_plan
+from markush.revisions.validation import trial_summary, verified_cut_plan
 
 
 def _menu(trial, focus):

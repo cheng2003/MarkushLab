@@ -666,7 +666,7 @@ def same_formula(first, second):
     if a.GetNumAtoms() != b.GetNumAtoms() or a.GetNumBonds() != b.GetNumBonds():
         return False
     if linked_r_layout(a) or linked_r_layout(b) or chain_length_sites(a) or chain_length_sites(b):
-        from markush.stage1_mutations import combo_key
+        from markush.revisions.mutations import combo_key
         if (first["core"] != second["core"] or atom_variable_count(first) != atom_variable_count(second)
                 or first.get("atom_choices") != second.get("atom_choices")):
             return False
@@ -733,7 +733,7 @@ def checked_total_candidate(records, group, alignment):
     if labelled:
         # Renumbering a variable can reallocate its internal ports. Start with
         # the same canonical traversal used when the old numbers are restored.
-        from markush.stage1_mutations import term_key
+        from markush.revisions.mutations import term_key
         group = {**group, "assignments": {key: [term_key(p) if LINKED_R_VALUE.fullmatch(p) else p for p in parts]
                                           for key, parts in group["assignments"].items()}}
     compact = group if labelled else fold_constant_substituents(group)

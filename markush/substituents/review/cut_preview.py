@@ -18,11 +18,11 @@ from markush.workspace_advice import can_advise
 from markush.workspace_agent import advise, features, guard
 from markush.formulas.designs.chain import extend, partition, segments, rooted_edges, propagate_tree
 from markush.storage import encode, fingerprint
-from markush.stage1_changes import edit_alignment, normalize_evidence, summarize_change
-from markush.stage1_decisions import decisions_for
+from markush.revisions.changes import edit_alignment, normalize_evidence, summarize_change
+from markush.revisions.decisions import decisions_for
 from markush.substituents.drawing.catalog import assignment_owner, drawing_key, history_for, _exceptions
-from markush import structure_locks
-from markush.stage1_mutations import combo_key
+from markush.revisions import structure_locks
+from markush.revisions.mutations import combo_key
 from markush.work import calculate
 
 

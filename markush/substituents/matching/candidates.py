@@ -14,7 +14,7 @@ from markush.chemistry import (ATOM_VARIABLE, DUMMY_ATOM, ELEMENT_VALUES, LINKED
                         serialize_draft_mol, set_x1_element, validated_formula_smiles, x1_atom)
 from markush.chem.term_semantics import (CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain,
                              absent_site, remove_vacant, vacant_endpoint)
-from markush.stage1_mutations import combo_key, remap_ports, term_key
+from markush.revisions.mutations import combo_key, remap_ports, term_key
 from markush.formulas.total_formula import MAX_SITES, find_placements, variable_template
 
 MAX_ROW_CHOICES = 64

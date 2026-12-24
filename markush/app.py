@@ -20,11 +20,11 @@ from .chemistry import (core_site_labels, draft_figure_molfile_with_labels, draf
 from markush.substituents.fragments.split import molfile_to_mapped_smiles
 from .formula_image import IMAGE_LIMIT, recognize_formula_image
 from .routes import install_routes
-from .stage1_api.previews import install_previews, preview_user
-from .stage1_api.selection import install_selection
+from markush.api.formulas.previews import install_previews, preview_user
+from markush.api.formulas.selection import install_selection
 from .model_policy import local_only
-from .stage1_changes import Stage1Conflict
-from .spreadsheet import molecule_template_xlsx
+from markush.revisions.changes import Stage1Conflict
+from markush.projects.spreadsheet import molecule_template_xlsx
 from .storage import LOCAL_PREVIEW_USER, Store, audit, digest, instance_lock, make_secret, now, uid, verify_password
 from .work import Worker
 from .workspace_advice import capabilities as workspace_agents
@@ -52,7 +52,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     async def lifespan(_):
         with instance_lock(store.root):
             store.initialize()
-            from .workspace import initialize
+            from markush.projects.navigation import initialize
             initialize(store)
             if local_preview:
                 with store.connection(write=True) as db:

@@ -94,7 +94,7 @@ def definition_graphics(claims, columns, fragments):
     from collections import Counter
     from .export import _direction_note, short_divalent_name
     from markush.substituents.review.joint_values import display_columns
-    from .stage1_mutations import term_key
+    from markush.revisions.mutations import term_key
     from markush.substituents.review.proof import display_value
 
     links, extras = {}, []

@@ -10,9 +10,9 @@ from markush.substituents.matching.cut_preferences import check_preference, site
 from markush.linked_r_batch import chain_pattern, chain_sites, linked_r_chain
 from markush.substituents.matching.site_mapping import LinkedMapping, TerminalExpansion, pair_groups, remap_terms, site_map, terminal_expansion
 from markush.substituents.matching.candidates import MAX_X_COMBINATIONS, drawing_positions, grouped_choices, multi_anchor_ports, solve_rows
-from markush.stage1_changes import Stage1Conflict, edit_alignment, normalize_evidence, summarize_change
-from markush.stage1_decisions import check_plan_constraints
-from markush.stage1_mutations import combo_key
+from markush.revisions.changes import Stage1Conflict, edit_alignment, normalize_evidence, summarize_change
+from markush.revisions.decisions import check_plan_constraints
+from markush.revisions.mutations import combo_key
 from markush.storage import decode, digest, encode
 
 DRAW_VERSION = 9  # Expanded linked-cut catalog. Never reuse a pre-expansion drawing job.
@@ -124,7 +124,7 @@ def history_protection(group, history):
 
 def check_switch_history(db, head, target):
     """Switching pointers has no inheritance step. Never reactivate a stale lesson."""
-    from markush.structure_locks import for_revision, public
+    from markush.revisions.structure_locks import for_revision, public
     if public(for_revision(db, head)) != public(for_revision(db, target)):
         raise Stage1Conflict("两个版本锁定的骨架不同。请先解除当前锁定，或在版本记录中恢复为新版本并核对。")
     current, other = history_for(db, head), history_for(db, target)
@@ -814,7 +814,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
 
 def preview_plans(batch, previous, records, prior, history, decisions, trial, body):
     """Offer combination limits only after independent revalidation of the exact same assignments."""
-    from markush.stage1_validation import clean_stage1, limit_paragraphs, stage1_preview
+    from markush.revisions.validation import clean_stage1, limit_paragraphs, stage1_preview
 
     plan = make_plan(batch,previous,records,prior,history,trial,body,decisions=decisions)
     plans = {"strict":plan}

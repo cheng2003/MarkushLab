@@ -12,9 +12,9 @@ from . import recovery as workspace_recovery
 from ...chemistry import (CHAIN_LENGTH_LABEL, CUSTOM_VAR_LABEL, _svg_ring_labels, atom_variable_count,
                           core_site_labels, draw_variable_labels, molecule, ring_labels, validated_formula_smiles)
 from ...contracts import Strict
-from ...stage1_api.selection import Choices
-from ...stage1_changes import edit_alignment, summarize_change
-from ...stage1_decisions import decisions_for
+from markush.api.formulas.selection import Choices
+from markush.revisions.changes import edit_alignment, summarize_change
+from markush.revisions.decisions import decisions_for
 from markush.formulas.names import available_r, occupied_names, variable_locations as name_positions
 from ...storage import audit, decode
 from ...work import calculate

@@ -9,8 +9,8 @@ from rdkit.Chem import rdFingerprintGenerator
 
 from markush.ai_preview import checkpoint
 from markush.chemistry import MAX_ROWS, molecule
-from markush.stage1_mutations import combo_key
-from markush.stage1_validation import consistent_reference
+from markush.revisions.mutations import combo_key
+from markush.revisions.validation import consistent_reference
 from .topology_candidates import _backbone, _branches, _validate, discover_topologies
 from .total_formula import checked_total_candidate
 

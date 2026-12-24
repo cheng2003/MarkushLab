@@ -8,7 +8,7 @@ from markush.chemistry import atom_variable_count, chain_length_sites, molecule
 from markush.contracts import Revision
 from markush.substituents.fragments.quality import fragment_profile
 from .design_variables import annotated_scope, mapping_differences, pendant_rings
-from markush.stage1_validation import clean_stage1, consistent_reference, stage1_preview
+from markush.revisions.validation import clean_stage1, consistent_reference, stage1_preview
 from markush.storage import digest, encode
 from .total_formula import (
     ALIGNMENT_VERSION, checked_total_candidate, formula_metrics, same_formula, search_templates,
@@ -111,7 +111,7 @@ def check_ownership(records, group, alignment):
     from markush.substituents.matching.candidates import solve_rows
     from markush.substituents.matching.site_equivalence import collapse
     from markush.substituents.matching.port_search import port_search
-    from markush.stage1_mutations import combo_key
+    from markush.revisions.mutations import combo_key
 
     provisional = set(alignment.get("provisional_ids", ()))
     # A canceled MCS does not establish maximality. Its partial mapping may

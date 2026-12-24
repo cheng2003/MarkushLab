@@ -9,7 +9,7 @@ from .linked_r_batch import (chain_split_plan, linked_r_chain, linked_r_graph, p
                              verify_chain_families)
 from markush.substituents.matching.linked_graph import graph_split_plan
 from markush.substituents.matching.candidates import linked_terms
-from .stage1_mutations import combo_key
+from markush.revisions.mutations import combo_key
 from markush.substituents.matching.repair import preview_repair, repair_group
 from markush.chem.term_semantics import absent_site
 

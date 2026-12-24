@@ -21,7 +21,7 @@ from markush.chemistry import (
 )
 from markush.linked_r_batch import (LinkedRForest, chain_sites, chain_split_plan, cut_review, linked_r_chain,
                              split_fragments, verified_cut)
-from markush.stage1_mutations import apply_linked_edit, migrate_limits
+from markush.revisions.mutations import apply_linked_edit, migrate_limits
 from markush.chem.term_semantics import CandidateSearchLimit, ReconstructionUncertain
 
 
