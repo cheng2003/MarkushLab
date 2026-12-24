@@ -107,7 +107,7 @@ class WordCheck:
                 rows.append(("".join(text), tuple(label for _, label in images[before:])))
         return rows, images
 
-    def verify(self, data, prefix, blocks):
+    def verify(self, data, prefix, blocks, supplement=()):
         try:
             with ZipFile(BytesIO(data)) as archive:
                 rows, images = self._read(archive)
@@ -119,5 +119,6 @@ class WordCheck:
         # paragraph after a table do not carry claims.
         intended = [(text.replace("\r", "").replace("\n", ""), labels)
                     for text, labels in _expected(prefix, blocks) if text or labels]
+        intended.extend(supplement)
         if rows != intended:
             raise ValueError("Word 正文的条款、取值、配对或图文顺序与预览不一致，无法导出。")

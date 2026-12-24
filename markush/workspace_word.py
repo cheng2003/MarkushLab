@@ -15,6 +15,8 @@ from .upper_layering import option_values
 from .workspace_word_audit import save_checked
 from .workspace_proof import verify_columns
 from .joint_values import display_columns
+from .workspace_fragments import selection
+from .workspace_fragment_word import append_definitions, append_fragments, definition_graphics, figure_value
 
 
 def verify_package(data, expected, paragraphs):
@@ -38,6 +40,7 @@ def render(view, sections, columns, blocks, *, editable=False):
     if editable and not view["word_available"]:
         raise HTTPException(409, "未检测到本机的 ChemDraw 对象导出组件，请选择图片版 Word。")
     verify_columns(view["variables"] if "definition" in sections else columns)
+    fragments = selection(view, columns, definition="definition" in sections) if sections & {"definition", "actual", "audit"} else ([], [])
     engine = view["engine"]
     figures = {f["label"]: f for f in engine["fragments"]}
     pattern = draft_word_variables(engine, figures.values(), engine["body"])
@@ -78,7 +81,7 @@ def render(view, sections, columns, blocks, *, editable=False):
     def paragraph(number):
         raw = engine["body"][number]
         block = texts[number]
-        value = block["text"]
+        value = block["text"] if block["manual"] else block.get("ring_reference", block["text"])
         parts = claim_display_parts(value, figures)
         rendered = {**raw, "text": value}
         if parts:
@@ -137,10 +140,14 @@ def render(view, sections, columns, blocks, *, editable=False):
             if value["display"]:
                 add_word_text(p, value["display"], pattern)
                 text += value["display"]
-            else:
+            if figure_value(value) and not (index and "actual" in sections):
                 tag = ("附表 " if index else "") + f"{column['key']}#{value['id']}"
-                picture(value.get("ring", {}).get("figure", value["value"]), tag, p=p)
+                picture(figure_value(value), tag, p=p)
                 text += tag
+            elif index and "actual" in sections and not value["display"]:
+                ref = f"见上文第 {i+1} 项"
+                p.add_run(ref)
+                text += ref
             if value["direction"] and (not common or i == len(column["values"])-1):
                 note = value["direction"]
                 if not note.startswith("（"):
@@ -191,6 +198,19 @@ def render(view, sections, columns, blocks, *, editable=False):
                         layered(block, column)
             if "actual" in sections and column["key"] in visible:
                 actual(visible[column["key"]])
+    start = len(doc.paragraphs)
+    supplement = []
+    if "definition" in sections:
+        links, graphics = definition_graphics(engine, view["variables"], fragments[0])
+        if (graphics != view["definition_graphics"]
+                or any(b.get("ring_reference") != links.get(i) for i, b in texts.items())):
+            raise ValueError("正文结构或成环引用与核对结果不一致，请重新读取。")
+        included = {c["key"] for c in shown} if sections & {"actual", "audit"} else set()
+        supplement = append_definitions(doc, draw, [g for g in graphics if g["key"] not in included])
+    supplement.extend(append_fragments(doc, draw, fragments))
+    for offset, (text, tags) in enumerate(supplement):
+        expected.extend(tags)
+        paragraphs.append((start+offset, text.replace("\ufffc", tags[0]) if tags else text))
     if "audit" in sections:
         if sections != {"audit"}:
             doc.add_page_break()
@@ -234,6 +254,9 @@ def render(view, sections, columns, blocks, *, editable=False):
         for row in view["rows"]:
             refs = [engine["structures"][c["group"]]["label"]+" "+c["label"]+f"（{n+1}）"
                     for c in shown for n, value in enumerate(c["values"]) if row["line"] in value["lines"]]
+            refs.extend(f"{f['reference']}（切法 {n}）" for f in fragments[0]
+                        for n, plan in enumerate(f["plans"], 1)
+                        if any(s["line"] == row["line"] for s in plan["sources"]))
             status = {"undo": "已撤回", "excluded": "已排除"}.get(
                 row.get("disposition"), audit_labels.get(row["status"], "待核对"))
             note = "，".join([status, row["wording"], *filter(None, row["reasons"])])
@@ -243,7 +266,7 @@ def render(view, sections, columns, blocks, *, editable=False):
                 cell.text = value or "—"
     data = save_checked(doc)
     if objects and expected:
-        data = objects.embed(data)
+        data = objects.checked_embed(data)
         verify_package(data, expected, paragraphs)
         return data, "chemdraw"
     verify_package(data, expected, paragraphs)

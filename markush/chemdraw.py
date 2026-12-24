@@ -1,4 +1,5 @@
 import io
+from hashlib import sha256
 import os
 import re
 import shutil
@@ -15,6 +16,7 @@ from rdkit.Chem import rdDepictor
 
 from .chemistry import (FRAGMENT_CUT_FRACTION, atom_variable_positions, linked_scaffold_notes,
                         prepare_formula_layout, prepare_substituent_depiction, site_display_name)
+from .cdx_audit import DrawingIntegrityError, read_fragment
 from .export import fragment_bond_points, fragment_inches, render_structure_png
 
 
@@ -236,20 +238,39 @@ def _check_variable_nodes(mol, x_sites, data):
     if len(nodes) != mol.GetNumAtoms() or not all(ids) or len(set(ids)) != len(ids):
         raise ValueError("ChemDraw 图的原子数或编号与通式不一致。")
     neighbours = {key: [] for key in ids}
+    indexed = {key: i for i, key in enumerate(ids)}
     for bond in root.iter("b"):
         begin, end = bond.get("B"), bond.get("E")
         if begin not in neighbours or end not in neighbours:
             raise ValueError("ChemDraw 图含有无法核实的连接位置。")
+        source = mol.GetBondBetweenAtoms(indexed[begin], indexed[end])
+        if not source:
+            raise ValueError("ChemDraw 图的连接与通式不一致。")
+        order = bond.get("Order", "1")
+        if (order not in ("1", "2", "1.5") if source.GetIsAromatic()
+                else order != str(int(source.GetBondTypeAsDouble()))):
+            raise ValueError("ChemDraw 图的键级与通式不一致。")
         neighbours[begin].append(end)
         neighbours[end].append(begin)
-    for site, atom in atom_variable_positions(mol, x_sites, drawing=True).items():
-        name = f"X{site}"
+    variables = {atom.GetIdx(): f"X{site}" for site, atom in
+                 atom_variable_positions(mol, x_sites, drawing=True).items()}
+    for atom in mol.GetAtoms():
         node = nodes[atom.GetIdx()]
         expected = [ids[a.GetIdx()] for a in atom.GetNeighbors()]
+        if sorted(neighbours[node.get("id")]) != sorted(expected):
+            raise ValueError("ChemDraw 图的连接位置与通式不一致。")
+        name = variables.get(atom.GetIdx())
+        if not name and atom.GetAtomicNum():
+            if (int(node.get("Element", "6")) != atom.GetAtomicNum()
+                    or int(node.get("Charge", "0")) != atom.GetFormalCharge()
+                    or int(node.get("Isotope", "0")) != atom.GetIsotope()):
+                raise ValueError("ChemDraw 图的元素、电荷或同位素与通式不一致。")
+            continue
+        if not name:
+            name = site_display_name(atom) if atom.GetAtomMapNum() else "*"
         if (node.get("NodeType") != "GenericNickname" or node.get("Element") != "0"
                 or node.get("GenericNickname") != name or list(node.itertext()) != [name]
-                or any(node.get(attr) for attr in ("Isotope", "Charge", "Radical", "NumHydrogens"))
-                or sorted(neighbours[node.get("id")]) != sorted(expected)):
+                or any(node.get(attr) for attr in ("Isotope", "Charge", "Radical", "NumHydrogens"))):
             raise ValueError(f"ChemDraw 图的 {name} 标号或连接位置与通式不一致。")
 
 
@@ -861,6 +882,8 @@ class EditableFigures:
     def __init__(self):
         self.files = []
         self._previews = {}
+        self._sources = {}
+        self._sealed = None
 
     def draw(self, doc, mol, width, height, inches, *, monochrome=False, x_sites=0, substituent=False,
              paragraph=None, legend="", description=""):
@@ -879,18 +902,29 @@ class EditableFigures:
         data = cdxml(mol, x_sites=x_sites, substituent=substituent, legend=legend,
                      anonymous_cuts=substituent,
                      inline_frame=(atom_pixels, px_w, px_h, inches*72/px_w) if atom_pixels else None)
-        if x_sites:
-            _check_variable_nodes(mol, x_sites, data)
+        if not substituent:
+            try:
+                _check_variable_nodes(mol, x_sites, data)
+            except (ValueError, ET.ParseError, RuntimeError) as exc:
+                raise DrawingIntegrityError(str(exc)) from exc
         width_pt = inches * 72.0
         height_pt = width_pt * (px_h / px_w) if px_w else inches * 72.0 * height / width
         marker = f"{self.marker_prefix}{len(self.files) + 1:04d}__"
         self.files.append((marker, data, inches, height_pt / 72.0))
         self._previews[marker] = (preview_png, width_pt, height_pt, description)
+        self._sources[marker] = (description, sha256(preview_png).digest(), Chem.Mol(mol) if substituent else None)
         if paragraph is None:
             paragraph = doc.add_paragraph()
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         paragraph.add_run(marker)
         return paragraph
+
+    def checked_embed(self, template):
+        self._sealed = None
+        data = self.embed(template)
+        if self._sealed != sha256(data).digest():
+            raise DrawingIntegrityError("Word 核对后内容发生变化，已停止导出。")
+        return data
 
     def embed(self, template):
         if not self.files:
@@ -898,10 +932,12 @@ class EditableFigures:
         with _EMBED_LOCK:
             try:
                 return self._embed(template)
-            except ValueError:
+            except DrawingIntegrityError:
                 raise
+            except ValueError as exc:
+                raise DrawingIntegrityError(str(exc)) from exc
             except Exception as exc:
-                raise ValueError("无法生成或核对 Word 中的 ChemDraw 结构图。") from exc
+                raise DrawingIntegrityError("无法生成或核对 Word 中的 ChemDraw 结构图。") from exc
 
     def _embed(self, template):
         try:
@@ -913,7 +949,7 @@ class EditableFigures:
         doc_root = LET.fromstring(entries["word/document.xml"])
         rels_root = LET.fromstring(entries["word/_rels/document.xml.rels"])
         ct_root = LET.fromstring(entries["[Content_Types].xml"])
-        audit = _EmbeddingAudit(doc_root)
+        audit = _EmbeddingAudit(doc_root, self._sources)
 
         existing_exts = {
             el.get("Extension", "").casefold()
@@ -993,6 +1029,7 @@ class EditableFigures:
                 target.writestr(name, content)
         result = out.getvalue()
         verify_word(result, len(self.files), _audit=audit)
+        self._sealed = sha256(result).digest()
         return result
 
     marker_prefix = "__MARKUSH_EDITABLE_FIGURE_"
@@ -1001,7 +1038,8 @@ class EditableFigures:
 class _EmbeddingAudit:
     """Compare the saved package with the template and the original in-memory assets."""
 
-    def __init__(self, template):
+    def __init__(self, template, sources):
+        self.sources = sources
         self.paragraphs = self._paragraphs(template, {})
         self.figures = {}
         self.parts = {}
@@ -1048,6 +1086,13 @@ class _EmbeddingAudit:
                     or ole.get("DrawAspect") != "Content" or image.get(rid) != img_rid
                     or shape.get("alt", "") != description):
                 raise ValueError("Word 结构图的描述、预览图或嵌入对象不匹配。")
+            source_tag, image_digest, original = self.sources[marker]
+            preview = archive.read("word/" + rels[img_rid].get("Target"))
+            if source_tag != description or sha256(preview).digest() != image_digest:
+                raise DrawingIntegrityError("Word 预览图与原始取值归属不一致。")
+            if original is not None:
+                embedded = archive.read("word/" + rels[ole.get(rid)].get("Target"))
+                read_fragment(read_cdx_stream(embedded), original)
             markers[obj] = marker
         if self._paragraphs(root, markers) != self.paragraphs:
             raise ValueError("Word 封装后的正文或结构图位置与模板不一致。")

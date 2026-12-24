@@ -60,7 +60,7 @@ def test_export_sections_and_conflicting_changes(lab):
     assert result.status_code == 200
     doc = Document(BytesIO(result.content))
     assert "甲基" in doc.paragraphs[-1].text and "在本实施方案中" not in doc.paragraphs[-1].text
-    assert len(doc.inline_shapes) == 2 and not doc.tables
+    assert len(doc.inline_shapes) == len(c["values"]) == 5 and not doc.tables
     all_sections = {**partial, "sections": list(SECTIONS)}
     result = client.post(url+"/word", json=all_sections)
     assert result.status_code == 200, result.text[:120]
@@ -73,7 +73,7 @@ def test_export_sections_and_conflicting_changes(lab):
     appendix = Document(BytesIO(audit.content))
     key = "".join(p.text for p in appendix.paragraphs)
     assert "实际取值索引" in key and "（1）甲基" in key and "（5）" in key
-    assert len(appendix.inline_shapes) == 2
+    assert len(appendix.inline_shapes) == len(c["values"]) == 5
     assert "R1（1）" in appendix.tables[0].rows[1].cells[3].text
     assert client.post(url+"/word", json={**partial, "variables": ["1/R42"]}).status_code == 400
     assert client.post(url+"/word", json={**partial, "sections": ["wrong"]}).status_code == 400

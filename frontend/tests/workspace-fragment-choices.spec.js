@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test'
 import {writeFile} from 'node:fs/promises'
+import {downloadWord} from './fixtures/project.js'
+import {openSavedDraft} from './fixtures/saved-draft.js'
+import {evidence} from './fixtures/fragment-evidence.js'
 import {createHash} from 'node:crypto'
 import { beginProvided, recognizeFormula } from './fixtures/workspace-import.js'
 
@@ -183,7 +186,7 @@ test('先锁定 012 再批选相反切口，撤销不影响已锁定行',async({
   test.setTimeout(150000)
   const values=sides.slice(0,12).map(s=>'Fc1cc(CCO)ccc1'+s)
   const response=page.waitForResponse(r=>r.url().endsWith('/drawing/fragment-choices'))
-  const {panel,issues,head,pick}=await open(page,info,values)
+  const {panel,issues,head,pick,root}=await open(page,info,values)
   const first=(await (await response).json()).fragments[0]
   const selected=first.cuts.find(c=>c.segments[0].atoms.length===1).options_by_id['012'][0]
   await panel.locator('.fc-source summary').click()
@@ -240,6 +243,34 @@ test('先锁定 012 再批选相反切口，撤销不影响已锁定行',async({
   expect(result.request().postDataJSON().fragment_picks[0].ids).not.toContain('012')
   expect((await result.json()).strict.drawing_summary.verified).toBe(12)
   expect(await head()).toBe(revision)
+  const applied=page.waitForResponse(r=>r.url().endsWith('/drawing/apply'))
+  await button(modal,'确认保存新版本').click({timeout:15000})
+  const next=(await (await applied).json()).revision_id
+  await expect(page.locator('.ws-table')).toBeVisible()
+  await page.reload()
+  expect(await head()).toBe(next)
+  const review=await (await page.request.get(root+'/revisions/'+next+'/workspace/variables')).json()
+  await writeFile(info.outputPath('twelve-review.json'),JSON.stringify(review))
+  const items=review.fragment_sets
+  expect(items).toHaveLength(1)
+  expect(items[0].plans.map(p=>p.sources.length)).toEqual([11,1])
+  expect(items[0].plans[1].sources[0]).toMatchObject({id:'012',locked:true,atoms:[[4],[5,6]],bonds:[4]})
+  await evidence(page,info,'twelve-matrix',page,items)
+  await button(page,'取代基汇总与去重').click()
+  await evidence(page,info,'twelve-summary',page,items)
+  await button(page,'按化合物').click()
+  for(const [file,label,title] of [['sources','导出取代基来源表',/^下载来源表 Word/],['actual','导出具体取代基',/^下载具体取代基 Word/]]){
+    await button(page,label).click()
+    const dialog=page.getByRole('dialog')
+    await evidence(page,info,'twelve-'+file,dialog,items)
+    const doc=await downloadWord(page,dialog.getByRole('button',{name:title}))
+    await doc.saveAs(info.outputPath('twelve-'+file+'.docx'))
+    await button(dialog,'返回核对').click()
+  }
+  await openSavedDraft(page)
+  await evidence(page,info,'twelve-preview',page.locator('.wd-paper'),items)
+  const doc=await downloadWord(page,page.getByRole('link',{name:'导出待核对稿 Word'}))
+  await doc.saveAs(info.outputPath('twelve.docx'))
   expect(issues).toEqual([])
 })
 

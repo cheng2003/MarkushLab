@@ -30,7 +30,8 @@ from .stage1_mutations import term_key
 from .storage import audit, decode, encode
 from .workspace_stereo import StereoPreference, stereo_preference, update as update_stereo
 from .workspace_formula import inspect_formula
-from . import workspace_recovery
+from . import workspace_recovery, workspace_fragments
+from .workspace_fragment_word import append_fragments, figure_value
 from .stage1_api.selection import Choices
 from .workspace_sites import resolve_sites, ResolveFormula
 from .workspace_word_audit import save_checked
@@ -270,7 +271,7 @@ def review_data(records, rules, result, decisions):
     return {**snapshot, "digest": fingerprint(encode(snapshot))}
 
 
-def _document(selected, pending, draw, *, actual=False, centers=(), skipped=()):
+def _document(selected, pending, draw, *, actual=False, centers=(), skipped=(), fragments=((), ())):
     doc = Document()
     doc.sections[0].header.paragraphs[0].add_run("待核对稿 · 变量取值")
     doc.add_heading("具体取代基" if actual else "取代基来源表", 0)
@@ -295,14 +296,17 @@ def _document(selected, pending, draw, *, actual=False, centers=(), skipped=()):
                     paragraph.add_run("、")
                 if item["text"]:
                     paragraph.add_run(item["text"])
+                if not figure_value(item):
                     continue
                 description = f"{column['key']}#{item['id']}"
-                draw(doc, molecule(item.get("ring", {}).get("figure", item["value"])), 680, 360, 1.45,
+                draw(doc, molecule(figure_value(item)), 680, 360, 1.45,
                      monochrome=True, substituent=True, paragraph=paragraph, description=description)
                 if item["direction"] and not column.get("joint"):
                     paragraph.add_run(item["direction"])
                 count += 1
                 expected.append(description)
+            for i, item in enumerate(column["values"], 1):
+                doc.add_paragraph(f"第 {i} 项 · {len(item['ids'])} 次 · 编号 " + "、".join(item["ids"]))
             if column.get("joint"):
                 notes = dict.fromkeys(item["direction"] for item in column["values"])
                 if len(notes) == 1:
@@ -329,8 +333,8 @@ def _document(selected, pending, draw, *, actual=False, centers=(), skipped=()):
             wide = False
             if item["text"]:
                 cells[0].text = item["text"]
-            else:
-                mol = molecule(item.get("ring", {}).get("figure", item["value"]))
+            if structure := figure_value(item):
+                mol = molecule(structure)
                 if not mol:
                     raise ValueError("存在无法绘制的片段，请核对后再导出。")
                 description = f"{column['key']}#{item['id']}"
@@ -355,6 +359,9 @@ def _document(selected, pending, draw, *, actual=False, centers=(), skipped=()):
                 cells[2].text = "、".join(item["ids"])
             if item["pending"]:
                 cells[2].add_paragraph("待核对 " + "、".join(item["pending"]))
+    for _, tags in append_fragments(doc, draw, fragments):
+        expected.extend(tags)
+        count += len(tags)
     if centers:
         doc.add_heading("原始手性（按导入结构的原子序号）", level=1)
         for identifier, detail in centers:
@@ -376,7 +383,9 @@ def variable_word(snapshot, body):
     selected = [dict(c, formula_label=labels.get(c["group"])) for c in selected]
     skipped = [r["id"] for r in snapshot["rows"] if r["status"] == "skipped"]
     pending = sum(r["status"] != "verified" for r in snapshot["rows"]) - len(skipped)
-    figures = sum(not item["text"] for c in selected for item in c["values"])
+    fragments = workspace_fragments.selection(snapshot, selected)
+    figures = sum(bool(figure_value(item)) for c in selected for item in c["values"])
+    figures += sum(1 + sum(len(p["segments"]) for p in f["plans"]) for f in fragments[0])
     lines = {line for c in selected for v in c["values"] for line in v["lines"]}
     centers = [(r["id"], r["input_centers"]) for r in snapshot["rows"]
                if r["line"] in lines and r.get("input_centers")]
@@ -384,11 +393,11 @@ def variable_word(snapshot, body):
         if not word_available():
             raise HTTPException(409, "本机不具备可编辑对象导出条件，可改选图片版 Word。")
         objects = EditableFigures()
-        data, _, count = _document(selected, pending, objects.draw, actual=body.actual, centers=centers, skipped=skipped)
+        data, _, count = _document(selected, pending, objects.draw, actual=body.actual, centers=centers, skipped=skipped, fragments=fragments)
         if len(objects.files) != count or count != figures:
             raise ValueError("结构对象数目不一致，已停止导出。")
-        return objects.embed(data), "chemdraw"
-    data, expected, count = _document(selected, pending, add_structure_image, actual=body.actual, centers=centers, skipped=skipped)
+        return objects.checked_embed(data), "chemdraw"
+    data, expected, count = _document(selected, pending, add_structure_image, actual=body.actual, centers=centers, skipped=skipped, fragments=fragments)
     with ZipFile(BytesIO(data)) as archive:
         tree = ElementTree.fromstring(archive.read("word/document.xml"))
         descriptions = [node.get("descr") for node in tree.iter() if node.tag.endswith("}docPr")]
@@ -412,8 +421,26 @@ def read_review_basis(db, project, revision, row, assessments, scoped):
     checked = assessments.read(db, row, job, records).result
     rules = decode(row["data"])
     records = decode(records)
+    return review_basis(db, project, revision, row, records, rules, checked)
+
+
+def review_basis(db, project, revision, row, records, rules, checked):
+    """Attach only decisions and history that still apply to this drawing and assignment."""
     checked = checked_with_evidence(db, project, revision, rules, checked, records)
-    checked = dict(checked, stereo_preference=stereo_preference(db, project, row["batch_id"]))
+    from .stage1_drawing import history_for
+    from .stage1_mutations import combo_key
+    history = history_for(db, revision)
+    origins = {}
+    for group in rules["groups"]:
+        if not history or not linked_r_layout(molecule(group["core"])):
+            continue
+        signature = drawing_key(group)
+        for key, parts in group["assignments"].items():
+            prior = history.get(key, {})
+            if prior.get("drawing") == signature and prior.get("chosen") == list(combo_key(parts)):
+                origins[group["name"], key] = "批量应用" if prior.get("batch_source") else "人工选择"
+    checked = dict(checked, stereo_preference=stereo_preference(db, project, row["batch_id"]),
+                   source_revision=revision, source_origins=origins)
     return records, rules, checked, decisions_for(db, revision)
 
 
@@ -421,6 +448,7 @@ def bound_review(records, rules, checked, decisions):
     """Build fresh columns per consumer. Proposed edits supply their own unsaved evidence."""
     data = review_data(records, rules, checked, decisions)
     bind_sources(data["variables"], checked, rules["groups"])
+    workspace_fragments.bind_fragments(data, records, rules, checked)
     return data
 
 

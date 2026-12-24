@@ -130,6 +130,10 @@ test('点选分叉两键，确认两个子变量与同类跳过原因',async({pa
   await page.getByRole('dialog').screenshot({path:info.outputPath('branch.png')})
   await button(page,'确认切分并另存新版').click()
   await expect(button(page,'调整切分位置')).toBeVisible()
+  await expect(page.locator('.ws-inspector')).toContainText('缺少唯一的来源映射')
+  await button(page,'调整切分位置').click()
+  await expect(page.getByAltText('切分位置候选图')).toBeVisible()
+  await page.screenshot({path:info.outputPath('branch-reopened.png')})
   expect(issues).toEqual([])
 })
 

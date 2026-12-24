@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test'
+import {evidence} from './fixtures/fragment-evidence.js'
 import {writeFile} from 'node:fs/promises'
 import {beginProvided,recognizeFormula} from './fixtures/workspace-import.js'
 import {openSavedDraft} from './fixtures/saved-draft.js'
@@ -117,8 +118,14 @@ async function saveAndReopen(page,info,context,count,decisions,file){
     await btn(dialog,'关闭').click()
     expect(await head()).toBe(revision)
   }
+  const review=await (await page.request.get(root+'/revisions/'+revision+'/workspace/variables')).json()
+  await writeFile(info.outputPath(file+'-review.json'),JSON.stringify(review))
+  const items=review.fragment_sets
+  expect(items.flatMap(f=>f.plans.flatMap(p=>p.sources))).toHaveLength(count)
+  await evidence(page,info,file+'-review-matrix',page,items.filter(f=>f.plans.some(p=>p.sources.some(s=>s.id==='001'))))
   await checkSaved('matrix')
   await btn(page,'取代基汇总与去重').click()
+  await evidence(page,info,file+'-review-summary',page,items)
   await checkSaved('summary')
   await page.reload()
   expect(await head()).toBe(revision)
@@ -133,6 +140,7 @@ async function saveAndReopen(page,info,context,count,decisions,file){
   await openSavedDraft(page)
   await expect(page.locator('.wd-coverage')).toContainText(count+' / '+count)
   await page.screenshot({path:info.outputPath(file+'-reopened.png')})
+  await evidence(page,info,file+'-review-preview',page.locator('.wd-paper'),items)
   await checkSaved('export')
   const word=await downloadWord(page,page.getByRole('link',{name:'导出待核对稿 Word'}))
   await word.saveAs(info.outputPath(file+'.docx'))

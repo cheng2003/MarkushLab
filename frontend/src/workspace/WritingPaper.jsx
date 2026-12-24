@@ -1,3 +1,4 @@
+import FragmentEvidence from './FragmentEvidence'
 import React,{useState} from 'react'
 import { ArrowRight, PenLine } from 'lucide-react'
 import { Mol } from '../common'
@@ -12,7 +13,8 @@ function RichText({block,desk}){
   const columns=view.variables.filter(c=>block.columns.includes(c.key))
   const tokens=columns.map(c=>escape(c.label)).sort((a,b)=>b.length-a.length)
   const re=new RegExp('(片段 A[0-9]+'+(tokens.length?'|(?<![A-Za-z0-9])(?:'+tokens.join('|')+')(?![A-Za-z0-9])':'')+')','g')
-  return block.text.split(re).map((part,i)=>{
+  const content=block.manual?block.text:(block.ring_reference||block.text)
+  return content.split(re).map((part,i)=>{
     const column=columns.find(c=>c.label===part)
     const figure=view.engine.fragments.find(f=>f.label===part)
     if(column)return <button key={i} className="wd-var" onClick={()=>locate(column,block.key)}
@@ -151,11 +153,11 @@ export function ScopeDesk({desk}){
   </div>
 }
 
-function ActualParagraph({column,index=false}){
+function ActualParagraph({column,index=false,reference=false}){
   const sameDirection=column.values.every(v=>v.direction===column.values[0]?.direction)
   return <p className="wd-literal"><VariableName value={column.label}/>{index?'  ':'选自'}{column.values.map((v,i)=><React.Fragment key={v.id}>
     {index?'（'+(i+1)+'）':i?'、':''}
-    {v.display||<span className="wd-inline"><Mol compact substituent monochrome smiles={v.ring?.figure||v.value} alt={'具体取代基 '+(i+1)}/></span>}
+    {v.display}{reference&&!v.display?'见上文第 '+(i+1)+' 项':!reference&&!['absent','atom','unresolved'].includes(v.kind)&&<span className="wd-inline"><Mol compact substituent monochrome smiles={v.ring?.figure||v.value} alt={'具体取代基 '+(i+1)}/></span>}
     {v.direction&&(!sameDirection||i===column.values.length-1)&&(v.direction.startsWith('（')?v.direction:'（'+v.direction+'）')}
   </React.Fragment>)}。</p>
 }
@@ -168,6 +170,8 @@ export function Paper({desk}){
   const engine=view.engine
   const textByKey=new Map(view.blocks.map(b=>[b.key,b]))
   const has=key=>sections.includes(key)
+  const graphics=has('definition')?(view.definition_graphics||[]).filter(g=>!(has('actual')||has('audit'))||!actual.has(g.key)):[]
+  const fragments=(view.fragment_sets||[]).filter(f=>has('definition')||f.keys.some(k=>keys.has(k)))
   const cap=column=>engine.structures[column.group].label+' · '+column.label
   const drawn=new Set()
   const paragraphs=view.blocks.filter(b=>scoped.has(b.section)&&has(b.section)&&b.columns.every(key=>selected.some(c=>c.key===key)))
@@ -204,17 +208,29 @@ export function Paper({desk}){
           {items.map(b=><Paragraph key={b.key} block={b} desk={desk}/>)}
           {has('actual')&&actual.has(c.key)&&<ActualParagraph column={actual.get(c.key)}/>}</React.Fragment>
       })}
+      {!!graphics.length&&<section className="wd-graphics">
+        <h2>正文取值图示与来源</h2>
+        {graphics.map(g=><div key={g.key+'#'+g.id}>
+          <b>{g.group} · {g.label}{g.name&&' · '+g.name} · {g.ids.length} 次 · 编号 {g.ids.join('、')}</b>
+          <Mol compact substituent monochrome smiles={g.structure} alt={g.label+'结构图'}/>
+          <small>{g.direction}</small>
+        </div>)}
+      </section>}
+      {(has('definition')||has('actual')||has('audit'))&&<FragmentEvidence data={view} paper
+        keys={has('definition')?null:[...keys]}/>}
       {has('audit')&&<div className="wd-appendix">
         <h2>附表 · 核对结果及结构来源</h2>
         <small>另页列出全部 {view.rows.length} 条输入，其中 {view.check.pending} 条待核对。</small>
         {shown.some(c=>c.values.length>0)&&<h3>实际取值索引</h3>}
         {shown.filter(c=>c.values.length>0).map(c=><div key={c.key}><h4>{cap(c)}</h4>
-          <ActualParagraph column={c} index/></div>)}
+          <ActualParagraph column={c} index reference={has('actual')}/></div>)}
         <table><thead><tr><th>行号</th><th>编号</th><th>基础稿</th><th>实际取值序号</th></tr></thead>
           <tbody>{view.rows.map(row=><tr key={row.line}><td>{row.line}</td><td>{row.id}</td>
             <td>{[{undo:'已撤回',excluded:'已排除'}[row.disposition]||{verified:'还原一致',ambiguous:'拆分方式待确认',unconfirmed:'切口待确认',excluded:'已排除或撤回',incomplete:'未核完',unassigned:'未匹配',unverified:'还原待核对',invalid:'输入异常'}[row.status]||'待核对',
               row.wording,...row.reasons.filter(Boolean)].join('，')}</td>
-            <td>{shown.flatMap(c=>c.values.map((v,i)=>v.lines.includes(row.line)?cap(c)+'（'+(i+1)+'）':null)).filter(Boolean).join('、')||'—'}</td>
+            <td>{[...shown.flatMap(c=>c.values.map((v,i)=>v.lines.includes(row.line)?cap(c)+'（'+(i+1)+'）':null)),
+              ...fragments.flatMap(f=>f.plans.map((p,i)=>p.sources.some(s=>s.line===row.line)?f.reference+'（切法 '+(i+1)+'）':null))
+            ].filter(Boolean).join('、')||'—'}</td>
           </tr>)}</tbody></table>
       </div>}
       {!sections.length&&<p>请在右侧勾选需要导出的内容。</p>}

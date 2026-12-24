@@ -12,6 +12,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
 
+from .cdx_audit import DraftRenderingError, DrawingIntegrityError
 from .chemistry import (DIRECT_BONDS, LINKED_R_VALUE, atom_variable_count, core_site_labels, direct_bond_type,
                         draw_substituent, draw_variable_labels, ring_label_boxes, ring_labels,
                         fragment_endpoint_order, is_atom_variable, labels, linked_r_layout, linked_r_outer_bonds, molecule,
@@ -181,10 +182,6 @@ def short_divalent_name(smiles):
 
 FRAGMENT_REFERENCE = re.compile(r"片段 A[1-9]\d*(?:[、或]片段 A[1-9]\d*)*")
 FRAGMENT_DRAWING_SIZES = {"medium": (1.42, 155), "large": (1.72, 189), "extra": (2.06, 223)}
-
-
-class DraftRenderingError(ValueError):
-    pass
 
 
 def claim_display_parts(text, figures):
@@ -511,6 +508,8 @@ def add_formula_figure(doc, label, group, width, *, draw=add_structure_image, st
         if atom_variable_count(group) > 2:
             width = max(width, 5.2)
         picture = draw(doc, mol, 670, 300, width, monochrome=True, x_sites=atom_variable_count(group))
+    except DrawingIntegrityError:
+        raise
     except ValueError as exc:
         if strict:
             raise DraftRenderingError(f"Word 正文缺少{label}的通式图，无法导出。{exc}") from exc
@@ -1998,6 +1997,15 @@ def add_stage1_document(doc, revision, rules, result, draw):
     if stereo_ids := result.get("unspecified_stereo_ids"):
         doc.add_paragraph(f"{len(stereo_ids)} 条输入按原样保留未指定的立体信息。")
     prefix = [p.text for p in doc.paragraphs]
+    if revision.get("definition_columns"):
+        from .workspace_fragment_word import definition_graphics
+        links, figures = definition_graphics(content, revision["definition_columns"],
+                                              revision["fragment_selection"][0])
+        body = list(content["body"])
+        for index, reference in links.items():
+            body[index] = dict(body[index], text=reference)
+            body[index].pop("display_parts", None)
+        content = dict(content, body=body, definition_graphics=figures)
     add_stage1_claims(doc, draft, content, draw)
     return prefix, content
 
@@ -2179,7 +2187,12 @@ def draft_docx(project, revision, rules, result, refs, *, comparison=None, revie
         heading.paragraph_format.keep_with_next = True
         check = WordCheck(draw)
         try:
+            from .workspace_fragment_word import append_definitions, append_fragments
             prefix, content = add_stage1_document(doc, revision, rules, result, check.draw)
+            supplement = append_definitions(doc, check.draw, content.get("definition_graphics", ()))
+            supplement.extend(append_fragments(doc, check.draw, revision.get("fragment_selection", ((), ()))))
+        except DrawingIntegrityError:
+            raise
         except ValueError as error:
             raise DraftRenderingError(str(error)) from error
     else:
@@ -2207,8 +2220,8 @@ def draft_docx(project, revision, rules, result, refs, *, comparison=None, revie
     doc.save(out)
     if stage1:
         try:
-            check.verify(out.getvalue(), prefix, content["body"])
+            check.verify(out.getvalue(), prefix, content["body"], supplement)
         except ValueError as error:
-            raise DraftRenderingError(str(error)) from error
+            raise DrawingIntegrityError(str(error)) from error
     return out.getvalue()
 

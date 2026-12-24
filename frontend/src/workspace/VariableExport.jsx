@@ -1,3 +1,4 @@
+import FragmentEvidence from './FragmentEvidence'
 import { downloadWordFile } from '../wordDownload'
 import React,{useState} from 'react'
 import {Busy,Modal} from '../common'
@@ -46,6 +47,7 @@ export default function VariableExport({data,references,initial,path,onClose,ski
         {selected.some(c=>c.values.some(v=>v.sites.length>1))&&<p>多端联合片段会保留完整结构及连接端。</p>}
         <small>{actual?'按变量去重排列全部取值，不受列表筛选影响。':'按本批全部取值导出，含次数及来源编号，不受列表筛选影响。'}</small>
       </div>
+      <FragmentEvidence data={data} keys={keys}/>
       <label><input type="checkbox" checked={editable} disabled={busy} onChange={e=>{setEditable(e.target.checked);choose(keys)}}/>
         使用 ChemDraw 对象（需本机支持）</label>
       {error&&<p role="alert" className="field-error">{error}</p>}

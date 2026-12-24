@@ -4,6 +4,7 @@ import logging
 from fastapi import HTTPException, Response
 
 from .export import DraftRenderingError
+from .cdx_audit import DrawingIntegrityError
 
 
 def render_word(render, *args, chemdraw, image_fallback, available, figure_factory, **kwargs):
@@ -13,7 +14,10 @@ def render_word(render, *args, chemdraw, image_fallback, available, figure_facto
             if not available():
                 raise DraftRenderingError("当前无法生成包含可编辑 ChemDraw 对象的 Word。")
             figures = figure_factory()
-            return figures.embed(render(*args, draw=figures.draw, **kwargs)), "chemdraw"
+            embed = getattr(figures, "checked_embed", figures.embed)
+            return embed(render(*args, draw=figures.draw, **kwargs)), "chemdraw"
+        except DrawingIntegrityError as exc:
+            raise HTTPException(409, str(exc)) from exc
         except Exception as exc:
             if not image_fallback:
                 if isinstance(exc, (ValueError, RuntimeError)):
@@ -22,7 +26,7 @@ def render_word(render, *args, chemdraw, image_fallback, available, figure_facto
             logging.getLogger(__name__).warning("ChemDraw export used the image fallback (%s).", type(exc).__name__)
     try:
         return render(*args, **kwargs), "images"
-    except DraftRenderingError as exc:
+    except (DrawingIntegrityError, DraftRenderingError) as exc:
         raise HTTPException(409, str(exc)) from exc
 
 

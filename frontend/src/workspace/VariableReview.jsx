@@ -1,3 +1,4 @@
+import FragmentEvidence from './FragmentEvidence'
 import {checkSummary,reviewLabels as statuses} from './status'
 import React,{useEffect,useMemo,useRef,useState} from 'react'
 import {Download,LockKeyhole,Search,Scissors,PenLine,Layers} from 'lucide-react'
@@ -193,7 +194,7 @@ function Inspector({onShowIssue,workspace,events,openRecovery,current,row,column
   const stereo=current.stereo_only&&current.status!=='skipped'
   const readOnly=!!version.revision.reviewed_at
   const editable=!column?.joint&&item?.kind==='fragment'&&item.order.length>0&&!readOnly&&!current.locked&&!busy
-  const canCut=editable&&current.status==='verified'&&(isLinked(item)||ports(item).length===1)
+  const canCut=editable&&(current.status==='verified'||current.fragment_review_only)&&(isLinked(item)||ports(item).length===1)
   const onDecide=async (action,lines)=>{
     setBusy(true)
     try {
@@ -530,6 +531,8 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
             setValueFilter('');setFilter('');setKeyword('')
           }}>清空筛选</button>}
         </div>
+        {visible.includes(current)&&<FragmentEvidence data={data} keys={column?[column.key]:null}
+          line={mode==='gallery'?null:current.line} onChoose={s=>{setKeyword('');setFilter('');setValueFilter('');choose(rows.find(r=>r.line===s.line),column?.key)}}/>}
         {!visible.length?<div className="ws-empty">当前筛选没有匹配的编号。 <button className="text-button" onClick={()=>{
           setValueFilter('');setKeyword('');setFilter('');setMode('matrix')
         }}>查看全部输入</button></div>:mode==='gallery'?<Gallery {...{column,choose,byLine}} active={item} rows={visible}/>:

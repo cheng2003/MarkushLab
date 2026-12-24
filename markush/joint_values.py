@@ -177,12 +177,12 @@ def ring_note(ring):
         note += "，共享中心 (" + ring["stereo"] + ")"
     if ring["cuts"]:
         note += "，波浪标记连接其余母核"
-        if ring.get("stereo"):
+        if ring.get("outside"):
             from .chem_depiction import fragment_endpoint_order
             ends = {a["map"]: a for a in ring["outside"]}
             order = fragment_endpoint_order(ring["figure"])
             if len(order) != len(ends) or set(order) != set(ends):
-                raise ValueError("无法核对手性环的连接端顺序。")
+                raise ValueError("无法核对共同成环的连接端顺序。")
             note += "，从左到右接通式原子 " + "、".join(
                 f"{ends[n]['index']+1} ({ends[n]['element']})" for n in order)
     return note

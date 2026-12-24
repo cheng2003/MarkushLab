@@ -42,7 +42,8 @@ def test_x_must_not_silently_discard_extra_chemical_properties(core):
         cd.cdxml(Chem.MolFromSmiles(core), x_sites=1)
 
 
-def test_a_detached_x_must_trigger_the_existing_image_fallback(monkeypatch):
+def test_a_detached_x_is_an_integrity_failure_even_with_image_fallback(monkeypatch):
+    from fastapi import HTTPException
     from markush import routes
     from markush.chemistry import import_csv
     from markush.contracts import Revision
@@ -73,7 +74,10 @@ def test_a_detached_x_must_trigger_the_existing_image_fallback(monkeypatch):
     assert fmt == "chemdraw"
     cd.verify_word(data, 1)
     monkeypatch.setattr(cd, "cdxml", wrong_node)
-    data, fmt = routes.checked_draft_docx(*args, chemdraw=True, image_fallback=True)
+    with pytest.raises(HTTPException) as failed:
+        routes.checked_draft_docx(*args, chemdraw=True, image_fallback=True)
+    assert failed.value.status_code == 409 and "X1" in failed.value.detail
+    data, fmt = routes.checked_draft_docx(*args, chemdraw=False)
     assert fmt == "images"
     with ZipFile(BytesIO(data)) as archive:
         assert not any(n.startswith("word/embeddings/") for n in archive.namelist())

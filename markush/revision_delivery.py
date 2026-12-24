@@ -186,11 +186,29 @@ def install_delivery(api, store, worker, current, assessments, working_copy, che
                     raise HTTPException(409, "当前没有通过核对的完整分组通式。")
                 rules, _, outcome = preview
                 row.update(reviewed_at=None, review_matches=False)
+            if row["stage"] == 1 and result and result["status"] == "done":
+                from .chemistry import linked_r_layout, molecule
+                from .workspace_review import bound_review, review_basis, workspace_fragments
+                if any(linked_r_layout(molecule(g["core"])) or any(
+                        t.count("*") > 1 for parts in g["assignments"].values() for t in parts)
+                       for g in rules["groups"]):
+                    basis = review_basis(db, project, revision, row, decode(raw_records), rules, outcome)
+                    bound = bound_review(*basis)
+                    row["fragment_selection"] = workspace_fragments.selection(bound, [], definition=True)
+                    row["definition_columns"] = bound["variables"]
+                    preference = bound["stereo_preference"]
             comparison = revision_comparison(db, project, row, outcome)
             note = review_note(db, project, row) if row["stage"] == 3 else ""
         data, word_format = checked_draft_docx(p, row, rules, outcome, refs, comparison=comparison, review_note=note,
                                                chemdraw=chemdraw, image_fallback=image_fallback)
         with store.connection(write=True) as db:
+            current_project = access(db, project, user)
+            if "fragment_selection" in row:
+                from .workspace_stereo import stereo_preference
+                if (current_project["head_id"] != p["head_id"]
+                        or saved_manuscript(db, project, row["batch_id"], revision)[0] != serial
+                        or stereo_preference(db, project, row["batch_id"]) != preference):
+                    raise HTTPException(409, "导出时稿件或构型设置已更新，请重新核对。")
             audit(db, project, user["id"], "revision.export", revision)
         suffix = ("-grouped" if grouped_preview else "") + ("-chemdraw" if chemdraw and not image_fallback else "")
         return word_attachment(data, f"markush-{revision[:12]}{suffix}"+("-system" if manual else ""), word_format)

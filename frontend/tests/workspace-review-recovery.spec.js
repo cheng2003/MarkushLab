@@ -1,6 +1,7 @@
 import {test,expect} from '@playwright/test'
 import {writeFile} from 'node:fs/promises'
 import {importBatch,recognizeFormula} from './fixtures/workspace-import.js'
+import {openSavedDraft} from './fixtures/saved-draft.js'
 import {downloadWord} from './fixtures/project.js'
 
 test.skip(process.env.MARKUSH_LOCAL_ONLY!=='1','Isolated synthetic projects only')
@@ -27,7 +28,7 @@ async function save(page){
 async function capture(page,info,ctx,name){
   const head=await ctx.head()
   const res=await page.request.get(ctx.root+'/revisions/'+head+'/workspace/variables')
-  expect(res.ok()).toBeTruthy()
+  expect(res.status(),`读取${name}的结构版 ${head}`).toBe(200)
   const data=await res.json()
   const rows=data.rows.map(r=>({id:r.id,line:r.line,status:r.status,groups:r.groups,cells:r.cells,
     terms:data.variables.flatMap(c=>c.values.filter(v=>v.lines.includes(r.line)).map(v=>[c.slot,v.term]))}))
@@ -150,7 +151,9 @@ test('个人草稿删除恢复，采用后改名、移出和单式恢复只影�
   await preview(page,ether)
   await click(page,'检查保存影响')
   await click(page,'按 2 式保存')
-  await expect(page.locator('.ws-checkbar')).toContainText('6 / 6')
+  // The preview dialog inside the toolbar also shows the projected totals.
+  const restoredCount=page.locator('.ws-checkbar > .v2-stats b')
+  await expect(restoredCount).toHaveText('6 / 6')
   await click(page,'整理通式')
   await page.getByRole('button',{name:/^选择通式 /}).nth(1).click()
   await page.getByLabel('通式新名称').fill('芳醚')
@@ -172,8 +175,9 @@ test('个人草稿删除恢复，采用后改名、移出和单式恢复只影�
   await expect(page.locator('.ws-routing tbody tr')).toHaveCount(3)
   await shot(page,info,'remove')
   await click(page,'确认整理并保存新版本')
-  await expect(page.locator('.ws-checkbar')).toContainText('3 / 6')
+  await expect(restoredCount).toHaveText('3 / 6')
   await page.reload()
+  const removedHead=await ctx.head()
   const removed=await capture(page,info,ctx,'removed')
   expect(removed.map(r=>r.groups.length)).toEqual([1,1,1,0,0,0])
   await click(page,'整理通式')
@@ -183,7 +187,9 @@ test('个人草稿删除恢复，采用后改名、移出和单式恢复只影�
   await expect(page.locator('.ws-routing tbody tr')).toHaveCount(3)
   await shot(page,info,'restore')
   await click(page,'确认整理并保存新版本')
-  await expect(page.locator('.ws-checkbar')).toContainText('6 / 6')
+  await expect(restoredCount).toHaveText('6 / 6')
+  await expect(page.getByRole('button',{name:'核对 004 R1 芳醚'})).toBeVisible()
+  expect(await ctx.head()).not.toBe(removedHead)
   const saved=await capture(page,info,ctx,'restored')
   expect(saved.slice(0,3)).toEqual(removed.slice(0,3))
   expect(saved.slice(3).map(r=>r.groups)).toEqual([['芳醚'],['芳醚'],['芳醚']])
@@ -278,5 +284,48 @@ test('故障注入区分搜索未完成与程序异常，刷新还原真实结�
   await page.reload()
   await expect(page.locator('.ws-counts')).toContainText('未匹配 2')
   expect(await ctx.head()).toBe(head)
+  expect(ctx.issues).toEqual([])
+})
+
+for(const [name,core,inputs] of [
+  ['adjacent','NC([*:6])C([*:7])C#N',['NC1C(C#N)CCO1','NC1C(C#N)OCC1','NC1C(C#N)CCC1']],
+  ['same','NC([*:4])([*:5])C#N',['NC1(CC1)C#N','NC1(CCC1)C#N']]
+])test(name+' 完整环逐项导出与来源一致',async({page},info)=>{
+  const ctx=await importBatch(page,info,inputs)
+  await preview(page,core)
+  await save(page)
+  await page.reload()
+  const data=await (await page.request.get(ctx.root+'/revisions/'+await ctx.head()+'/workspace/variables')).json()
+  await writeFile(info.outputPath(name+'-review.json'),JSON.stringify(data))
+  await expect(page.locator('.ws-table')).toBeVisible()
+  await expect(page.locator('.ws-table thead th').filter({hasText:'共同成环'})).toHaveCount(1)
+  const rings=data.variables.flatMap(c=>c.values.map(v=>[v.ids[0],v.ring.figure]))
+  const matrix=await page.locator('.ws-table tbody tr button[aria-label*="共同成环"]').evaluateAll(nodes=>
+    nodes.map(b=>[b.getAttribute('aria-label').split(' ')[1],new URL(b.querySelector('img').src).searchParams.get('smiles')]))
+  expect(matrix).toEqual(rings)
+  await shot(page,info,name+'-matrix')
+  await click(page,'取代基汇总与去重')
+  await expect(page.locator('.ws-gallery section')).toHaveCount(inputs.length)
+  const gallery=await page.locator('.ws-gallery section').evaluateAll(nodes=>nodes.map(el=>[
+    el.querySelector('.ws-origins button').textContent,new URL(el.querySelector('img').src).searchParams.get('smiles')]))
+  expect(gallery).toEqual(rings)
+  await writeFile(info.outputPath(name+'-comparison.json'),JSON.stringify({matrix,gallery}))
+  await shot(page,info,name+'-summary')
+  await click(page,'导出具体取代基')
+  await expect(page.getByRole('dialog')).toContainText('待导出 1 个变量 · '+inputs.length+' 种取值')
+  const file=await downloadWord(page,page.getByRole('button',{name:/^下载具体取代基 Word/}))
+  await file.saveAs(info.outputPath(name+'.docx'))
+  await click(page,'返回核对')
+  await openSavedDraft(page)
+  await expect(page.locator('.wd-graphics img')).toHaveCount(inputs.length)
+  await expect(page.locator('.wd-paper')).toContainText('完整环图')
+  await page.locator('.wd-graphics').evaluate(el=>el.scrollIntoView({block:'start'}))
+  await page.locator('.wd-graphics img').evaluateAll(images=>Promise.all(images.map(i=>i.decode())))
+  await shot(page,info,name+'-preview')
+  const draft=await downloadWord(page,page.getByRole('link',{name:'导出待核对稿 Word'}))
+  await draft.saveAs(info.outputPath(name+'-draft.docx'))
+  await page.getByLabel('指定变量的实际取值',{exact:true}).check()
+  await expect(page.locator('.wd-graphics')).toHaveCount(0)
+  await expect(page.locator('.wd-literal img')).toHaveCount(inputs.length)
   expect(ctx.issues).toEqual([])
 })

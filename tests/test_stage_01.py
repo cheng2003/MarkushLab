@@ -444,6 +444,8 @@ def test_upload_and_calculate_stage1_csv(project_client, monkeypatch, filename, 
                     assert ImageChops.difference(red, green).getbbox() is None
                     assert ImageChops.difference(red, blue).getbbox() is None
 
+        real_embed = routes.EditableFigures.embed
+
         def embed(figures, template):
             skeleton = Document(io.BytesIO(template))
             assert not skeleton.inline_shapes and len(figures.files) == len(word.inline_shapes)
@@ -451,12 +453,13 @@ def test_upload_and_calculate_stage1_csv(project_client, monkeypatch, filename, 
                               if table.cell(0, 0).paragraphs[0].text == "化合物（F1）")
             assert sum(marker in fixed_cell.text for marker, _, _, _ in figures.files) == 1
             assert any(b"<b " in data for _, data, _, _ in figures.files)
-            return b"fixture-editable-draft"
+            return real_embed(figures, template)
 
         monkeypatch.setattr(routes, "word_available", lambda: True)
         monkeypatch.setattr(routes.EditableFigures, "embed", embed)
         editable = client.get(f"{project}/revisions/{revision}/word?chemdraw=true")
-        assert editable.content == b"fixture-editable-draft"
+        assert editable.status_code == 200, editable.text[:160]
+        verify_word(editable.content, len(word.inline_shapes))
     if filename.startswith("09"):
         assert set(result["verified_ids"]) == {"0001", "0002", "组-03"}
     if filename.startswith("11"):
@@ -624,7 +627,8 @@ def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_
     response = client.get(path + "/word")
     assert response.status_code == 200, response.text
     exported = Document(io.BytesIO(response.content))
-    assert len(exported.inline_shapes) == 1  # Symbolic formula; short acyclic linkers/groups render as Chinese text.
+    # One formula and two observed whole fragments, each followed by its two parts.
+    assert len(exported.inline_shapes) == 7
     with pytest.raises(ValueError, match="缺少可编辑 ChemDraw 对象"):
         verify_word(response.content, len(exported.inline_shapes))
     paragraphs = [read_claim_paragraph(paragraph) for paragraph in exported.paragraphs]
@@ -637,16 +641,19 @@ def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_
     assert unavailable.status_code == 409 and "ChemDraw 对象" in unavailable.json()["detail"]
     assert client.get(path + "/word").status_code == 200
 
+    real_embed = routes.EditableFigures.embed
+
     def embed(figures, template):
         assert len(figures.files) == len(exported.inline_shapes)
         template_text = "\n".join(p.text for p in Document(io.BytesIO(template)).paragraphs)
         assert all(marker in template_text for marker, _, _, _ in figures.files)
-        return b"test-embedded-document"
+        return real_embed(figures, template)
 
     monkeypatch.setattr(routes, "word_available", lambda: True)
     monkeypatch.setattr(routes.EditableFigures, "embed", embed)
     editable = client.get(editable_path)
-    assert editable.content == b"test-embedded-document"
+    assert editable.status_code == 200, editable.text[:160]
+    verify_word(editable.content, len(exported.inline_shapes))
     assert "-chemdraw.docx" in editable.headers["Content-Disposition"]
 
     with monkeypatch.context() as patch:
@@ -827,23 +834,28 @@ def test_claim_audit_rejects_a_fragment_swapped_during_inline_layout(monkeypatch
 
 
 def test_word_export_fails_if_an_inline_fragment_picture_is_lost(project_client, monkeypatch):
-    from markush import export
+    from markush.stage1_word import WordCheck
 
     client, project = project_client
     batch, _ = import_batch(client, project, "05_bridge_two_sites.csv")
     groups = custom_groups(client, project, batch, "[*:1]c1ccccc1[*:2]")["groups"]
     revision, outcome = save_rules(client, project, batch, groups)
     assert outcome["exact"]
-    draw = export.add_claim_definition
+    draw = WordCheck.draw
+    removed = []
 
-    def remove_picture(doc, block, figures, draw_structure, variable_pattern):
-        paragraph = draw(doc, block, figures, draw_structure, variable_pattern)
-        if pictures := paragraph._p.xpath(".//w:drawing"):
-            pictures[0].getparent().remove(pictures[0])
+    def remove_picture(self, *args, **kwargs):
+        paragraph = draw(self, *args, **kwargs)
+        tag = kwargs.get("description", "")
+        if tag.startswith("definition/0/R1+R2#") and not removed:
+            picture, = paragraph._p.xpath(".//w:drawing")
+            picture.getparent().remove(picture)
+            removed.append(tag)
         return paragraph
 
-    monkeypatch.setattr(export, "add_claim_definition", remove_picture)
+    monkeypatch.setattr(WordCheck, "draw", remove_picture)
     response = client.get(f"{project}/revisions/{revision}/word")
+    assert len(removed) == 1
     assert response.status_code == 409 and "Word 正文的片段图" in response.json()["detail"]
 
 
@@ -883,14 +895,28 @@ def test_csv_bridge_spans_two_r_sites_as_one_fragment(project_client):
     revision, coverage = save_rules(client, project, batch, [group])
     exported = Document(io.BytesIO(client.get(f"{project}/revisions/{revision}/word").content))
     body = [p.text for p in exported.paragraphs]
-    bridge, = [p for p in exported.paragraphs if "连接R1、R2的基团选自" in p.text]
-    assert re.fullmatch(r"在一些实施方案中，连接R1、R2的基团选自片段 A\d+或片段 A\d+"
-                        r"（图中波浪线端自左至右依次连接R1、R2）。", read_claim_paragraph(bridge))
-    assert len(bridge._p.xpath(".//w:drawing")) == 2
+    bridge, = [t for t in body if "连接R1、R2的基团" in t]
+    assert "共同成环" in bridge and "完整环图" in bridge
+    assert [t.split("编号 ")[-1] for t in body if "共同成环 · 1 次" in t] == ["B-01", "B-02"]
+    assert sum("含相邻的两个母核原子及原键" in t for t in body) == 2
+    assert sum("甲氧基 · 1 次 · 编号 B-03" in t for t in body) == 2
     assert not any("片段 A" in text for text in body)
     assert all(any(text == f"在一些实施方案中，R{site}选自甲氧基。" for text in body) for site in (1, 2))
-    assert len(exported.inline_shapes) == 3
+    assert len(exported.inline_shapes) == 5
     assert all(shape.width.inches < 1.5 for shape in exported.inline_shapes if shape._inline.docPr.get("descr"))
+    from test_feedback_followup import read_joint_object
+    from rdkit import Chem
+    editable = client.get(f"{project}/revisions/{revision}/word?chemdraw=true")
+    assert editable.status_code == 200
+    verify_word(editable.content, 5)
+    with ZipFile(io.BytesIO(editable.content)) as package:
+        for n, chain in enumerate(("OCO", "OCCO"), 4):
+            ring = read_joint_object(package.read(f"word/embeddings/oleObject{n}.bin"),
+                                     {"figure": "C1"+chain+"C(=[*:1])C1=[*:2]"})
+            assert ring.GetRingInfo().NumRings() == 1
+            product = Chem.molzip(Chem.CombineMols(ring, molecule("[*:1]=CC=CC=[*:2]")))
+            Chem.SanitizeMol(product)
+            assert Chem.MolToSmiles(product) == Chem.MolToSmiles(molecule("c1ccc2c(c1)"+chain+"2"))
     assert "结构核对记录" not in body
     assert exported.sections[0].footer._element.xpath('.//w:fldSimple/@w:instr') == ["PAGE"]
     assert coverage["exact"]
@@ -1320,17 +1346,20 @@ def test_total_formula_element_changes_round_trip_through_api_word_and_drawing(p
     word = Document(io.BytesIO(client.get(route+"/word").content))
     assert {block["text"] for block in draft["body"] if block["kind"] == "text"} <= {read_claim_paragraph(p) for p in word.paragraphs}
 
+    real_embed = routes.EditableFigures.embed
+
     def embed(figures, template):
         assert len(figures.files) == len(word.inline_shapes)
         assert b"X1" in figures.files[0][1]
         skeleton = Document(io.BytesIO(template))
         assert not skeleton.inline_shapes
-        return b"test-embedded-total-formula"
+        return real_embed(figures, template)
 
     monkeypatch.setattr(routes, "word_available", lambda: True)
     monkeypatch.setattr(routes.EditableFigures, "embed", embed)
     editable = client.get(route + "/word?chemdraw=true")
-    assert editable.content == b"test-embedded-total-formula"
+    assert editable.status_code == 200, editable.text[:160]
+    verify_word(editable.content, len(word.inline_shapes))
     assert "-total-formula-chemdraw.docx" in editable.headers["Content-Disposition"]
 
     core = result["group"]["core"]

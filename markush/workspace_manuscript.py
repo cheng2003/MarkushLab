@@ -87,6 +87,8 @@ def projection(data, rules, checked, config):
     """Keep the complete observed draft separate from optional abstractions."""
     draft = stage1_draft(rules)
     claims = stage1_claim_body(rules, draft)
+    from .workspace_fragment_word import definition_graphics
+    links, graphics = definition_graphics(claims, data["variables"], data.get("fragment_sets", ()))
     figures = {f["label"]: f for f in claims["fragments"]}
     groups = rules["groups"]
     columns = data["variables"]
@@ -133,6 +135,8 @@ def projection(data, rules, checked, config):
         context.extend([figures[ref]["smiles"] for ref in FRAGMENT.findall(text) if ref in figures])
         guarded = [c["label"] for c in linked] + list(block.get("text_fragments") or {})
         append("definition", stem, text, keys, source=index, context=context, guarded=guarded)
+        if index in links:
+            blocks[-1]["ring_reference"] = links[index]
         manifest.append(dict(kind="paragraph", key=blocks[-1]["key"]))
 
     chains = {g["name"]: chain_length_sites(molecule(g["core"])) for g in groups}
@@ -213,7 +217,7 @@ def projection(data, rules, checked, config):
                  pending=sum(r["status"] not in ("verified", "skipped") for r in data["rows"]),
                  skipped=data["counts"]["skipped"],
                  text_audit=claims["text_audit"], review=scope.get("review", []))
-    output = dict(data, blocks=blocks, manifest=manifest, engine={**draft, **claims}, check=check,
+    output = dict(data, blocks=blocks, manifest=manifest, definition_graphics=graphics, engine={**draft, **claims}, check=check,
                   generalization=generation["summary"], notes=notes, word_available=word_available(),
                   agent=can_advise("examples"))
     if any(v.get("ring") for c in columns for v in c["values"]):
@@ -227,7 +231,7 @@ def projection(data, rules, checked, config):
         output["actual_columns"] = [
             dict(key=c["key"], group=c["group"], label=c["label"],
                  members=[c["key"].split("/")[0]+"/"+slot for slot in c.get("slots", [c["slot"]])],
-                 values=[{k: v[k] for k in ("id", "lines", "display", "value", "direction", "ring") if k in v}
+                 values=[{k: v[k] for k in ("id", "lines", "ids", "kind", "display", "value", "direction", "ring") if k in v}
                          for v in c["values"]])
             for c in display_columns(columns)]
     return output

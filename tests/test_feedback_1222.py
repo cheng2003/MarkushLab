@@ -137,7 +137,8 @@ def test_actual_and_source_word_agree_with_matrix_and_audit(lab):
         assert len(doc.tables) == (0 if actual else 3)
         with ZipFile(BytesIO(result.content)) as package:
             streams = [read_cdx_stream(package.read(f)) for f in package.namelist() if f.endswith(".bin")]
-            assert len(streams)==5
+            # Every observed value has a drawing, including the explicit hydrogen.
+            assert len(streams) == sum(len(c["values"]) for c in review["variables"]) == 6
             assert all(b"R4" not in stream and b"R5" not in stream for stream in streams)
     view = client.get(path+"manuscript").json()
     assert [len(c["values"]) for c in view["actual_columns"]] == [2,2,2]
