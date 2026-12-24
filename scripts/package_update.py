@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import posixpath
+import re
 from datetime import date
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -89,11 +90,20 @@ def guide_link(name, destination):
     return f"# MarkushLab\n\n请打开随包提供的[《{label}》]({target})。离线阅读路径为 `{target}`。\n".encode("utf-8")
 
 
+def runtime_guide(data: bytes) -> bytes:
+    """An update has no development tree. Show source-only references as paths."""
+    source = data.decode("utf8")
+    pattern = r"\[([^\]]+)\]\(((?:\.\./)?(?:tests/|frontend/tests/|\.github/)[^)]*)\)"
+    return re.sub(pattern, r"\1（源码 `\2`）", source).encode("utf8")
+
+
 def write_runtime(bundle, runtime):
     """Both installers track the same managed files for subsequent safe upgrades."""
     managed = {}
     for path, name in runtime:
         payload = path.read_bytes()
+        if name in {"README.md", *("docs/" + item for item in RUNTIME_DOCS)}:
+            payload = runtime_guide(payload)
         bundle.writestr("app/" + name, payload)
         managed[name] = hashlib.sha256(payload).hexdigest()
     for name, target in DOCUMENT_LINKS.items():
@@ -107,6 +117,7 @@ def build(destination: Path, wheel_directory: Path = DEFAULT_XLSX_WHEELS, *, fro
     runtime = runtime_files(frontend)
     updater = source_file(ROOT, "scripts/update-existing.ps1")
     program = source_file(ROOT, "scripts/update_program.py")
+    legacy = source_file(ROOT, "scripts/legacy_modules.json")
     wheels = list(xlsx_wheels(wheel_directory))
     destination.parent.mkdir(parents=True, exist_ok=True)
     manifest = []
@@ -114,11 +125,12 @@ def build(destination: Path, wheel_directory: Path = DEFAULT_XLSX_WHEELS, *, fro
         bundle.writestr("UPDATE.md", guide_link("UPDATE.md", "app/docs/DEPLOYMENT.md"))
         bundle.write(updater, "update.ps1")
         bundle.write(program, "update_program.py")
+        bundle.write(legacy, "legacy_modules.json")
         for wheel in wheels:
             bundle.write(wheel, "wheels/" + wheel.name)
         write_runtime(bundle, runtime)
-        for path, relative in runtime:
-            manifest.append(f"{relative}\t{path.stat().st_size}")
+        for _, relative in runtime:
+            manifest.append(f"{relative}\t{bundle.getinfo('app/' + relative).file_size}")
         for name, target in DOCUMENT_LINKS.items():
             manifest.append(f"{name}\t{len(guide_link(name, target))}")
         bundle.writestr("MANIFEST.txt", "\n".join(manifest) + "\n")

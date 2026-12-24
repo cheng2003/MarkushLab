@@ -899,10 +899,13 @@ test('显示逐行复验反馈，确认才填入各类的实际拆分方式',asy
   await expect(results).toContainText('3 条拆分方式唯一')
   await expect(results).toContainText('本次偏好 · R7 请只拿靠母核的一个亚甲基')
   const sample=results.getByRole('region',{name:'建议取值核对'})
-  await expect(button(results,'确认理解并填入 3 类共 3 条')).toBeInViewport({ratio:1})
-  await expect(sample).toBeInViewport({ratio:1})
+  // Match preview now starts on fragment choices. The footer shortcut must
+  // bring both the proposal and its evidence into view before confirmation.
+  await expect(button(modal,'查看建议 · 3 条')).toBeInViewport({ratio:1})
   await button(modal,'查看建议 · 3 条').click()
   await expect(results.getByRole('region',{name:'WorkBuddy 建议'})).toBeFocused()
+  await expect(button(results,'确认理解并填入 3 类共 3 条')).toBeInViewport({ratio:1})
+  await expect(sample).toBeInViewport({ratio:1})
   await expect(results).toContainText('第 3 类拆分方式')
   await expect(results.locator('.drawing-picks span')).toHaveCount(3)
   await expect(results.getByText(/^第 3 类拆分方式 .* · C$/)).toBeVisible()

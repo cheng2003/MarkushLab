@@ -1,4 +1,4 @@
-import {reviewOrRun} from './fixtures/manualReview.js'
+import {reviewOrRun,reviewViewport} from './fixtures/manualReview.js'
 import {openSavedDraft,openSavedDefinitions} from './fixtures/saved-draft.js'
 import {beginProvided as begin} from './fixtures/workspace-import.js'
 import {test,expect} from '@playwright/test'
@@ -468,6 +468,7 @@ test('已有通式 · 146 条独立结构逐行核对和反查',async({page},inf
 })
 
 test('个人画布不接受旧暂存回包，清空后保留上次有效内容，冲突后可继续绘制',async ({page},info)=>{
+  await reviewViewport(page, info)
   const {head,root,issues}=await begin(page,info,'ID,SMILES\n1,COc1ccc(F)cc1\n2,CCOc1ccc(F)cc1\n')
   await page.keyboard.press('Escape')
   const editor=dialog(page,'新画通式')
@@ -512,6 +513,7 @@ test('个人画布不接受旧暂存回包，清空后保留上次有效内容�
   const atoms=editor.getByTestId('atom')
   const count=await atoms.count()
   expect(count).toBeGreaterThan(0)
+  await page.screenshot({path:info.outputPath('draft-conflict.png')})
   await reviewOrRun(page,info,'canvas',
     '这里模拟了画布暂存冲突。点「取消」，看关闭确认，然后点「继续绘制」，确认分子仍在，停在编辑器。',
     async()=>{

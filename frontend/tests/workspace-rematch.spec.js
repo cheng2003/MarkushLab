@@ -1,3 +1,4 @@
+import {reviewViewport} from './fixtures/manualReview.js'
 import {expect,test} from '@playwright/test'
 import {beginProvided,recognizeFormula} from './fixtures/workspace-import.js'
 
@@ -97,6 +98,7 @@ test('两个窗口核验同一清单，先提交的版本受保护，旧窗口�
 })
 
 test('提交完成后项目刷新失败，只重读已保存版本，不重复提交',async ({page},info)=>{
+  await reviewViewport(page, info)
   const {head,root,issues}=await beginProvided(page,info,'ID,SMILES\na,NC(F)(Cl)O\nb,NC(Cl)(Br)O\nc,NC(F)(I)O\n')
   await recognizeFormula(page,'NC([*:2])([*:8])O')
   await button(page,'预览匹配结果').click()
@@ -117,6 +119,7 @@ test('提交完成后项目刷新失败，只重读已保存版本，不重复�
   await expect(modal).toHaveCount(0)
   await expect(page.getByRole('alert')).toContainText('模拟提交后的读取失败')
   expect(await head()).toBe(revision_id)
+  await page.screenshot({path:info.outputPath('saved-refresh-failed.png')})
   await button(page,'重新读取').click()
   await expect(page.getByRole('alert')).toHaveCount(0)
   await page.reload()

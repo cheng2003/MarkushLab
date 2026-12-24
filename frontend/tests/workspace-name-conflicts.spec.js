@@ -1,4 +1,4 @@
-import {reviewOrRun} from './fixtures/manualReview.js'
+import {reviewOrRun,reviewViewport} from './fixtures/manualReview.js'
 import {beginProvided as begin} from './fixtures/workspace-import.js'
 import {test,expect} from '@playwright/test'
 
@@ -106,6 +106,7 @@ test('变量改名遇到占用编号时同时定位两处，返回后可预览�
 })
 
 test('未预览直接保存与主动预览都核对 R8，返回不建稿，确认后只新增一版', async ({page},info)=>{
+  await reviewViewport(page, info)
   const {head,root,issues}=await matchedWorkspace(page,info,8)
   const initial=await head()
   const versions=async()=>(await (await page.request.get(root)).json()).versions

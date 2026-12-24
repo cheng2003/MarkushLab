@@ -13,8 +13,8 @@ import pytest
 
 os.environ["MARKUSH_LOCAL_ONLY"] = "1"
 sys.path[:0] = [str(Path.cwd()), str(Path(__file__).resolve().parents[1] / "tests")]
-from test_workspace_v2 import lab, post, upload
-from review_examples import batch_request, series, table
+from tests.support.workspace_v2 import lab, post, upload
+from tests.support.review_examples import batch_request, series, table
 
 
 def memory_mib():

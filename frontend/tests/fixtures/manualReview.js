@@ -1,3 +1,10 @@
+// --repeat-each=2 runs each rehearsal at both supported review sizes.
+export async function reviewViewport(page, info) {
+  const narrow = info.repeatEachIndex % 2 === 0
+  const viewport = narrow ? {width:1280,height:720} : {width:1440,height:960}
+  await page.setViewportSize(viewport)
+}
+
 // Interactive rehearsals use the exact same fixtures and final assertions as
 // unattended tests. They are opt-in and must never point at persistent data.
 export async function reviewOrRun(page, info, scenario, steps, automate) {

@@ -18,7 +18,7 @@ from markush.drawing_scratch import job_payload
 from markush.stage1_drawing import catalog
 from markush.storage import fingerprint
 from rdkit import Chem
-from review_examples import PAIR, series, table
+from tests.support.review_examples import PAIR, series, table
 
 
 def corpus():

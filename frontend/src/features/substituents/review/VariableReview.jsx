@@ -1,10 +1,11 @@
+// Preserve the existing cascade before SourceInspector loads the trace styles.
+import FragmentEvidence from './FragmentEvidence'
 import { reviewKeys, restoreFilters, isEvent, visibleRows } from './reviewFilters'
 import Inspector from './SourceInspector'
 import Gallery from './FragmentGallery'
 import Matrix from './AssignmentMatrix'
 import {valueName} from './VariableValue'
 import {needsAttention,ports,isLinked,cellValue,checkConnection} from './reviewRows'
-import FragmentEvidence from './FragmentEvidence'
 import {checkSummary,reviewLabels as statuses} from '../../../app/workspaceStatus'
 import React, {useEffect,useMemo,useState} from 'react'
 import {Download,Search} from 'lucide-react'

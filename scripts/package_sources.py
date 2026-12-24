@@ -30,7 +30,8 @@ def tracked_paths(root: Path):
         return None
     result = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "--cached", "--",
-         "markush", "scripts", "tests", "frontend", "docs", "integrations", "*.md", "*.txt"],
+         "markush", "scripts", "tests", "frontend", "docs", "integrations", "*.md", "*.txt",
+         ".github/workflows/verify.yml"],
         check=True, stdout=subprocess.PIPE,
     )
     return set(result.stdout.decode("utf-8").rstrip("\0").split("\0"))
@@ -72,7 +73,8 @@ def offline_sources(root: Path):
     template = "frontend/src/molecules-template.xlsx"
     names = {template}
     for name in tracked or ():
-        if ((name.startswith("scripts/") and name.endswith((".py", ".ps1")))
+        if (name in {"AGENTS.md", ".github/workflows/verify.yml", "scripts/legacy_modules.json"}
+                or (name.startswith("scripts/") and name.endswith((".py", ".ps1")))
                 or (name.startswith("tests/") and name.endswith(".py"))
                 or (name.startswith("tests/fixtures/stage1/") and name.endswith((".csv", "/README.md")))
                 or (name.startswith(("frontend/src/", "frontend/tests/", "frontend/unit/"))

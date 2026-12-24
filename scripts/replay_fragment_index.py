@@ -14,7 +14,7 @@ from markush.chemistry import import_csv, molecule, normalize_markush_smiles
 from markush.drawing_scratch import job_payload
 from markush.fragment_index import fragment_index, select
 from markush.stage1_drawing import catalog
-from review_examples import PAIR, TAILS, series, table
+from tests.support.review_examples import PAIR, TAILS, series, table
 
 
 def replay(count=400, *, shuffle=False, output=None):

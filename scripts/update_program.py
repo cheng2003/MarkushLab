@@ -69,15 +69,43 @@ def check_payload(payload):
     return files
 
 
+def verified_legacy_modules(installed, new):
+    """Identify relocated files from the last two pre-manifest builds only.
+
+    Git and the Windows installer may differ in line endings. The copy kept for
+    rollback always preserves the original bytes. Other code must fail closed.
+    """
+    registry = Path(__file__).with_name("legacy_modules.json")
+    if not registry.is_file():
+        return set()
+    known = json.loads(registry.read_text(encoding="utf8"))
+    retired = set()
+    for name, hashes in known.items():
+        if not re.fullmatch(r"markush/[a-z][a-z0-9_]*\.py", name) or name in new:
+            continue
+        if "markush/_compat/" + Path(name).name not in new:
+            continue
+        source = checked(installed, name)
+        if source.is_file():
+            data = source.read_bytes().replace(b"\r\n", b"\n")
+            if hashlib.sha256(data).hexdigest() not in hashes:
+                raise ValueError(f"Modified legacy module: {name}. Use a clean install.")
+            retired.add(name)
+    return retired
+
+
 def check_upgrade(payload, installed):
     new = check_payload(payload)
     old = verify(installed) if checked(installed, MANIFEST).exists() else {}
-    # A manifest-free legacy installation is safe to overlay only while it
-    # contains no extra importable code. Unknown files are never pruned.
-    check_modules(installed, old.keys() | new.keys())
+    legacy = set() if old else verified_legacy_modules(installed, new)
+    check_modules(installed, old.keys() | new.keys() | legacy)
     for name in new:
         dest = checked(installed, name)
         if dest.exists() and not dest.is_file():
+            raise ValueError(f"Local file blocks update: {name}")
+        if (not old and dest.exists() and name.startswith("markush/") and name.endswith(".py")
+                and name.count("/") > 1 and not name.startswith("markush/stage1_api/")
+                and digest(dest) != new[name]):
             raise ValueError(f"Local file blocks update: {name}")
         if dest.exists() and old and name not in old:
             allowed = {new[name]}
@@ -96,7 +124,7 @@ def check_upgrade(payload, installed):
     obsolete = {name for name in old.keys() - new.keys() if
                 (name.startswith("markush/") and name.endswith(".py")) or name.startswith("frontend/dist/")
                 or name in {"docs/stage-03.md", "docs/workspace-integration.md"}}
-    return new, obsolete
+    return new, obsolete | legacy
 
 
 def copy(source, target):

@@ -20,7 +20,7 @@ from markush.assignment_trace import _trace_assignment
 from markush.chemistry import import_csv, rebuild
 from markush.stage1_drawing import history_for
 from markush.storage import decode
-from review_examples import OTHERS, TAILS, series, table
+from tests.support.review_examples import OTHERS, TAILS, series, table
 
 
 def request(client, url, **body):

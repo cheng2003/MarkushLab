@@ -1,9 +1,9 @@
 import {test, expect} from '@playwright/test'
 import {createProject, openProject} from './fixtures/project.js'
-import {reviewOrRun} from './fixtures/manualReview.js'
+import {reviewOrRun,reviewViewport} from './fixtures/manualReview.js'
 
-test.use({viewport:{width:1280,height:720}})
 test('切换甲乙项目保留代表分子，旧项目晚到的响应不能覆盖当前页', async ({page}, info)=>{
+  await reviewViewport(page, info)
   const button=name=>page.getByRole('button',{name,exact:true})
   const workspace=async id=>(await page.request.get('/api/projects/'+id+'/workspace')).json()
   const suffix=String(info.repeatEachIndex+1)

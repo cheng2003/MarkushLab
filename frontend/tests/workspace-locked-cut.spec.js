@@ -1,10 +1,10 @@
 import {test,expect} from '@playwright/test'
 import {beginProvided,recognizeFormula} from './fixtures/workspace-import.js'
 import {downloadWord} from './fixtures/project.js'
-import {reviewOrRun} from './fixtures/manualReview.js'
+import {reviewOrRun,reviewViewport} from './fixtures/manualReview.js'
 
-test.use({viewport:{width:1280,height:720}})
 test('窄屏复核锁定的 012，按来源定位 001，实际只下载 R1',async ({page},info)=>{
+  await reviewViewport(page, info)
   test.setTimeout(150000)
   const button=(scope,name)=>scope.getByRole('button',{name,exact:true})
   const sides='Cl Br C CC CCC CCCC CCCCC C(C)C C(C)(C)C C#N O OC'.split(' ')

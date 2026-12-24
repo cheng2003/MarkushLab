@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from markush.app import create_app
 from markush.backup import backup, restore
 from markush.storage import Store
-from tests.test_workflow import HEADERS, PASSWORD, good, login
+from tests.support.workflow import HEADERS, PASSWORD, good, login
 
 FIXTURES = Path("tests/fixtures/stage1")
 results = []

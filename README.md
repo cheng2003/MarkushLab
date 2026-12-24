@@ -20,7 +20,7 @@ flowchart LR
 | 输入三条，生成三条 | 其中一条被别的组合代替。必须报告漏掉编号 2 和多出的结构。 |
 | 两份结构集合完全相同 | 一对立体异构体交换了编号。两个编号都要报错。 |
 
-从 [两个合成反例](tests/test_chemistry.py) 和 [化学计算入口](markush/chemistry.py) 开始读。再看 [版本与事务测试](tests/test_stage1_transactions.py)，了解重复提交、旧版本和写入失败怎么处理。
+从 [两个合成反例](tests/chemistry/test_chemistry.py) 和 [化学计算入口](markush/chemistry.py) 开始读。再看 [版本与事务测试](tests/projects/test_stage1_transactions.py)，了解重复提交、旧版本和写入失败怎么处理。
 
 ## 本机试用
 
