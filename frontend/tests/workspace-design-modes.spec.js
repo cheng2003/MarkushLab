@@ -1,7 +1,31 @@
 import {test,expect} from '@playwright/test'
+import {readFile} from 'node:fs/promises'
+import path from 'node:path'
 import {importBatch,recognizeFormula,formulas} from './fixtures/workspace-import.js'
 
 test.skip(process.env.MARKUSH_LOCAL_ONLY!=='1','Isolated workspace only')
+
+// For a rollback rehearsal serve only the previous static bundle to this
+// tab. Keep the same API, account, project, browser storage and DB throughout.
+async function previousInterface(page,info,label){
+  const base=process.env.MARKUSH_ROLLBACK_STATIC
+  if(!base)return
+  const index=path.join(base,'index.html')
+  const entry=(await readFile(index,'utf8')).match(/src="(\/assets\/index-[^"]+\.js)"/)?.[1]
+  expect(entry).toBeTruthy()
+  const scripts=page.locator('script[type="module"][src]')
+  await expect(scripts).not.toHaveAttribute('src',entry)
+  await page.route(url=>url.pathname==='/'||url.pathname.startsWith('/assets/'),route=>{
+    const file=new URL(route.request().url()).pathname
+    if(file==='/')return route.fulfill({path:index})
+    if(!/^\/assets\/[\w.-]+$/.test(file))return route.abort()
+    return route.fulfill({path:path.join(base,file.slice(1))})
+  })
+  await page.reload()
+  await expect(scripts).toHaveAttribute('src',entry)
+  await expect(page.getByRole('navigation',{name:'工作步骤'})).toBeVisible()
+  await page.screenshot({path:info.outputPath('rollback-'+label+'.png')})
+}
 
 test('自动建稿前后，三种模式分别保留导入内容、代表分子和分组候选',async({page},info)=>{
   const btn=name=>page.getByRole('button',{name,exact:true})
@@ -71,6 +95,21 @@ test('自动建稿前后，三种模式分别保留导入内容、代表分子�
   await btn('预览匹配结果').click()
   await expect(page.locator('.drawing-totals')).toContainText('自动匹配 8 条')
   await shot('matched')
+  if(process.env.MARKUSH_ROLLBACK_STATIC){
+    // The unsaved paste field above is modal state. Complete its in-tab
+    // assertions before exercising persisted state across a full reload.
+    await previousInterface(page,info,'revision')
+    await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/取代基核对/}).click()
+    await expect(page.locator('.ws-table tbody tr')).toHaveCount(8)
+    await expect(page.locator('.ws-checkbar')).toContainText('8 / 8')
+    await shot('previous-matrix')
+    await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+    for(const tab of [representative,automatic,manual]){
+      await tab.click()
+      await expect(tab).toHaveAttribute('aria-pressed','true')
+    }
+    await expect(btn('编辑当前通式')).toBeEnabled()
+  }
   expect(await head()).toBe(saved)
   expect(issues).toEqual([])
 })
@@ -131,6 +170,7 @@ test('同一批三个模式各自暂存，切换并刷新后按模式恢复',asy
   await btn('带入整批匹配').click()
   const representative=await save('representative')
   expect(new Set([manual,automatic,representative]).size).toBe(3)
+  await previousInterface(page,info,'drafts')
   for(const [label,token] of [['我已有通式',manual],['全自动生成',automatic],['从代表分子开始',representative]]){
     await btn(label).click()
     await expect(again).toBeVisible()
@@ -140,6 +180,7 @@ test('同一批三个模式各自暂存，切换并刷新后按模式恢复',asy
     await expect(btn(label)).toHaveAttribute('aria-pressed','true')
     await again.click()
     await expect(dialog).toContainText('已恢复暂存的偏好和选择')
+    if(process.env.MARKUSH_ROLLBACK_STATIC)await page.screenshot({path:info.outputPath('restored-'+label+'.png')})
     await dialog.getByRole('button',{name:'关闭',exact:true}).click()
     await expect(dialog).toHaveCount(0)
   }
