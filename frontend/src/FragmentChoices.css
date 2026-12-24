@@ -97,3 +97,6 @@
   .fc-panel .fc-filters {margin:5px 0}
   .drawing-results {gap:7px}
 }
+
+.preview-destinations>div {max-height:240px;overflow:auto;overflow-wrap:anywhere;padding:6px}
+.preview-destinations>summary {color:#11665a;cursor:pointer;font-weight:600}

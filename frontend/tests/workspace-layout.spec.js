@@ -67,7 +67,11 @@ test('两行导航保留画布、核对表和正文宽度，左侧抽屉不挤�
   const saved=await head()
   await check('check','.ws-layout',170)
   const bar=page.locator('.ws-checkbar')
-  await expect(bar.locator('button')).toHaveCount(6)
+  // The source-table export is a separate action alongside the six existing controls.
+  const sourceExport=button(bar,'导出取代基来源表')
+  await expect(sourceExport).toBeInViewport()
+  await expect(bar.locator('button').and(page.getByRole('button',{name:/^(?!导出取代基来源表$)/}))).toHaveCount(6)
+  await expect(bar.locator('button')).toHaveCount(7)
   await expect(button(page,'导出具体取代基')).toBeInViewport()
   await expect(page.locator('.ws-counts')).toHaveCount(0)
   const more=button(bar,'稿件操作')

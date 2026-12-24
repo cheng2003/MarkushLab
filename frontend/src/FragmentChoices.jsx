@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api'
 import {BondLayer,Diagram,Highlight,bondNames,palette} from './CutDiagram'
 import './FragmentChoices.css'
+import {eligibility,joinGallery,previewScope,resolveFragments} from './previewTasks'
+export {resolveFragments} from './previewTasks'
 
 const evidenceReasons={
   search_limited:'搜索未完成', ambiguous_assignment:'归属不唯一', unsplit:'已定位，待拆分', no_cut:'未找到可用切口',
@@ -18,30 +20,6 @@ const reasons={
   manual:'保留单独选择', held:'已暂不采用', excluded:'已排除', undo:'已撤回',
   mapping:'连接位置不唯一', review:'待核对', rebuild:'无法完整回拼', conflict:'与其他选择不兼容',
   different:'不适用此切口', waiting:'还需选择关联片段',
-}
-
-function intersection(previous, values) {
-  return previous?previous.filter(value=>values.includes(value)):values
-}
-
-// Keep whole-row option IDs. Never synthesize a set of R values in the browser.
-export function resolveFragments(book, picks) {
-  const possible=new Map(), chosen=new Map(), options=new Map()
-  for(const pick of picks){
-    const fragment=book?.fragments.find(f=>f.id===pick.fragment)
-    const cut=fragment?.cuts.find(c=>c.id===pick.cut)
-    if(!cut||chosen.has(pick.fragment))return null
-    chosen.set(pick.fragment,pick)
-    for(const id of pick.ids){
-      const values=Object.hasOwn(cut.options_by_id,id)&&cut.options_by_id[id]
-      if(!values?.length)return null
-      const overlap=intersection(possible.get(id),values)
-      if(!overlap.length)return null
-      possible.set(id,overlap)
-    }
-  }
-  for(const [id,values] of possible)if(values.length===1)options.set(id,values[0])
-  return {possible,chosen,options}
 }
 
 function without(picks, removed) {
@@ -106,50 +84,11 @@ export function useFragments(path, jobId, expectedHead, instruction, resume, sta
   }
 }
 
-function eligibility(item,cut,model,held) {
-  const groups=new Map(),ids=[]
-  for(const row of item.rows) {
-    const id=row.id
-    let why=row.state
-    if(why==='available'){
-      const values=Object.hasOwn(cut.options_by_id,id)&&cut.options_by_id[id]
-      const compatible=values&&intersection(model.possible.get(id),values)
-      why=held(id)||(!values?'different':!compatible.length?'conflict':
-        model.options.has(id)?'adopted':compatible.length>1?'waiting':'available')
-    }
-    if(!groups.has(why))groups.set(why,[])
-    groups.get(why).push(id)
-    if(why==='available'||why==='waiting')ids.push(id)
-  }
-  return {groups,ids}
-}
-
-
 export const groupName=f=>f.labels.join(f.topology==='branch'||f.topology==='joint'?'、':'—')
 const description=s=>s.atoms.length?s.atoms.length+' 个原子':s.kind==='hydrogen'?'氢':
   s.kind==='double_bond'?'双键直连':s.kind==='triple_bond'?'三键直连':'单键直连'
 const summary=(item,cut)=>cut.segments.map((s,i)=>item.labels[i]+' '+description(s)).join(' · ')
 const contains=(cut,bond)=>cut.bonds.some(b=>b.bond===bond)
-
-function joinGallery(book){
-  const choices=new Map(book.fragments.map(f=>[f.id,f]))
-  return book.gallery.map(f=>{
-    const menu=choices.get(f.id)
-    const rows=new Map(menu?.rows.map(r=>[r.id,r]))
-    return {...f,cuts:menu?.cuts||[],rows:f.rows.map(r=>({...r,...rows.get(r.id)}))}
-  }).sort((a,b)=>b.rows.length-a.rows.length||a.rows[0].line-b.rows[0].line)
-}
-
-function status(item,model,held){
-  if(model.chosen.has(item.id))return '已选'
-  if(item.cuts.some(c=>eligibility(item,c,model,held).ids.length))return '待选择'
-  if(item.rows.some(r=>['mapping','review','rebuild'].includes(r.state)||
-    (r.state==='available'&&!held(r.id)&&!model.options.has(r.id))))return '待核对'
-  if(item.kind==='not_applicable')return '不适用'
-  if(item.rows.every(r=>r.state==='protected'))return '已锁定'
-  if(item.rows.every(r=>r.state==='adopted'))return '自动确定'
-  return '已处理'
-}
 
 export function portList(item,row){
   if(!item.structure)return ''
@@ -179,7 +118,7 @@ export function SegmentFigures({item,cut,layout,notify,inspect}){
       <strong style={{color:palette[i%palette.length]}}>{item.labels[i]} · {description(s)}</strong>
       <Diagram mode="segment" alt={item.labels[i]+' 的拆出结构'} value={s.value} onInspect={inspect}
         onStatus={state=>notify?.(s.site,state)}/>
-      <small>{variablePorts(item,s,layout)}</small>
+      <small>{variablePorts(item,s,layout).split('　').map((port,i)=><span key={i}>{port}</span>)}</small>
     </div>)}
   </div>
 }
@@ -235,7 +174,7 @@ export function Gallery({items,item,show}){
         onClick={()=>show(f)}><b>{groupName(f)}</b><span>{failed.has(f.id)?'待核对':f.state}</span></button>
       {f.structure?<Diagram alt={groupName(f)+' 完整片段 · '+f.rows[0].id} value={f.ring?.figure||f.structure}
         onStatus={state=>note(f.id,state)} onInspect={()=>show(f,true)}/>:<small>{f.condition||'证据不足，待核对'}</small>}
-      <small>{f.rows.length} 条 · {f.rows.slice(0,2).map(r=>r.id).join('、')}{f.rows.length>2?' 等':''}</small>
+      <small>{f.openIds?.size?f.openIds.size+' 条待选':f.rows.length+' 条'} · {f.rows.slice(0,2).map(r=>r.id).join('、')}{f.rows.length>2?' 等':''}</small>
     </div>)}
     {items.length>limit&&<span ref={last}>继续载入结构图…</span>}
   </div>
@@ -243,13 +182,13 @@ export function Gallery({items,item,show}){
 
 // Only filter verified complete assignments. Different partitions can use the
 // same physical bond (implicit H or a zero-length connector).
-function Detail({item,model,held,busy,choices,records,canReview,onReview,apply,revise,inspectInitially}){
+function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,onReview,apply,revise,inspectInitially}){
   const chosen=model.chosen.get(item.id)
   const [selected,setSelected]=useState('')
   const [pins,setPins]=useState([])
   const [all,setAll]=useState(false)
-  const [compare,setCompare]=useState(inspectInitially)
-  const [source,setSource]=useState('')
+  const [compare,setCompare]=useState(!!inspectInitially)
+  const [source,setSource]=useState(typeof inspectInitially==='string'?inspectInitially:'')
   const [ready,setReady]=useState({})
   const row=item.rows.find(r=>r.id===source)||item.rows.find(r=>r.state==='available'&&!held(r.id))||item.rows[0]
   const offered=item.cuts
@@ -291,7 +230,7 @@ function Detail({item,model,held,busy,choices,records,canReview,onReview,apply,r
   const name=groupName(item)
   return <div className="fc-detail">
     <div className="fc-title">
-      <strong>{name} · {item.rows.length} 条来源</strong>
+      <strong>{focused&&canPick?'这段结构怎么分给 '+item.labels.join('、')+'？':name} <span className="fc-source-count">· {item.rows.length} 条来源</span></strong>
       <button type="button" className="text-button" onClick={()=>compare?setCompare(false):inspect(row.id)}>
         {compare?'收起原分子':'对照原分子'} {row.id}
       </button>
@@ -326,13 +265,14 @@ function Detail({item,model,held,busy,choices,records,canReview,onReview,apply,r
       <small>{cut.preference===true?'符合已填写的偏好。':cut.preference===false?'与填写的偏好不同，请核对。':''}
         {cut.prior>0&&'已有 '+cut.prior+' 条相同选择。'}{cut.opens_ring&&'涉及环内切口，请确认方向。'}</small>
       <div className="fc-impact">
+        {focused&&<span>仅更新预览，可撤销</span>}
         <details>
           <summary>可用 {ids.length-waiting} 条{waiting>0&&' · 需联选 '+waiting+' 条'} · 跳过 {item.rows.length-ids.length} 条</summary>
           {[...groups].map(([key,values])=><p key={key}><b>{reasons[key]} {values.length} 条</b>　{values.join('、')}</p>)}
         </details>
         <button type="button" className="button primary small" disabled={busy||!complete||!ids.length}
           onClick={e=>{if(e.detail<2)apply({fragment:item.id,cut:cut.id,ids})}}>
-          {waiting?'选择此切口':'应用此切口'}（{ids.length} 条）
+          {waiting?'选择此切口':'应用此切口'}（{ids.length} 条）{focused&&hasNext&&!waiting?' → 下一种':''}
         </button>
       </div>
       {skipped.map(([reason,values])=><div key={reason} className="fc-warning">
@@ -365,9 +305,11 @@ function Detail({item,model,held,busy,choices,records,canReview,onReview,apply,r
 }
 
 
-export default function FragmentChoices({model,held,busy,changed,onReview,canReview,records,choices,site,onSite,focusGroup}){
+export default function FragmentChoices({model,held,focused,remaining,busy,changed,onReview,canReview,records,choices,site,onSite,focusGroup}){
   const {book,picks,redo}=model
   const [focus,setFocus]=useState('')
+  const [search,setSearch]=useState('')
+  const [notice,setNotice]=useState('')
   const [done,setDone]=useState(false)
   const [inspect,setInspect]=useState(false)
   const [issue,setIssue]=useState('')
@@ -376,10 +318,7 @@ export default function FragmentChoices({model,held,busy,changed,onReview,canRev
   const items=useMemo(()=>book?joinGallery(book):[],[book])
   const groups=useMemo(()=>[...new Map(items.map(f=>[f.sites.join(','),f])).values()],[items])
   const matches=f=>site.includes(',')?site===f.sites.join(','):f.sites.includes(site)
-  const visible=items.filter(f=>!site||matches(f)).map(f=>({...f,state:status(f,model,held)}))
-  const pending=visible.filter(f=>f.state==='待选择')
-  const check=visible.filter(f=>f.state==='待核对')
-  const completed=visible.filter(f=>!['待选择','待核对'].includes(f.state))
+  const {all,visible,pending,check,completed,pendingCount,reviewCount,other,pendingRows,sources}=previewScope(items,model,held,remaining,site)
   const list=done?completed:[...pending,...check]
   const item=list.find(f=>f.id===focus)||list[0]
   const group=item?.sites.join(',')||''
@@ -389,11 +328,32 @@ export default function FragmentChoices({model,held,busy,changed,onReview,canRev
     setInspect(!!site)
     setDone(!!site&&visible.length>0&&!pending.length&&!check.length)
   },[site,book])
+  function locate(){
+    const id=search.trim()
+    if(!id)return
+    const hits=visible.filter(f=>f.rows.some(r=>r.id===id))
+    const found=hits.find(f=>f.state==='待选择')||hits.find(f=>f.sites.length>1)||hits[0]
+    if(!found){
+      if(site&&all.some(f=>f.rows.some(r=>r.id===id))){
+        setNotice('此编号在其他变量组，请先点全部待处理')
+        return
+      }
+      if(canReview(id)){onReview(id);setNotice('');return}
+      setNotice('未找到对应片段，请查看全部去向')
+      return
+    }
+    setDone(completed.includes(found))
+    show(found,id)
+    setNotice(hits.length>1?'涉及 '+hits.length+' 组，优先显示待选片段':'')
+  }
   function update(fn,refocus=''){
-    fn();changed();setFocus(refocus);setDone(false);setInspect(false)
+    fn();changed();setSearch('');setNotice('');setFocus(refocus);setDone(false);setInspect(false)
     if(!refocus)onSite('')
   }
   function show(f,source=false){setFocus(f.id);setInspect(source)}
+  const queue=all.filter(f=>f.openIds.size)
+  const activeGroups=new Set(queue.map(f=>f.sites.join(',')))
+  const groupKey=groups.find(matches)?.sites.join(',')||''
   const issues=book?.issues||[]
   const hits=query.trim()?issues.filter(r=>r.id.includes(query.trim())):issues
   const issueRow=records.get(issue)
@@ -401,8 +361,12 @@ export default function FragmentChoices({model,held,busy,changed,onReview,canRev
     <div className="fc-heading">
       <button type="button" className="text-button" aria-label="按完整片段选择" aria-expanded={model.open}
         onClick={()=>model.setOpen(!model.open)}>按片段确认</button>
-      {model.open&&book&&<span>待选 {pending.length} 种 · {new Set(pending.flatMap(f=>f.rows.map(r=>r.id))).size} 个来源分子
-        {!!check.length&&' · 待核对 '+check.length+' 种'}</span>}
+      {model.open&&book&&<span className="fc-counts">待选 {pendingCount} 种{(!focused||remaining.size!==pendingRows.size||sources.size>pendingRows.size)&&' · '+pendingRows.size+' 条待选'}
+        {sources.size>pendingRows.size&&'（共 '+sources.size+' 条来源）'}
+        {!!reviewCount&&' · 待核对 '+reviewCount+' 种'}
+        {site&&' · 当前筛选待选 '+pending.length+' 种'}</span>}
+      {!!other.length&&model.open&&book&&<button type="button" className="text-button"
+        onClick={()=>onReview(other[0])}>另有 {other.length} 条需逐类或按编号核对</button>}
       {!model.open&&<span>查看完整结构、切口与来源</span>}
       {!!picks.length&&<span role="status">已选 {picks.length} 种 · 已填入 {model.options.size} 条
         {model.reserved.size>model.options.size&&' · 需联选 '+(model.reserved.size-model.options.size)+' 条'}</span>}
@@ -418,18 +382,33 @@ export default function FragmentChoices({model,held,busy,changed,onReview,canRev
           <button type="button" onClick={()=>update(model.reset)}>清除失效的片段选择</button></p>
         :<>
           <div className="fc-filters">
-            <button type="button" aria-pressed={!site&&!done} onClick={()=>{onSite('');setDone(false);show({id:''})}}>全部待处理</button>
-            {groups.map(f=><button type="button" key={f.sites.join(',')} aria-pressed={matches(f)}
+            {focused&&<div className="fc-search">
+              <input type="search" aria-label="查找完整分子编号" placeholder="输入完整编号" value={search}
+                onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();locate()}}}
+                onChange={e=>{setNotice('');setSearch(e.target.value)}}/>
+              <button type="button" disabled={!search.trim()} onClick={locate}>查找</button>
+            </div>}
+            <button type="button" aria-pressed={!site&&!done} onClick={()=>{onSite('');setNotice('');setDone(false);show({id:''})}}>全部待处理</button>
+            {focused&&groups.length>3?<select value={groupKey} aria-label="查看变量组"
+              onChange={e=>{onSite(e.target.value);setNotice('')}}>
+              <option value="">{activeGroups.size>1?activeGroups.size+' 组待选 · ':''}全部变量组（{groups.length}）</option>
+              {groups.map(f=>{
+                const key=f.sites.join(',')
+                const n=queue.filter(q=>q.sites.join(',')===key).length
+                return <option key={key} value={key}>{groupName(f)}{n?' · 待选 '+n+' 种':''}</option>
+              })}
+            </select>:groups.map(f=><button type="button" key={f.sites.join(',')} aria-pressed={matches(f)}
               onClick={()=>{onSite(f.sites.join(','));setInspect(true)}}>{groupName(f)}</button>)}
             {completed.length>0&&<button type="button" className="fc-done" aria-pressed={done}
-              onClick={()=>{setDone(!done);setFocus('');setInspect(false)}}>{done?'返回待处理':'查看已完成'}（{done?pending.length+check.length:completed.length} 种）</button>}
+              onClick={()=>{if(done&&!pending.length&&!check.length)onSite('');setDone(!done);setFocus('');setNotice('');setInspect(false)}}>{done?'返回待处理':'查看已完成'}（{done?(pending.length+check.length||pendingCount+reviewCount):completed.length} 种）</button>}
           </div>
+          {focused&&notice&&<p role="status">{notice}</p>}
           {item?<div className="fc-body">
             <Gallery items={list} item={item} show={show}/>
             <Detail key={item.id+'-'+inspect+'-'+!!model.chosen.has(item.id)}
-              {...{item,model,held,busy,choices,records,canReview,onReview}} inspectInitially={inspect}
+              hasNext={pendingCount>1} {...{item,focused,model,held,busy,choices,records,canReview,onReview}} inspectInitially={inspect}
               apply={pick=>update(()=>model.apply(pick))} revise={pick=>update(()=>model.revise(pick),item.id)}/>
-          </div>:<p>{items.length?'当前范围没有待选切口。可查看已完成的结构与例外，或检查保存影响。':'没有可定位的完整片段，请对照原图核对。'}</p>}
+          </div>:<p>{site&&pendingCount?'此范围没有可选切口，请返回全部待处理。':other.length?'仍有待选分子，请按编号或逐类核对。':items.length?'当前范围没有待选切口。可查看已完成的结构与例外，或检查保存影响。':'没有可定位的完整片段，请对照原图核对。'}</p>}
           {!!issues.length&&<details className="fc-issues" onToggle={e=>setExpandedIssues(e.currentTarget.open)}>
             <summary>位置或证据待核对（{issues.length} 处）</summary>
             {expandedIssues&&issues.length>30&&<label>查找编号 <input type="search" value={query} onChange={e=>setQuery(e.target.value)}/></label>}

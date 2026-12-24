@@ -189,6 +189,15 @@ test('先锁定 012 再批选相反切口，撤销不影响已锁定行',async({
   const {panel,issues,head,pick,root}=await open(page,info,values)
   const first=(await (await response).json()).fragments[0]
   const selected=first.cuts.find(c=>c.segments[0].atoms.length===1).options_by_id['012'][0]
+  const lookup=panel.getByLabel('查找完整分子编号')
+  await lookup.fill('012')
+  await lookup.press('Enter')
+  await expect(panel.getByAltText('原分子 012')).toBeVisible()
+  await button(panel,'全部待处理').click()
+  await button(page,'切换原布局').click()
+  await expect(lookup).toHaveCount(0)
+  await button(page,'使用紧凑布局').click()
+  await expect(lookup).toBeVisible()
   await panel.locator('.fc-source summary').click()
   await button(panel,'单独调整 012').click()
   await button(page,'采用拆分方式 '+selected.slice(1)+'（1 条）').click({timeout:10000})
@@ -218,6 +227,7 @@ test('先锁定 012 再批选相反切口，撤销不影响已锁定行',async({
   await button(page,'编辑当前通式').click({timeout:12000})
   await button(page.getByRole('dialog',{name:'编辑当前通式'}),'预览匹配结果').click({timeout:30000})
   await panel.locator('.fc-plan').and(panel.getByRole('button',{name:/R1 2 个原子/})).click()
+  await expect(panel.locator('.fc-counts')).toContainText('11 条待选（共 12 条来源）')
   const item=panel.locator('.fc-option')
   await expect(item).toContainText('可用 11 条 · 跳过 1 条')
   await item.locator('summary').click()

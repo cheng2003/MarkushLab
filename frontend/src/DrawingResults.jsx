@@ -4,6 +4,8 @@ import { useDrawingSave } from './useDrawingSave'
 import DrawingLesson from './DrawingLesson'
 import BatchCutPlans from './BatchCutPlans'
 import FragmentChoices, { useFragments } from './FragmentChoices'
+import './PreviewLayout.css'
+import {previewRows} from './previewTasks'
 import { issueName } from './api'
 import { Field, Mol } from './common'
 import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
@@ -12,6 +14,29 @@ import ComparisonControls, { useCutComparison } from './CutComparison'
 import { toggle, AutomaticMatches, DrawingFamily, FamilyReview } from './DrawingFamilies'
 import { AttachmentResults } from './AttachmentEditor'
 import { NetworkCheck, PendingList } from './NetworkCheck'
+
+function Destinations({rows}) {
+  const [filter,setFilter]=useState('')
+  const [open,setOpen]=useState(false)
+  const groups=new Map()
+  for(const row of rows)groups.set(row.state,(groups.get(row.state)||0)+1)
+  const chosen=groups.has(filter)?filter:''
+  return <details className="preview-destinations" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>查看全部去向（{rows.length} 条）</summary>
+    {open&&<div>
+      <label>筛选去向 <select value={chosen} onChange={e=>setFilter(e.target.value)}>
+        <option value="">全部 {rows.length} 条</option>
+        {[...groups].map(([label,n])=><option key={label} value={label}>{label} {n} 条</option>)}
+      </select></label>
+      {rows.map((r,i)=>!chosen||chosen===r.state?<p key={i}>
+        第 {r.line??'未知'} 行 · {r.id||'编号为空'} · {r.state}
+        {r.protected&&r.state!=='受保护'&&' · 受保护'}
+        {!!r.previous.length&&' · 沿用 '+r.previous.join('、')}
+        {r.review&&' · 需复核'}{r.reason&&' · '+(issueName[r.reason]||r.reason)}
+      </p>:null)}
+    </div>}
+  </details>
+}
 
 function initialChoices(families) {
   const selected = new Map()
@@ -128,6 +153,10 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
     undoable.filter(id=>taught.has(id)&&!result.previous_batch_ids?.includes(id)).map(id=>[id,taught.get(id)])))
   const [lookup,setLookup]=useState(false)
   const [expanded,setExpanded] = useState(false)
+  const [classic,setClassic]=useState(false)
+  const [formulaOpen,setFormulaOpen]=useState(false)
+  const switchable=!!fragments.book?.fragments.length
+  const focused=switchable&&!classic&&fragments.open
   const [excluded,setExcluded] = useState(()=>new Set(resume?.excluded_ids||result.excluded_ids))
   const [undo,setUndo] = useState(()=>new Set(resume?.undo_ids))
   const [lock,setLock] = useState(false)
@@ -206,6 +235,8 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
   const unchanged = !fragments.active&&!resume&&individual===initial&&!position&&!batches.length&&!undo.size&&!lock&&
     excluded.size===result.excluded_ids.length&&result.excluded_ids.every(k=>excluded.has(k))
   const reportSummary=unchanged&&trial.report?.drawing_summary
+  const rows=previewRows(records,{auto,protectedIds,excluded,undo,individual,choices,remaining,pending,
+    summary:reportSummary||null,linked:fragments.reserved})
   const retainedOnly=reportSummary&&unmatched.length>0&&reportSummary.retained===unmatched.length&&
     reportSummary.applied+reportSummary.retained===records.length&&
     reportSummary.rows.filter(r=>r.status==='unmatched'&&r.retained.length).length===unmatched.length
@@ -394,10 +425,10 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
   const review=unchanged&&<DrawingReview compact={compact} context={context} report={trial.report} advice={busy&&advice?.pending?null:advice} single={single} anchor={adviceAnchor}
         onPick={applyCompared} onScope={check}/>
   return <>
-    <section className={'drawing-results'+(compact?' drawing-many':'')} aria-label="匹配结果">
+    <section className={'drawing-results'+(compact?' drawing-many':'')+(focused?' preview-tasks':'')} aria-label="匹配结果">
       {!!result.pins?.length&&<p role="status">确认保存时，将为本次采用的分子锁定 {result.pins.length} 处骨架。</p>}
       <div className={'drawing-sample drawing-overview'+(expanded?' expanded':'')}>
-        <div className="drawing-core">
+        <div className="drawing-core" hidden={focused&&compact&&!formulaOpen}>
           <MapCache.Provider value={mapCache}>
             <FormulaMap formula={result} active={network?.groups[networkFocus]?.sites||(fragments.open&&group.length?group:site?[site]:[])}
               onSelect={filterSite} expanded={expanded} onExpand={()=>setExpanded(!expanded)}/>
@@ -416,8 +447,15 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
             {!!protectedIds.length&&<span>受保护 {protectedIds.length} 条</span>}
             {!!heldBack.length&&<span>暂不采用 {heldBack.length} 条</span>}
           </div>
+          {focused&&compact&&<button type="button" className="text-button" aria-expanded={formulaOpen}
+            onClick={()=>setFormulaOpen(!formulaOpen)}>{formulaOpen?'收起通式':'查看通式'}</button>}
+          <Destinations rows={rows}/>
           {unchanged&&trial.report?.drawing_summary&&<DrawingSummary summary={trial.report.drawing_summary} combined={retainedOnly}/>}
-          {compact&&review}
+          {compact&&review&&focused&&!advice&&!trial.report?.preflight?.preference_review&&!trial.report?.preflight?.blocked_reasons?.length?
+            <details className="preview-check"><summary>自动检查与覆盖范围
+              {trial.report?.questions?.some(q=>q.reason?.includes('试算上限'))&&<span className="drawing-pending"> · 试算未完成</span>}
+              {trial.report?.preflight?.risks?.length>0&&' · '+trial.report.preflight.risks.length+' 项影响'}
+            </summary>{review}</details>:compact&&review}
           {trial.instruction&&<p>本次偏好 · {trial.instruction}</p>}
           {!unchanged&&!complete&&<p>已修改，需重新核验。</p>}
           {!!released.length&&<p>已取消排除 {released.length} 条。没有选定拆分方式的编号仍待核对。</p>}
@@ -428,7 +466,7 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
         excluded={excluded} undo={undo} onExclude={exclude}/>}
       {positionPanel&&expectedHead&&positionChoices}
       <MapCache.Provider value={mapCache}>
-        <FragmentChoices records={byId} choices={choices} site={site} onSite={filterSite} focusGroup={focusGroup} model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
+        <FragmentChoices focused={focused} remaining={remaining} records={byId} choices={choices} site={site} onSite={filterSite} focusGroup={focusGroup} model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
           setError('');setPreview(null);setShowCompleted(false)
         }} held={id=>excluded.has(id)?'excluded':undo.has(id)?'undo':
           individual.has(id)?(individual.get(id)?'manual':'held'):
@@ -555,9 +593,13 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
         </label>}
       </div>
       <div className="chips">
+        {switchable&&<button type="button" className="text-button" title="只切换布局，保留本轮选择"
+          onClick={()=>setClassic(!classic)}>{classic?'使用紧凑布局':'切换原布局'}</button>}
         {scratch&&<button type="button" className="button secondary" onClick={()=>saveProgress(progress.current)}
           title="只暂存到当前账号和基础稿，不提交版本，不锁定分配结果或保存模型授权">暂存并退出</button>}
-        <button type="button" className={'button '+(ready&&!error?'secondary':'primary')}
+        {focused&&remaining.size>0&&!error&&<span>保存部分稿</span>}
+        <button type="button" className={'button '+((ready||focused&&remaining.size)&&!error?'secondary':'primary')}
+          title={focused&&remaining.size?'检查部分稿，未选行不会按本通式采用':undefined}
           disabled={fragments.invalid||(!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length)))} onClick={()=>check()}>{ready&&!error?'查看保存影响':error?'重新检查':!expectedHead&&unchanged&&trial.report?.refinements?.length?'检查当前 '+count+' 条':'检查保存影响'}</button>
         {ready&&!preview&&!error&&<button type="button" className="button primary" onClick={()=>save(true)}>
           {firstDraft?draftLabel:actor?'确认保存新版本':'确认保存拆分结果'}</button>}

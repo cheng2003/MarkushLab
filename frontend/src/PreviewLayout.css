@@ -1,0 +1,86 @@
+/* Only the active fragment review. Keep standard dialogs and saved structures unchanged. */
+.modal.wide:has(.preview-tasks) {
+  width:min(100%,1536px);
+  max-height:calc(100dvh - 32px);
+  scroll-padding-block:56px 78px;
+}
+.batch-drawing:has(.preview-tasks) {gap:6px;padding:8px 14px 0}
+.preview-tasks.drawing-results {gap:6px;padding-top:5px}
+.preview-tasks .drawing-overview:has(.drawing-core[hidden]) {display:block}
+.preview-tasks .drawing-overview>div:last-child {display:flex;align-items:center;flex-wrap:wrap;gap:5px 18px}
+.preview-tasks .drawing-overview>div:last-child>details[open] {flex-basis:100%}
+.preview-tasks .drawing-overview p {margin:0}
+.preview-tasks .drawing-overview .drawing-summary:not([open]) {margin:0}
+.preview-tasks .drawing-totals {align-items:center}
+.preview-tasks .drawing-totals strong {font-weight:700}
+.preview-tasks .drawing-overview .drawing-review:not(.drawing-model) {margin:0;padding:0;gap:3px 12px}
+.preview-tasks .drawing-overview .drawing-review:has(details[open]) {flex-basis:100%}
+.preview-tasks .fc-panel {padding:0;background:white;border:0}
+.preview-tasks .fc-panel .fc-heading {gap:4px 12px}
+.preview-tasks .fc-heading .fc-counts {font-size:15px;color:#075d53;font-weight:700}
+.preview-tasks .fc-panel .fc-filters {margin:5px 0 7px;gap:4px 6px}
+.preview-tasks .fc-filters button {padding:4px 8px}
+.fc-search {display:flex;gap:4px;width:clamp(172px,20%,238px)}
+.fc-search input {min-width:0;width:100%;font-size:13px;padding:4px 7px;min-height:29px}
+.fc-search button {white-space:nowrap}
+.preview-tasks .fc-body {grid-template-columns:clamp(172px,20%,238px) minmax(0,1fr);gap:10px}
+.preview-tasks .fc-rail {max-height:clamp(300px,calc(100dvh - 330px),640px)}
+.preview-tasks .fc-thumb[aria-current=true] {background:#effaf7;border-color:#00816b}
+.preview-tasks .fc-detail {padding:8px 13px}
+.preview-tasks .fc-title strong {font-size:16px;color:#193948}
+.preview-tasks .fc-figures {grid-template-columns:minmax(0,1.32fr) minmax(0,1fr);margin:5px 0}
+.preview-tasks .fc-figures .fc-parts {grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.preview-tasks .fc-figures .fc-parts>div {
+  display:grid;grid-template-columns:auto 1fr;align-items:center;padding:4px 6px;
+  border:1px solid #d8e3eb;border-top-width:2px;background:#f8fafc;gap:0 3px
+}
+.preview-tasks .fc-figures .fc-parts strong {text-align:left;font-size:13px}
+.preview-tasks .fc-figures .fc-parts small {font-size:11px;text-align:right}
+.preview-tasks .fc-figures .fc-parts .fc-diagram {
+  grid-column:1/-1;grid-row:2;width:min(100%,clamp(134px,20vh,235px));justify-self:center
+}
+.preview-tasks .fc-whole .fc-diagram {width:min(100%,clamp(345px,59vh,665px));margin:auto}
+.preview-tasks .fc-option {border-top:1px solid #deebe9}
+.preview-tasks .fc-impact {padding-top:6px;border-top:1px solid #deebe9;gap:6px 12px}
+.preview-tasks .fc-impact>button {margin-left:auto;font-size:15px;min-height:38px}
+.preview-tasks .fc-impact>span {color:#53696e;font-size:13px}
+.preview-tasks .fc-impact summary {font-weight:700;font-size:14px}
+.preview-tasks .fc-impact summary::after {content:' · 查看编号';font-weight:400}
+.preview-tasks .fc-detail .fc-source summary {font-size:13px;font-weight:500}
+.preview-tasks .fc-detail .fc-source details {margin:4px 0 0}
+.preview-tasks+.drawing-footer {padding:7px 0}
+@media(max-height:740px) {
+  .modal.wide:has(.preview-tasks)>header {padding-block:4px}
+  .modal .batch-drawing:has(.preview-tasks) {gap:4px;padding-top:4px}
+  .preview-tasks.drawing-results {gap:4px;padding-top:4px}
+  .preview-tasks .fc-panel .fc-filters {margin:3px 0 5px}
+  .preview-tasks .fc-detail {padding:5px 10px}
+  .preview-tasks .fc-figures {margin:2px 0}
+  .preview-tasks .fc-figures .fc-parts>div {padding:2px 5px}
+  .preview-tasks .fc-figures .fc-parts {gap:4px}
+  .preview-tasks .fc-figures .fc-parts .fc-diagram {width:min(100%,125px)}
+  .preview-tasks .fc-impact {margin-top:3px;padding-top:3px}
+  .preview-tasks+.drawing-footer {padding:5px 0}
+}
+@container (max-width:820px) {
+  .preview-tasks .fc-figures {grid-template-columns:minmax(0,1fr)}
+}
+@container (max-width:550px) {
+  .preview-tasks .fc-body,.preview-tasks .fc-figures .fc-parts {grid-template-columns:minmax(0,1fr)}
+  .preview-tasks .fc-rail {max-height:153px}
+}
+
+.preview-tasks .fc-filters select {
+  width:auto;max-width:min(300px,100%);min-height:29px;padding:4px 7px;color:#24544c;
+  font-size:13px;border-radius:6px;background:#fff;border:1px solid #cfdedb
+}
+.fc-parts small span {display:inline-block;margin-inline:3px;overflow-wrap:anywhere}
+.preview-tasks .fc-source-count {font-weight:400;color:#506a76;font-size:13px}
+@media (min-width:1100px) {
+  .preview-tasks .fc-panel .fc-heading {float:right;max-width:56%;justify-content:flex-end;min-height:32px}
+  .preview-tasks .fc-body {clear:both}
+  .preview-tasks .fc-panel .fc-heading:has([role=status]) {float:none;justify-content:start}
+  .preview-tasks .fc-panel .fc-filters {min-height:32px}
+  .preview-tasks .fc-filters .fc-done {margin-left:0}
+}
+.preview-tasks :focus-visible {outline:2px solid #1853bd;outline-offset:2px}
