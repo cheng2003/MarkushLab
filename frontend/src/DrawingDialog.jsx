@@ -283,7 +283,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
         }}>返回原通式</button> 补位仅在本机预览，返回将放弃本次补位选择。
       </div>}
       {!trial&&error&&<div role="alert" className="alert error">{error}</div>}
-      {trial&&<DrawingResults key={trial.jobId} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore}
+      {trial&&<DrawingResults key={trial.jobId} onEdit={actor?()=>draw():undefined} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore}
         retryNetwork={!needsMatch ? strategy=>run(core,true,atoms,pins,false,null,strategy) : null}
         {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError,actor,formulas}}/>}
       </div>

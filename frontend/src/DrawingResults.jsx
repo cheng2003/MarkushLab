@@ -5,7 +5,7 @@ import DrawingLesson from './DrawingLesson'
 import BatchCutPlans from './BatchCutPlans'
 import FragmentChoices, { useFragments } from './FragmentChoices'
 import './PreviewLayout.css'
-import {previewRows} from './previewTasks'
+import {previewRows,evidenceTasks,pendingCategory} from './previewTasks'
 import { issueName } from './api'
 import { Field, Mol } from './common'
 import { DecisionDialog, planBlocked, SaveImpact } from './Stage1Save'
@@ -113,7 +113,7 @@ function focusSection(ref) {
   ref.current?.scrollIntoView({block:'center'})
 }
 
-export function DrawingResults({trial, records, formulas=[], path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, retryNetwork, scratch, saveProgress, progress, actor}) {
+export function DrawingResults({trial, onEdit, records, formulas=[], path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, retryNetwork, scratch, saveProgress, progress, actor}) {
   const firstDraft=!!actor&&!expectedHead
   const {jobId, result} = trial
   const network=result.network
@@ -124,6 +124,27 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
   const positions = result.position_choices || []
   const resume = trial.restored
   const fragments = useFragments(path,jobId,expectedHead,trial.instruction,resume,families.length>0||(!network?.blocked&&unmatched.length>0))
+  const evidence=useMemo(()=>evidenceTasks(records,pending,fragments.book?.issues||[]),[records,pending,fragments.book])
+  const overview=useRef(null),unmatchedSection=useRef(null),invalidSection=useRef(null),networkSection=useRef(null)
+  const [reasonFocus,setReasonFocus]=useState(null)
+  function openPending(category=''){
+    setReasonFocus({category})
+    reveal(unmatchedSection)
+  }
+  const pendingCounts=new Map()
+  for(const item of unmatched){
+    const kind=pendingCategory(item.code)
+    pendingCounts.set(kind,(pendingCounts.get(kind)||0)+1)
+  }
+  function reveal(ref){
+    if(!ref.current)return
+    ref.current.open=true
+    requestAnimationFrame(()=>focusSection({current:ref.current?.querySelector('summary')}))
+  }
+  function backToPreview(){
+    overview.current?.focus({preventScroll:true})
+    overview.current?.scrollIntoView({block:'start'})
+  }
   const mapCache=useMemo(()=>new Map(),[jobId])
   const [site,setSite]=useState('')
   const [group,focusGroup]=useState([])
@@ -427,7 +448,7 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
   return <>
     <section className={'drawing-results'+(compact?' drawing-many':'')+(focused?' preview-tasks':'')} aria-label="匹配结果">
       {!!result.pins?.length&&<p role="status">确认保存时，将为本次采用的分子锁定 {result.pins.length} 处骨架。</p>}
-      <div className={'drawing-sample drawing-overview'+(expanded?' expanded':'')}>
+      <div ref={overview} tabIndex={-1} className={'drawing-sample drawing-overview'+(expanded?' expanded':'')}>
         <div className="drawing-core" hidden={focused&&compact&&!formulaOpen}>
           <MapCache.Provider value={mapCache}>
             <FormulaMap formula={result} active={network?.groups[networkFocus]?.sites||(fragments.open&&group.length?group:site?[site]:[])}
@@ -437,8 +458,12 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
         <div>
           <div className="drawing-totals" role="status">
             {remaining.size>0&&<strong>待选拆分方式 {remaining.size} 条</strong>}
-            {network?.blocked?<strong>通式待检查 · 影响 {unmatched.length} 条</strong>:retainedOnly?<strong>{reportSummary.applied} 条用新式 · {reportSummary.retained} 条沿用原式</strong>:unmatched.length>0&&<strong>暂未匹配 {unmatched.length} 条</strong>}
-            {invalid.length>0&&<strong>导入异常 {invalid.length} 条</strong>}
+            {network?.blocked?<button type="button" className="text-button preview-risk" onClick={()=>reveal(networkSection)}>
+              通式待检查 · 影响 {unmatched.length} 条</button>:retainedOnly?
+              <button type="button" className="text-button" onClick={()=>reveal(unmatchedSection)}>{reportSummary.applied} 条用新式 · {reportSummary.retained} 条沿用原式</button>:
+              [...pendingCounts].map(([label,n])=><button key={label} type="button" className="text-button preview-risk"
+                onClick={()=>openPending(label)}>{label} {n} 条</button>)}
+            {invalid.length>0&&<button type="button" className="text-button preview-risk" onClick={()=>reveal(invalidSection)}>导入异常 {invalid.length} 条</button>}
             {count>0&&!(unchanged&&trial.report?.drawing_summary)&&<strong>本图已选 {count} / {records.length} 条{complete&&!ready&&'，待核验'}</strong>}
             {batchCount>0&&<span>批选 {batchCount} 条{reused>0&&' · 沿用 '+reused+' 条'}{adjusted>0&&' · 单独调整 '+adjusted+' 条'}</span>}
             {!retainedOnly&&count>manual&&<span>自动匹配 {count-manual} 条</span>}
@@ -453,7 +478,7 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
           {unchanged&&trial.report?.drawing_summary&&<DrawingSummary summary={trial.report.drawing_summary} combined={retainedOnly}/>}
           {compact&&review&&focused&&!advice&&!trial.report?.preflight?.preference_review&&!trial.report?.preflight?.blocked_reasons?.length?
             <details className="preview-check"><summary>自动检查与覆盖范围
-              {trial.report?.questions?.some(q=>q.reason?.includes('试算上限'))&&<span className="drawing-pending"> · 试算未完成</span>}
+              {trial.report?.questions?.some(q=>q.reason?.includes('试算上限'))&&<span className="drawing-pending"> · 辅助比较未完成</span>}
               {trial.report?.preflight?.risks?.length>0&&' · '+trial.report.preflight.risks.length+' 项影响'}
             </summary>{review}</details>:compact&&review}
           {trial.instruction&&<p>本次偏好 · {trial.instruction}</p>}
@@ -466,14 +491,15 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
         excluded={excluded} undo={undo} onExclude={exclude}/>}
       {positionPanel&&expectedHead&&positionChoices}
       <MapCache.Provider value={mapCache}>
-        <FragmentChoices focused={focused} remaining={remaining} records={byId} choices={choices} site={site} onSite={filterSite} focusGroup={focusGroup} model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
+        <FragmentChoices issues={evidence.other} onProblems={unmatched.length?()=>openPending():null} focused={focused} remaining={remaining} records={byId} choices={choices} site={site} onSite={filterSite} focusGroup={focusGroup} model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
           setError('');setPreview(null);setShowCompleted(false)
         }} held={id=>excluded.has(id)?'excluded':undo.has(id)?'undo':
           individual.has(id)?(individual.get(id)?'manual':'held'):
           choices.has(id)&&!fragments.reserved.has(id)?'adopted':''}
           onReview={id=>{setShowCompleted(true);setResumeAt({id})}}/>
       </MapCache.Provider>
-      {network&&<NetworkCheck check={network} active={networkFocus} focus={setNetworkFocus}
+      {network&&<NetworkCheck anchor={networkSection} onEdit={onEdit} onBack={backToPreview} check={network} active={networkFocus}
+        focus={value=>{setNetworkFocus(value);if(value!=null)setFormulaOpen(true)}}
         enabled={unchanged&&trial.report?.network_ai} failed={!auto.length&&!families.length}
         path={path} jobId={jobId} expectedHead={expectedHead} retry={unchanged&&retryNetwork}/>}
       {!!learned.size&&<div className="form-strip" role="status">
@@ -542,10 +568,14 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
         {protectedIds.join('、')}
         <p>已锁定的编号如需修改，请先在分子追溯中解锁。</p>
       </details>}
-      {unmatched.length>0&&<PendingList records={byId} summary={trial.report?.drawing_summary} items={unmatched} retained={retainedOnly} blocked={network?.blocked}/>}
-      {invalid.length>0&&<details className="drawing-list">
+      {unmatched.length>0&&<MapCache.Provider value={mapCache}><PendingList reasonFocus={reasonFocus} anchor={unmatchedSection} formula={result} evidence={evidence.attached}
+        onBack={backToPreview} onEdit={onEdit} onNetwork={network?()=>reveal(networkSection):null} records={byId} summary={trial.report?.drawing_summary} items={unmatched} retained={retainedOnly} blocked={network?.blocked}/></MapCache.Provider>}
+      {invalid.length>0&&<details className="drawing-list" ref={invalidSection}>
         <summary>导入异常（{invalid.length}）</summary>
-        {invalid.map(({id,line,problems})=><p key={line}>第 {line} 行{id&&' · '+id} · {problems.map(k=>issueName[k]||k).join('、')}</p>)}
+        <p>请在原表修正后，从输入清单重新导入。替换清单会使当前预览失效，请先保留已有决定。</p>
+        {invalid.map(({id,line,problems,raw},i)=><p key={i}>第 {line} 行{id&&' · '+id} · {problems.map(k=>issueName[k]||k).join('、')}
+          {raw&&<> · 原值 <code>{raw}</code></>}</p>)}
+        <button type="button" className="text-button" onClick={backToPreview}>返回匹配预览</button>
       </details>}
       {undoable.length>0&&<details className="drawing-list">
         <summary>撤回上次的拆分示例并恢复原拆分结果{undo.size>0&&'（已选 '+undo.size+' 条）'}</summary>
@@ -577,7 +607,7 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
       {error&&<div role="alert" className="alert error">{error}</div>}
       <div>
         {count+undo.size>0&&(!unchanged||!trial.report?.drawing_summary||undo.size>0)&&<strong>拟采用 {count} 条{undo.size>0&&' · 撤回 '+undo.size+' 条'}</strong>}
-        {count>0&&remaining.size>0&&<span className="drawing-pending">{remaining.size} 条待选，未计入本次采用</span>}
+        {count>0&&remaining.size>0&&<span className="drawing-pending">{remaining.size} 条待选，未计入本次采用{focused&&firstDraft?' · 现在保存将只建立部分稿':''}</span>}
         {!!suggestedCount&&<button type="button" className="text-button" onClick={()=>focusSection(adviceAnchor)}>
           查看建议 · {suggestedCount} 条
         </button>}
@@ -597,7 +627,7 @@ export function DrawingResults({trial, records, formulas=[], path, expectedHead,
           onClick={()=>setClassic(!classic)}>{classic?'使用紧凑布局':'切换原布局'}</button>}
         {scratch&&<button type="button" className="button secondary" onClick={()=>saveProgress(progress.current)}
           title="只暂存到当前账号和基础稿，不提交版本，不锁定分配结果或保存模型授权">暂存并退出</button>}
-        {focused&&remaining.size>0&&!error&&<span>保存部分稿</span>}
+
         <button type="button" className={'button '+((ready||focused&&remaining.size)&&!error?'secondary':'primary')}
           title={focused&&remaining.size?'检查部分稿，未选行不会按本通式采用':undefined}
           disabled={fragments.invalid||(!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length)))} onClick={()=>check()}>{ready&&!error?'查看保存影响':error?'重新检查':!expectedHead&&unchanged&&trial.report?.refinements?.length?'检查当前 '+count+' 条':'检查保存影响'}</button>

@@ -52,7 +52,7 @@ function Ownership({catalog,parts,labels}){
   })}</g>
 }
 
-export function BondLayer({catalog,parts,choices,chosen,disabled,select,preview=false,labels}){
+export function BondLayer({catalog,parts,choices,chosen,disabled,select,preview=false,labels,pins}){
   return <>
     <Highlight catalog={catalog} parts={parts}/>
     {preview&&<svg viewBox="0 0 840 340" className="fc-lines" aria-hidden="true">
@@ -63,7 +63,7 @@ export function BondLayer({catalog,parts,choices,chosen,disabled,select,preview=
         const dx=b[0]-a[0],dy=b[1]-a[1],length=Math.hypot(dx,dy)||1
         return <g key={item.bond}>
           {chosen.includes(item)&&<path d={['M',x+dy*38/length,y-dx*38/length,'L',x-dy*38/length,y+dx*38/length].join(' ')}
-            stroke="#c25108" strokeWidth="5" strokeDasharray="8 5"/>}
+            stroke="#c25108" strokeWidth="5" strokeDasharray={pins?.includes(item.bond)?undefined:'8 5'}/>}
           <line x1={x-.32*dx} y1={y-.32*dy} x2={x+.32*dx} y2={y+.32*dy}
             onClick={()=>{if(!disabled(item))select(item)}} className="fc-hit" data-hit={item.bond+1}/>
         </g>
@@ -77,7 +77,9 @@ export function BondLayer({catalog,parts,choices,chosen,disabled,select,preview=
       const label=preview?'键 '+number+' · 原子 '+(a+1)+'–'+(b+1)+' · '+bondNames[catalog.orders[item.bond]]:'选择切分位置 '+(i+1)
       return <button key={item.bond} type="button" className="fc-bond" disabled={disabled(item)}
         data-bond={item.bond} data-atoms={[a,b].join(',')} aria-pressed={chosen.includes(item)}
-        aria-label={label} title={label} onClick={()=>select(item)}
+        data-pinned={pins?.includes(item.bond)} aria-label={label}
+        aria-description={pins?(pins.includes(item.bond)?'已指定，再点取消':chosen.includes(item)?'当前方案的其他切口，点击指定':'点击指定'):undefined}
+        title={label} onClick={()=>select(item)}
         style={{left:(item.x??50*(start[0]+end[0])/840)+'%',top:(item.y??50*(start[1]+end[1])/340)+'%'}}>{number}</button>
     })}
   </>
@@ -115,7 +117,7 @@ function useMap(value,mode,xSites){
   return [result?.key===key?result:null,entry.load]
 }
 
-export function Diagram({value,mode='fragment',xSites=0,alt,zoom=false,children,onStatus,onInspect}){
+export function Diagram({value,mode='fragment',xSites=0,alt,zoom=false,children,onStatus,onInspect,onMap}){
   const [result,retry]=useMap(value,mode,xSites)
   const [broken,setBroken]=useState(null)
   const [view,setView]=useState({scale:1,x:0,y:0})
@@ -123,6 +125,9 @@ export function Diagram({value,mode='fragment',xSites=0,alt,zoom=false,children,
   const failed=result&&(result.error||broken===result||!result.map?.image)
   const notify=useRef(onStatus)
   notify.current=onStatus
+  useEffect(()=>{
+    if(onMap)onMap(failed?null:result?.map||null)
+  },[result,failed,onMap])
   useEffect(()=>{
     if(failed)notify.current?.('failed')
   },[failed])

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {resolveFragments,previewScope,previewRows,eligibility} from '../src/previewTasks.js'
+import {evidenceTasks,pendingCategory,resolveFragments,previewScope,previewRows,eligibility} from '../src/previewTasks.js'
 
 const empty=resolveFragments(null,[])
 const rows=['a','b','c'].map((id,i)=>({id,line:i+2,state:'available'}))
@@ -44,7 +44,24 @@ test('each source line and its own evidence survive empty and duplicate display 
     individual:new Map(),choices:new Map(),remaining:new Set(['d']),linked:new Set(['d']),
     pending:[{id:'c',code:'calculation_failed'}],summary:{rows:[{line:4,id:'c',retained:['旧式']}]}})
   assert.deepEqual(report.map(r=>r.line),[0,1,2,3,4,5])
-  assert.deepEqual(report.map(r=>r.state),['导入异常','导入异常','导入异常','自动匹配','计算未完成','需联选'])
+  assert.deepEqual(report.map(r=>r.state),['导入异常','导入异常','导入异常','自动匹配','计算失败','需联选'])
   assert.deepEqual(report[4].previous,['旧式'])
   assert.equal(report[3].protected,true)
+})
+
+test('group evidence within one job by valid source line and reason, keeping every location',()=>{
+  const row={id:'A',line:9}
+  const pending={id:'A',code:'template_mismatch'}
+  const issues=Array.from({length:9},(_,i)=>({id:'A',reason:pending.code,sites:['R'+i]}))
+  const mapping={id:'A',reason:'mapping',sites:['R4']}
+  const evidence=evidenceTasks([row],[pending],[...issues,mapping,{...mapping,sites:['R5']},{...mapping,line:10}])
+  assert.deepEqual(evidence.attached.get(pending),issues)
+  assert.deepEqual(evidence.other.map(g=>g.entries.length),[2,1])
+  assert.equal(evidence.other[1].source,null)
+  assert.equal(evidenceTasks([row,{...row,line:12}],[pending],issues).other.length,9)
+  assert.equal(evidenceTasks([row],[],[{id:'A'},{id:'A'}]).other.length,2)
+})
+test('search, calculation errors and unknown reasons cannot become template mismatches',()=>{
+  assert.deepEqual(['search_limited','timeout','calculation_failed','new_code','template_mismatch'].map(pendingCategory),
+    ['搜索未完成','搜索未完成','计算失败','原因待核对','暂未匹配'])
 })

@@ -108,8 +108,42 @@ export function previewRows(records,{auto,protectedIds,excluded,undo,individual,
     const state=bad?'导入异常':undo.has(id)?'撤回示例':excluded.has(id)?'本图排除':
       individual.get(id)===''?'暂不采用':remaining.has(id)?(linked.has(id)?'需联选':'待选拆分'):
       choices.has(id)?'已选择':automatic.has(id)?'自动匹配':locked.has(id)?'受保护':
-      issue?.code==='calculation_failed'||issue?.code==='search_limited'?'计算未完成':issue?'暂未匹配':'待核对'
+      issue?pendingCategory(issue.code):'待核对'
     return {line,id,state,protected:!bad&&locked.has(id),previous,review:server?.review,
       reason:bad?invalid?.join('、'):issue?.reason||issue?.code||server?.reason}
   })
+}
+
+export function pendingCategory(code){
+  if(['timeout','search_limited','mapping_limit','alignment_limit'].includes(code))return '搜索未完成'
+  if(code==='calculation_failed')return '计算失败'
+  if(code==='drawing_blocked')return '通式待检查'
+  if(['template_mismatch','chemical_exclusion'].includes(code))return '暂未匹配'
+  return '原因待核对'
+}
+
+// Each call is scoped to one drawing job. Only a unique, valid source row and
+// an identical machine-readable reason can share an existing pending task.
+export function evidenceTasks(records,pending,issues){
+  const sources=new Map(),byReason=new Map(),attached=new Map(),other=[]
+  for(const row of records)sources.set(row.id,sources.has(row.id)?null:row)
+  const tasks=new Map(pending.map(row=>[JSON.stringify([row.id,row.code]),row]))
+  for(const entry of issues){
+    const row=sources.get(entry.id)
+    const known=row&&!row.problems?.length&&row.id&&Number.isInteger(row.line)&&
+      (entry.line==null||entry.line===row.line)
+    const key=JSON.stringify([entry.id,entry.reason])
+    const stable=known&&!!entry.reason
+    const task=stable&&tasks.get(key)
+    if(task){
+      if(!attached.has(task))attached.set(task,[])
+      attached.get(task).push(entry)
+      continue
+    }
+    if(stable&&byReason.has(key)){byReason.get(key).entries.push(entry);continue}
+    const group={id:entry.id,line:entry.line??row?.line,reason:entry.reason,entries:[entry],source:known?row:null}
+    if(stable)byReason.set(key,group)
+    other.push(group)
+  }
+  return {attached,other}
 }

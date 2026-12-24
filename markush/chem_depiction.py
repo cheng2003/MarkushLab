@@ -319,7 +319,11 @@ def cut_map(smiles, mode="fragment", x_sites=0):
     graph = molecule(smiles)
     if not graph:
         raise ValueError("无法绘制结构。")
-    return draw_cut_geometry(graph, mode, x_sites)
+    geometry = draw_cut_geometry(graph, mode, x_sites)
+    # Use the indices of the very same drawing. This is display metadata only.
+    if mode == "fragment":
+        geometry["elements"] = [a.GetSymbol() for a in graph.GetAtoms()]
+    return geometry
 
 
 def ring_labels(mol):

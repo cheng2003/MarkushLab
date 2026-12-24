@@ -338,7 +338,7 @@ export default function DrawingReview({report,advice,single,anchor,onPick,onScop
   <section className="drawing-review" aria-label="自动检查">
     {(skipped>0||questions.length>0)&&<div className={compact?'drawing-review-line':undefined}>
       {skipped>0&&<span className="drawing-risk">{skipped} 个候选未做整稿预览</span>}
-      {[...reasons.keys()].some(r=>r.includes('试算上限'))&&<span className="drawing-risk">已到自动试算上限，请人工核对</span>}
+      {[...reasons.keys()].some(r=>r.includes('试算上限'))&&<span className="drawing-risk">已到自动试算上限，请人工核对。未完成的是整稿比较，可继续选择已核实的候选。</span>}
       {questions.length>0&&<details><summary>{compact?'查看待选原因':'查看各类待选原因'}</summary>
         {Array.from(reasons,([reason,{families,count}])=>
           <p key={reason}>第 {families.join('、')} 类（{count} 条） · {reason}</p>)}

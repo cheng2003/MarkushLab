@@ -2,12 +2,14 @@ import React,{useEffect,useRef,useState} from 'react'
 import {Sparkles} from 'lucide-react'
 import {api} from './api'
 import {Mol} from './common'
+import {Diagram} from './CutDiagram'
+import {pendingCategory} from './previewTasks'
 import './NetworkCheck.css'
 import {reviewGuide} from './reviewReason'
 
 const kind = {bridge:'独立连接基',chain:'连续变量',terminal:'末端取代基',detached:'缺少骨架端点',ring:'环内变量',atom:'原子变量'}
 
-export function NetworkCheck({check,active,focus,enabled,path,jobId,expectedHead,retry,failed}) {
+export function NetworkCheck({check,active,focus,enabled,path,jobId,expectedHead,retry,failed,anchor,onEdit,onBack}) {
   const [advice,setAdvice]=useState(null)
   const [waiting,setWaiting]=useState(false)
   const running=useRef(null)
@@ -33,17 +35,19 @@ export function NetworkCheck({check,active,focus,enabled,path,jobId,expectedHead
   const chain=groups.filter(g=>g.kind==='chain').length
   const bridges=groups.filter(g=>g.kind==='bridge').length
   const last=advice?.steps?.at(-1)
-  return <details className="network-check" open={blocked||failed?true:undefined}
+  return <details ref={anchor} className="network-check" open={blocked||failed?true:undefined}
       onToggle={e=>{if(!e.currentTarget.open)focus(null)}}>
     <summary>{blocked?'请检查通式连接':'连接检查'} · {check.count+check.x_count} 个变量
       {!!bridges&&<> · {bridges} 个独立连接基</>}{!!chain&&<> · {chain} 组连续变量</>}</summary>
     {blocked&&<p className="drawing-risk" role="alert">{blocked}</p>}
+    {blocked&&onEdit&&<button type="button" className="text-button" onClick={onEdit}>返回画布检查连接</button>}
     <div className="network-choices">
       {groups.map((g,i)=><button type="button" className="chip" aria-pressed={active===i}
           key={i} aria-description={kind[g.kind]} onClick={()=>focus(active===i?null:i)}>
         <strong title={kind[g.kind]}>{g.labels.join('、')}</strong>
       </button>)}
     </div>
+    {onBack&&<button type="button" className="text-button" onClick={onBack}>返回匹配预览</button>}
     {check.strategy&&<p>{check.strategy} · 新增唯一解 {check.added||0} 条，保存前请核对归属。</p>}
     {enabled&&<div className="network-advice">
       {waiting?<button type="button" className="text-button" onClick={()=>running.current?.abort()}>正在分析连接，停止等待</button>:
@@ -60,7 +64,18 @@ export function NetworkCheck({check,active,focus,enabled,path,jobId,expectedHead
   </details>
 }
 
-function FailedGroup({group,records,blocked}) {
+export function EvidenceSites({entries}){
+  return <ul className="preview-evidence">{entries.map((entry,i)=><li key={i}>
+    {entry.sites?.join('、')||'未定位变量组'}{entry.position!=null&&' · 位置 '+entry.position}
+  </li>)}</ul>
+}
+
+function FailedGroup({group,records,blocked,formula,onNetwork,onEdit}) {
+  const [selected,select]=useState('')
+  const pair=useRef(null)
+  useEffect(()=>{if(selected)pair.current?.scrollIntoView({block:'center'})},[selected])
+  const detail=group.items.find(row=>row.id===selected)
+  const source=selected?records.get(selected):null
   const [limit,more]=useState(6)
   const {items,reason,retained}=group
   const guide=reviewGuide(items[0].code)
@@ -74,25 +89,61 @@ function FailedGroup({group,records,blocked}) {
           <b>{item.id}</b><small>原表第 {row?.line} 行</small>
           {row?.key?<Mol compact smiles={row.raw||row.key} alt={'未匹配结构 '+item.id}/>:<small>原表第 {row?.line} 行 · 无可用结构</small>}
           {item.kept?.length>0&&<small>沿用 {item.kept.join('、')}</small>}
+          {!!row?.key&&!row.problems?.length&&<button type="button" className="text-button" aria-expanded={selected===item.id}
+            onClick={()=>select(selected===item.id?'':item.id)}>
+            {selected===item.id?'收起对照':'对照原分子与通式'} {item.id}{!!item.evidence.length&&' · '+item.evidence.length+' 组证据'}
+          </button>}
         </div>
       })}
     </div>
+    {source&&detail&&<section ref={pair} className="preview-comparison" key={selected}>
+      <div className="preview-pair">
+        <div><strong>原分子 {selected} · 第 {source.line} 行</strong>
+          <Diagram mode="source" value={source.raw||source.key} alt={'待核对原分子 '+selected} zoom/></div>
+        <div><strong>当前通式</strong>
+          <Diagram mode="formula" value={formula.core} xSites={formula.x_sites||0} alt="待核对通式" zoom/></div>
+      </div>
+      {!!detail.evidence.length&&<><strong title={detail.code}>{guide?.[0]||reason} · {detail.evidence.length} 组位置证据</strong>
+        <EvidenceSites entries={detail.evidence}/></>}
+      {onNetwork&&<button type="button" className="text-button" onClick={onNetwork}>查看连接检查</button>}
+      {onEdit&&<button type="button" className="text-button" onClick={onEdit}>回画布检查通式</button>}
+      <button type="button" className="text-button" onClick={()=>select('')}>收起结构对照</button>
+    </section>}
     {items.length>limit&&<button type="button" className="text-button" onClick={()=>more(limit+12)}>继续查看 · 还有 {items.length-limit} 条</button>}
   </section>
 }
 
-export function PendingList({items,retained,blocked,records,summary}){
+export function PendingList({reasonFocus,items,retained,blocked,records,summary,formula,evidence,anchor,onNetwork,onEdit,onBack}){
+  const [search,setSearch]=useState('')
+  const [category,filter]=useState('')
+  useEffect(()=>{
+    if(reasonFocus){setSearch('');filter(reasonFocus.category)}
+  },[reasonFocus])
+  const categories=[...new Set(items.map(item=>pendingCategory(item.code)))]
   const groups=new Map()
   const preserved=new Map(summary?.rows.map(r=>[r.id,r.retained]))
   for(const item of items){
+    if(category&&category!==pendingCategory(item.code)||search.trim()&&item.id!==search.trim())continue
     const reason=item.reason||'暂未定位到具体原因'
     const kept=preserved.get(item.id)
     const key=JSON.stringify([item.code,reason,kept])
     if(!groups.has(key))groups.set(key,{reason,items:[],retained:!!kept?.length})
-    groups.get(key).items.push({...item,kept})
+    groups.get(key).items.push({...item,kept,evidence:evidence.get(item)||[]})
   }
-  return <details className="drawing-list" open={!blocked}>
-    <summary>{blocked?'受通式影响的编号':retained?'新式未匹配，沿用原式的编号':'未匹配的结构与原因'}（{items.length}）</summary>
-    {[...groups].map(([key,group])=><FailedGroup key={key} {...{group,records,blocked}}/>)}
+  const partial=categories.some(k=>k!=='暂未匹配')
+  return <details className="drawing-list preview-pending" ref={anchor} open={!blocked}>
+    <summary>{blocked?'受通式影响的编号':retained?'新式未匹配，沿用原式的编号':partial?'未匹配与待核对原因':'未匹配的结构与原因'}（{items.length}）</summary>
+    <div className="preview-tools">
+      {items.length>6&&<input type="search" placeholder="输入完整编号" aria-label="定位异常编号" value={search}
+        onChange={e=>setSearch(e.target.value)}/>}
+      {categories.length>1&&<select aria-label="筛选待核原因" value={category} onChange={e=>filter(e.target.value)}>
+        <option value="">所有原因</option>
+        {categories.map(k=><option key={k} value={k}>{k} {items.filter(item=>pendingCategory(item.code)===k).length} 条</option>)}
+      </select>}
+      {onNetwork&&<button type="button" className="text-button" onClick={onNetwork}>检查通式连接</button>}
+      <button type="button" className="text-button" onClick={onBack}>返回匹配预览</button>
+    </div>
+    {!groups.size&&<p>当前筛选没有对应编号。<button type="button" className="text-button" onClick={()=>{setSearch('');filter('')}}>查看全部异常</button></p>}
+    {[...groups].map(([key,group])=><FailedGroup key={key} {...{group,records,blocked,formula,onNetwork,onEdit}}/>)}
   </details>
 }

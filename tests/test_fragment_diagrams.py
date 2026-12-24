@@ -41,6 +41,7 @@ def test_actual_atoms_bonds_ports_and_coordinates(value):
     actual = cut_map(value)
     mol = Chem.MolFromSmiles(value)
     assert actual["lines"] == [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()]
+    assert actual["elements"] == [a.GetSymbol() for a in mol.GetAtoms()]
     assert actual["orders"] == [str(b.GetBondType()) for b in mol.GetBonds()]
     assert actual["ports"] == {a.GetIdx(): a.GetAtomMapNum() for a in mol.GetAtoms() if not a.GetAtomicNum()}
     assert len(actual["points"]) == mol.GetNumAtoms()
