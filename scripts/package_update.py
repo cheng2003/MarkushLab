@@ -1,21 +1,36 @@
 """Build a runtime update bundle for an existing MarkushLab deployment.
 
-The bundle keeps the `app/` layout used by UPDATE.md. The root update script
+The bundle keeps the documented `app/` layout and legacy offline entry points. The root update script
 backs up the deployment and copies the new program files into place.
 Virtualenvs, node_modules, test data and business data are never included.
 """
 import argparse
 import hashlib
-import re
+import json
+import posixpath
 from datetime import date
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
+if __package__:
+    from .package_frontend import frontend_files
+    from .package_sources import checked_path, package_sources, source_file, tracked_paths
+else:
+    from package_frontend import frontend_files
+    from package_sources import checked_path, package_sources, source_file, tracked_paths
+
 ROOT = Path(__file__).resolve().parents[1]
-ROOT_FILES = ("README.md", "SPEC.md", "requirements.txt", "requirements-dev.txt", "requirements-xlsx.txt")
+ROOT_FILES = ("README.md", "requirements.txt", "requirements-dev.txt", "requirements-xlsx.txt")
 RUNTIME_SCRIPTS = ("embed_chemdraw.ps1", "pdf_ocr.ps1", "setup-offline.ps1", "start.ps1",
                    "workspace-runtime.ps1", "start-release.ps1")
-RUNTIME_DOCS = ("offline-deployment.md",)
+RUNTIME_DOCS = ("ARCHITECTURE.md", "BUSINESS_RULES.md", "DEVELOPMENT.md", "DEPLOYMENT.md")
+DOCUMENT_LINKS = {
+    "SPEC.md": "docs/BUSINESS_RULES.md",
+    "UPDATE.md": "docs/DEPLOYMENT.md",
+    "DEPLOY.md": "docs/DEPLOYMENT.md",
+    "docs/offline-deployment.md": "docs/DEPLOYMENT.md",
+}
+RUNTIME_RESOURCES = ("markush/assets/generalization_rules.json",)
 SDK_FILES = ("query.mjs", "chain-session.mjs", "package.json", "package-lock.json")
 DEFAULT_XLSX_WHEELS = ROOT / "dist" / "xlsx-wheels"
 OCR_RUNTIME = ROOT / "dist" / "ocr-runtime"
@@ -29,6 +44,8 @@ def ocr_runtime_files():
     missing = [str(path.relative_to(ROOT)) for path in required if not path.is_file()]
     if missing or not libraries:
         raise ValueError("Incomplete local OCR runtime: " + (", ".join(missing) or "DLLs missing"))
+    for file in required + libraries:
+        source_file(OCR_RUNTIME, file.relative_to(OCR_RUNTIME).as_posix())
     return sorted(set(required + libraries))
 
 
@@ -38,60 +55,72 @@ def xlsx_wheels(directory: Path):
         files = sorted(directory.glob(f"{name.replace('-', '_')}-{version}-*.whl"))
         if len(files) != 1:
             raise ValueError(f"Expected one offline wheel for {line} in {directory}.")
-        yield files[0]
+        yield source_file(directory, files[0].name)
 
 
 def runtime_files(frontend=None):
     """Return (source, archive-relative path) pairs for both installation modes."""
-    frontend = frontend or ROOT / "frontend" / "dist"
+    frontend = frontend or checked_path(ROOT, "frontend/dist")
     required = [
-        "markush/__init__.py", "markush/__main__.py", "markush/app.py", "markush/job_consent.py",
-        "markush/assets/generalization_rules.json", "integrations/workbuddy/markush-review/SKILL.md",
-        "UPDATE.md", *ROOT_FILES,
-        *("markush/stage1_api/" + part + ".py" for part in
-          ("__init__", "drawing", "edits", "formulas", "linked", "previews", "selection")),
+        "markush/__init__.py", "markush/__main__.py", "markush/app.py", "markush/workspace_advice.py",
+        "markush/case_retrieval.py", "integrations/workbuddy/markush-review/SKILL.md",
+        *ROOT_FILES,
         *("integrations/codebuddy-stage1/" + name for name in SDK_FILES),
         *("scripts/" + name for name in RUNTIME_SCRIPTS),
         *("docs/" + name for name in RUNTIME_DOCS),
     ]
-    missing = [name for name in required if not (ROOT / name).is_file()]
-    if missing:
-        raise ValueError("Missing runtime files: " + ", ".join(missing))
-    files = [ROOT / name for name in required]
-    files.extend((ROOT / "markush").glob("*.py"))
-    files.extend((ROOT / "markush/stage1_api").glob("*.py"))
-    files.extend(ocr_runtime_files())
-    paths = {file.relative_to(ROOT).as_posix(): file for file in files}
-    index = frontend / "index.html"
-    if not index.is_file():
-        raise ValueError("Build the frontend before packaging.")
-    assets = re.findall(r'(?:src|href)="/(assets/[^"]+)"', index.read_text(encoding="utf-8"))
-    if not assets or any(not (frontend / name).is_file() for name in assets):
-        raise ValueError("Missing frontend entry assets.")
-    for chunk in ("DesignWorkspace", "ProjectTools", "Editor", "CanvasSelection"):
-        if not any((frontend / "assets").glob(chunk + "-*.js")):
-            raise ValueError("Missing lazy frontend chunk: " + chunk)
-    for file in frontend.rglob("*"):
-        if file.is_file():
-            paths["frontend/dist/" + file.relative_to(frontend).as_posix()] = file
+    paths = {name: source_file(ROOT, name) for name in required}
+    tracked = tracked_paths(ROOT)
+    if tracked is not None and paths.keys() - tracked:
+        raise ValueError("Untracked runtime input: " + ", ".join(sorted(paths.keys() - tracked)))
+    paths.update(package_sources(ROOT, RUNTIME_RESOURCES, tracked))
+    for file in ocr_runtime_files():
+        paths[file.relative_to(ROOT).as_posix()] = file
+    paths.update(frontend_files(ROOT, frontend))
+    if len(set(name.casefold() for name in paths)) != len(paths):
+        raise ValueError("Ambiguous runtime paths on Windows.")
     return [(paths[name], name) for name in sorted(paths)]
+
+
+def guide_link(name, destination):
+    """Resolve from the actual archive location, not from the source tree."""
+    target = posixpath.relpath(destination, posixpath.dirname(name) or ".")
+    label = "业务规则与验收" if destination.endswith("BUSINESS_RULES.md") else "安装、更新、备份与回退"
+    return f"# MarkushLab\n\n请打开随包提供的[《{label}》]({target})。离线阅读路径为 `{target}`。\n".encode("utf-8")
+
+
+def write_runtime(bundle, runtime):
+    """Both installers track the same managed files for subsequent safe upgrades."""
+    managed = {}
+    for path, name in runtime:
+        payload = path.read_bytes()
+        bundle.writestr("app/" + name, payload)
+        managed[name] = hashlib.sha256(payload).hexdigest()
+    for name, target in DOCUMENT_LINKS.items():
+        payload = guide_link(name, target)
+        bundle.writestr("app/" + name, payload)
+        managed[name] = hashlib.sha256(payload).hexdigest()
+    bundle.writestr("app/runtime-files.json", json.dumps(managed, indent=2, sort_keys=True))
 
 
 def build(destination: Path, wheel_directory: Path = DEFAULT_XLSX_WHEELS, *, frontend=None):
     runtime = runtime_files(frontend)
-    if not (ROOT / "scripts/update-existing.ps1").is_file():
-        raise ValueError("Missing update script.")
+    updater = source_file(ROOT, "scripts/update-existing.ps1")
+    program = source_file(ROOT, "scripts/update_program.py")
     wheels = list(xlsx_wheels(wheel_directory))
     destination.parent.mkdir(parents=True, exist_ok=True)
     manifest = []
     with ZipFile(destination, "w", compression=ZIP_DEFLATED, compresslevel=3) as bundle:
-        bundle.write(ROOT / "UPDATE.md", "UPDATE.md")
-        bundle.write(ROOT / "scripts" / "update-existing.ps1", "update.ps1")
+        bundle.writestr("UPDATE.md", guide_link("UPDATE.md", "app/docs/DEPLOYMENT.md"))
+        bundle.write(updater, "update.ps1")
+        bundle.write(program, "update_program.py")
         for wheel in wheels:
             bundle.write(wheel, "wheels/" + wheel.name)
+        write_runtime(bundle, runtime)
         for path, relative in runtime:
-            bundle.write(path, "app/" + relative)
             manifest.append(f"{relative}\t{path.stat().st_size}")
+        for name, target in DOCUMENT_LINKS.items():
+            manifest.append(f"{name}\t{len(guide_link(name, target))}")
         bundle.writestr("MANIFEST.txt", "\n".join(manifest) + "\n")
     digest = hashlib.sha256(destination.read_bytes()).hexdigest()
     destination.with_suffix(".sha256").write_text(

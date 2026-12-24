@@ -1,0 +1,71 @@
+# 开发与验收
+
+[本机环境和样本](../README.md) · [依赖方向](ARCHITECTURE.md) · [规则与反例](BUSINESS_RULES.md) · [交付演练](DEPLOYMENT.md)
+
+## 开发环境
+
+使用项目根目录的 Python 3.12 虚拟环境、requirements-dev.txt 和 frontend/package-lock.json。Windows 下先完成首页的依赖安装。浏览器测试使用 Edge 和本机独立端口，运行前构建前端。保持生产服务、数据和浏览器缓存与测试隔离。
+
+```powershell
+$python = (Resolve-Path .\.venv\Scripts\python.exe).Path
+& $python -m scripts.verify
+```
+
+统一快检清理子进程的应用与模型配置，开启本地模式，检查导入边界、合成反例、版本事务、片段 Word、打包夹具、文档链接、Node 单测和 Vite 构建。只查后端可追加 `--python-only`。任一失败必须查原始输出。可选的 [CI 配置](../.github/workflows/verify.yml) 仅在仓库变量 `MARKUSH_ENABLE_CI` 为 `1` 时运行。允许远端检出代码、历史和跟踪资料之前保持关闭。没有自动部署步骤。
+
+## 扩展回归
+
+在专用测试终端运行，先移除真实服务、模型凭据和在线测试开关。切勿指定既有项目目录。每次使用新证据目录。
+
+```powershell
+$python = (Resolve-Path .\.venv\Scripts\python.exe).Path
+$proof = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("markush-" + [guid]::NewGuid()))).FullName
+$env:MARKUSH_LOCAL_ONLY = '1'
+$env:PYTHONUTF8 = '1'
+& $python -m scripts.check_contracts --freeze "$proof\before.json"
+& $python -m pytest -q -ra tests --junitxml "$proof\results.xml"
+Push-Location frontend
+try {
+    $env:MARKUSH_BROWSER_PORT = '18765'
+    node .\node_modules\@playwright\test\cli.js test --list
+    node .\node_modules\@playwright\test\cli.js test --output "$proof\browser"
+} finally { Pop-Location }
+```
+
+`--freeze` 只新建文件。分别记录基线、上一批和候选的提交、工作区、依赖、输入摘要和构建结果。在候选运行 `python -m scripts.check_contracts --compare <原清单>`。检查 OpenAPI、资源和原有 Python 测试，另核对浏览器用例、Node 用例和跳过条件。请求模型换目录时，重名类的 OpenAPI 引用也可能改变。改用例路径需逐条保留旧名、新名和断言。原始失败、超时、跳过和复跑分列，不能删除旧用例或用最后一次通过覆盖首次结果。
+
+## 结构重放和性能
+
+```powershell
+& $python scripts/replay_drawing_review.py "$proof\drawing" --trace
+& $python scripts/replay_fragment_index.py --output "$proof\index"
+& $python scripts/replay_fragment_choices.py --output "$proof\choices"
+foreach ($size in '12','400','complex') {
+    & $python scripts/benchmark_drawing_review.py $size
+}
+```
+
+在候选的新目录重跑并给第一条命令追加 `--compare <基线目录>\summary.json`。`--check-original` 仅复现早期快照。比较候选顺序、切口、编号、原子、端序、构型、锁定、未决原因与 Word 回读。400 条样本分按位置和按完整片段两种选择，每种分别跑原序和换序。路径之间允许存在有根据的差异，不能强制合并。历史数据只在其授权范围内本地运行。
+
+一次基准含新进程冷轮和同进程新项目热轮。先测基线自身波动，再同机串行交替至少五对。保存匹配、验证、保存、重开、切口预览、Word、峰值内存和实际核验条数。浏览器另记按钮可用、完整图解码、批选和下载。小样本报中位数与最慢值，不能用减少工作量消除回归。
+
+## 单人开发与独立评审
+
+1. 从需求确定一条正常操作、一个必须拒绝的反例、受影响的代码和禁止变化的结果。缺少明确业务标准时保护原行为，登记分歧。
+2. 小步实现。先补能重现的用例，按业务命名。Python 模块使用 snake_case。React 组件同名，Hook 使用 useXxx。专属样式随功能，跨页样式放共享层。不要在新代码调用过渡入口。
+3. 只读评审者直接看原始差异、调用方和冻结预期。高风险另从数据、权限或结构归属角度查反例。记录位置、条件、影响、严重度、置信度和可复现证据。同一根因合并。实现者不能替独立审查者签字。
+4. P0 涉及丢数据、越权和未授权外发，立即隔离。P1 涉及可复现的核心错误、错图和漏包，修复并复测前不放行。P2 记录成本与受影响范围，违反硬性条件时同样阻断。P3 合并处理。高、中、低置信度依次表示可复现、有完整前提的代码路径、尚有假设。低置信度不能抵消严重后果。
+5. 在同一候选执行快检和受影响回归。改变导入、打包、凭据、版本或保存逻辑时加做仓库外启动、撤权、晚到响应、失败回滚和历史恢复。对检查器本身用反向导入、删除接口、漏测试、漏资源、坏链接做故障注入。
+6. 汇总变更、前后输出、首次失败、复测、缺口和回退点。负责人保留业务取舍和放行权。明示未确认的事项。技术通过、合并、部署和公开分别记录，结论随提交绑定。
+
+## 五份文档的维护
+
+| 变更 | 同一变更中核对的正文 |
+| --- | --- |
+| 用户入口、样本、环境或能力边界 | README |
+| 模块边界、共享状态、请求、事务或资源位置 | ARCHITECTURE |
+| 归属、状态、权限、例外、导出语义 | BUSINESS_RULES，附正反例 |
+| 工具、测试、规范和审查 | DEVELOPMENT |
+| 安装、运行配置、凭据、升级和恢复 | DEPLOYMENT |
+
+每个事实维护一处，其他地方引用。提交前查相对路径和命令，发布前用干净目录复演。无需更新时说明原因。新经验先复现再补自动检查，经独立验证后更新所属正文。工具入口只指路。临时报告、录屏、个人笔记和逐批追踪留在仓库外。数据说明、夹具说明和集成 Skill 随本体维护。

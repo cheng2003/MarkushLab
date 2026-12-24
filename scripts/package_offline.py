@@ -6,15 +6,19 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 if __package__:
-    from .package_update import DEFAULT_XLSX_WHEELS, runtime_files, xlsx_wheels
+    from .package_update import DEFAULT_XLSX_WHEELS, guide_link, runtime_files, write_runtime, xlsx_wheels
+    from .package_sources import offline_sources, source_file
 else:
-    from package_update import DEFAULT_XLSX_WHEELS, runtime_files, xlsx_wheels
+    from package_sources import offline_sources, source_file
+    from package_update import DEFAULT_XLSX_WHEELS, guide_link, runtime_files, write_runtime, xlsx_wheels
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def build(source: Path, destination: Path, wheel_directory: Path = DEFAULT_XLSX_WHEELS, *, frontend=None):
     runtime = runtime_files(frontend)
+    sources = offline_sources(ROOT)
+    program = source_file(ROOT, 'scripts/update_program.py')
     wheels = {"wheels/" + wheel.name: wheel for wheel in xlsx_wheels(wheel_directory)}
     with ZipFile(source) as previous:
         dependencies = [
@@ -43,26 +47,14 @@ def build(source: Path, destination: Path, wheel_directory: Path = DEFAULT_XLSX_
 
             setup = ROOT / "scripts" / "setup-offline.ps1"
             bundle.writestr("setup.ps1", setup.read_text(encoding="utf-8-sig").encode("utf-8-sig"))
-            guide = ROOT / "docs" / "offline-deployment.md"
-            bundle.write(guide, "一键部署.md")
-            bundle.write(guide, "app/DEPLOY.md")
+            bundle.writestr("一键部署.md", guide_link("一键部署.md", "app/docs/DEPLOYMENT.md"))
 
-            for path, name in runtime:
-                bundle.write(path, "app/" + name)
-
-            # Keep the offline source material and synthetic fixtures. Never trust
-            # a previous bundle to choose which files may be read on this machine.
+            bundle.write(program, "update_program.py")
+            write_runtime(bundle, runtime)
             included = {name for _, name in runtime}
-            patterns = ("scripts/*.py", "scripts/*.ps1", "docs/*.md", "tests/*.py",
-                        "tests/fixtures/stage1/*.csv", "tests/fixtures/stage1/README.md",
-                        "frontend/src/**/*.jsx", "frontend/src/**/*.js", "frontend/src/**/*.css",
-                        "frontend/src/molecules-template.xlsx",
-                        "frontend/tests/**/*.js", "frontend/index.html", "frontend/package*.json",
-                        "frontend/prepare-ketcher.mjs", "frontend/*.config.js")
-            extras = {p.relative_to(ROOT).as_posix() for pattern in patterns for p in ROOT.glob(pattern)
-                      if p.is_file() and not p.is_symlink()}
-            for name in sorted(extras - included):
-                bundle.write(ROOT / name, "app/" + name)
+            for name, path in sources.items():
+                if name not in included:
+                    bundle.write(path, "app/" + name)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,57 @@
+# 部署与恢复
+
+[项目入口](../README.md) · [开发环境](DEVELOPMENT.md) · [运行模型](ARCHITECTURE.md)
+
+## 首次安装
+
+在 Windows 上将完整离线包解压到独立目录。安装目标为空目录，数据目录与程序分开。下例只安装不启动。示例中的磁盘、端口和目录都应替换成专用值。
+
+```powershell
+.\setup.ps1 -Target D:\LabDemo\App -DataDirectory D:\LabDemo\Data -Port 8766 -SkipStart
+Set-Location D:\LabDemo\App
+.\scripts\start.ps1 -ListenAddress 127.0.0.1 -Port 8766 -DataDirectory D:\LabDemo\Data -LocalOnly -LocalPreview
+```
+
+单机预览只绑定本机地址。账号模式去掉 `-LocalPreview`，用 `.\.venv\Scripts\python.exe -m markush --data D:\LabDemo\Data add-user demo --admin` 交互创建管理员。检查健康端点 `/api/health`、登录、模板、画布、保存和下载。内网多用户使用证书和私钥，或已有的受信任本机 TLS 代理。`-AllowHttp` 只适用于已许可的临时试用。邮箱入口 `-MailboxLogin` 与管理员地址、域名组合要按环境审核，不要把免密邮箱输入当作身份核验。
+
+## 运行配置
+
+- `scripts/start.ps1` 使用本机安装目录和 `frontend/dist`。`-LocalOnly` 或 `MARKUSH_LOCAL_ONLY=1` 禁止应用调用外部模型。开发工具的网络行为需另外控制。
+- `scripts/workspace-runtime.ps1` 处理工作台配置。代表分子、分配、合并和示例四项分别由 `MARKUSH_WORKSPACE_AGENT_REPRESENTATIVES`、`MARKUSH_WORKSPACE_AGENT_ASSIGNMENTS`、`MARKUSH_WORKSPACE_AGENT_MERGE`、`MARKUSH_WORKSPACE_AGENT_EXAMPLES` 控制。脚本默认前两项开、后两项关，实际可用性仍受本地模式、凭据、依赖和授权限制。`MARKUSH_ENABLE_LAYERING` 默认由启动入口限制到管理员，测试环境可显式开启。
+- WorkBuddy 使用运行 Windows 账号的 `%LOCALAPPDATA%\MarkushLab\workbuddy-api.clixml` 或受控进程环境 `WORKBUDDY_API_KEY`。离线模式不加载保存的凭据。企业代理配置在数据目录的 `workbuddy-managed-agent.json`。SDK 依赖位于 `integrations/codebuddy-stage1`，按获准环境单独安装。不要把密钥、租户配置或证据包放进仓库。启用 `auto-linked-chain-ai` 前核对自动任务的外发范围与授权。
+- PDF 原件保存在数据目录。文本不足时检查 Windows OCR 语言包、`dist/ocr-runtime`、`MARKUSH_TESSERACT` 和语言数据 eng、chi_sim。优先验证可执行程序在目标路径能枚举语言，再用合成扫描页核实正文和来源页。中文路径兼容性应在目标机器复核。
+- 已准备版本化目录时，`$ReleaseRoot` 下的 active 和 rollback 各自包含 markush_local_app.py、markush 和 ui。用相同的服务账号依次执行 `.\scripts\start-release.ps1 -ReleaseRoot $ReleaseRoot -CheckOnly`、去掉检查开关启动、另一个终端加 `-VerifyRunning` 确认。切换版本给每条命令加 `-Version rollback`。先验证数据兼容并停止旧进程。健康检查不能证明租户权限、额度或真实模型可用。
+
+## 构建两个包
+
+在已通过回归的干净源码目录构建前端。完整包复用可信种子包中的 Python 安装程序和依赖轮子。另备齐 dist 中的 OCR、语言授权文件及 Excel 依赖。以目标脚本的参数为准。
+
+```powershell
+npm.cmd run build --prefix frontend
+.\.venv\Scripts\python.exe -m scripts.package_update D:\LabDemo\update.zip
+.\.venv\Scripts\python.exe -m scripts.package_offline D:\LabDemo\seed.zip D:\LabDemo\setup.zip
+```
+
+两包递归收集运行模块、显式资源和五份维护文档，兼容路径由构建生成。Vite 的模块归属、入口、动态依赖与文件摘要必须匹配。打包前核对跟踪清单，禁止从任意目录通配收集私人记录。解压到仓库外，分别从包内验证模块来源、静态文件、匿名拒绝、登录、模板、画布和 Word。保留提交号、制品摘要和演练日志。
+
+## 更新与回退
+
+1. 在旧程序确认数据目录、当前版本、原件和任务。停写后生成快照 A，恢复到空目录验证。准备旧程序、旧依赖与 A 的配对副本。
+2. 在隔离副本解开增量包。核对目标、端口和备份位置，在解压目录运行下面的更新命令。检查 before-update 备份。出现未知文件冲突或校验失败时先查实际差异，不要强行覆盖。
+3. 用新程序打开旧稿，核对原件、历史和暂存。另存新稿，检查旧头版本被拒绝，再建快照 B。分别回读旧程序与 A、新程序与 B。
+4. 发生问题先停写，保全新增稿和原件。仅回退程序时从增量解压目录执行下方 rollback 命令。依赖和数据是否需要切换须按验证过的配对决定。A 不含升级后的新增内容，禁止直接覆盖最新库。
+
+```powershell
+.\update.ps1 -Target D:\LabDemo\App -DataDirectory D:\LabDemo\Data -BackupDirectory D:\LabDemo\Backups -Port 8766
+# 仅在决定回退、已停服且已保留新版数据后执行。$before 为实际备份目录。
+& D:\LabDemo\App\.venv\Scripts\python.exe -I -B .\update_program.py rollback D:\LabDemo\App $before
+```
+
+## 数据备份
+
+```powershell
+.\.venv\Scripts\python.exe -m markush --data D:\LabDemo\Data backup D:\LabDemo\A.zip
+.\.venv\Scripts\python.exe -m markush restore D:\LabDemo\A.zip D:\LabDemo\RestoredA
+```
+
+恢复使用新位置。核对数据库和原件摘要、项目版本、任务、审核记录、登录会话失效以及待授权任务的处理。业务页的历史恢复只创建新版本。模型授权、桌面 ChemDraw 双击编辑后保存重开及正式服务切换，均需要各自的实际环境证据。

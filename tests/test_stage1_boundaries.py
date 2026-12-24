@@ -1,5 +1,6 @@
 """Keep Stage 1 chemistry reusable by workers, preview handlers and offline tests."""
 import ast
+from importlib.util import resolve_name
 from pathlib import Path
 
 from markush.stage1_drawing import catalog_version
@@ -8,23 +9,45 @@ from markush.stage1_validation import failed_assignments
 ROOT = Path(__file__).parents[1] / "markush"
 
 
+DOMAIN_FILES = ("stage1_", "chain_", "drawing_", "cut_", "linked_", "scope_", "chemistry",
+                "chem_", "claim_coverage", "fragment_split", "core_edit", "site_mapping")
+FORBIDDEN = {"fastapi", "routes", "stage1_api", "markush.routes", "markush.api", "markush.stage1_api"}
+
+
+def invalid_imports(source: str, package: str) -> list[int]:
+    invalid = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom):
+            module = resolve_name("." * node.level + (node.module or ""), package)
+            imports = [module, *(f"{module}.{a.name}" for a in node.names)]
+            private = module.startswith("markush") and any(a.name.startswith("_") for a in node.names)
+        elif isinstance(node, ast.Import):
+            imports = [a.name for a in node.names]
+            private = False
+        else:
+            continue
+        if private or any(name == dep or name.startswith(dep + ".") for dep in FORBIDDEN for name in imports):
+            invalid.append(node.lineno)
+    return invalid
+
+
 def test_domain_boundaries():
     violations = []
-    for file in ROOT.glob("*.py"):
-        if not file.stem.startswith(("stage1_", "chain_", "drawing_", "cut_", "linked_", "scope_",
-                                     "chemistry", "chem_", "claim_coverage", "fragment_split", "core_edit", "site_mapping")):
+    for file in ROOT.rglob("*.py"):
+        path = file.relative_to(ROOT)
+        if not file.stem.startswith(DOMAIN_FILES) and path.parts[0] != "chem":
             continue
-        for node in ast.walk(ast.parse(file.read_text("utf8"))):
-            if isinstance(node, ast.ImportFrom):
-                invalid = (node.module or "").split(".")[0] in {"fastapi", "routes", "stage1_api"}
-                invalid |= bool(node.level and any(a.name.startswith("_") for a in node.names))
-            elif isinstance(node, ast.Import):
-                invalid = any(a.name.split(".")[0] == "fastapi" for a in node.names)
-            else:
-                continue
-            if invalid:
-                violations.append((file.name, node.lineno, ast.unparse(node)))
+        package = ".".join(("markush", *path.parts[:-1]))
+        for line in invalid_imports(file.read_text("utf8"), package):
+            violations.append((str(path), line))
     assert not violations
+
+
+def test_nested_reverse_dependency_cannot_hide_in_a_function():
+    for statement in ("from .. import routes as r", "import fastapi.responses as x",
+                      "from markush.api import drawings", "from ..stage1_api import selection"):
+        assert invalid_imports("def f():\n    " + statement, "markush.chem") == [2]
+    assert not invalid_imports("from .sites import example", "markush.chem")
 
 
 def test_only_old_over_budget_x_catalogs_need_recalculation():

@@ -22,6 +22,12 @@ function Quote-Argument([string] $value) { "'" + $value.Replace("'", "''") + "'"
 
 $Target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Target)
 $DataDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDirectory)
+if ((Test-Path -LiteralPath $Target) -and
+    (-not (Test-Path -LiteralPath $Target -PathType Container) -or
+     ((Get-Item -LiteralPath $Target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+     (Get-ChildItem -LiteralPath $Target -Force | Select-Object -First 1))) {
+    Fail '新安装请选择空目录。已有程序请使用增量更新包，或在新目录验证后切换。'
+}
 if (-not $SkipStart) {
     if ([string]::IsNullOrWhiteSpace($AdminEmail)) {
         $AdminEmail = (Read-Host '请输入管理员公司邮箱').Trim()
@@ -88,9 +94,15 @@ if (-not $pyExe) {
     if (-not $pyExe) { Fail 'Python 安装后仍找不到 3.12，请重开终端后再运行本脚本' }
 }
 
+$verifier = Join-Path $root 'update_program.py'
+& $pyExe @pyArgs -I -B $verifier verify $source
+if ($LASTEXITCODE -ne 0) { Fail '安装包文件不完整或已变化，请重新解压。' }
 Step "复制程序到 $Target"
 New-Item -ItemType Directory -Force $Target | Out-Null
 Copy-Item (Join-Path $source '*') $Target -Recurse -Force
+
+& $pyExe @pyArgs -I -B $verifier verify $Target
+if ($LASTEXITCODE -ne 0) { Fail '安装后程序清单不匹配。' }
 
 Step '创建虚拟环境'
 $venvPy = Join-Path $Target '.venv\Scripts\python.exe'

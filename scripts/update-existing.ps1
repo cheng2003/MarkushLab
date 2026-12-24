@@ -22,21 +22,16 @@ foreach ($path in @($python, $database, (Join-Path $installed 'markush\app.py'),
         (Join-Path $ocrRuntime 'tessdata\chi_sim.traineddata'), (Join-Path $ocrRuntime 'tessdata\configs\tsv'))) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required file not found: $path" }
 }
-# Check both file-to-package and package-to-file collisions before any writes.
-$modules = Get-ChildItem -LiteralPath (Join-Path $payload 'markush') -Recurse -File -Filter '*.py'
-foreach ($module in $modules) {
-    $relative = $module.FullName.Substring($payload.Length + 1)
-    $dest = Join-Path $installed $relative
-    if ($module.Name -eq '__init__.py') {
-        $conflict = (Split-Path -Parent $dest) + '.py'
-    } else {
-        $conflict = Join-Path ($dest.Substring(0, $dest.Length - 3)) '__init__.py'
-    }
-    if (Test-Path -LiteralPath $conflict -PathType Leaf) {
-        throw "Conflicting Python module: $conflict. Check the old installation before updating."
-    }
+$updater = Join-Path $PSScriptRoot 'update_program.py'
+& $python -I -B $updater check $payload $installed
+if ($LASTEXITCODE -ne 0) { throw 'Program preflight failed. Nothing has been changed.' }
+# Tesseract's CLI may fail to decode an absolute extraction path with non-ASCII characters.
+Push-Location -LiteralPath $ocrRuntime
+try {
+    $ocrLanguages = & '.\tesseract.exe' --tessdata-dir '.\tessdata' --list-langs
+} finally {
+    Pop-Location
 }
-$ocrLanguages = & (Join-Path $ocrRuntime 'tesseract.exe') --tessdata-dir (Join-Path $ocrRuntime 'tessdata') --list-langs
 if ($LASTEXITCODE -ne 0 -or 'eng' -notin $ocrLanguages -or 'chi_sim' -notin $ocrLanguages) {
     throw 'Bundled OCR runtime could not load both languages. No program files were modified.'
 }
@@ -54,8 +49,7 @@ if ($listeners | Where-Object Port -eq $Port) {
 }
 
 $backup = Join-Path $backupRoot ('before-update-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
-$programBackup = Join-Path $backup 'program'
-New-Item -Path $programBackup -ItemType Directory | Out-Null
+New-Item -Path $backup -ItemType Directory | Out-Null
 
 Push-Location -LiteralPath $installed
 try {
@@ -68,26 +62,9 @@ try {
 & $python -m pip install --disable-pip-version-check --no-index --find-links $wheels -r $xlsxRequirements
 if ($LASTEXITCODE -ne 0) { throw 'Excel dependencies could not be installed. No program files were modified.' }
 
-$files = Get-ChildItem -LiteralPath $payload -Recurse -File
-foreach ($file in $files) {
-    $relative = $file.FullName.Substring($payload.Length + 1)
-    $existing = Join-Path $installed $relative
-    if (Test-Path -LiteralPath $existing -PathType Leaf) {
-        $saved = Join-Path $programBackup $relative
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $saved) | Out-Null
-        Copy-Item -LiteralPath $existing -Destination $saved
-    }
-}
-
-try {
-    foreach ($file in $files) {
-        $relative = $file.FullName.Substring($payload.Length + 1)
-        $updated = Join-Path $installed $relative
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $updated) | Out-Null
-        Copy-Item -LiteralPath $file.FullName -Destination $updated -Force
-    }
-} catch {
-    throw "The update did not finish. Keep the service stopped. Program and data backups: $backup"
+& $python -I -B $updater upgrade $payload $installed $backup
+if ($LASTEXITCODE -ne 0) {
+    throw "The update did not finish. Keep the service stopped and verify program and data backups: $backup"
 }
 
 Write-Output "Updated: $installed"
