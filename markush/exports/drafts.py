@@ -45,23 +45,13 @@ from .definitions import (
     factor_stage1_combinations, linked_formula_content, nested_definition_paragraphs, restriction_sentence,
     site_definition_paragraphs, stage1_formula_content, stage1_term, upper_definition_paragraphs,
 )
-from . import figures as _figures
 from .figures import (
     FRAGMENT_DRAWING_SIZES, FragmentNeedsRow, _FRAGMENT_DPI, _FRAGMENT_SCALE, _draw_ring_labels,
     _draw_structure, _fixed_fragment, _fragment_canvas, _ring_font, add_claim_definition,
     add_fixed_structures, add_formula_figure, add_fragment_figures, add_structure_image, add_table_row,
-    claim_fragment_size, claim_fragment_size_class, fragment_bond_points, fragment_inches, structure_table,
-    text_table,
+    claim_fragment_size, claim_fragment_size_class, fragment_bond_points, fragment_inches,
+    render_structure_png, structure_table, text_table,
 )
-
-
-def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, substituent=False,
-                         inline_fragment=False, legend="", atom_pixels=None):
-    # The public entry accepts drawing overrides used by older clients to verify failed renders.
-    return _figures.render_structure_png(
-        mol, width, height, monochrome=monochrome, x_sites=x_sites, substituent=substituent,
-        inline_fragment=inline_fragment, legend=legend, atom_pixels=atom_pixels, draw_structure=_draw_structure,
-    )
 
 
 def add_formula_definition(doc, reference, group, *, draw=True, limit=1000, fragment_labels=None, width=4.7,

@@ -100,9 +100,7 @@ def _fixed_fragment(drawer):
 
 
 def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, substituent=False,
-                         inline_fragment=False, legend="", atom_pixels=None, draw_structure=None):
-    if draw_structure is None:
-        draw_structure = _draw_structure
+                         inline_fragment=False, legend="", atom_pixels=None):
     if inline_fragment:
         width, height = _fragment_canvas(mol)
     legend_lines = legend.splitlines()
@@ -110,7 +108,7 @@ def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, sub
     drawer = rdMolDraw2D.MolDraw2DCairo(width, drawing_height)
     if inline_fragment:
         _fixed_fragment(drawer)
-    raw = draw_structure(drawer, mol, monochrome, x_sites, substituent)
+    raw = _draw_structure(drawer, mol, monochrome, x_sites, substituent)
     names = ring_labels(mol)
     if not (monochrome or legend or inline_fragment or names):
         return raw, width, height
@@ -121,7 +119,7 @@ def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, sub
             reference = rdMolDraw2D.MolDraw2DSVG(width, drawing_height)
             if inline_fragment:
                 _fixed_fragment(reference)
-            layout = draw_structure(reference, Chem.Mol(mol), monochrome, x_sites, substituent)
+            layout = _draw_structure(reference, Chem.Mol(mol), monochrome, x_sites, substituent)
             for index in names:
                 if (reference.GetDrawCoords(index) - drawer.GetDrawCoords(index)).Length() > 0.1:
                     raise ValueError("中文位点与图中连接位置不一致，已停止导出。")
