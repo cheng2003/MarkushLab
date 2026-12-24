@@ -58,7 +58,7 @@ function ChangedCuts({changes,choices,before,path,expectedHead,jobId}) {
 }
 
 export default function BatchCutPlans({plans,data,path,expectedHead,jobId,busy,untouched,remaining,choices,
-                                        batches,active,redo,available,examples:lessons,anchor,onChange,onReview}) {
+                                        batches,active,redo,available,examples:lessons,anchor,back,onChange,onReview}) {
   const [preferred,setPreferred]=useState([])
   const [show,setShow]=useState('')
   const [byExample,setByExample]=useState(true)
@@ -99,19 +99,22 @@ export default function BatchCutPlans({plans,data,path,expectedHead,jobId,busy,u
     setShow('')
     onChange(next,stack)
   }
+  // A manual edit, a linked fragment or another active tool can shrink redo.
+  const retry=redo.map(p=>({...p,ids:p.ids.filter(id=>untouched(id)&&
+    Object.hasOwn(plans.get(p.strategy)?.options_by_id||{},id))})).filter(p=>p.ids.length)
   const skipped=Object.entries(data.skipped)
   const reopened=Object.keys(data.reopened||{})
   const changes=reopened.filter(id=>available(id)&&choices.has(id)&&choices.get(id)!==data.reopened[id])
   return <section className="cut-plans" aria-label="整批选择切法" ref={anchor} tabIndex={-1}>
     <div className="cut-row">
-      <strong>整批选择切法</strong>
+      <strong>整批选择切法</strong>{back}
       {active.length>1&&<span>合计已选 {active.reduce((sum,item)=>sum+item.ids.length,0)} 条</span>}
       <span>{data.edges.map(pair=>pair.join('–')).join('　')}</span>
       {!!data.inherited_ids.length&&<span>{data.inherited_ids.length} 条可沿用原切口</span>}
       {!!batches.length&&<button className="text-button" type="button" disabled={busy}
         onClick={()=>choose(batches.slice(0,-1),[batches.at(-1),...redo])}>撤销上次批选</button>}
-      {!!redo.length&&<button className="text-button" type="button" disabled={busy}
-        onClick={()=>choose([...batches,redo[0]],redo.slice(1))}>重做批选</button>}
+      {!!retry.length&&<button className="text-button" type="button" disabled={busy}
+        onClick={()=>choose([...batches,retry[0]],retry.slice(1))}>重做批选</button>}
     </div>
     {!!data.reference_ids?.length&&<details>
       <summary>按拆分前的完整片段比对 {data.reference_ids.length} 条</summary>

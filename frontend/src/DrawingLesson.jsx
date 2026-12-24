@@ -11,7 +11,7 @@ function ruleName(words) {
   return brief(words)
 }
 
-export default function DrawingLesson({path,base,context,examples,canAsk,setBusy,initial,onApply,anchor}) {
+export default function DrawingLesson({path,base,context,examples,canAsk,setBusy,initial,onApply,anchor,back}) {
   const [text,setText]=useState(initial||'')
   const [message,setMessage]=useState('')
   const [response,setResponse]=useState(null)
@@ -28,8 +28,9 @@ export default function DrawingLesson({path,base,context,examples,canAsk,setBusy
   return <details className="drawing-lesson" ref={anchor}>
     <summary>按要求和示范批量拆分{examples.length>0?' · 已示范 '+examples.length+' 条':canAsk?' · 可用 AI':''}</summary>
     <div className="drawing-review">
-      <p>{examples.length?'手选示范 · '+examples.slice(0,5).join('、')+(examples.length>5?' 等':''):
-        '填写要求，或先在下方手选一两条拆分方式。'} 只分析未选编号。</p>
+      {back}
+      <p>{examples.length?'手选示范 · '+examples.join('、'):
+        '填写要求，或先在下方手选一两条拆分方式。'} 只分析未选编号。建议先用本机核对。</p>
       <div className="form-strip">
         <input aria-label="本次批量拆分要求" maxLength={300} value={text}
           placeholder="例如，靠母核的醚氧单列，中间碳链归一段，芳环连同取代基归末段"
@@ -51,6 +52,7 @@ export default function DrawingLesson({path,base,context,examples,canAsk,setBusy
         </>}
         {Object.entries(report.reasons).map(([reason,ids])=>
           <details key={reason}><summary>{reason} · {ids.length} 条</summary>{ids.join('、')}</details>)}
+        <button type="button" className="text-button" onClick={()=>setResponse(null)}>取消本次建议</button>
         {report.ids.length>0&&<VerifiedPicks context={context} plan={report} onPick={onApply}>
           填入 {report.ids.length} 条</VerifiedPicks>}
       </div>}

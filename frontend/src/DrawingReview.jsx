@@ -162,6 +162,11 @@ export function PositionChoices({positions,position,onChange,matching,individual
     </Field>}
     {(!prominent||individual.size>0||!menu.some(p=>p.ids.length))&&
       <p>{menu.some(p=>p.ids.length)?'只填入未选编号，保留上次的拆分示例、单独调整和例外。':'没有可统一填入的编号，可逐类调整。'}</p>}
+    <details className="preview-position-list">
+      <summary>核对各位置的适用编号及短段</summary>
+      {menu.map(p=><p key={p.id}><strong>{p.title} · {p.ids.length} 条</strong>　{p.ids.join('、')||'没有可填的编号'}</p>)}
+      <small>按位置只处理可用编号，保留单独选择、其他批选及待联选的片段。切换位置会更新本次位置批选。</small>
+    </details>
     {!preselected&&!!examples.length&&<p>{candidate
       ? '只有“'+candidate.title+'”与已选的 '+examples.length+' 条均相符。请核对是否沿用。'
       : aligned.length?'有 '+aligned.length+' 种位置与已选的 '+examples.length+' 条均相符。'

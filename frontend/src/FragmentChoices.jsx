@@ -4,7 +4,7 @@ import { api } from './api'
 import {BondLayer,Diagram,Highlight,bondNames,palette} from './CutDiagram'
 import './FragmentChoices.css'
 import {cutEndpoints,comparisonLabels,togglePin} from './cutComparisonText'
-import {eligibility,joinGallery,previewScope,resolveFragments} from './previewTasks'
+import {eligibility,joinGallery,previewScope,resolveFragments,replayable,sourceCut} from './previewTasks'
 export {resolveFragments} from './previewTasks'
 
 const evidenceReasons={
@@ -74,12 +74,9 @@ export function useFragments(path, jobId, expectedHead, instruction, resume, sta
       if(redo.length)setRedo(previous=>without(previous,new Set(ids)))
     },
     replay(held){
-      const restored=redo.at(-1)
-      const ids=restored.ids.filter(id=>!held(id))
-      if(!ids.length)return
-      const next=[...picks,{...restored,ids}]
-      if(!resolveFragments(book,next))return
-      setPicks(next)
+      const pick=replayable(book,picks,redo.at(-1),held)
+      if(!pick)return
+      setPicks([...picks,pick])
       setRedo(redo.slice(0,-1))
     },
     reset(){setPicks([]);setRedo([])},
@@ -140,6 +137,13 @@ export function Source({item,row,record,cut,original}){
   </div>
 }
 
+// A saved gallery contains only real sources. An active preview can also
+// supply the narrower list of sources still available for this fragment.
+function gallerySources({openIds,rows}){
+  const ids=openIds?.size?[...openIds]:rows.map(r=>r.id)
+  return ids.length+(openIds?.size?' 条待选':' 条')+' · '+ids.slice(0,2).join('、')+(ids.length>2?' 等':'')
+}
+
 export function Gallery({items,item,show}){
   const [failed,setFailed]=useState(new Set())
   function note(id,state){
@@ -176,17 +180,40 @@ export function Gallery({items,item,show}){
         onClick={()=>show(f)}><b>{groupName(f)}</b><span>{failed.has(f.id)?'待核对':f.state}</span></button>
       {f.structure?<Diagram alt={groupName(f)+' 完整片段 · '+f.rows[0].id} value={f.ring?.figure||f.structure}
         onStatus={state=>note(f.id,state)} onInspect={()=>show(f,true)}/>:<small>{f.condition||'证据不足，待核对'}</small>}
-      <small>{f.openIds?.size?f.openIds.size+' 条待选':f.rows.length+' 条'} · {f.rows.slice(0,2).map(r=>r.id).join('、')}{f.rows.length>2?' 等':''}</small>
+      <small>{gallerySources(f)}</small>
     </div>)}
     {items.length>limit&&<span ref={last}>继续载入结构图…</span>}
   </div>
 }
 
+function ImpactRows({item,cut,groups,choices,inspect,canReview,onSingle,busy,descriptions}){
+  const rows=new Map(item.rows.map(row=>[row.id,row]))
+  const describe=c=>c?.bonds.length?'键 '+c.bonds.map(b=>b.bond+1).join(' + '):'端点归属'
+  return <div className="fc-impact-rows">
+    {[...groups].map(([state,values])=><section key={state}>
+      <b>{reasons[state]} {values.length} 条</b>　{values.join('、')}
+      {values.map(id=>{
+        const row=rows.get(id)
+        const prior=sourceCut(item,row,choices)
+        const before=prior?describe(prior):['protected','previous','manual','adopted'].includes(state)?'原切口未唯一定位':'未确定'
+        const after=state==='available'?'拟用 '+describe(cut):state==='waiting'?'暂选 '+describe(cut)+'，需联选':'跳过，保持原状'
+        return <div className="fc-impact-row" key={id} data-id={id} data-state={state}>
+          <button type="button" className="text-button" onClick={()=>inspect(id)}>{id} · 第 {row.line} 行</button>
+          <span>原有 {before}</span><span title={state==='available'?descriptions.get(cut.id):undefined}>{after}</span>
+          {canReview(id)&&row.state!=='protected'&&<button type="button" disabled={busy} className="text-button"
+            onClick={()=>onSingle(id)}>只调整 {id}</button>}
+        </div>
+      })}
+    </section>)}
+  </div>
+}
+
 // Only filter verified complete assignments. Different partitions can use the
 // same physical bond (implicit H or a zero-length connector).
-function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,onReview,apply,revise,inspectInitially}){
+function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,onSingle,apply,revise,inspectInitially,initialCut}){
   const chosen=model.chosen.get(item.id)
-  const [selected,setSelected]=useState('')
+  const [selected,setSelected]=useState(initialCut||'')
+  const [showImpact,setShowImpact]=useState(false)
   const [pins,setPins]=useState([])
   const [all,setAll]=useState(false)
   const [catalog,setCatalog]=useState(null)
@@ -200,7 +227,7 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
   const descriptions=useMemo(()=>comparisonLabels(item,catalog),[item.cuts,item.labels,item.sites,item.topology,catalog])
   const preferred=offered.find(c=>eligibility(item,c,model,held).ids.length)||offered[0]
   const options=offered.filter(c=>pins.every(b=>contains(c,b)))
-  const prior=item.saved?.[row.saved]||offered.find(c=>c.id===row.previous_cut||c.options_by_id[row.id]?.includes(choices.get(row.id)))
+  const prior=sourceCut(item,row,choices)
   const fixed=chosen?offered.find(c=>c.id===chosen.cut):item.state!=='待选择'?prior:null
   const canPick=!chosen&&item.state==='待选择'
   const cut=canPick?(options.find(c=>c.id===selected)||(options.includes(preferred)?preferred:options[0])):fixed
@@ -323,17 +350,22 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
         {cut.prior>0&&'已有 '+cut.prior+' 条相同选择。'}{cut.opens_ring&&'涉及环内切口，请确认方向。'}</small>
       <div className="fc-impact">
         {focused&&<span>仅更新预览，可撤销</span>}
-        <details>
+        <details onToggle={e=>setShowImpact(e.currentTarget.open)}>
           <summary>可用 {ids.length-waiting} 条{waiting>0&&' · 需联选 '+waiting+' 条'} · 跳过 {item.rows.length-ids.length} 条</summary>
-          {[...groups].map(([key,values])=><p key={key}><b>{reasons[key]} {values.length} 条</b>　{values.join('、')}</p>)}
+          {showImpact&&<ImpactRows {...{item,cut,groups,choices,inspect,canReview,onSingle,busy,descriptions}}/>}
         </details>
-        <button type="button" className="button primary small" disabled={busy||!!replace||!complete||!ids.length}
-          onClick={e=>{if(e.detail<2)apply({fragment:item.id,cut:cut.id,ids})}}>
-          {waiting?'选择此切口':'应用此切口'}（{ids.length} 条）{focused&&hasNext&&!waiting?' → 下一种':''}
+        {skipped.length>0&&<strong className="fc-kept">保留 {skipped.flatMap(([,values])=>values).slice(0,3).join('、')}{item.rows.length-ids.length>3?' 等':''}</strong>}
+        <button type="button" className="button primary small fc-apply" disabled={busy||!!replace||!complete||!ids.length}
+          onClick={e=>apply({fragment:item.id,cut:cut.id,ids},e,groups.get('waiting')||[])}>
+          {waiting?'选择此切口':'应用此切口'}（{ids.length} 条）{waiting?' · 继续选关联片段':focused&&hasNext?' → 下一种':''}
         </button>
       </div>
+      {(waiting>0||skipped.length>0)&&<div className="fc-risk-ids">
+        {groups.has('available')&&<span>本次填入 {groups.get('available').join('、')}</span>}
+        {waiting>0&&<span>只记录切口，尚未分配 {groups.get('waiting').join('、')}</span>}
+      </div>}
       {skipped.map(([reason,values])=><div key={reason} className="fc-warning">
-        {reasons[reason]} · {values.slice(0,5).map(id=><button key={id} type="button" className="text-button"
+        {reasons[reason]}{reason==='conflict'?'，请换切法或撤销关联选择':''} · {values.slice(0,5).map(id=><button key={id} type="button" className="text-button"
           onClick={()=>inspect(id)}>{id} 查看差异</button>)}{values.length>5&&' 等 '+values.length+' 条，展开上方明细查看全部'}
       </div>)}
     </div>}
@@ -348,7 +380,7 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
           <button type="button" className="text-button" onClick={()=>inspect(r.id)}>{r.id} 对照原图</button>
           <span>{reasons[r.state==='available'?(held(r.id)||(model.options.has(r.id)?'adopted':model.reserved.has(r.id)?'waiting':'available')):r.state]}</span>
           {canReview(r.id)&&['available','previous','mapping','review'].includes(r.state)&&
-            <button type="button" className="text-button" disabled={busy} onClick={()=>onReview(r.id)}>单独调整 {r.id}</button>}
+            <button type="button" className="text-button" disabled={busy} onClick={()=>onSingle(r.id)}>单独调整 {r.id}</button>}
         </div>)}</div>
       </details>
     </div>
@@ -362,9 +394,14 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
 }
 
 
-export default function FragmentChoices({model,issues,onProblems,held,focused,remaining,busy,changed,onReview,canReview,records,choices,site,onSite,focusGroup}){
+export default function FragmentChoices({model,tools,issues,onProblems,onSingle,held,focused,remaining,busy,changed,onReview,canReview,records,choices,site,onSite,focusGroup}){
   const {book,picks,redo}=model
   const [focus,setFocus]=useState('')
+  const [restoredPlan,setRestoredPlan]=useState(null)
+  const lastAction=useRef(null)
+  const scopes=useRef(new Map())
+  const returnFocus=useRef(null)
+  const replay=redo.length?replayable(book,picks,redo.at(-1),held):null
   const [search,setSearch]=useState('')
   const [notice,setNotice]=useState('')
   const [done,setDone]=useState(false)
@@ -381,6 +418,10 @@ export default function FragmentChoices({model,issues,onProblems,held,focused,re
   const group=item?.sites.join(',')||''
   useEffect(()=>{focusGroup(group?group.split(','):[])},[group,focusGroup])
   useEffect(()=>{
+    if(returnFocus.current){
+      setFocus(returnFocus.current.id);returnFocus.current=null
+      setInspect(false);setDone(false);return
+    }
     setFocus('')
     setInspect(!!site)
     setDone(!!site&&visible.length>0&&!pending.length&&!check.length)
@@ -403,18 +444,44 @@ export default function FragmentChoices({model,issues,onProblems,held,focused,re
     show(found,id)
     setNotice(hits.length>1?'涉及 '+hits.length+' 组，优先显示待选片段':'')
   }
-  function update(fn,refocus=''){
+  function update(fn,refocus='',target=''){
     fn();changed();setSearch('');setNotice('');setFocus(refocus);setDone(false);setInspect(false)
-    if(!refocus)onSite('')
+    if(target!==site){
+      returnFocus.current={id:refocus}
+      onSite(target)
+    }
   }
-  function show(f,source=false){setFocus(f.id);setInspect(source)}
+  function revisit(pick,fn){
+    setRestoredPlan(pick)
+    update(fn,pick.fragment,scopes.current.get(pick.fragment)??site)
+  }
+  function advance(pick,event,waiting){
+    // A second pointer event may hit the same coordinates on a newly mounted
+    // button. Keep keyboard activation and explicit plan changes independent.
+    const last=lastAction.current
+    if(event?.detail>1||event?.detail===1&&last&&event.timeStamp-last.time<260&&
+        Math.hypot(last.x-event.clientX,last.y-event.clientY)<5)return
+    const next=resolveFragments(book,[...picks,pick])
+    if(!next){setNotice('当前切口与关联选择冲突，已保留原决定。');return}
+    lastAction.current=event?.detail?{x:event.clientX,y:event.clientY,time:event.timeStamp}:null
+    const remainingItems=all.filter(f=>f.id!==pick.fragment&&
+      [...f.openIds].some(id=>!next.options.has(id)))
+    const waitingIds=new Set(waiting)
+    const linked=remainingItems.find(f=>[...f.openIds].some(id=>waitingIds.has(id)))
+    const candidate=linked||remainingItems.find(f=>matches(f))||remainingItems[0]
+    if(event)scopes.current.set(pick.fragment,site)
+    setRestoredPlan(null)
+    update(event?()=>model.apply(pick):()=>model.replay(held),candidate?.id||'',candidate&&matches(candidate)?site:'')
+  }
+  function show(f,source=false){setRestoredPlan(null);setFocus(f.id);setInspect(source)}
   const queue=all.filter(f=>f.openIds.size)
   const activeGroups=new Set(queue.map(f=>f.sites.join(',')))
   const groupKey=groups.find(matches)?.sites.join(',')||''
   const hits=query.trim()?issues.filter(r=>r.id.includes(query.trim())):issues
   const activeIssue=hits.find(entry=>entry===issue)
   const issueRow=activeIssue?.source
-  return <section className="fc-panel" aria-label="按完整片段选择">
+  return <section className="fc-panel" aria-label="按完整片段选择"
+    onPointerDownCapture={e=>{if(!e.target.closest('.fc-apply'))lastAction.current=null}}>
     <div className="fc-heading">
       <button type="button" className="text-button" aria-label="按完整片段选择" aria-expanded={model.open}
         onClick={()=>model.setOpen(!model.open)}>按片段确认</button>
@@ -428,9 +495,10 @@ export default function FragmentChoices({model,issues,onProblems,held,focused,re
       {!!picks.length&&<span role="status">已选 {picks.length} 种 · 已填入 {model.options.size} 条
         {model.reserved.size>model.options.size&&' · 需联选 '+(model.reserved.size-model.options.size)+' 条'}</span>}
       {!!picks.length&&<button type="button" className="text-button" disabled={busy}
-        onClick={()=>update(model.undo)}>撤销上次片段选择</button>}
-      {!!redo.length&&<button type="button" className="text-button" disabled={busy||!book||!redo.at(-1).ids.some(id=>!held(id))}
-        onClick={()=>update(()=>model.replay(held))}>重做片段选择</button>}
+        onClick={()=>revisit(picks.at(-1),model.undo)}>撤销上次片段选择</button>}
+      {!!redo.length&&<button type="button" className="text-button" disabled={busy||!replay}
+        onClick={()=>advance(replay,null,[])}>重做片段选择</button>}
+      {!!redo.length&&book&&!replay&&<span>原切口已不适用，保留当前选择。</span>}
     </div>
     {model.open&&<>
       {model.error?<p role="alert">{model.error} <button type="button" onClick={model.retry}>重新核验</button></p>
@@ -458,13 +526,15 @@ export default function FragmentChoices({model,issues,onProblems,held,focused,re
               onClick={()=>{onSite(f.sites.join(','));setInspect(true)}}>{groupName(f)}</button>)}
             {completed.length>0&&<button type="button" className="fc-done" aria-pressed={done}
               onClick={()=>{if(done&&!pending.length&&!check.length)onSite('');setDone(!done);setFocus('');setNotice('');setInspect(false)}}>{done?'返回待处理':'查看已完成'}（{done?(pending.length+check.length||pendingCount+reviewCount):completed.length} 种）</button>}
+            {tools}
           </div>
           {focused&&notice&&<p role="status">{notice}</p>}
           {item?<div className="fc-body">
             <Gallery items={list} item={item} show={show}/>
             <Detail key={item.id+'-'+inspect+'-'+!!model.chosen.has(item.id)}
-              hasNext={pendingCount>1} {...{item,focused,model,held,busy,choices,records,canReview,onReview}} inspectInitially={inspect}
-              apply={pick=>update(()=>model.apply(pick))} revise={pick=>update(()=>model.revise(pick),item.id)}/>
+              hasNext={pendingCount>1} {...{item,focused,model,held,busy,choices,records,canReview,onSingle}} inspectInitially={inspect}
+              initialCut={restoredPlan?.fragment===item.id?restoredPlan.cut:null}
+              apply={advance} revise={pick=>revisit(pick,()=>model.revise(pick))}/>
           </div>:<p>{site&&pendingCount?'此范围没有可选切口，请返回全部待处理。':other.length?'仍有待选分子，请按编号或逐类核对。':items.length?'当前范围没有待选切口。可查看已完成的结构与例外，或检查保存影响。':onProblems?<button className="text-button" type="button" onClick={onProblems}>没有可定位的完整片段，查看原因与原分子</button>:'没有可定位的完整片段，请对照原图核对。'}</p>}
           {!!issues.length&&<details className="fc-issues" onToggle={e=>setExpandedIssues(e.currentTarget.open)}>
             <summary>按编号核对位置与证据（{issues.length} 项）</summary>

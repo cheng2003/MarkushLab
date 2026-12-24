@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {evidenceTasks,pendingCategory,resolveFragments,previewScope,previewRows,eligibility} from '../src/previewTasks.js'
+import {selectionOrigins,sourceCut,replayable,evidenceTasks,pendingCategory,resolveFragments,previewScope,previewRows,eligibility} from '../src/previewTasks.js'
 
 const empty=resolveFragments(null,[])
 const rows=['a','b','c'].map((id,i)=>({id,line:i+2,state:'available'}))
@@ -64,4 +64,35 @@ test('group evidence within one job by valid source line and reason, keeping eve
 test('search, calculation errors and unknown reasons cannot become template mismatches',()=>{
   assert.deepEqual(['search_limited','timeout','calculation_failed','new_code','template_mismatch'].map(pendingCategory),
     ['搜索未完成','搜索未完成','计算失败','原因待核对','暂未匹配'])
+})
+
+test('redo can only narrow an original pick, never grow it or enter a conflict',()=>{
+  const book={fragments:[ab,cd]}
+  const pick={fragment:'ab',cut:'1',ids:['a','c']}
+  assert.deepEqual(replayable(book,[],pick,held).ids,['a'])
+  assert.equal(replayable(book,[],pick,()=>true),null)
+  assert.equal(replayable(book,[],{...pick,cut:'old'},held),null)
+  assert.equal(resolveFragments(book,[{...pick,ids:['a','a']}]),null)
+  assert.equal(resolveFragments(book,[{...pick,ids:[]}]),null)
+  const linked={...cd,cuts:[{id:'2',options_by_id:{a:['other']}}]}
+  const prior=[{fragment:'cd',cut:'2',ids:['a']}]
+  assert.equal(replayable({fragments:[ab,linked]},prior,pick,held),null)
+  assert.deepEqual(eligibility(ab,ab.cuts[0],resolveFragments({fragments:[linked]},prior),held).groups.get('conflict'),['a'])
+})
+test('do not invent a previous cut when the whole option maps to two drawings',()=>{
+  const item={...ab,cuts:[ab.cuts[0],{...ab.cuts[0],id:'other'}]}
+  const choices=new Map([['a','x']])
+  assert.equal(sourceCut(item,rows[0],choices),null)
+  assert.equal(sourceCut(item,{...rows[0],previous_cut:'other'},choices).id,'other')
+})
+
+test('origin markers win over equal options and restored choices are not examples',()=>{
+  const selection={selections:[{ids:['a','b','c','d','e','f'],option:'O1'}],
+    position_pick:{ids:['a']},learned_ids:['b'],batches:[{ids:['c']}]}
+  const examples=new Map([['a',{option:'O1'}],['e',{option:'O1'}]])
+  const result=selectionOrigins(selection,new Map([['d','O1']]),examples,new Map(),true)
+  assert.equal(result.batched,4)
+  assert.deepEqual([...result.samples.keys()],['e'])
+  assert.equal(result.origins.get('f'),'暂存恢复，来源待核')
+  assert.equal(result.origins.get('e'),'本轮手选')
 })

@@ -8,7 +8,8 @@ export function resolveFragments(book, picks) {
   for(const pick of picks){
     const fragment=book?.fragments.find(f=>f.id===pick.fragment)
     const cut=fragment?.cuts.find(c=>c.id===pick.cut)
-    if(!cut||chosen.has(pick.fragment))return null
+    if(!cut||chosen.has(pick.fragment)||!Array.isArray(pick.ids)||!pick.ids.length||
+       new Set(pick.ids).size!==pick.ids.length)return null
     chosen.set(pick.fragment,pick)
     for(const id of pick.ids){
       const values=Object.hasOwn(cut.options_by_id,id)&&cut.options_by_id[id]
@@ -48,6 +49,27 @@ export function joinGallery(book){
     const rows=new Map(menu?.rows.map(r=>[r.id,r]))
     return {...f,cuts:menu?.cuts||[],rows:f.rows.map(r=>({...r,...rows.get(r.id)}))}
   }).sort((a,b)=>b.rows.length-a.rows.length||a.rows[0].line-b.rows[0].line)
+}
+
+export function sourceCut(item,row,choices){
+  const original=item.saved?.[row.saved]||item.cuts.find(c=>c.id===row.previous_cut)
+  if(original)return original
+  if(!choices.has(row.id))return null
+  const hits=item.cuts.filter(c=>Object.hasOwn(c.options_by_id,row.id)&&
+    c.options_by_id[row.id].includes(choices.get(row.id)))
+  return hits.length===1?hits[0]:null
+}
+
+// Redo may lose rows to individual edits. It may never gain rows, or replace
+// another segment constraint with an incompatible set of full options.
+export function replayable(book,picks,restored,held){
+  const item=book?.fragments.find(f=>f.id===restored?.fragment)
+  const cut=item?.cuts.find(c=>c.id===restored.cut)
+  if(!cut||!Array.isArray(restored.ids)||new Set(restored.ids).size!==restored.ids.length)return null
+  const allowed=new Set(item.rows.filter(r=>r.state==='available'&&!held(r.id)).map(r=>r.id))
+  const ids=restored.ids.filter(id=>allowed.has(id))
+  const next={...restored,ids}
+  return ids.length&&resolveFragments(book,[...picks,next])?next:null
 }
 
 function status(item,model,held){
@@ -146,4 +168,32 @@ export function evidenceTasks(records,pending,issues){
     other.push(group)
   }
   return {attached,other}
+}
+
+// Trace only IDs in the current submission. Equal cuts do not imply equal origins.
+export function selectionOrigins(selection,fragments,examples,taught,restored){
+  const origins=new Map(), samples=new Map(), counts=new Map()
+  const mark=(ids,label)=>{for(const id of ids||[])origins.set(id,label)}
+  mark(fragments.keys(),'片段批选')
+  mark(selection.position_pick?.ids,'位置批选')
+  for(const batch of selection.batches||[])mark(batch.ids,'整批切法')
+  mark(selection.learned_ids,'按规则填入')
+  let batched=0
+  for(const pick of selection.selections){
+    for(const id of pick.ids){
+      let label=origins.get(id)
+      if(label)batched++
+      else {
+        const example=examples.get(id)
+        if(example?.option===pick.option){
+          label=example.previous?'原式沿用':'本轮手选'
+          samples.set(id,pick.option)
+        }else if(!restored&&taught.get(id)===pick.option)label='原式沿用'
+        else label=restored?'暂存恢复，来源待核':'来源待核'
+        origins.set(id,label)
+      }
+      counts.set(label,(counts.get(label)||0)+1)
+    }
+  }
+  return {origins,samples,counts,batched}
 }

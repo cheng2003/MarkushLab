@@ -216,6 +216,42 @@ test('正式导入四段片段 · 连点三键、暂存恢复与逐条回读',as
   await saveAndReopen(page,info,context,2,[cut.id,second.cut.id],'four')
 })
 
+test('连续重试共用在途请求，迟到的结构图不改变当前切口',async({page},info)=>{
+  let attempts=0,release
+  const gate=new Promise(resolve=>{release=resolve})
+  await page.route('**/api/structure/cut-map',async route=>{
+    const {smiles,mode}=route.request().postDataJSON()
+    if(mode==='fragment'&&smiles==='C[*:1]'){
+      if(++attempts===1)return route.fulfill({status:503,json:{detail:'绘图中断'}})
+      await gate
+    }
+    await route.continue()
+  })
+  try{
+    const {panel,head,issues}=await open(page,info,'F[*:1][*:2]',['FC','FCCC#N'])
+    const whole=panel.locator('.fc-whole')
+    const retry=btn(whole,'重试绘图')
+    await expect(retry).toBeVisible()
+    await retry.evaluate(el=>{el.click();el.click()})
+    await expect.poll(()=>attempts).toBe(2)
+    await panel.getByRole('button',{name:/示例 002$/}).click()
+    await expect(whole.locator('img')).toBeVisible()
+    const plan=panel.locator('.fc-plan').last()
+    await plan.click()
+    await expect(plan).toHaveAttribute('aria-pressed','true')
+    const selected=await plan.getAttribute('data-plan')
+    const src=await whole.locator('img').getAttribute('src')
+    release()
+    await expect(panel.locator('.fc-thumb img')).toHaveCount(2)
+    await expect(whole.locator('img')).toHaveAttribute('src',src)
+    await expect(panel.locator('.fc-plan[aria-pressed=true]')).toHaveAttribute('data-plan',selected)
+    await expect(panel.locator('.fc-thumb[aria-current=true]>button')).toHaveAccessibleName(/示例 002$/)
+    expect(attempts).toBe(2)
+    expect(await head()).toBeNull()
+    expect(issues).toEqual([])
+  }finally{release()}
+})
+
 test('绘图失败保留待核对、对照原分子并重试，真实氢和直接键各有图',async({page},info)=>{
   let fail=true
   const retries=[]

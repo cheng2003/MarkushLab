@@ -153,7 +153,7 @@ function bridgeLabels(family,labels){
   return names.every(Boolean)&&new Set(names).size===names.length?names:[]
 }
 
-export function DrawingFamily({labels,rings,previous:hasPrevious, family, index, initiallyOpen, compact, initialSample, records, choices, excluded, undo, onChoose, onExclude, untouched, remaining, resumeAt, setResumeAt}) {
+export function DrawingFamily({labels,rings,previous:hasPrevious, family, index, initiallyOpen, compact, singleOnly, initialSample, records, choices, excluded, undo, onChoose, onExclude, untouched, remaining, resumeAt, setResumeAt}) {
   const [open,setOpen] = useState(initiallyOpen)
   const [sample,setSample] = useState(initialSample||family.ids[0])
   const [highlight,setHighlight] = useState(0)
@@ -280,7 +280,7 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
           </div>
         })}
       </div>}
-      {editable&&!!chosen.length && <button type="button" className="text-button" onClick={()=>onChoose(chosen,null)}>{compact?'本类已选项暂不采用':'取消本类选择'}</button>}
+      {editable&&(chosen.length>0||singleOnly&&remaining.has(sample)) && <button type="button" className="text-button" onClick={()=>onChoose(singleOnly?[sample]:chosen,null)}>{singleOnly?'本轮暂缓 '+sample:compact?'本类已选项暂不采用':'取消本类选择'}</button>}
     </div>}
   </details>
 }
