@@ -15,6 +15,14 @@ $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 ## 扩展回归
 
+### 代码质量检查
+
+在根目录运行 `npm.cmd ci --prefix frontend/quality --ignore-scripts` 安装隔离的检查工具。开发依赖中包含 Ruff。用 `python -m scripts.verify --quality` 连同快检运行 Python 错误检查、React Hook 调用规则、未定义变量和受控文件的 Prettier 检查。CI 同样使用 Node.js 24。项目运行包不需要这套工具。
+
+在修改前运行 `python -m scripts.check_quality --freeze <新文件>`，完成后运行 `python -m scripts.check_quality --compare <原文件>`。按文件、规则、提示与次数检查新增的导入、重定义和 Hook 依赖提醒。先核对公开转发、pytest 夹具及监听生命周期，再处理存量提醒。避免批量自动修复。新 Python 文件用 Ruff 格式化，新前端文件按项目 Prettier 配置处理。对原有逻辑只格式化本次涉及的独立模块。
+
+### 接口、数据和行为
+
 在专用测试终端运行，先移除真实服务、模型凭据和在线测试开关。切勿指定既有项目目录。每次使用新证据目录。
 
 ```powershell
@@ -35,6 +43,8 @@ try {
 `--freeze` 只新建文件。分别记录基线、上一批和候选的提交、工作区、依赖、输入摘要和构建结果。在候选运行 `python -m scripts.check_contracts --compare <原清单>`。检查 OpenAPI、资源和原有 Python 测试，另核对浏览器用例、Node 用例和跳过条件。请求模型换目录时，重名类的 OpenAPI 引用也可能改变。改用例路径需逐条保留旧名、新名和断言。原始失败、超时、跳过和复跑分列，不能删除旧用例或用最后一次通过覆盖首次结果。
 
 ## 结构重放和性能
+
+大范围重构在隔离检出中用 `--freeze <新文件> --extended` 同时采集临时 SQLite 库结构、兼容模块名、浏览器用例和 Node 测试。它会执行 Node 单测和 Playwright 列举，需要前端开发依赖。比较时自动读取清单范围。用例按名字与出现次数检查，避免仅改行号就丢失历史对照。动态跳过与失败仍须另对全量日志。新增业务文件自动加入 [依赖方向检查](../tests/engineering/test_dependency_directions.py)，迁出旧依赖时同批移除对应记录。
 
 ```powershell
 & $python -m scripts.replays.drawing_review "$proof\drawing" --trace

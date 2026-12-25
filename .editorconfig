@@ -1,0 +1,25 @@
+root = true
+
+[*]
+charset = utf-8
+insert_final_newline = true
+
+[*.{py,toml,js,jsx,mjs,css,html,json,md,yml}]
+end_of_line = lf
+indent_style = space
+indent_size = 2
+
+[*.py]
+indent_size = 4
+
+[*.{ps1,cmd,bat}]
+end_of_line = crlf
+
+[*.{csv,tsv}]
+insert_final_newline = unset
+charset = unset
+
+[{tests/fixtures,datasets}/**]
+insert_final_newline = unset
+charset = unset
+end_of_line = unset

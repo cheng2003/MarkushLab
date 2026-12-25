@@ -1,0 +1,12 @@
+{
+  "name": "markushlab-quality",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "16.2.0",
+    "prettier": "3.5.3",
+    "typescript": "5.9.3"
+  }
+}

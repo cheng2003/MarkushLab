@@ -8,6 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 QUICK = (
+    "test_dependency_directions",
     "test_stage1_boundaries", "test_quality_gates", "test_chemistry", "test_update_program", "test_export_compat",
     "test_stage1_transactions", "test_fragment_word", "test_runtime_packaging",
 )
@@ -21,11 +22,14 @@ def run(*command: str, directory: Path = ROOT) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python-only", action="store_true", help="skip Node tests and the UI build")
+    parser.add_argument("--quality", action="store_true", help="also run the developer-only static checks")
     args = parser.parse_args()
     for key in list(os.environ):
         if key.startswith(("WORKBUDDY_", "DEEPSEEK_", "MARKUSH_")):
             del os.environ[key]
     os.environ.update(MARKUSH_LOCAL_ONLY="1", PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+    if args.quality:
+        run(sys.executable, "-m", "scripts.check_quality", *(["--python-only"] if args.python_only else []))
     cases = []
     for name in QUICK:
         path, = (ROOT / "tests").rglob(name + ".py")

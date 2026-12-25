@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,7 +15,41 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def snapshot() -> dict[str, Any]:
+def _browser_cases(suites: list[dict]) -> list[str]:
+    cases = []
+
+    def visit(suite: dict, parents: tuple[str, ...]) -> None:
+        titles = (*parents, suite["title"]) if parents else (suite["file"].replace("\\", "/"),)
+        for spec in suite.get("specs", []):
+            for test in spec["tests"]:
+                case = (*titles, spec["title"], test["projectName"], test["expectedStatus"])
+                cases.append(" › ".join(case))
+        for child in suite.get("suites", []):
+            visit(child, titles)
+
+    for suite in suites:
+        visit(suite, ())
+    return sorted(cases)
+
+
+def _frontend_cases() -> dict[str, list[str]]:
+    front = ROOT / "frontend"
+    options = dict(cwd=front, text=True, encoding="utf8")
+    listing = subprocess.check_output(
+        ["node", "node_modules/@playwright/test/cli.js", "test", "--list", "--reporter=json"], **options
+    )
+    browser = _browser_cases(json.loads(listing)["suites"])
+    files = sorted(p.relative_to(front).as_posix() for p in (front / "unit").glob("*.test.*"))
+    if not files or not browser:
+        raise RuntimeError("Empty frontend inventory")
+    tap = subprocess.check_output(["node", "--test", "--test-reporter=tap", *files], **options)
+    unit = sorted(re.findall(r"^ok \d+ - (.+)$", tap, re.MULTILINE))
+    if not unit:
+        raise RuntimeError("Empty Node test inventory")
+    return {"browser": browser, "node": unit}
+
+
+def snapshot(*, extended: bool = False) -> dict[str, Any]:
     os.environ["MARKUSH_LOCAL_ONLY"] = "1"
     from markush.app import create_app
 
@@ -21,6 +57,17 @@ def snapshot() -> dict[str, Any]:
         base = Path(folder)
         app = create_app(data_dir=base / "data", static_dir=base / "static", run_worker=False)
         contract = app.openapi()
+        extra = {}
+        if extended:
+            from markush.projects.navigation import initialize
+
+            store = app.state.store
+            store.initialize()
+            initialize(store)
+            with store.connection() as db:
+                extra["schema"] = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL"))
+            extra["legacy"] = sorted(p.stem for p in (ROOT / "markush/_compat").glob("*.py") if p.stem != "__init__")
+            extra.update(_frontend_cases())
     collected = subprocess.check_output(
         [sys.executable, "-m", "pytest", "-q", "--collect-only", "tests"],
         cwd=ROOT, text=True, encoding="utf8", env=dict(os.environ, PYTHONUTF8="1"),
@@ -30,15 +77,17 @@ def snapshot() -> dict[str, Any]:
         raise RuntimeError("Empty inventory")
     assets = sorted(p.relative_to(ROOT).as_posix() for folder in ("markush/assets", "frontend/src")
                     for p in (ROOT / folder).rglob("*") if p.suffix in {".json", ".xlsx", ".svg", ".png"})
-    return {"api": contract, "tests": nodes, "assets": assets}
+    return {"api": contract, "tests": nodes, "assets": assets, **extra}
 
 
 def check(baseline: dict, current: dict) -> list[str]:
     errors = []
     if current["api"] != baseline["api"]:
         errors.append("API contract changed")
-    for key in ("assets", "tests"):
-        for missing in sorted(set(baseline[key]) - set(current[key])):
+    if "schema" in baseline and current.get("schema") != baseline["schema"]:
+        errors.append("Database schema changed")
+    for key in ("assets", "tests", "legacy", "browser", "node"):
+        for missing in sorted((Counter(baseline.get(key, [])) - Counter(current.get(key, []))).elements()):
             errors.append(f"Missing {key}: {missing}")
     return errors
 
@@ -48,16 +97,22 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--freeze", type=Path)
     mode.add_argument("--compare", type=Path)
+    parser.add_argument("--extended", action="store_true", help="include database, legacy imports, Playwright and Node tests")
     args = parser.parse_args()
-    result = snapshot()
+    baseline = json.loads(args.compare.read_text(encoding="utf8")) if args.compare else None
+    if args.extended and baseline is not None and not {"schema", "browser", "node", "legacy"} <= baseline.keys():
+        parser.error("Extended comparison requires an extended baseline")
+    result = snapshot(extended=args.extended or (baseline is not None and "schema" in baseline))
     if args.freeze:
         with args.freeze.open("x", encoding="utf8") as handle:
             json.dump(result, handle, ensure_ascii=False, indent=2, sort_keys=True)
     else:
-        errors = check(json.loads(args.compare.read_text(encoding="utf8")), result)
+        errors = check(baseline, result)
         if errors:
             raise SystemExit("\n".join(errors))
     print(len(result["api"]["paths"]), "paths,", len(result["tests"]), "tests,", len(result["assets"]), "assets")
+    if "schema" in result:
+        print({name: len(result[name]) for name in ("schema", "browser", "node", "legacy")})
 
 
 if __name__ == "__main__":

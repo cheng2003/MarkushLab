@@ -18,7 +18,8 @@ jobs:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
       - run: python -m pip install -r requirements-dev.txt
       - run: npm ci --prefix frontend
-      - run: python -m scripts.verify
+      - run: npm ci --prefix frontend/quality --ignore-scripts
+      - run: python -m scripts.verify --quality

@@ -1,0 +1,25 @@
+# Code and build inputs must have the same bytes in fresh Windows and CI checkouts.
+*.py text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.mjs text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.xlsx binary
+*.docx binary
+*.pdf binary
+*.png binary
+*.wasm binary
+*.cdx binary
+*.csv -text
+tests/fixtures/** -text !eol
+datasets/** -text !eol
+datasets/**/README.md text eol=lf
+datasets/README.md text eol=lf

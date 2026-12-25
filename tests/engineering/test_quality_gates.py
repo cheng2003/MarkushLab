@@ -47,6 +47,27 @@ def test_invalid_document_links_are_detected(tmp_path):
     assert not broken_links(index)
 
 
+@pytest.mark.parametrize("key", ["schema", "legacy", "browser", "node"])
+def test_extended_inventory_rejects_removed_entries(key):
+    initial = dict(api={}, schema={"projects": "CREATE TABLE projects(id)"}, legacy=["workspace"],
+                   browser=["opens", "opens"], node=["previews"])
+    current = copy.deepcopy(initial)
+    if key == "schema":
+        current[key]["projects"] += " changed"
+    else:
+        current[key].pop()
+    assert check(initial, current)
+    assert not check(initial, initial)
+
+
+def test_browser_inventory_identifies_suites_and_skips():
+    from scripts.check_contracts import _browser_cases
+
+    spec = dict(title="select", tests=[dict(projectName="edge", expectedStatus="skipped")])
+    cases = _browser_cases([dict(file="tests/choose.spec.js", suites=[dict(title="restore", specs=[spec])])])
+    assert cases == ["tests/choose.spec.js › restore › select › edge › skipped"]
+
+
 def test_agent_links():
     assert not broken_links(ROOT / "AGENTS.md")
 
