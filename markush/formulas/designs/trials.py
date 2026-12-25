@@ -8,6 +8,7 @@ from rdkit import Chem
 from markush.substituents.drawing import ownership
 from markush.revisions import structure_locks
 from markush.chemistry import atom_variable_positions, core_site_labels, molecule, validated_formula_smiles
+from .advice_types import BeforeSend, Chooser, VerifiedStep
 from .boundaries import boundaries
 from .series import domain as _domain, continue_series
 from markush.formulas.selection import selection_candidate, split_selection
@@ -320,7 +321,8 @@ def _moves(mol, keep, positions, flexible, changes, differing, lock):
 
 
 def run_trial(
-    rows, body, view, mols, maps, *, evaluate, choose, allow_moves, before_send, budget=18, constraints=None
+    rows, body, view, mols, maps, *, evaluate, choose: Chooser | None, allow_moves,
+    before_send: BeforeSend, budget=18, constraints=None
 ):
     """Verify all candidates locally, including any choice among bounded follow-up moves."""
     mol = mols[0]
@@ -548,7 +550,7 @@ def run_trial(
         )
     )
     agent = choose(proposals) if proposals and choose is not None else None
-    trace = []
+    trace: list[VerifiedStep] = []
     for turn in range(body.rounds):
         if not agent or not agent.get("next"):
             break

@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 QUICK = (
-    "test_dependency_directions",
+    "test_dependency_directions", "test_compatibility",
     "test_stage1_boundaries", "test_quality_gates", "test_chemistry", "test_update_program", "test_export_compat",
     "test_stage1_transactions", "test_fragment_word", "test_runtime_packaging",
 )

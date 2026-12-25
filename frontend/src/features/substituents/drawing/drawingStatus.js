@@ -39,6 +39,10 @@ export const fragmentLabels = Object.freeze({
   done: '已处理',
 })
 
+/**
+ * @param {string} reason
+ * @returns {'limited' | 'failed' | 'blocked' | 'unmatched' | 'unknown'}
+ */
 export function pendingCode(reason) {
   if (['timeout', 'search_limited', 'mapping_limit', 'alignment_limit'].includes(reason)) return 'limited'
   if (reason === 'calculation_failed') return 'failed'
@@ -47,8 +51,15 @@ export function pendingCode(reason) {
   return 'unknown'
 }
 
-// Withdrawing a previous example temporarily supersedes exclusion. Cancelling
-// the withdrawal must reveal the earlier exclusion, not change that decision.
+/**
+ * Withdrawing a previous example temporarily supersedes exclusion. Cancelling
+ * the withdrawal must reveal the earlier exclusion, not change that decision.
+ *
+ * @param {string} id
+ * @param {ReadonlySet<string>} undo
+ * @param {ReadonlySet<string>} excluded
+ * @returns {'undo' | 'excluded' | ''}
+ */
 export function withheld(id, undo, excluded) {
   if (undo.has(id)) return 'undo'
   if (excluded.has(id)) return 'excluded'

@@ -68,7 +68,22 @@ def main() -> None:
     current = debt(args.python_only)
     if not args.python_only:
         subprocess.run(
-            ["node", str(TOOLS / "prettier/bin/prettier.cjs"), "--check", "quality/eslint.config.mjs"],
+            ["node", str(TOOLS / "typescript/bin/tsc"), "-p", "quality/tsconfig.json"],
+            cwd=FRONT,
+            check=True,
+        )
+        drawing = Path("src/features/substituents/drawing")
+        subprocess.run(
+            [
+                "node",
+                str(TOOLS / "prettier/bin/prettier.cjs"),
+                "--check",
+                "quality/eslint.config.mjs",
+                "quality/tsconfig.json",
+                str(drawing / "drawingTypes.d.ts"),
+                str(drawing / "drawingStatus.js"),
+                str(drawing / "drawingDecisions.js"),
+            ],
             cwd=FRONT,
             check=True,
         )

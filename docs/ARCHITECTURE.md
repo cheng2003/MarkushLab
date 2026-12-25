@@ -65,6 +65,8 @@ flowchart TD
 
 主入口保持稳定。旧 Python 模块名由 `markush/_compat` 里的轻量转发按需解析，与新调用共享模块对象。只在已确认外部脚本、历史工具和安装入口都完成迁移后撤除。
 
+[兼容诊断](../scripts/diagnostics/compatibility.py) 检查旧名一跳到达实现、两种导入顺序共享模块对象，并分别列出生产代码、脚本和测试的引用。新实现直接导入正式模块。测试可保留旧入口以验证导入、替换与恢复。清单中的历史文件摘要供升级校验，不能拿当前转发文件的摘要覆盖。动态导入和外部脚本可能没有出现在报告里。
+
 - [chem](../markush/chem/__init__.py) 负责化学输入、位点、分解和逐号覆盖。
 - [formulas](../markush/formulas/__init__.py) 负责通式、母核、拓扑与变量命名。
 - [formulas/designs](../markush/formulas/designs/__init__.py) 负责设计起点、候选试算和方案比较。

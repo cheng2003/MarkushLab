@@ -60,6 +60,7 @@ def snapshot(*, extended: bool = False) -> dict[str, Any]:
         extra = {}
         if extended:
             from markush.projects.navigation import initialize
+            from scripts.diagnostics.compatibility import alias_targets
 
             store = app.state.store
             store.initialize()
@@ -67,6 +68,7 @@ def snapshot(*, extended: bool = False) -> dict[str, Any]:
             with store.connection() as db:
                 extra["schema"] = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL"))
             extra["legacy"] = sorted(p.stem for p in (ROOT / "markush/_compat").glob("*.py") if p.stem != "__init__")
+            extra["legacy_targets"] = alias_targets()
             extra.update(_frontend_cases())
     collected = subprocess.check_output(
         [sys.executable, "-m", "pytest", "-q", "--collect-only", "tests"],
@@ -86,6 +88,9 @@ def check(baseline: dict, current: dict) -> list[str]:
         errors.append("API contract changed")
     if "schema" in baseline and current.get("schema") != baseline["schema"]:
         errors.append("Database schema changed")
+    for name, target in baseline.get("legacy_targets", {}).items():
+        if current.get("legacy_targets", {}).get(name) != target:
+            errors.append(f"Changed compatibility target: {name} (expected {target})")
     for key in ("assets", "tests", "legacy", "browser", "node"):
         for missing in sorted((Counter(baseline.get(key, [])) - Counter(current.get(key, []))).elements()):
             errors.append(f"Missing {key}: {missing}")

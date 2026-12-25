@@ -1,6 +1,7 @@
 # Code and build inputs must have the same bytes in fresh Windows and CI checkouts.
 *.py text eol=lf
 *.js text eol=lf
+*.ts text eol=lf
 *.jsx text eol=lf
 *.mjs text eol=lf
 *.css text eol=lf

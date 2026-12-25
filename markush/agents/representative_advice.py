@@ -1,10 +1,15 @@
 """Bind anonymized model suggestions to the IDs and moves of one verified trial."""
 
+from collections.abc import Sequence
+
+from markush.formulas.designs.advice_types import Advice, BeforeSend, RankingCandidate, Recommendation
 from markush.infrastructure.serialization import encode
 from .providers import workbuddy_sdk
 
 
-def rank_proposals(options, before_send, *, available, send):
+def rank_proposals(
+    options: Sequence[RankingCandidate], before_send: BeforeSend, *, available, send
+) -> Advice:
     """Send neither molecule strings nor sample IDs. Never interpret free model text as graph edits."""
     if not available("representatives"):
         return {"warning": "外部模型未启用。已保留本机试算。"}
@@ -47,7 +52,7 @@ def rank_proposals(options, before_send, *, available, send):
     if len(prompt) > 20000:
         return {"warning": "试算候选信息过多，请缩小选区。未发送模型请求。"}
 
-    def validate(payload):
+    def validate(payload) -> Recommendation | None:
         if (
             isinstance(payload, dict)
             and set(payload) in ({"action", "reason"}, {"action", "reason", "next"})

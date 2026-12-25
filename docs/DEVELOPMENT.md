@@ -19,9 +19,15 @@ $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 在根目录运行 `npm.cmd ci --prefix frontend/quality --ignore-scripts` 安装隔离的检查工具。开发依赖中包含 Ruff。用 `python -m scripts.verify --quality` 连同快检运行 Python 错误检查、React Hook 调用规则、未定义变量和受控文件的 Prettier 检查。CI 同样使用 Node.js 24。项目运行包不需要这套工具。
 
+`--quality` 还按 [类型配置](../frontend/quality/tsconfig.json) 对绘图状态、选择、决策和预览任务四个纯逻辑文件运行严格的 TypeScript 检查。输入形状见 [绘图类型](../frontend/src/features/substituents/drawing/drawingTypes.d.ts)。增加动作时同步检查分发、撤销、重做、暂存与请求体，补一条单元测试。React 调用方及实际发出的 HTTP 请求仍需浏览器验证。扩大格式检查范围时只加入本次维护的文件。
+
+后端用 [试算类型](../markush/formulas/designs/advice_types.py) 说明本地候选、建议与未取得建议的区别。类型提示不做运行时校验。适配器只能逐字段构造发给模型的摘要，并将回复对照本轮候选和允许的动作校验。修改字段时同步运行 [本地响应反例](../tests/formulas/test_ranking_contract.py) 和 [授权失效用例](../tests/engineering/test_trial_isolation.py)。
+
 在修改前运行 `python -m scripts.check_quality --freeze <新文件>`，完成后运行 `python -m scripts.check_quality --compare <原文件>`。按文件、规则、提示与次数检查新增的导入、重定义和 Hook 依赖提醒。先核对公开转发、pytest 夹具及监听生命周期，再处理存量提醒。避免批量自动修复。新 Python 文件用 Ruff 格式化，新前端文件按项目 Prettier 配置处理。对原有逻辑只格式化本次涉及的独立模块。
 
 ### 接口、数据和行为
+
+画布交互要验证实际点中的原子与键。折叠侧栏、缩放或切换工具会改变屏幕坐标。先完成布局操作，再从画布重新取点，等相邻帧中的位置稳定后点击。替换原子时同时核对原子总数、连接关系和保存后的实际结构，见 [正文编辑与成品导出](../frontend/tests/workbench.spec.js)。失败时先保留截图、请求和输入，在相同提交复现并解释原因，不能靠延长超时或重跑一次放行。
 
 在专用测试终端运行，先移除真实服务、模型凭据和在线测试开关。切勿指定既有项目目录。每次使用新证据目录。
 
@@ -45,6 +51,8 @@ try {
 ## 结构重放和性能
 
 大范围重构在隔离检出中用 `--freeze <新文件> --extended` 同时采集临时 SQLite 库结构、兼容模块名、浏览器用例和 Node 测试。它会执行 Node 单测和 Playwright 列举，需要前端开发依赖。比较时自动读取清单范围。用例按名字与出现次数检查，避免仅改行号就丢失历史对照。动态跳过与失败仍须另对全量日志。新增业务文件自动加入 [依赖方向检查](../tests/engineering/test_dependency_directions.py)，迁出旧依赖时同批移除对应记录。
+
+改动模块路径前后运行 `python -m scripts.diagnostics.compatibility`。加 `--static` 可只看引用与转发结构。快检也会在新进程中验证先导入旧名和先导入新名的情况。扩展契约记录旧名对应的目标。若有意迁移目标，先核对已有调用、替换点和更新包，再单独审查映射差异，不要直接覆盖基准。
 
 ```powershell
 & $python -m scripts.replays.drawing_review "$proof\drawing" --trace

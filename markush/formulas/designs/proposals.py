@@ -1,8 +1,11 @@
 """Combine local representative trials with an optional, request-scoped adviser."""
+from collections.abc import Sequence
+
 from markush.substituents.drawing import ownership
 from markush.substituents.drawing.identity import drawing_key
 from markush.substituents.fragments.quality import fragment_profile
 from markush.substituents.matching.candidates import solve_rows
+from .advice_types import Advice, BeforeSend, RankingCandidate
 from .trials import chain_segments as chain_segments, run_trial, view_key as view_key
 
 
@@ -25,7 +28,7 @@ def request_advice(*args, **kwargs):
     return send(*args, **kwargs)
 
 
-def rank_proposals(options, before_send):
+def rank_proposals(options: Sequence[RankingCandidate], before_send: BeforeSend) -> Advice:
     from markush.agents.representative_advice import rank_proposals as rank
     return rank(options, before_send, available=can_advise, send=request_advice)
 
@@ -65,7 +68,7 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18, constrai
     # capability is unavailable. Every request rechecks its own authorization.
     allow_moves = body.use_model and can_advise("representatives")
 
-    def advise(options):
+    def advise(options: Sequence[RankingCandidate]) -> Advice:
         return rank_proposals(options, before_send)
 
     return run_trial(rows, body, view, mols, maps, evaluate=evaluate,

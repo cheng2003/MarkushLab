@@ -445,8 +445,13 @@ test('正文片段直接绘制通式，编辑后用同一版本核算和导出',
   await load.click()
   await expect(load).toBeEnabled()
   await editor.getByRole('button', {name:'通过 SMILES 载入结构',exact:true}).click()
-  // The two bond segments meet at the carbon between the R sites.
-  const carbon = await canvas.evaluate(svg=>{
+  await editor.getByTestId('O-button').click()
+  const atoms = canvas.getByTestId('atom')
+  await expect(atoms).toHaveCount(3)
+  // Closing the SMILES sidebar resizes the canvas. Wait for the two bonds'
+  // shared carbon to stay at the same screen position across frames.
+  const readCarbon = () => canvas.evaluate(async svg=>{
+    await new Promise(requestAnimationFrame)
     const bonds = [...svg.querySelectorAll('path[stroke="#000000"]:not([data-fragment-attachment])')]
     if (bonds.length!==2) throw new Error('Expected two bonds in the loaded one-carbon fragment')
     const points = bonds.map(path=>[0,path.getTotalLength()].map(length=>path.getPointAtLength(length).matrixTransform(path.getScreenCTM())))
@@ -454,11 +459,17 @@ test('正文片段直接绘制通式，编辑后用同一版本核算和导出',
     if (!meeting) throw new Error('The fragment bonds do not meet')
     return {x:meeting.x,y:meeting.y}
   })
-  await editor.getByTestId('O-button').click()
+  let carbon = await readCarbon()
+  await expect.poll(async()=>{
+    const previous = carbon
+    carbon = await readCarbon()
+    return carbon.x===previous.x && carbon.y===previous.y
+  }, {message:'The fragment bond intersection should be stable before clicking'}).toBe(true)
   await page.mouse.click(carbon.x,carbon.y)
   await expect(waves).toHaveCount(2)
   const oxygen = canvas.getByTestId('atom').filter({hasText:/^O$/})
   await expect(oxygen).toBeVisible()
+  await expect(atoms).toHaveCount(3)
   await page.keyboard.press('Control+z')
   await expect(oxygen).toHaveCount(0)
   await expect(waves).toHaveCount(2)

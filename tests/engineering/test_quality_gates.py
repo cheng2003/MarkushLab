@@ -60,6 +60,13 @@ def test_extended_inventory_rejects_removed_entries(key):
     assert not check(initial, initial)
 
 
+def test_extended_inventory_rejects_redirecting_a_retained_alias():
+    original = dict(api={}, legacy=["old"], legacy_targets={"markush.old": "markush.current.one"})
+    changed = dict(original, legacy_targets={"markush.old": "markush.other.two"})
+    assert check(original, changed) == ["Changed compatibility target: markush.old (expected markush.current.one)"]
+    assert not check(original, original)
+
+
 def test_browser_inventory_identifies_suites_and_skips():
     from scripts.check_contracts import _browser_cases
 
