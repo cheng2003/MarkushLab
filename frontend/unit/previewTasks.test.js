@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {selectionOrigins,sourceCut,replayable,evidenceTasks,pendingCategory,resolveFragments,previewScope,previewRows,eligibility} from '../src/features/substituents/drawing/previewTasks.js'
+import {fragmentHolds,selectionOrigins,sourceCut,replayable,evidenceTasks,pendingCategory,resolveFragments,previewScope,previewRows,eligibility} from '../src/features/substituents/drawing/previewTasks.js'
 
 const empty=resolveFragments(null,[])
 const rows=['a','b','c'].map((id,i)=>({id,line:i+2,state:'available'}))
@@ -95,4 +95,41 @@ test('origin markers win over equal options and restored choices are not example
   assert.deepEqual([...result.samples.keys()],['e'])
   assert.equal(result.origins.get('f'),'暂存恢复，来源待核')
   assert.equal(result.origins.get('e'),'本轮手选')
+})
+
+test('current decisions on a reopened row supersede history but never make it batchable',()=>{
+  const prior={id:'012',state:'previous',previous_cut:'old'}
+  const locked={id:'011',state:'protected',previous_cut:'old'}
+  const item={rows:[rows[1],prior,locked],cuts:[{id:'old',options_by_id:{b:['z']}}]}
+  for(const action of ['previous','manual','held','undo','excluded','adopted']){
+    const {ids,groups}=eligibility(item,item.cuts[0],empty,id=>id==='b'?'':action)
+    assert.deepEqual(ids,['b'])
+    assert.deepEqual(groups.get(action),['012'])
+    assert.deepEqual(groups.get('protected'),['011'])
+    const choices=new Map([['012','changed']])
+    assert.equal(sourceCut(item,prior,choices,action),action==='previous'?item.cuts[0]:null)
+    assert.equal(sourceCut(item,locked,choices,'protected'),item.cuts[0])
+  }
+})
+
+test('undo takes precedence over exclusion without forgetting an earlier individual choice',()=>{
+  const undo=new Set(['012']),excluded=new Set(['012'])
+  const state=fragmentHolds({undo,excluded,individual:new Map([['012','new']]),
+    origins:new Map([['012','本轮手选']]),choices:new Map(),reserved:new Set()})
+  assert.equal(state('012'),'undo')
+  undo.clear()
+  assert.equal(state('012'),'excluded')
+  excluded.clear()
+  assert.equal(state('012'),'manual')
+})
+
+test('releasing an old exclusion updates its label without adding unverified batch options',()=>{
+  const row={id:'012',line:2,state:'excluded'}
+  const item={...ab,rows:[row],cuts:[{id:'old',options_by_id:{}}]}
+  const held=()=>''
+  const pending=eligibility(item,item.cuts[0],empty,held)
+  assert.deepEqual(pending.ids,[])
+  assert.deepEqual(pending.groups.get('review'),['012'])
+  assert.equal(previewScope([item],empty,held,new Set(['012'])).check.length,1)
+  assert.deepEqual(eligibility(item,item.cuts[0],empty,()=>'manual').groups.get('manual'),['012'])
 })

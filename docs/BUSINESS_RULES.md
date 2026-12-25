@@ -21,6 +21,7 @@
 4. 端位由氢封端且允许时可记 H。允许零长度且两端确实相连时可记直接键。条件分支未出现须保留不适用条件。证据不足保持待核对。不能用空字符串统一替代，不能把未知项一律补 H。查看 [缺失位点](../tests/substituents/test_missing_site.py)、[可选连接基](../tests/substituents/test_optional_linker_batch.py)。
 5. 结构图来自当前匹配的子图，保留连接方向、键、环、端序和立体信息。切换切口时对照整体和各变量。短片段也需能核实来源。绘图、映射或重建失败应显式处理，不能以固定示例图或一个文本标签证明结构。查看 [绘图](../tests/substituents/test_fragment_diagrams.py)。
 6. 按位置批选与按完整片段批选有不同含义。每个决定都要套回原分子逐条验证。12 条中 012 已人工锁定时，整组操作最多处理其余 11 条。撤销、单条重选、保存重开和历史恢复不得顺带覆盖人工例外。查看 [批选](../tests/substituents/test_fragment_choices.py)、[锁定](../tests/revisions/test_structure_locks.py)。
+   若 012 是未锁定的旧选择，本轮单独改选或暂缓后，批选仍应跳过它。影响明细与来源列表要显示本轮决定。无法唯一定位新切口时，原图只标片段范围，不用旧切口代替。查看 [重开后的单独调整](../frontend/tests/workspace-fragment-choices.spec.js)。
 7. 对无效输入、明确未决定、排除或撤回、搜索不完整、无法匹配、还原失败、带警告和已验证分别给出原因。构型跳过只适用于相应的未指明情况。即使整行回拼一致，来源不唯一或片段映射缺失仍要待核。已跳过的构型不能证明归属正确。查看 [核对](../tests/substituents/test_workspace_review.py)、[化学证据](../tests/chemistry/test_stage1_chemical_proof.py)。
 
 ## 保存、任务和访问

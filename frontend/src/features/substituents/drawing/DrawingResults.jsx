@@ -6,7 +6,7 @@ import DrawingLesson from './DrawingLesson'
 import BatchCutPlans from './BatchCutPlans'
 import FragmentChoices, { useFragments } from './FragmentChoices'
 import './PreviewLayout.css'
-import {previewRows,evidenceTasks,pendingCategory,selectionOrigins} from './previewTasks'
+import {previewRows,evidenceTasks,pendingCategory,selectionOrigins,fragmentHolds} from './previewTasks'
 import { issueName } from '../../../services/api'
 import { Field, Mol } from '../../../components/WorkbenchUi'
 import { DecisionDialog, planBlocked, SaveImpact } from '../../revisions/RevisionSave'
@@ -510,10 +510,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       <MapCache.Provider value={mapCache}>
         <FragmentChoices tools={tools} issues={evidence.other} onProblems={unmatched.length?()=>openPending():null} focused={focused} remaining={remaining} records={byId} choices={choices} site={site} onSite={filterSite} focusGroup={focusGroup} model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
           setSingleId('');setError('');closePreview();setShowCompleted(false)
-        }} held={id=>excluded.has(id)?'excluded':undo.has(id)?'undo':
-          individual.has(id)?(!individual.get(id)?'held':origins.get(id)==='本轮手选'?'manual':
-            origins.get(id)==='原式沿用'?'previous':'adopted'):
-          choices.has(id)&&!fragments.reserved.has(id)?'adopted':''}
+        }} held={fragmentHolds({undo,excluded,individual,origins,choices,reserved:fragments.reserved})}
           onReview={reviewAt} onSingle={id=>reviewAt(id,true)}/>
       </MapCache.Provider>
       {network&&<NetworkCheck anchor={networkSection} onEdit={onEdit} onBack={backToPreview} check={network} active={networkFocus}

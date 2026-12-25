@@ -4,7 +4,7 @@ import { api } from '../../../services/api'
 import {BondLayer,Diagram,Highlight,bondNames,palette} from './CutDiagram'
 import './FragmentChoices.css'
 import {cutEndpoints,comparisonLabels,togglePin} from './cutComparisonText'
-import {eligibility,joinGallery,previewScope,resolveFragments,replayable,sourceCut} from './previewTasks'
+import {eligibility,joinGallery,previewScope,resolveFragments,replayable,sourceCut,sourceState,revisedSource} from './previewTasks'
 export {resolveFragments} from './previewTasks'
 
 const evidenceReasons={
@@ -194,12 +194,14 @@ function ImpactRows({item,cut,groups,choices,inspect,canReview,onSingle,busy,des
       <b>{reasons[state]} {values.length} 条</b>　{values.join('、')}
       {values.map(id=>{
         const row=rows.get(id)
-        const prior=sourceCut(item,row,choices)
+        const prior=sourceCut(item,row,choices,state)
         const before=prior?describe(prior):['protected','previous','manual','adopted'].includes(state)?'原切口未唯一定位':'未确定'
         const after=state==='available'?'拟用 '+describe(cut):state==='waiting'?'暂选 '+describe(cut)+'，需联选':'跳过，保持原状'
         return <div className="fc-impact-row" key={id} data-id={id} data-state={state}>
           <button type="button" className="text-button" onClick={()=>inspect(id)}>{id} · 第 {row.line} 行</button>
-          <span>原有 {before}</span><span title={state==='available'?descriptions.get(cut.id):undefined}>{after}</span>
+          {revisedSource(row,state)
+            ? <><span>{reasons[state]}</span><span>跳过本次批选</span></>
+            : <><span>原有 {before}</span><span title={state==='available'?descriptions.get(cut.id):undefined}>{after}</span></>}
           {canReview(id)&&row.state!=='protected'&&<button type="button" disabled={busy} className="text-button"
             onClick={()=>onSingle(id)}>只调整 {id}</button>}
         </div>
@@ -227,7 +229,8 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
   const descriptions=useMemo(()=>comparisonLabels(item,catalog),[item.cuts,item.labels,item.sites,item.topology,catalog])
   const preferred=offered.find(c=>eligibility(item,c,model,held).ids.length)||offered[0]
   const options=offered.filter(c=>pins.every(b=>contains(c,b)))
-  const prior=sourceCut(item,row,choices)
+  const current=sourceState(row,held)
+  const prior=sourceCut(item,row,choices,current)
   const fixed=chosen?offered.find(c=>c.id===chosen.cut):item.state!=='待选择'?prior:null
   const canPick=!chosen&&item.state==='待选择'
   const cut=canPick?(options.find(c=>c.id===selected)||(options.includes(preferred)?preferred:options[0])):fixed
@@ -284,7 +287,12 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
   const complete=ready.whole==='ready'&&cut?.segments.every(s=>ready[cut.id+s.site]==='ready')
   const hasError=ready.whole==='failed'||cut?.segments.some(s=>ready[cut.id+s.site]==='failed')
   const ring=row.ring
-  const displayed=held(row.id)||row.state!=='available'?prior:cut
+  const displayed=current==='available'?cut:prior
+  function sourceLabel(r){
+    const state=sourceState(r,held)
+    if(state!=='available')return reasons[state]
+    return reasons[model.options.has(r.id)?'adopted':model.reserved.has(r.id)?'waiting':'available']
+  }
   const name=groupName(item)
   return <div className="fc-detail">
     <div className="fc-title">
@@ -347,7 +355,7 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
       </div>
       {all&&<small>原子编号对应上方完整片段，从 1 开始。可对照原分子核实方向。</small>}
       <small>{cut.preference===true?'符合已填写的偏好。':cut.preference===false?'与填写的偏好不同，请核对。':''}
-        {cut.prior>0&&'已有 '+cut.prior+' 条相同选择。'}{cut.opens_ring&&'涉及环内切口，请确认方向。'}</small>
+        {cut.prior>0&&'原稿有 '+cut.prior+' 条相同选择。'}{cut.opens_ring&&'涉及环内切口，请确认方向。'}</small>
       <div className="fc-impact">
         {focused&&<span>仅更新预览，可撤销</span>}
         <details onToggle={e=>setShowImpact(e.currentTarget.open)}>
@@ -378,7 +386,7 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
       <details><summary>按编号核对或单独调整 · {item.rows.slice(0,4).map(r=>r.id).join('、')}{item.rows.length>4?' 等':''}</summary>
         <div>{item.rows.map(r=><div key={r.id}>
           <button type="button" className="text-button" onClick={()=>inspect(r.id)}>{r.id} 对照原图</button>
-          <span>{reasons[r.state==='available'?(held(r.id)||(model.options.has(r.id)?'adopted':model.reserved.has(r.id)?'waiting':'available')):r.state]}</span>
+          <span>{sourceLabel(r)}</span>
           {canReview(r.id)&&['available','previous','mapping','review'].includes(r.state)&&
             <button type="button" className="text-button" disabled={busy} onClick={()=>onSingle(r.id)}>单独调整 {r.id}</button>}
         </div>)}</div>
@@ -388,7 +396,9 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
       <div ref={original}><Source {...{item,row}} record={records.get(row.id)} cut={displayed} original={displayed===prior&&!!prior}/></div>
       {prior&&prior.id!==cut?.id&&<><strong>{row.id} 原有归属 · 保持不变</strong>
         <SegmentFigures item={item} cut={prior} layout={model.book.layout}/></>}
-      {!prior&&['protected','previous','mapping'].includes(row.state)&&<p>未能唯一定位原切口，保留原记录，请按编号核对。</p>}
+      {revisedSource(row,current)
+        ? <p>{reasons[current]}。原图仅标出片段范围，请按编号核对本轮选择。</p>
+        : !prior&&['protected','previous','mapping'].includes(row.state)&&<p>未能唯一定位原切口，保留原记录，请按编号核对。</p>}
     </>}
   </div>
 }

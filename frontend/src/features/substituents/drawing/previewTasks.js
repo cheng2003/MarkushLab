@@ -23,20 +23,45 @@ export function resolveFragments(book, picks) {
   return {possible,chosen,options}
 }
 
+// Match the precedence in drawingSelection. An undo temporarily supersedes
+// an exclusion, which should apply again if the undo is cancelled.
+export function fragmentHolds({undo,excluded,individual,origins,choices,reserved}){
+  return id=>{
+    if(undo.has(id))return 'undo'
+    if(excluded.has(id))return 'excluded'
+    if(!individual.has(id))return choices.has(id)&&!reserved.has(id)?'adopted':''
+    if(!individual.get(id))return 'held'
+    if(origins.get(id)==='本轮手选')return 'manual'
+    return origins.get(id)==='原式沿用'?'previous':'adopted'
+  }
+}
+
+// A previous choice can be edited individually. Its batch eligibility is
+// still determined by the server, even after the user clears that choice.
+export function sourceState(row,held) {
+  if(row.state==='excluded')return held(row.id)||'review'
+  if(row.state!=='available'&&row.state!=='previous')return row.state
+  return held(row.id)||row.state
+}
+
+export function revisedSource(row,state){
+  return (row.state==='previous'||row.state==='excluded')&&row.state!==state
+}
+
 export function eligibility(item,cut,model,held) {
   const groups=new Map(),ids=[]
   for(const row of item.rows) {
     const id=row.id
-    let why=row.state
-    if(why==='available'){
+    let why=sourceState(row,held)
+    if(row.state==='available'&&why==='available'){
       const values=Object.hasOwn(cut.options_by_id,id)&&cut.options_by_id[id]
       const compatible=values&&intersection(model.possible.get(id),values)
-      why=held(id)||(!values?'different':!compatible.length?'conflict':
-        model.options.has(id)?'adopted':compatible.length>1?'waiting':'available')
+      why=!values?'different':!compatible.length?'conflict':
+        model.options.has(id)?'adopted':compatible.length>1?'waiting':'available'
     }
     if(!groups.has(why))groups.set(why,[])
     groups.get(why).push(id)
-    if(why==='available'||why==='waiting')ids.push(id)
+    if(row.state==='available'&&(why==='available'||why==='waiting'))ids.push(id)
   }
   return {groups,ids}
 }
@@ -51,7 +76,10 @@ export function joinGallery(book){
   }).sort((a,b)=>b.rows.length-a.rows.length||a.rows[0].line-b.rows[0].line)
 }
 
-export function sourceCut(item,row,choices){
+export function sourceCut(item,row,choices,state=row.state){
+  // The server maps the old cut, but does not expose batch options for
+  // previous rows. Never reuse that cut to illustrate a new decision.
+  if(revisedSource(row,state))return null
   const original=item.saved?.[row.saved]||item.cuts.find(c=>c.id===row.previous_cut)
   if(original)return original
   if(!choices.has(row.id))return null
@@ -75,7 +103,7 @@ export function replayable(book,picks,restored,held){
 function status(item,model,held){
   if(model.chosen.has(item.id))return '已选'
   if(item.openIds.size)return '待选择'
-  if(item.rows.some(r=>['mapping','review','rebuild'].includes(r.state)||
+  if(item.rows.some(r=>['mapping','review','rebuild'].includes(sourceState(r,held))||
     (r.state==='available'&&!held(r.id)&&!model.options.has(r.id))))return '待核对'
   if(item.kind==='not_applicable')return '不适用'
   if(item.rows.every(r=>r.state==='protected'))return '已锁定'
