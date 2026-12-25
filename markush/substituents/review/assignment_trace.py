@@ -177,7 +177,7 @@ def _record_position(entry, views, alignment):
 
 
 def _project_children(nested, terms, raw):
-    from markush.substituents.fragments.split import child_ownership_query
+    from markush.substituents.fragments.templates import child_ownership_query
     parents = {term["term"]: term for term in terms}
     locations = {}
     for definition in nested:

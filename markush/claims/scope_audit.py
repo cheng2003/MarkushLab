@@ -10,7 +10,7 @@ from .clauses import has_all_slots, scope_slots
 from markush.chemistry import molecule, rebuild
 from .outline import stage1_draft
 from .body import stage1_claim_body
-from markush.substituents.fragments.split import rejoin_template
+from markush.substituents.fragments.templates import rejoin_template
 from markush.chem.term_semantics import ChemicalExclusion
 from .upper_layering import canonical, option_values
 
