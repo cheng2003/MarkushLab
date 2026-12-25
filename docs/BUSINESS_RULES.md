@@ -12,6 +12,7 @@
 | --- | --- | --- | --- |
 | 输入 | CSV 和 Excel 保留来源行、前导零编号和结构问题。有效数、原始行数、预览任务数分别统计 | 同结构多编号时丢行、无效行被计为成功、检查输入就创建稿件 | [导入](../tests/projects/test_workspace_v2.py)、[构型](../tests/chemistry/test_input_chirality.py) |
 | 入口 | 已有通式、代表分子、自动设计可分别保存、重开和继续，保留项目工具与历史稿 | 切换模式时覆盖另一份暂存，旧项目的迟到响应改写当前画布 | [暂存](../tests/substituents/test_drawing_scratch.py)、[预览隔离](../tests/projects/test_preview_isolation.py) |
+| 编辑中取消 | 从关闭确认返回时，保留未成功暂存的画布，允许重新识别图片 | 迟到的转换覆盖新画法、沿用过时选区、提交已被替换的预览 | [识别与暂存](../frontend/tests/workspace-provided.spec.js)、[选区变动](../frontend/tests/stage1-canvas-selection.spec.js)、[无效预览](../frontend/tests/stage1-include.spec.js) |
 | 通式 | 点位按实际连接关系、键级和定义识别。改名保留绑定。限定可变连接位置时逐个检查是否合法 | 仅看 R、X 名称猜角色；将环上所有原子无条件设为可用；选择后未复核 | [变量](../tests/formulas/test_variable_attachment.py)、[名字](../tests/formulas/test_site_label_roundtrip.py) |
 | 范围 | 同时比较原集合、生成集合、逐号还原及搜索是否完成。保留组合限制 | 生成数相等就宣称完全覆盖，或用已遍历的子集证明全范围 | [三进三出反例](../tests/chemistry/test_chemistry.py)、[搜索边界](../tests/claims/test_scope_progress_adversarial.py) |
 

@@ -523,3 +523,32 @@ test('双端合并只替换选中的 R2、R3，保留 X1、R9',async({page},info
   expect(result.families.some(f=>f.ids.includes('C')&&f.options.length===2)).toBeTruthy()
   expect(await head()).toBe(before)
 })
+
+test('换图载入期间关闭会取消转换，重新打开仍用原始通式',async({page})=>{
+  const original='c1ccc([*:9])cc1'
+  const {editor,modal,canvas,use,head,before}=await workspace(page,'关闭后重开画布',examples,{original})
+  await button(editor,'通过 SMILES 载入结构').click()
+  await editor.getByLabel('结构 SMILES').fill('CC')
+  const target='**/api/structure/molfile?*'
+  let release
+  const gate=new Promise(resolve=>{release=resolve})
+  await page.route(target,async route=>{
+    await gate
+    await route.fulfill({status:422,json:{detail:'旧画布加载失败'}}).catch(()=>{})
+  },{times:1})
+  const started=page.waitForRequest(target)
+  let pending
+  try {
+    await button(editor,'载入画布').click()
+    pending=await started
+    await button(editor,'关闭').click()
+    await expect(editor).toHaveCount(0)
+    await expect(modal.getByLabel('整批通式 SMILES')).toHaveValue(original)
+    await button(modal,'绘制通式').click()
+    await expect(use).toBeEnabled({timeout:30000})
+  } finally { release() }
+  await expect.poll(()=>pending.failure()?.errorText).toContain('ABORTED')
+  await expect(canvas.getByText('R9',{exact:true})).toHaveCount(1)
+  await expect(editor.getByRole('alert')).toHaveCount(0)
+  expect(await head()).toBe(before)
+})

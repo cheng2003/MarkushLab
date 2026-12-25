@@ -18,7 +18,8 @@ import { useCanvasAliases } from './useCanvasAliases'
 import { useScaffoldSites } from './useScaffoldSites'
 import { useCanvasSelection } from './useCanvasSelection'
 import { useCanvasDraft } from './useCanvasDraft'
-import { drawingBody, restoreCustomPorts, isScaffoldXAtom, showScaffoldXLabels, formatAtomLabels, exportMolfileWithAliases, showFragmentAttachments } from './ketcherCanvas'
+import { useCanvasLoader } from './useCanvasLoader'
+import { drawingBody, isScaffoldXAtom, showScaffoldXLabels, formatAtomLabels, exportMolfileWithAliases, showFragmentAttachments } from './ketcherCanvas'
 import { useFragmentSplit } from './useFragmentSplit'
 import { CoreDecision } from '../formulas/CoreDecision'
 
@@ -51,8 +52,6 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const [smilesInput, setSmilesInput] = useState(value || '')
   const [mode, setMode] = useState(initialMode === 'split' && splitConfig ? 'split' : 'replace')
   const [displayMode, setDisplayMode] = useState(splitConfig?.nested?'paired':'independent')
-  const { nameReview, setNameReview, splitPreview, setSplitPreview, checkSplit, resolveNames } =
-    useFragmentSplit(splitConfig, displayMode, checkCanvas)
   const [tree, setTree] = useState(null)
   usePreviewTicket(tree?.preview_id)
   const [matching, setMatching] = useState(false)
@@ -74,11 +73,16 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const panelId = useId()
   const panelRef = useRef(null)
   const useMolfile = isFormula || isFragment || outputMolfile
+  const { checkCanvas, setMolecule, applyingImage } = useCanvasLoader({
+    instance, shellRef, canvasVersion, customPortsRef, useMolfile, formulaXSites, isFragment,
+  })
+  const { nameReview, setNameReview, splitPreview, setSplitPreview, checkSplit, resolveNames } =
+    useFragmentSplit(splitConfig, displayMode, checkCanvas)
   const canSplit = Boolean(splitConfig && isFragment && fragmentSites.length === 1)
   const splitSite = canSplit ? fragmentSites[0] : null
   const allowCustomVar = isFormula || (canSplit && mode === 'split')
   const backToCanvas = () => { setCorePlan(null); setError('') }
-  const closeDisabled = Boolean(saving || matching || selecting)
+  const closeDisabled = Boolean(saving || matching || selecting || applyingImage)
   const close = () => {
     if (closeDisabled) return
     if (imagePending) imagePending.stop()
@@ -199,43 +203,6 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     return () => ketcher.changeEvent.remove(keepXLabels)
   }, [ready, formulaXSites])
 
-  function checkCanvas(version) {
-    if (!shellRef.current) throw new DOMException('编辑已结束。','AbortError')
-    if (version!==canvasVersion.current) throw new Error('画布已修改，请按当前画法重新核对。')
-  }
-
-  async function setMolecule(smiles, version=canvasVersion.current) {
-    const ketcher=instance.current
-    if (!useMolfile) {
-      await ketcher.setMolecule(smiles)
-      return
-    }
-    const response = await fetch('/api/structure/molfile?'+new URLSearchParams({
-      smiles, x_sites:formulaXSites || 0, substituent:isFragment,
-    }))
-    if (!response.ok) {
-      const {detail}=await response.json().catch(()=>({}))
-      throw new Error(typeof detail==='string' ? detail : '无法转换当前结构，请检查 SMILES。')
-    }
-    const molfile=await response.text()
-    const customHeader = response.headers.get('X-Custom-Labels')
-    // RDKit can write numbered CXSMILES placeholders as "NOT [H]" query atoms.
-    // Ketcher accepts the same R-group records with an explicit R# atom type.
-    const compatibleMolfile = molfile.replace(/^(M  V30 \d+ )"NOT \[H\]"(?= [^\r\n]* RGROUPS=\(1 \d+\))/gm, '$1R#')
-    checkCanvas(version)
-    if (ketcher!==instance.current) throw new DOMException('画板已切换。','AbortError')
-    const editor = ketcher.editor
-    const previous = editor.struct()
-    await ketcher.setMolecule(compatibleMolfile)
-    if (ketcher!==instance.current || !shellRef.current) throw new DOMException('画板已切换。','AbortError')
-    const struct = editor.struct()
-    // Ketcher resolves the load promise even when its converter rejects a molecule.
-    if (struct===previous || !struct.atoms.size) {
-      throw new Error('SMILES 已解析，但画布未能载入结构。请检查变量标记和键型。')
-    }
-    restoreCustomPorts(editor, struct, customHeader, customPortsRef.current)
-  }
-
   async function previewSelection({cutBond=false,label,merge=false,pin=false}={}) {
     if (!canChoose || !ready || saving || previewing || selection) return
     if (merge && !isBatch) return
@@ -246,10 +213,14 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       if (merge && !(instance.current.editor.selection()?.atoms?.length>=3)) {
         throw new Error('请一起框选至少两个编号 R 位和它们相连的骨架原子。')
       }
-      const molfile = await exportMolfileWithAliases(instance.current,customPortsRef.current)
-      checkCanvas(version)
-      const body = selectedSites(instance.current.editor,molfile,cutBond)
       const key = selectionKey(instance.current.editor)
+      const verifySelection = () => {
+        checkCanvas(version)
+        if (key!==selectionKey(instance.current.editor)) throw new Error('选区已变化，请重新选择。')
+      }
+      const molfile = await exportMolfileWithAliases(instance.current,customPortsRef.current)
+      verifySelection()
+      const body = selectedSites(instance.current.editor,molfile,cutBond)
       if (label) body.label = label
       if (merge) body.merge = true
       if (pin) {
@@ -262,9 +233,8 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
         body.reference = value
       }
       const result = await api('/structure/selection',{method:'POST',body})
-      checkCanvas(version)
+      verifySelection()
       if (pin) {
-        if (key!==selectionKey(instance.current.editor)) throw new Error('选区已变化，请重新选择。')
         if (pins.some(p=>JSON.stringify(p)===JSON.stringify(result.pin))) throw new Error('本次已选中这一处。')
         setPins([...pins,result.pin])
       } else setSelection({...result,label,version,key})
@@ -323,13 +293,27 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     applyScaffoldX, previewSelection, setError, setCustomVarNotice,
   })
 
+  // usePreviewTicket owns displayed plans. A rejected response never reaches it.
+  function checkPreview(plan, version, position) {
+    try {
+      checkCanvas(version)
+      if (position && (!plan.preview_id || plan.preview_id===position.previous || !plan.strict ||
+          (plan.strict.selected_position??null)!==position.strategy)) {
+        throw new Error('未能核对所选拆分方式，请重新预览。')
+      }
+    } catch (error) {
+      discardTicket(plan?.preview_id)
+      throw error
+    }
+  }
+
   async function retrySaved() {
     if (!ready || saving || previewing) return
     const version=canvasVersion.current
     setSaving(true);setError('')
     try {
       const plan=await retrySavedCore()
-      checkCanvas(version)
+      checkPreview(plan,version)
       setCorePlan({...plan,canvasVersion:version})
     }
     catch (err) { setError(err.message || '未能重算已保存的通式。') }
@@ -343,10 +327,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     try {
       checkCanvas(version)
       const plan = await previewCore(replacement,strategy)
-      checkCanvas(version)
-      if (!plan.preview_id || plan.preview_id===corePlan.preview_id || (plan.strict.selected_position??null)!==strategy) {
-        throw new Error('未能核对所选拆分方式，请重新预览。')
-      }
+      checkPreview(plan,version,{previous:corePlan.preview_id,strategy})
       setCorePlan({...plan,replacement,canvasVersion:version})
     } catch (error) {
       setCorePlan(null)
@@ -388,7 +369,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
         if (await checkSplit(structure, version, { apply: true })) onClose()
       } else if (previewCore) {
         const plan = await previewCore(structure)
-        checkCanvas(version)
+        checkPreview(plan,version)
         if (plan.strict.can_request_chain || plan.strict.requires_confirmation || planBlocked(plan.strict) || plan.alternative ||
             plan.include_unassigned || plan.strict.position_choices?.length) {
           setCorePlan({...plan,replacement:structure,canvasVersion:version})
@@ -423,10 +404,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     if (!ready || saving || previewing || !splitConfig?.treePath) return
     const version=canvasVersion.current
     return recognize('本机正在按原片段分层拆分…',splitConfig.treePath,splitConfig.treeBody,result=>{
-      if (version!==canvasVersion.current) {
-        discardTicket(result.preview_id)
-        checkCanvas(version)
-      }
+      checkPreview(result,version)
       setTree({...result,version})
     })
   }
@@ -474,8 +452,9 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     canvasVersion.current++
     setSelection(null); setRestore(null)
     try { await setMolecule(smilesInput.trim()) }
-    catch (error) { setError(error.message || 'SMILES 无法载入画布，请检查输入。') }
-    finally { setReady(true) }
+    catch (error) {
+      if (error.name!=='AbortError' && shellRef.current) setError(error.message || 'SMILES 无法载入画布，请检查输入。')
+    } finally { if (shellRef.current) setReady(true) }
   }
 
   async function loadFormulaImage() {
@@ -487,7 +466,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     const path = `/structure/image-to-formula?x_sites=${formulaXSites || 0}`
     await recognize('正在识别通式图片…',path,body,async (result,signal)=>{
       checkCanvas(version)
-      await setMolecule(result.smiles,version)
+      await setMolecule(result.smiles,version,signal)
       if (signal.aborted) return
       setSmilesInput(result.smiles)
       setImageResult(result)
@@ -530,6 +509,7 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       buttons={KETCHER_SIMPLIFIED_BUTTONS}
       onError={event => setError(String(event?.message || event))}
       onInit={async ketcher => {
+        if (!shellRef.current) return
         instance.current = ketcher
         try {
           try {
@@ -547,8 +527,11 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
             ketcher.editor.clearHistory()
             ketcher.editor.event.change.dispatch()
           }
-        } catch (error) { setError(error.message || '初始结构加载失败，可以重新绘制或修改 SMILES 后载入。') }
-        setReady(true)
+        } catch (error) {
+          if (error.name==='AbortError' || !shellRef.current || instance.current!==ketcher) return
+          setError(error.message || '初始结构加载失败，可以重新绘制或修改 SMILES 后载入。')
+        }
+        if (shellRef.current && instance.current===ketcher) setReady(true)
       }}/>
   </div>
 

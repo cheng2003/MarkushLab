@@ -109,8 +109,8 @@ for (const expand of [false,true]) {
   })
 }
 
-test('双位切分按原画布分别预览环前环后，取消后只提交最后选择', async ({page})=>{
-  const {editor,decision,checkUnchanged,apply} = await openCore(page,'按位置重算取代基',[
+async function openPositionTrial(page,title) {
+  const {editor,decision,checkUnchanged,apply} = await openCore(page,title,[
     'A,N#Cc1cc(Cl)cc(Nc2ccccc2C)c1','B,N#Cc1cc(Cl)cc(Nc2ccccc2F)c1',
   ],[{name:'G',core:'N#Cc1cc(Cl)cc([*:17])c1',assignments:{
     A:['Cc1ccccc1N[*:17]'],B:['Fc1ccccc1N[*:17]'],
@@ -130,6 +130,18 @@ test('双位切分按原画布分别预览环前环后，取消后只提交最�
   const original = await recalculate(save)
   const options = decision.getByRole('group',{name:'预览不同拆分位置'})
   const pick = id=>button(options,original.plan.strict.position_choices.find(option=>option.id===id).title)
+  const discarded=[]
+  const writes=[]
+  page.on('request',request=>{
+    if (request.url().endsWith('/previews/discard')) discarded.push(request.postDataJSON().preview_id)
+    if (request.url().endsWith('/core/apply')) writes.push(request.postDataJSON())
+  })
+  return {editor,decision,checkUnchanged,apply,original,options,pick,recalculate,discarded,writes}
+}
+
+test('双位切分按原画布分别预览环前环后，取消后只提交最后选择', async ({page})=>{
+  const {decision,checkUnchanged,apply,original,options,pick,recalculate,discarded,writes}=
+    await openPositionTrial(page,'按位置重算取代基')
   await expect(options.getByRole('button',{pressed:true})).toHaveCount(0)
   await expect(decision).toContainText('还原一致 2 → 0 / 2')
   const first = await recalculate(pick('after_first_ring'))
@@ -145,8 +157,31 @@ test('双位切分按原画布分别预览环前环后，取消后只提交最�
   expect(new Set(trials.map(item=>item.request.replacement)).size).toBe(1)
   await checkUnchanged()
   const saved = await apply('按此拆分方式保存','strict',final.plan.preview_id)
+  expect(writes.map(body=>body.preview_id)).toEqual([final.plan.preview_id])
+  const superseded=[original,first,cancelled].map(item=>item.plan.preview_id).sort()
+  await expect.poll(()=>discarded.slice().sort()).toEqual(superseded)
   expect(saved.job.result.verified_ids.slice().sort()).toEqual(['A','B'])
   for (const terms of Object.values(saved.revision.data.groups[0].assignments)) {
     expect(terms.find(term=>term.startsWith('R32='))).toContain('c1')
   }
+})
+
+test('拆分位置回包与请求不符时释放两个预览，重新核对不复用旧票',async({page})=>{
+  const {editor,decision,checkUnchanged,original,pick,recalculate,discarded,writes}=
+    await openPositionTrial(page,'位置回包不一致')
+  await page.route('**/core/preview',async route=>{
+    const response=await route.fetch()
+    const plan=await response.json()
+    await route.fulfill({response,json:{...plan,strict:{...plan.strict,selected_position:'after_unit_1'}}})
+  },{times:1})
+  const rejected=await recalculate(pick('after_first_ring'))
+  await expect(editor.getByRole('alert')).toContainText('未能核对所选拆分方式')
+  const tickets=[original.plan.preview_id,rejected.plan.preview_id]
+  expect(new Set(tickets).size).toBe(2)
+  await expect.poll(()=>discarded.slice().sort()).toEqual(tickets.slice().sort())
+  const again=await recalculate(button(editor,'保存并重新核算'))
+  expect(tickets).not.toContain(again.plan.preview_id)
+  await expect(decision).toBeVisible()
+  await checkUnchanged()
+  expect(writes).toEqual([])
 })

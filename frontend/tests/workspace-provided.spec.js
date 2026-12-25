@@ -1,6 +1,7 @@
 import {reviewOrRun,reviewViewport} from './fixtures/manualReview.js'
 import {openSavedDraft,openSavedDefinitions} from './fixtures/saved-draft.js'
 import {beginProvided as begin} from './fixtures/workspace-import.js'
+import {enableMockModelUI} from './fixtures/project.js'
 import {test,expect} from '@playwright/test'
 import {readFile} from 'node:fs/promises'
 
@@ -150,6 +151,58 @@ test('首稿 · 代表分子和自动候选取消画布后保留起点，不建�
     expect(writes).toEqual([])
     expect(await head()).toBeNull()
   }
+  expect(issues).toEqual([])
+})
+
+test('图片识别后转换迟到，关闭后继续绘制保留未暂存画布并可重试',async({page},info)=>{
+  await enableMockModelUI(page)
+  const {head,issues}=await begin(page,info,'ID,SMILES\n1,COc1ccc(F)cc1\n2,CCOc1ccc(F)cc1\n')
+  await page.keyboard.press('Escape')
+  const editor=dialog(page,'新画通式')
+  await button(page,'绘制通式').click()
+  await expect(button(editor,'预览匹配结果')).toBeEnabled({timeout:35000})
+  await page.route('**/workspace/canvases',route=>route.request().method()==='PUT'?
+    route.fulfill({status:409,json:{detail:'暂存冲突'}}):route.fallback())
+  await button(editor,'通过 SMILES 载入结构').click()
+  await input(editor,'结构 SMILES').fill('[*:1]Oc1ccc(F)cc1')
+  await button(editor,'载入画布').click()
+  await expect(editor).toContainText('暂存冲突')
+  const atoms=editor.getByTestId('atom')
+  const count=await atoms.count()
+  expect(count).toBeGreaterThan(2)
+  await button(editor,'从图片识别通式').click()
+  await input(editor,'通式图片').setInputFiles({
+    name:'synthetic.png',mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTYQAAAAASUVORK5CYII=', 'base64'),
+  })
+  await page.route('**/api/structure/image-to-formula?*',route=>
+    route.fulfill({json:{smiles:'CC',variables:[],warnings:[]}}))
+  // The preview already returned. Hold the separate conversion request.
+  const path='**/api/structure/molfile?*'
+  let release
+  const held=new Promise(resolve=>{release=resolve})
+  await page.route(path,async route=>{
+    const response=await route.fetch()
+    await held
+    await route.fulfill({response}).catch(()=>{})
+  },{times:1})
+  const loading=page.waitForRequest(path)
+  const recognize=button(editor,'识别并载入画布')
+  let pending
+  try {
+    await recognize.click()
+    pending=await loading
+    await button(editor,'关闭').click()
+    await button(dialog(page,'关闭画布？'),'继续绘制').click()
+    await expect(recognize).toBeEnabled()
+  } finally {release()}
+  await expect.poll(()=>pending.failure()?.errorText).toContain('ABORTED')
+  await expect(atoms).toHaveCount(count)
+  await expect(editor).not.toContainText('候选已载入')
+  await recognize.click()
+  await expect(editor).toContainText('候选已载入')
+  await expect(atoms).toHaveCount(2)
+  expect(await head()).toBeNull()
   expect(issues).toEqual([])
 })
 
