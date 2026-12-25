@@ -5,7 +5,7 @@ import zlib
 from markush.revisions.changes import Stage1Conflict
 
 from .outline import stage1_draft
-from markush.exports.drafts import stage1_claim_body
+from .body import stage1_claim_body
 from markush.revisions.assessments import assessment_identity
 from .scope_audit import audit_stage1_scope
 from .text_audit import rendered_digest

@@ -2,7 +2,7 @@
 import re
 
 from markush.chemistry import atom_variable_count, core_site_labels
-from markush.work import groups_for_claim
+from .coverage import groups_for_claim
 
 
 def structure_references(groups):

@@ -6,7 +6,7 @@ from rdkit import rdBase
 from markush.substituents.review.assignment_trace import input_assignment_trace
 from markush.chemistry import chain_length_sites, identity, molecule, validate_chain_terms, ChainDomainError
 from markush.claims.outline import stage1_draft
-from markush.exports.drafts import stage1_claim_body
+from markush.claims.body import stage1_claim_body
 from markush.substituents.fragments.split import sub_definition_status
 from .mutations import combo_key, term_key
 from markush.formulas.names import naming_issues

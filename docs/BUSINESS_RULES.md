@@ -39,6 +39,7 @@
 | 情形 | 正例与拒绝条件 | 测试 |
 | --- | --- | --- |
 | 正文 | 以所选版本为准，保留手改、组合限制、引用、变量改名和待核原因。不能以旧摘要导出新内容 | [撰写](../tests/claims/test_workspace_manuscript.py)、[子定义回读](../tests/delivery/test_subdefinition_readback.py) |
+| 正文与图形来源 | 同一稿的预览、范围核验和 Word 输出须沿用相同的方向、组合限制、片段来源和编号。旧调用入口临时替换的内容也须接受回读检查 | [正文与旧入口](../tests/claims/test_claim_body.py)、[子定义](../tests/delivery/test_subdefinition_readback.py) |
 | 分层 | 先确认基础稿，再根据本案结构和获准的案例页提出分层建议。子变量保留已观察组合，另列扩出的范围。案例写法不能证明本案支持 | [分层](../tests/claims/test_stage_02.py)、[上位](../tests/claims/test_upper_layering.py) |
 | 指定现有技术 | 仅对选定材料和可追溯结构做对照，保留原件页、公开信息、证据和待核原因。无明确命中不能推导出新颖性结论 | [指定原件](../tests/claims/test_stage_03.py) |
 | Word | 检查段落、编号、端序、实际切口、图和可编辑 CDX。调换来源、漏图、换结构或丢失构型必须被发现。允许的普通渲染回退不得绕过化学完整性错误 | [嵌入对象](../tests/delivery/test_word_embedded_readback.py)、[片段](../tests/delivery/test_fragment_word.py)、[完整性](../tests/delivery/test_chemdraw_integrity.py) |

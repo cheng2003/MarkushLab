@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from markush.chemistry import molecule
 from .chemdraw import EditableFigures
-from .definitions import claim_display_parts
+from markush.claims.definitions import claim_display_parts
 from .figures import add_claim_definition, add_structure_image
 from .styles import add_word_text, configure_draft_styles, draft_word_variables
 from markush.claims.upper_layering import option_values

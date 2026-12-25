@@ -13,8 +13,8 @@ from markush.chemistry import chain_length_sites, molecule
 from markush.exports.chemdraw import word_available
 from markush.contracts import Strict
 from .outline import stage1_draft
-from markush.exports.definitions import _preferred_l3_sentence
-from markush.exports.drafts import stage1_claim_body
+from .definitions import preferred_l3_sentence
+from .body import stage1_claim_body
 from .generalization import generalize_rules, load_rule_config
 from markush.workspace_advice import can_advise, request_advice
 from markush.storage import saved_manuscript, audit, decode, encode, fingerprint, now
@@ -189,7 +189,7 @@ def projection(data, rules, checked, config):
         # An observed category is never replaced by an unsupported suggestion.
         ordered = sorted(categories, key=lambda c: (-c["matched_count"], c["name"]))
         if len(ordered) > 1:
-            text = _preferred_l3_sentence(report, [ordered[0]["name"]])
+            text = preferred_l3_sentence(report, [ordered[0]["name"]])
         else:
             text = ""
         if not text and observed:

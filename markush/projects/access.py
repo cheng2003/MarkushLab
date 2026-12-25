@@ -1,4 +1,5 @@
 """Project, role and evidence boundaries used by all API groups."""
+from contextlib import contextmanager
 import os
 from fastapi import HTTPException
 from markush.storage import reusable_guidance
@@ -74,3 +75,12 @@ def action_access(db, project, user, action):
     if role == "admin" and not user["admin"]:
         raise HTTPException(403, "仅管理员可发布全局规则。")
     return head
+
+
+@contextmanager
+def task_access_errors():
+    """Keep the public reason when a task loses access to a project or shared page."""
+    try:
+        yield
+    except HTTPException as exc:
+        raise ValueError(str(exc.detail)) from None

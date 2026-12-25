@@ -57,17 +57,15 @@ def assisted_formula(payload, progress, authorized):
     return result
 
 
-def upper_layering(store, row, payload, progress, authorized):
-    from fastapi import HTTPException
-    from markush.claims.layer_review import execute_upper_layering
+def upper_layering(store, row, payload, progress, authorized, *, gateway=None):
+    from markush.claims.upper_service import execute_upper_layering
+    from markush.projects.access import task_access_errors
+
     actor = authorized_user(store, row)
     if not actor:
         raise ValueError("分层授权已失效，请重新确认。")
-    try:
-        result = execute_upper_layering(
+    with task_access_errors():
+        return execute_upper_layering(
             store, row["project_id"], row["target"], actor, before_send=authorized,
-            model=payload.get("model"), progress=progress,
+            model=payload.get("model"), progress=progress, models=gateway() if gateway else None,
         )
-    except HTTPException as exc:
-        raise ValueError(str(exc.detail)) from None
-    return result

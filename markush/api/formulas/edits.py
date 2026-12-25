@@ -9,7 +9,7 @@ from markush.formulas.core_edit import plan_edit, prepare_form_changes
 from markush.claims import scope_progress
 from markush.chemistry import draft_attachment_atoms, molecule, validate_draft_structure
 from markush.claims.outline import stage1_draft
-from markush.exports.drafts import stage1_claim_body
+from markush.claims.body import stage1_claim_body
 from markush.chem.sites import draft_smiles_molecule, read_molfile_with_custom_labels, serialize_draft_mol
 from markush.formulas.names import available_r, variable_locations
 from markush.substituents.fragments.split import (

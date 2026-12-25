@@ -11,14 +11,13 @@ ADAPTERS = ("fastapi", "docx", "markush.api", "markush.routes", "markush.stage1_
 
 # Mixed entry points from the original application. Pin individual edges, not entire folders.
 EXISTING = {
-    "claims.layer_review": {"fastapi", "markush.agents.providers"},
+    "claims.layer_review": {"fastapi"},
     "claims.layering": {"fastapi"},
     "claims.manuscript": {"fastapi", "markush.agents.providers"},
     "claims.prior_art": {"fastapi"},
     "formulas.designs.intake": {"fastapi"},
     "formulas.designs.runs": {"fastapi"},
     "jobs.documents": {"markush.agents.providers"},
-    "jobs.models": {"fastapi"},
     "revisions.commit": {"markush.agents.providers"},
     "revisions.queries": {"fastapi"},
     "substituents.review.assignments": {"fastapi"},

@@ -63,6 +63,7 @@ class _Signal:
 class Worker:
     def __init__(self, store):
         self.store = store
+        self.layering_gateway = None
         self.wake = _Signal()
         self.ocr_wake = _Signal()
         self.assist_wake = _Signal()
@@ -160,7 +161,8 @@ class Worker:
         if kind == CHAIN_AI_JOB:
             return self.prepare_chain_proposal(row, payload, progress)
         if kind == UPPER_LAYERING_JOB:
-            return job_models.upper_layering(self.store, row, payload, progress, authorized)
+            return job_models.upper_layering(self.store, row, payload, progress, authorized,
+                                              gateway=self.layering_gateway)
         if kind == "pdf":
             sections, result = parse_document(self.store, row["target"], progress)
             return DocumentResult(result, sections)

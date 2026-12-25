@@ -5,47 +5,16 @@ import re
 from rdkit import Chem
 
 from markush.case_retrieval import normal_text
+from markush.chem.branches import HYDROGEN, UPPER_PORT, canonical, join_branch, normalized_fragment
 from markush.chemistry import LINKED_R_VALUE, atom_variable_positions, linked_r_layout, molecule
 from markush.documents.ocr import render_pages
 from markush.documents.pdf_quality import PDF_TEXT_VERSION
 from markush.storage import decode
+from .review_policy import MAX_DEFINITIONS, option_values
 
 
 MAX_CANDIDATES = 24
-MAX_DEFINITIONS = 6
 RANGE_SOURCE_REVIEW = "宽范围建议涉及尚未回查原件的 OCR 摘录，正文采用本案已列结构。请核对原件后再决定范围。"
-UPPER_PORT = 2
-_smiles_params = Chem.SmilesParserParams()
-_smiles_params.removeHs = False
-HYDROGEN = {port: Chem.MolFromSmiles(f"[H][*:{port}]", _smiles_params) for port in (2, 3)}
-
-
-def canonical(mol):
-    return Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
-
-
-def normalized_fragment(smiles):
-    mol = molecule(smiles)
-    if mol is None or len(Chem.GetMolFrags(mol)) != 1:
-        return None
-    ports = [atom for atom in mol.GetAtoms() if not atom.GetAtomicNum()]
-    if len(ports) != 1 or ports[0].GetDegree() != 1 or not ports[0].GetAtomMapNum():
-        return None
-    ports[0].SetAtomMapNum(1)
-    return mol
-
-
-def join_branch(scaffold, branch):
-    params = Chem.MolzipParams()
-    params.label = Chem.MolzipLabel.AtomMapNumber
-    with Chem.rdBase.BlockLogs():
-        result = Chem.molzip(scaffold, branch, params)
-        if result is None:
-            return None
-        Chem.SanitizeMol(result)
-        result = Chem.RemoveHs(result)
-        Chem.AssignStereochemistry(result, cleanIt=True, force=True)
-        return canonical(result)
 
 
 def split_branches(fragment, original, variable_port=UPPER_PORT):
@@ -166,10 +135,6 @@ def double_branch_options(singles):
         if original_values and all(len(set(column)) > 1 for column in zip(*original_values.values())):
             verified[scaffold] = original_values
     return verified
-
-
-def option_values(option):
-    return option["values"] if option.get("values") is not None else [option["value"]]
 
 
 def named_definition(candidate, offset=0):

@@ -176,7 +176,7 @@ def fragment_definitions(combinations, fragment_labels=None):
     return fragments, numbered
 
 
-def _linked_figure_order(smiles, ports, extra_sites, names):
+def linked_figure_order(smiles, ports, extra_sites, names):
     """Translate internal joins into the destinations visible on this formula."""
     multiple_anchors = sum(port["atom_index"] is not None for port in ports) > 1
     destinations = {number: names.get(number, f"R{number}") for number in extra_sites}
@@ -193,7 +193,12 @@ def _linked_figure_order(smiles, ports, extra_sites, names):
     return tuple(destinations[port] for port in order)
 
 
-def _direction_note(order):
+def direction_note(order):
     if len(order) == 1:
         return f"（波浪线端连接{order[0]}）"
     return "（图中波浪线端自左至右依次连接" + "、".join(order) + "）"
+
+
+# Preserve established callers of the original private names.
+_linked_figure_order = linked_figure_order
+_direction_note = direction_note

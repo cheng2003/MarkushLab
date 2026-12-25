@@ -81,9 +81,12 @@ flowchart TD
 - [infrastructure](../markush/infrastructure/__init__.py) 负责数据归档和恢复。
 - [documents](../markush/documents/__init__.py) 负责材料、PDF、OCR 和页图。
 - [claims](../markush/claims/__init__.py) 负责正文、分层、组合限制与指定原件对照。
+  [分层服务](../markush/claims/upper_service.py) 让立即执行和后台任务共享基础稿、权限与保存检查。[输入与意见](../markush/claims/review_opinions.py) 和 [分层规则](../markush/claims/review_policy.py) 独立于 [模型调用](../markush/agents/layering.py)。发出请求前复核授权，保存时再核对当前稿。HTTP 冲突响应保留在 [请求入口](../markush/claims/layer_review.py)。
+  [概括规则](../markush/claims/generalization_rules.py)、[片段分类](../markush/claims/fragment_classification.py) 和 [用语生成](../markush/claims/generalization.py) 分开检查。分层和嵌套剥离共用 [支链操作](../markush/chem/branches.py)，不通过文案模块取得化学函数。
 - [agents](../markush/agents/__init__.py) 负责模型策略、受限建议和服务商适配。
   [代表分子试算](../markush/formulas/designs/trials.py) 接收本地核验与可选的建议函数。手绘与代表分子共用[归属规则](../markush/substituents/drawing/ownership.py)。[模型适配](../markush/agents/representative_advice.py) 只接受候选编号和允许的下一步，试算层继续检查覆盖与锁定；本地试算不初始化供应商。
-- [exports](../markush/exports/__init__.py) 负责Word 排版、CDX 与成品回读。
+- [exports](../markush/exports/__init__.py) 负责 Word 排版、CDX 与成品回读。正文、范围审计和版本校验可在未加载 Word 库的进程运行。
+  可编辑图形从 [CDX 编解码](../markush/exports/cdx_codec.py) 进入 [OLE 容器](../markush/exports/chemdraw_ole.py)，再由 [Word 对象处理](../markush/exports/word_objects.py) 负责嵌入与读回。[导出入口](../markush/exports/chemdraw.py) 统一处理渲染与完整性错误。
 
 ## 修改前先找哪一层
 
@@ -96,6 +99,7 @@ flowchart TD
 | 画布载入及预览 | [结构载入](../frontend/src/features/structure-editor/useCanvasLoader.js) → [预览生命周期](../frontend/src/features/revisions/RevisionSave.jsx) | 识别和转换共享取消信号，原生编辑器写入期间暂缓关闭。选区在导出和回包后均校验。已展示的凭据随最后一个视图释放，拒收的凭据立即回收 |
 | 某个编号为何待核 | [核对表](../frontend/src/features/substituents/review/VariableReview.jsx) → [投影](../markush/substituents/review/matrix.py) → [行状态](../markush/substituents/review/status.py) → [来源校验](../markush/substituents/review/proof.py) | 先核验，再考虑真实映射。两个阶段的摘要、列计数和正文待核数共用规则 |
 | 写入失败 | [保存服务](../markush/revisions/service.py) → [存储](../markush/storage.py) | 沿用调用方连接，写稿、更新当前版本、任务和审计不单独提交。最终回执失败时一起撤销 |
-| 导出显示错误 | [方向和命名](../markush/substituents/notation.py) → [定义段落](../markush/exports/definitions.py) → [图形](../markush/exports/figures.py) → [装配](../markush/exports/drafts.py) | 图文分别读回，保留原 Word 入口和已知的渲染替换点 |
+| 正文或范围不符 | [方向和命名](../markush/substituents/notation.py) → [定义段落](../markush/claims/definitions.py) → [正文](../markush/claims/body.py) | 先检查变量定义、组合限制、取值与来源。生成正文无需创建文档 |
+| 导出显示错误 | [片段来源](../markush/claims/fragment_sources.py) → [图形](../markush/exports/figures.py) → [装配](../markush/exports/drafts.py) | 图文分别读回。[旧入口](../markush/export.py) 将对渲染和正文函数的临时替换及恢复转交给实现模块 |
 
 前端从 app 组织页面，features 按业务归属，components 放共享组件，services 放请求适配，styles 只放跨功能样式。后端的计算与存储共享稳定的 [序列化约定](../markush/infrastructure/serialization.py)。核对表投影可在未启动服务、模型和 Word 的进程内独立导入。完整片段和历史验证路径仍会间接加载部分交付依赖。

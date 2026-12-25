@@ -6,7 +6,8 @@ from fastapi.responses import Response
 from markush import contracts as c
 from markush.exports.chemdraw import EditableFigures, word_available
 from .outline import stage1_draft
-from markush.exports.drafts import stage1_claim_body, upper_draft_docx
+from markush.exports.drafts import upper_draft_docx
+from .body import stage1_claim_body
 from markush.substituents.notation import fragment_sites
 from .generalization import default_rule_config, generalize_rules, load_rule_config, save_rule_config, validate_rule_config
 from markush.projects.access import access, action_access, evidence_rows, require_layering_access, scoped

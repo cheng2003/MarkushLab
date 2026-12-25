@@ -1,4 +1,5 @@
 """Render chemical figures and place them in Word tables or inline definitions."""
+
 import io
 
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -10,9 +11,15 @@ from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
 
 from .cdx_audit import DraftRenderingError, DrawingIntegrityError
+from markush.claims.fragment_sources import claim_fragment_size_class as claim_fragment_size_class
 from markush.chemistry import (
-    atom_variable_count, draw_substituent, draw_variable_labels, fragment_endpoint_order, molecule,
-    ring_label_boxes, ring_labels,
+    atom_variable_count,
+    draw_substituent,
+    draw_variable_labels,
+    fragment_endpoint_order,
+    molecule,
+    ring_label_boxes,
+    ring_labels,
 )
 from markush.substituents.notation import fragment_sites
 from .styles import WORD_FONT_SIZE, add_word_text
@@ -267,24 +274,6 @@ def add_fragment_figures(doc, numbered, *, show_connection_marks=False, draw=add
                 cell.add_paragraph(f"图中波浪线端自左至右依次连接 {order}。")
         else:
             cell.add_paragraph("片段结构待核对。")
-
-
-def claim_fragment_size_class(fragment, sites):
-    if fragment is None:
-        return "compact"
-    heavy_atoms = fragment.GetNumHeavyAtoms()
-    rings = fragment.GetRingInfo().NumRings()
-    if heavy_atoms >= 23 or rings >= 5 or len(sites) >= 3:
-        return "extra"
-    if heavy_atoms >= 16 or (heavy_atoms >= 12 and rings >= 3):
-        return "large"
-    atom_labels = sum(atom.GetAtomicNum() not in (0, 1, 6) or atom.GetFormalCharge() != 0
-                      or atom.GetIsotope() != 0 for atom in fragment.GetAtoms())
-    stereo = (any(atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED for atom in fragment.GetAtoms())
-              or any(bond.GetStereo() != Chem.BondStereo.STEREONONE for bond in fragment.GetBonds()))
-    if heavy_atoms >= 10 or rings >= 2 or atom_labels >= 4 or stereo or len(sites) > 1:
-        return "medium"
-    return "compact"
 
 
 def claim_fragment_size(fragment, size):
