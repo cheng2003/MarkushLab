@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../../../services/api'
 import { Mol } from '../../../components/WorkbenchUi'
+import { retryBatches } from './drawingDecisions'
 import './BatchCutPlans.css'
 
 const types = {position:'按位置',direct:'直连',hydrogen:'取氢',role:'按片段',class:'按各切口两端的环境'}
@@ -94,14 +95,14 @@ export default function BatchCutPlans({plans,data,path,expectedHead,jobId,busy,u
   const same=overlap.filter(k=>first.plan.options_by_id[k]===second.plan.options_by_id[k])
   const sample=overlap.includes(show)?show:(different[0]||same[0])
   const items=[first,second].filter(Boolean).map(c=>({...c,sample:sample||c.ids[0]}))
-  function choose(next,stack=[]) {
+  function choose(action) {
     setPreferred([])
     setShow('')
-    onChange(next,stack)
+    onChange(action)
   }
   // A manual edit, a linked fragment or another active tool can shrink redo.
-  const retry=redo.map(p=>({...p,ids:p.ids.filter(id=>untouched(id)&&
-    Object.hasOwn(plans.get(p.strategy)?.options_by_id||{},id))})).filter(p=>p.ids.length)
+  const retry=retryBatches(redo, plans, untouched)
+  const pickBatch=(strategy,ids)=>choose({type: 'batch', batch: {strategy,ids}})
   const skipped=Object.entries(data.skipped)
   const reopened=Object.keys(data.reopened||{})
   const changes=reopened.filter(id=>available(id)&&choices.has(id)&&choices.get(id)!==data.reopened[id])
@@ -112,9 +113,9 @@ export default function BatchCutPlans({plans,data,path,expectedHead,jobId,busy,u
       <span>{data.edges.map(pair=>pair.join('–')).join('　')}</span>
       {!!data.inherited_ids.length&&<span>{data.inherited_ids.length} 条可沿用原切口</span>}
       {!!batches.length&&<button className="text-button" type="button" disabled={busy}
-        onClick={()=>choose(batches.slice(0,-1),[batches.at(-1),...redo])}>撤销上次批选</button>}
+        onClick={()=>choose({type: 'undoBatch'})}>撤销上次批选</button>}
       {!!retry.length&&<button className="text-button" type="button" disabled={busy}
-        onClick={()=>choose([...batches,retry[0]],retry.slice(1))}>重做批选</button>}
+        onClick={()=>choose({type: 'batch', batch: retry[0], redo: retry.slice(1)})}>重做批选</button>}
     </div>
     {!!data.reference_ids?.length&&<details>
       <summary>按拆分前的完整片段比对 {data.reference_ids.length} 条</summary>
@@ -163,10 +164,10 @@ export default function BatchCutPlans({plans,data,path,expectedHead,jobId,busy,u
       </div>
       {sample?<Views path={path} busy={busy} items={items} onReview={onReview}
         body={JSON.stringify({expected_head:expectedHead,job_id:jobId,identifier:sample,options:items.map(c=>c.plan.options_by_id[sample])})}
-        onPick={(strategy,ids)=>choose([...batches,{strategy,ids}])}/>:
+        onPick={pickBatch}/>:
         <div className="cut-previews">{items.map((c,i)=><Views key={c.plan.id} path={path} busy={busy} items={[c]} index={i}
           body={JSON.stringify({expected_head:expectedHead,job_id:jobId,identifier:c.sample,options:[c.plan.options_by_id[c.sample]]})}
-          onReview={onReview} onPick={(strategy,ids)=>choose([...batches,{strategy,ids}])}/>)}</div>}
+          onReview={onReview} onPick={pickBatch}/>)}</div>}
       <span>{data.edges.length?'红色标出变量间的切口或直连键。':'请核对每种连接图及其适用编号。'}批选只填未选编号，单独调整和例外优先。保存前需检查影响。</span>
     </React.Fragment>:remaining.size>0&&<span>剩余编号请逐类核对。</span>}
     {skipped.map(([reason,ids])=><details key={reason}><summary>{reason}（{ids.length} 条）</summary>{ids.join('、')}</details>)}

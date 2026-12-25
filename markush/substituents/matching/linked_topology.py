@@ -184,3 +184,9 @@ def split_fragments(fragment, connection, *, allow_hydrogen=True):
         near_smiles, far_smiles = pair
         options[near_smiles].add(far_smiles)
     return options
+
+
+def internal_connections(core):
+    """Index internal ports by the two named R sites and the joining bond."""
+    return {(site, port["target"], port["bond_type"]): port["port"]
+            for site, ports in linked_r_layout(core).items() for port in ports if port["atom_index"] is None}

@@ -7,7 +7,6 @@ from pydantic import Field
 from rdkit import Chem, rdBase
 
 from ..contracts import Strict
-from markush.revisions import structure_locks
 from ..chemistry import (CUSTOM_VAR_LABEL, draft_attachment_atoms, draft_smiles_molecule,
                          parse_chain_length_label, read_molfile_with_custom_labels,
                          serialize_draft_mol, site_display_name, validated_formula_smiles)
@@ -226,6 +225,7 @@ def preview_selection(body):
         # Map through the actual canonical traversal. Never treat Ketcher's
         # V3000 order as the atom order of the subsequently parsed SMILES.
         import json
+        from markush.revisions import structure_locks
         Chem.MolToSmiles(mol, canonical=True, isomericSmiles=True)
         order = json.loads(mol.GetProp("_smilesAtomOutputOrder"))
         if sorted(order) != list(range(body.atom_count)):

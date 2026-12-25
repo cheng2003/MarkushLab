@@ -219,7 +219,7 @@ def split_concrete(group, records, concrete, variables, vacancies, *, search=Non
     can also reorder bonds. Match R–R edges by their named endpoints and
     multi-ended scaffold bonds by their variable, source atom and bond type.
     """
-    from .linked_graph import internal_connections
+    from .linked_topology import internal_connections
 
     # A purely atomic variation has no fragments to decompose. Only a full
     # stereo-aware identity is eligible, and accept() still rebuilds the X terms.

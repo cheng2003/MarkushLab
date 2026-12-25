@@ -6,7 +6,7 @@ from rdkit import Chem
 
 from markush.chemistry import molecule, validated_formula_smiles, x1_atom
 from markush.formulas.selection import selection_candidate, split_selection
-from markush.revisions.changes import Stage1Conflict
+from markush.revisions.conflicts import Stage1Conflict
 from .boundaries import cut_edges
 from .sites import terminal_double_bond
 

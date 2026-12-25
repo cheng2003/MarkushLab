@@ -68,6 +68,7 @@ flowchart TD
 - [chem](../markush/chem/__init__.py) 负责化学输入、位点、分解和逐号覆盖。
 - [formulas](../markush/formulas/__init__.py) 负责通式、母核、拓扑与变量命名。
 - [formulas/designs](../markush/formulas/designs/__init__.py) 负责设计起点、候选试算和方案比较。
+  [代表分子计算](../markush/formulas/designs/representatives.py) 共享选样、带图和无图对齐。后台比较构建内部输入，不构造 HTTP 请求。[接口适配](../markush/api/design_comparison.py) 继承相同输入约束，保留原请求字段、模式名和访问检查。
 - [substituents/matching](../markush/substituents/matching/__init__.py) 负责匹配、对称、成环与切口约束。
 - [substituents/fragments](../markush/substituents/fragments/__init__.py) 负责完整片段提取、分组、投影与批选。
 - [substituents/drawing](../markush/substituents/drawing/__init__.py) 负责手绘匹配、示教、诊断与暂存。
@@ -80,12 +81,14 @@ flowchart TD
 - [documents](../markush/documents/__init__.py) 负责材料、PDF、OCR 和页图。
 - [claims](../markush/claims/__init__.py) 负责正文、分层、组合限制与指定原件对照。
 - [agents](../markush/agents/__init__.py) 负责模型策略、受限建议和服务商适配。
+  [代表分子试算](../markush/formulas/designs/trials.py) 接收本地核验与可选的建议函数。手绘与代表分子共用[归属规则](../markush/substituents/drawing/ownership.py)。[模型适配](../markush/agents/representative_advice.py) 只接受候选编号和允许的下一步，试算层继续检查覆盖与锁定；本地试算不初始化供应商。
 - [exports](../markush/exports/__init__.py) 负责Word 排版、CDX 与成品回读。
 
 ## 修改前先找哪一层
 
 | 改动 | 从这里读 | 保持的约束 |
 | --- | --- | --- |
+| 手选、批选、片段撤销和恢复 | [选择状态](../frontend/src/features/substituents/drawing/drawingDecisions.js) → [连接预览和暂存](../frontend/src/features/substituents/drawing/useDrawingDecisions.js) | 状态转换不发请求。整组建议先验证全部编号，再排除本轮手选。暂存保留片段重做记录，不携带锁定开关、授权或提交凭据 |
 | 同名检查、直接保存和主动预览 | [统一保存入口](../frontend/src/features/substituents/drawing/useDrawingSave.js) | 对同一份选择生成请求。修改选择后旧预览失效。保存已成功而刷新失败时，不得重新提交 |
 | 切换项目与历史批次 | [工作台](../frontend/src/app/Workbench.jsx) → [历史加载](../frontend/src/features/formulas/useHistoricalBatch.js) | 迟到的读取不能改写当前选择，三个入口的暂存分开 |
 | 画布 | [结构编辑器](../frontend/src/features/structure-editor/StructureEditor.jsx) → [选择](../frontend/src/features/structure-editor/useCanvasSelection.js)、[暂存](../frontend/src/features/structure-editor/useCanvasDraft.js)、[别名](../frontend/src/features/structure-editor/useCanvasAliases.js) | 监听随画布释放，撤回与重做保留位点语义。编辑器按需加载 |

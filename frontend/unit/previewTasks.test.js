@@ -97,6 +97,36 @@ test('origin markers win over equal options and restored choices are not example
   assert.equal(result.origins.get('e'),'本轮手选')
 })
 
+test('editing the displayed provenance cannot turn a manual or old choice into a batch decision',()=>{
+  const ids=['f','p','b','l','m','h','t','u']
+  const individual=new Map(ids.map(id=>[id,'O1']))
+  const selection={selections:[{ids,option:'O1'}],position_pick:{ids:['p']},
+    batches:[{ids:['b']}],learned_ids:['l']}
+  const result=selectionOrigins(selection,new Map([['f','O1']]),
+    new Map([['m',{option:'O1'}],['h',{option:'O1',previous:true}]]),new Map([['t','O1']]),false)
+  assert.deepEqual(ids.map(id=>result.originCodes.get(id)),
+    ['fragment','position','batch','learned','manual','previous','previous','unverified'])
+  assert.equal(result.counts.get('previous'),2)
+  assert.equal(result.batched,4)
+  result.origins.set('m','原式沿用')
+  result.origins.set('h','标签改名')
+  const held=fragmentHolds({...result,individual,undo:new Set(),excluded:new Set(),
+    choices:new Map(),reserved:new Set()})
+  assert.deepEqual(ids.map(held),
+    ['adopted','adopted','adopted','adopted','manual','previous','previous','adopted'])
+})
+
+test('the filter, gallery and request distinguish row status, eligibility and protected evidence',()=>{
+  const undo=new Set(['a']),excluded=new Set(['a','b'])
+  const report=previewRows(rows,{auto:['c'],protectedIds:['c'],undo,excluded,individual:new Map(),
+    choices:new Map(),remaining:new Set(),pending:[],linked:new Set()})
+  assert.deepEqual(report.map(r=>r.code),['undo','excluded','automatic'])
+  assert.equal(report[2].protected,true)
+  const scope=previewScope([ab],empty,held,new Set(['a','b']))
+  assert.equal(scope.pending[0].status,'pending')
+  assert.equal(scope.pending[0].state,'待选择')
+})
+
 test('current decisions on a reopened row supersede history but never make it batchable',()=>{
   const prior={id:'012',state:'previous',previous_cut:'old'}
   const locked={id:'011',state:'protected',previous_cut:'old'}
@@ -115,7 +145,7 @@ test('current decisions on a reopened row supersede history but never make it ba
 test('undo takes precedence over exclusion without forgetting an earlier individual choice',()=>{
   const undo=new Set(['012']),excluded=new Set(['012'])
   const state=fragmentHolds({undo,excluded,individual:new Map([['012','new']]),
-    origins:new Map([['012','本轮手选']]),choices:new Map(),reserved:new Set()})
+    originCodes:new Map([['012','manual']]),choices:new Map(),reserved:new Set()})
   assert.equal(state('012'),'undo')
   undo.clear()
   assert.equal(state('012'),'excluded')

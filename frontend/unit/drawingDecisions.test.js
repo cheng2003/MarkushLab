@@ -1,0 +1,127 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  comparisonAction, decisionDraft, drawingReducer, initialDecisions, retryBatches,
+} from '../src/features/substituents/drawing/drawingDecisions.js'
+import { drawingSelection } from '../src/features/substituents/drawing/drawingSelection.js'
+import { resolveFragments } from '../src/features/substituents/drawing/previewTasks.js'
+
+const ids = ['a', 'b', 'c']
+const family = {
+  key: 'F1', ids,
+  options: ['O1', 'O2'].map(key => ({key, assignments: {a: [], b: [], c: []}})),
+}
+const plan = {id: 'near', options_by_id: {a: 'O1', b: 'O1', c: 'O1'}}
+const plans = new Map([[plan.id, plan]])
+const book = {fragments: [{
+  id: 'frag', rows: ids.map(id => ({id, state: 'available'})),
+  cuts: [{id: 'cut', options_by_id: {a: ['O1'], b: ['O1'], c: ['O1']}}],
+}]}
+const pick = {fragment: 'frag', cut: 'cut', ids}
+const trial = {result: {excluded_ids: [], undoable_ids: ['a','b'], previous_batch_ids: ['b']},
+  jobId: 'J', instruction: 'local'}
+const start = (restored, taught = new Map()) => initialDecisions({trial: {...trial, restored}, taught})
+const draft = state => decisionDraft(state, 'H', trial.jobId, trial.instruction)
+function selected(state) {
+  const {picks} = state.fragments
+  const fragments = {picks, reserved: new Set(picks.flatMap(item => item.ids)), active: !!picks.length,
+    ...resolveFragments(book, picks)}
+  return drawingSelection({...state, fragments, plans, families: [family], auto: [],
+    instruction: trial.instruction}).resolvePosition(plans.get(state.position)).selection
+}
+
+test('restore preserves the draft but never revives examples or confirmation', () => {
+  const taught = new Map([['a','O1'], ['b','O1']])
+  const original = start(null, taught)
+  assert.strictEqual(original.initial, original.individual)
+  assert.deepEqual([...original.examples], [['a', {option: 'O1', previous: true}]])
+  const locked = drawingReducer(original, {type: 'lock', checked: true})
+  assert.equal(selected(locked).lock, true)
+  const snapshot = draft(locked)
+  assert.deepEqual(snapshot, {expected_head: 'H', job_id: 'J', instruction: 'local',
+    individual: [...taught], position: '', undo_ids: [], excluded_ids: []})
+  const restored = start(snapshot, taught)
+  assert.equal(restored.examples.size, 0)
+  assert.equal(selected(restored).lock, false)
+  assert.deepEqual(draft(restored), snapshot)
+})
+
+test('a manual decision or deferral detaches only those IDs from both fragment histories', () => {
+  const all = drawingReducer(start(), {type: 'applyFragment', pick, book})
+  const edited = drawingReducer(all, {type: 'choose', ids: ['a'], option: 'O2'})
+  const undone = drawingReducer(edited, {type: 'undoFragment'})
+  const held = drawingReducer(undone, {type: 'choose', ids: ['b'], option: ''})
+  assert.deepEqual(draft(held).fragment_redo, [{...pick, ids: ['c']}])
+  const again = drawingReducer(start(draft(held)), {type: 'replayFragment', book, held: () => ''})
+  assert.deepEqual(selected(again), {
+    selections: [{family: 'F1', option: 'O1', ids: ['c']}, {family: 'F1', option: 'O2', ids: ['a']}],
+    excluded_ids: [], undo_ids: [], lock: false, instruction: 'local',
+    fragment_picks: [{...pick, ids: ['c']}],
+  })
+  assert.deepEqual(draft(all).fragment_picks, [pick])
+  assert.strictEqual(drawingReducer(again, {type: 'applyFragment', book, pick}), again)
+})
+
+test('withdrawing and cancelling restores exclusion without reapplying an old fragment', () => {
+  const previous = start({individual: [], fragment_picks: [pick]})
+  const excluded = drawingReducer(previous, {type: 'exclude', id: 'b'})
+  const withdrawn = drawingReducer(excluded, {type: 'withdraw', id: 'b'})
+  assert.deepEqual(selected(withdrawn).excluded_ids, [])
+  assert.deepEqual(selected(withdrawn).undo_ids, ['b'])
+  const cancelled = drawingReducer(withdrawn, {type: 'withdraw', id: 'b'})
+  assert.deepEqual(selected(cancelled), selected(excluded))
+  const released = drawingReducer(cancelled, {type: 'exclude', id: 'b'})
+  assert.deepEqual(selected(released).fragment_picks, [{...pick, ids: ['a','c']}])
+})
+
+test('releasing a deferral restores taught IDs and resetting manual choices keeps the fragment history', () => {
+  const taught = new Map([['a', 'O2']])
+  const fragment = {...pick, ids: ['c']}
+  const picked = drawingReducer(start(null, taught), {type: 'applyFragment', pick: fragment, book})
+  const revised = drawingReducer(picked, {type: 'reviseFragment', pick: fragment})
+  const deferred = drawingReducer(revised, {type: 'choose', ids: ['a', 'b'], option: ''})
+  assert.deepEqual(draft(deferred).individual, [['a', ''], ['b', '']])
+  const released = drawingReducer(deferred, {type: 'releaseHeld', ids: ['a', 'b'], taught})
+  assert.deepEqual(draft(released).individual, [...taught])
+  const manual = drawingReducer(released, {type: 'choose', ids: ['a'], option: 'O1'})
+  const reset = drawingReducer(manual, {type: 'resetIndividual', taught})
+  assert.equal(reset.examples.size, 0)
+  assert.deepEqual(draft(reset).individual, [['a', 'O2']])
+  assert.deepEqual(draft(reset).fragment_redo, [fragment])
+  assert.deepEqual(draft(picked).fragment_picks, [fragment])
+})
+
+test('comparison validation is atomic and a local edit survives undoing a lesson', () => {
+  const pick = {family: 'F1', option: 'O1', ids}
+  const context = {positions: [plan], families: [family], matching: () => ids, untouched: () => true}
+  assert.equal(comparisonAction({picks: [pick, pick]}, context), null)
+  assert.equal(comparisonAction({picks: [{...pick, ids: ['stale']}]}, context), null)
+  const auto = drawingReducer(start(), comparisonAction({picks: [pick], choice: 'near'}, context))
+  assert.deepEqual(selected(auto).position_pick, {strategy: 'near', ids})
+  const restricted = {...context, untouched: id => id !== 'a'}
+  const action = comparisonAction({picks: [pick]}, restricted, ['b','c'])
+  const learned = drawingReducer(start(), action)
+  assert.deepEqual(selected(learned).learned_ids, ['b','c'])
+  assert.equal(learned.individual.has('a'), false)
+  const manual = drawingReducer(learned, {type: 'choose', ids: ['c'], option: 'O2'})
+  const kept = drawingReducer(manual, {type: 'undoLesson'})
+  assert.deepEqual([...kept.individual], [['c','O2']])
+  assert.deepEqual([...kept.examples], [['c',{option: 'O2'}]])
+  assert.equal(kept.learned.size, 0)
+})
+
+test('batch redo narrows after edits and never overwrites a new position or a manual decision', () => {
+  const batch = {strategy: 'near', ids}
+  const state = drawingReducer(start({individual: [], fragment_redo: [pick]}), {type: 'batch', batch})
+  assert.equal(draft(state).fragment_redo, undefined)
+  const reverted = drawingReducer(state, {type: 'undoBatch'})
+  const adjusted = drawingReducer(reverted, {type: 'choose', ids: ['a'], option: 'O2'})
+  const retry = retryBatches(adjusted.redo, plans, id => id === 'b')
+  assert.deepEqual(retry, [{strategy: 'near', ids: ['b']}])
+  const restored = drawingReducer(adjusted, {type: 'batch', batch: retry[0], redo: retry.slice(1)})
+  const position = drawingReducer(restored, {type: 'position', value: 'near', ids: ['c']})
+  assert.deepEqual(selected(position).batches, retry)
+  assert.deepEqual(selected(position).position_pick, {strategy: 'near', ids: ['c']})
+  assert.deepEqual(selected(position).selections.map(x => x.ids), [['b','c'],['a']])
+  assert.deepEqual(adjusted.redo, [batch])
+})

@@ -5,9 +5,9 @@ from rdkit import Chem, rdBase
 
 from markush.chemistry import atom_variable_count, core_site_labels, molecule, x1_atom
 from markush.substituents.matching.candidates import scaffold_query
-from markush.storage import encode, fingerprint
+from markush.infrastructure.serialization import encode, fingerprint
 from markush.formulas.total_formula import propose_total_formula
-from markush.api.design_comparison import align, recommend, valid_rows, Selection, Experiment
+from .representatives import AlignmentInput, TrialInput, align, recommend, valid_rows
 from .proposals import experiment, evaluate
 
 
@@ -245,10 +245,10 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
     progress("复核代表分子切口和整批逐条还原")
     try:
         picks = recommend(valid, 6)
-        body = Selection(lines=[r["line"] for r in picks], expected_head=None)
+        body = AlignmentInput(lines=[r["line"] for r in picks], expected_head=None)
         with rdBase.BlockLogs():
             view, mols, maps = align(valid, body, False)
-            actions = Experiment(**body.model_dump(), basis=view["basis"])
+            actions = TrialInput(**body.model_dump(), basis=view["basis"])
             trial = experiment(valid, actions, view, mols, maps, lambda: False,
                                budget=max(0, min(24 if extended else 12 if single else 8, start+seconds-monotonic())))
         output["limited"] |= trial["limited"] or view.get("partial", False)

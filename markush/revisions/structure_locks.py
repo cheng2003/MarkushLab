@@ -10,8 +10,8 @@ from rdkit import Chem
 
 from markush.chemistry import (ATOM_VARIABLE, LINKED_R_VALUE, atom_variable_count, atom_variable_positions,
                         molecule, rebuild_molecule, site_display_name)
-from .changes import Stage1Conflict
-from markush.storage import decode, encode, fingerprint, uid
+from markush.revisions.conflicts import Stage1Conflict
+from markush.infrastructure.serialization import decode, encode, fingerprint
 from markush.chem.term_semantics import absent_site
 
 
@@ -213,6 +213,7 @@ def conflict(locks, groups, *, bind=False):
 
 
 def inherit(db, revision, parent, groups, *, add=None, release=None):
+    from markush.storage import uid
     locks = for_revision(db, parent)
     if release:
         remaining = [item for item in locks if item["id"] != release]

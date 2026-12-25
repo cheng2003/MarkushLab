@@ -3,7 +3,7 @@ import {Sparkles} from 'lucide-react'
 import {api} from '../../../services/api'
 import {Mol} from '../../../components/WorkbenchUi'
 import {Diagram} from './CutDiagram'
-import {pendingCategory} from './previewTasks'
+import {pendingCode,rowLabels} from './drawingStatus'
 import './NetworkCheck.css'
 import {reviewGuide} from '../review/reviewReason'
 
@@ -119,26 +119,26 @@ export function PendingList({reasonFocus,items,retained,blocked,records,summary,
   useEffect(()=>{
     if(reasonFocus){setSearch('');filter(reasonFocus.category)}
   },[reasonFocus])
-  const categories=[...new Set(items.map(item=>pendingCategory(item.code)))]
+  const categories=[...new Set(items.map(item=>pendingCode(item.code)))]
   const groups=new Map()
   const preserved=new Map(summary?.rows.map(r=>[r.id,r.retained]))
   for(const item of items){
-    if(category&&category!==pendingCategory(item.code)||search.trim()&&item.id!==search.trim())continue
+    if(category&&category!==pendingCode(item.code)||search.trim()&&item.id!==search.trim())continue
     const reason=item.reason||'暂未定位到具体原因'
     const kept=preserved.get(item.id)
     const key=JSON.stringify([item.code,reason,kept])
     if(!groups.has(key))groups.set(key,{reason,items:[],retained:!!kept?.length})
     groups.get(key).items.push({...item,kept,evidence:evidence.get(item)||[]})
   }
-  const partial=categories.some(k=>k!=='暂未匹配')
+  const partial=categories.some(k=>k!=='unmatched')
   return <details className="drawing-list preview-pending" ref={anchor} open={!blocked}>
     <summary>{blocked?'受通式影响的编号':retained?'新式未匹配，沿用原式的编号':partial?'未匹配与待核对原因':'未匹配的结构与原因'}（{items.length}）</summary>
     <div className="preview-tools">
       {items.length>6&&<input type="search" placeholder="输入完整编号" aria-label="定位异常编号" value={search}
         onChange={e=>setSearch(e.target.value)}/>}
-      {categories.length>1&&<select aria-label="筛选待核原因" value={category} onChange={e=>filter(e.target.value)}>
+      {categories.length>1&&<select aria-label="筛选待核原因" value={rowLabels[category]||''} onChange={e=>filter(e.target.selectedOptions[0]?.dataset.code||'')}>
         <option value="">所有原因</option>
-        {categories.map(k=><option key={k} value={k}>{k} {items.filter(item=>pendingCategory(item.code)===k).length} 条</option>)}
+        {categories.map(k=><option key={k} data-code={k} value={rowLabels[k]}>{rowLabels[k]} {items.filter(item=>pendingCode(item.code)===k).length} 条</option>)}
       </select>}
       {onNetwork&&<button type="button" className="text-button" onClick={onNetwork}>检查通式连接</button>}
       <button type="button" className="text-button" onClick={onBack}>返回匹配预览</button>

@@ -19,8 +19,8 @@ from markush.chemistry import (
     split_linked_r_values,
     validate_linked_r_values,
 )
-from markush.linked_r_batch import (LinkedRForest, chain_sites, chain_split_plan, cut_review, linked_r_chain,
-                             split_fragments, verified_cut)
+from .linked_topology import LinkedRForest, internal_connections, linked_r_chain, split_fragments
+from .linked_solver import chain_sites, chain_split_plan, cut_review, verified_cut
 from markush.revisions.mutations import apply_linked_edit, migrate_limits
 from markush.chem.term_semantics import CandidateSearchLimit, ReconstructionUncertain
 
@@ -410,12 +410,6 @@ def decompose_linked_graph(records, core, graph, name, selected_ids, *, collect_
             entry.update(_competing_placements(rows[item["id"]], core, graph, name, item["candidate_groups"]))
         pending.append(entry)
     return {"groups": [group] if group["assignments"] else [], "pending": [*pending, *linked_pending]}
-
-
-def internal_connections(core):
-    """Index internal ports by the two named R sites and the joining bond."""
-    return {(site, port["target"], port["bond_type"]): port["port"]
-            for site, ports in linked_r_layout(core).items() for port in ports if port["atom_index"] is None}
 
 
 def update_linked_graph(group, records, before, graph, claims):

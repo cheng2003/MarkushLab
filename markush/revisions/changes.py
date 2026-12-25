@@ -9,16 +9,9 @@ from markush.chemistry import linked_r_layout, molecule
 from markush.substituents.review.partial_evidence import clear_stale_partial_evidence
 from markush.substituents.matching.site_mapping import pair_groups, verified_relabeling
 from markush.substituents.review.anchors import review_anchors
+from .conflicts import Stage1Conflict as Stage1Conflict
 from .mutations import combo_key
 from .validation import clean_stage1, consistent_reference
-
-
-class Stage1Conflict(Exception):
-    """A rejected edit or stale basis. Only the HTTP boundary assigns a status code."""
-
-    def __init__(self, detail):
-        super().__init__(detail)
-        self.detail = detail
 
 
 def normalize_evidence(rules):

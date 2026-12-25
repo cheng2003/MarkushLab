@@ -18,7 +18,6 @@ from markush.chemistry import (
     molecule,
     rebuild_molecule,
 )
-from markush.substituents.fragments.split import child_ownership_query, trace_sub_definitions
 from markush.substituents.matching.local_symmetry import equivalent_hydrogen_anchors, equivalent_local_terms
 from .partial_evidence import read_partial_evidence
 from markush.revisions.mutations import combo_key
@@ -178,6 +177,7 @@ def _record_position(entry, views, alignment):
 
 
 def _project_children(nested, terms, raw):
+    from markush.substituents.fragments.split import child_ownership_query
     parents = {term["term"]: term for term in terms}
     locations = {}
     for definition in nested:
@@ -259,7 +259,10 @@ def _term_details(group, parts):
 
 def _trace_assignment(record, group, *, rebuild_evidence=None):
     parts = group["assignments"][record["id"]]
-    nested = trace_sub_definitions(group, parts) if group.get("sub_definitions") else []
+    nested = []
+    if group.get("sub_definitions"):
+        from markush.substituents.fragments.split import trace_sub_definitions
+        nested = trace_sub_definitions(group, parts)
     try:
         terms, missing_sites, has_chain_length = _term_details(group, parts)
     except ValueError as error:

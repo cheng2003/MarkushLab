@@ -1,18 +1,21 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {FormulaMap,MapCache} from './CutDiagram'
-import { drawingSelection, initialChoices, sameChoices } from './drawingSelection'
+import { drawingSelection, sameChoices } from './drawingSelection'
+import { comparisonAction } from './drawingDecisions'
+import { useDrawingDecisions } from './useDrawingDecisions'
 import { useDrawingSave } from './useDrawingSave'
 import DrawingLesson from './DrawingLesson'
 import BatchCutPlans from './BatchCutPlans'
-import FragmentChoices, { useFragments } from './FragmentChoices'
+import FragmentChoices from './FragmentChoices'
 import './PreviewLayout.css'
-import {previewRows,evidenceTasks,pendingCategory,selectionOrigins,fragmentHolds} from './previewTasks'
+import {previewRows,evidenceTasks,selectionOrigins,fragmentHolds} from './previewTasks'
+import {originLabels, pendingCode, rowLabels} from './drawingStatus'
 import { issueName } from '../../../services/api'
 import { Field, Mol } from '../../../components/WorkbenchUi'
 import { DecisionDialog, planBlocked, SaveImpact } from '../../revisions/RevisionSave'
 import DrawingReview, { ComparedFragments, DrawingSummary, PositionChoices, SharedDecisions, TeachingAdvice, suggestedCut, useTeaching } from './DrawingReview'
 import ComparisonControls, { useCutComparison } from './CutComparison'
-import { toggle, AutomaticMatches, DrawingFamily, FamilyReview } from './DrawingFamilies'
+import { AutomaticMatches, DrawingFamily, FamilyReview } from './DrawingFamilies'
 import { AttachmentResults } from '../../structure-editor/AttachmentEditor'
 import { NetworkCheck, PendingList } from './NetworkCheck'
 
@@ -20,21 +23,21 @@ function Destinations({rows,origins,counts}) {
   const [filter,setFilter]=useState('')
   const [open,setOpen]=useState(false)
   const groups=new Map()
-  for(const row of rows)groups.set(row.state,(groups.get(row.state)||0)+1)
+  for(const row of rows)groups.set(row.code,(groups.get(row.code)||0)+1)
   const chosen=groups.has(filter)?filter:''
   return <details className="preview-destinations" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>查看全部去向（{rows.length} 条）</summary>
     {open&&<div>
-      <label>筛选去向 <select value={chosen} onChange={e=>setFilter(e.target.value)}>
+      <label>筛选去向 <select value={rowLabels[chosen]||''} onChange={e=>setFilter(e.target.selectedOptions[0]?.dataset.code||'')}>
         <option value="">全部 {rows.length} 条</option>
-        {[...groups].map(([label,n])=><option key={label} value={label}>{label} {n} 条</option>)}
+        {[...groups].map(([code,n])=><option key={code} data-code={code} value={rowLabels[code]}>{rowLabels[code]} {n} 条</option>)}
       </select></label>
-      {!!counts.size&&<div className="preview-origins" aria-label="选择来源">{[...counts].map(([label,n])=>
-        <span key={label}>{label} {n} 条</span>)}</div>}
-      {rows.map((r,i)=>!chosen||chosen===r.state?<p key={i}>
+      {!!counts.size&&<div className="preview-origins" aria-label="选择来源">{[...counts].map(([code,n])=>
+        <span key={code}>{originLabels[code]} {n} 条</span>)}</div>}
+      {rows.map((r,i)=>!chosen||chosen===r.code?<p key={i}>
         第 {r.line??'未知'} 行 · {r.id||'编号为空'} · {r.state}
-        {r.state==='已选择'&&origins.has(r.id)&&' · '+origins.get(r.id)}
-        {r.protected&&r.state!=='受保护'&&' · 受保护'}
+        {r.code==='selected'&&origins.has(r.id)&&' · '+origins.get(r.id)}
+        {r.protected&&r.code!=='protected'&&' · 受保护'}
         {!!r.previous.length&&' · 沿用 '+r.previous.join('、')}
         {r.review&&' · 需复核'}{r.reason&&' · '+(issueName[r.reason]||r.reason)}
       </p>:null)}
@@ -113,7 +116,10 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const unmatched=pending.filter(row=>row.code!=='invalid_input')
   const positions = result.position_choices || []
   const resume = trial.restored
-  const fragments = useFragments(path,jobId,expectedHead,trial.instruction,resume,families.length>0||(!network?.blocked&&unmatched.length>0))
+  const {decisions, dispatch, draft, taught, fragments} = useDrawingDecisions(
+    path, expectedHead, trial, families.length > 0 || (!network?.blocked && unmatched.length > 0),
+  )
+  const {initial, individual, examples, excluded, undo, lock, position, batches, learned, redo} = decisions
   const evidence=useMemo(()=>evidenceTasks(records,pending,fragments.book?.issues||[]),[records,pending,fragments.book])
   const overview=useRef(null),unmatchedSection=useRef(null),invalidSection=useRef(null),networkSection=useRef(null)
   const [reasonFocus,setReasonFocus]=useState(null)
@@ -123,7 +129,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   }
   const pendingCounts=new Map()
   for(const item of unmatched){
-    const kind=pendingCategory(item.code)
+    const kind=pendingCode(item.code)
     pendingCounts.set(kind,(pendingCounts.get(kind)||0)+1)
   }
   function reveal(ref){
@@ -143,34 +149,14 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     setSite(value)
     if(value)fragments.setOpen(true)
   }
-  const [position,setPosition] = useState(resume?.position||'')
-  const [batches,setBatches] = useState(()=>resume?.batches||[])
-  const [learned,setLearned] = useState(()=>new Set(resume?.learned_ids))
   const lessonAnchor = useRef(null)
-  const [redo,setRedo] = useState([])
   const plans = useMemo(()=>new Map(result.batch_cuts?.plans.map(p=>[p.id,p])),[result])
-  const taught = useMemo(()=>initialChoices(families),[families])
-  const [initial] = useState(()=>{
-    const selected = new Map(taught)
-    for (const pick of trial.report?.selections||[]) {
-      for (const id of pick.ids) selected.set(id,pick.option)
-    }
-    return selected
-  })
-  const [individual,setIndividual] = useState(()=>resume?new Map(resume.individual):initial)
-  // Remember the exact cuts a human demonstrated. A restored choice or a
-  // batch suggestion only becomes a new lesson after a direct selection.
-  const [examples,setExamples] = useState(()=>new Map(resume ? [] :
-    undoable.filter(id=>taught.has(id)&&!result.previous_batch_ids?.includes(id)).map(id=>[id,{option:taught.get(id),previous:true}])))
   const [lookup,setLookup]=useState(false)
   const [expanded,setExpanded] = useState(false)
   const [classic,setClassic]=useState(false)
   const [formulaOpen,setFormulaOpen]=useState(false)
   const switchable=!!fragments.book?.fragments.length
   const focused=switchable&&!classic&&fragments.open
-  const [excluded,setExcluded] = useState(()=>new Set(resume?.excluded_ids||result.excluded_ids))
-  const [undo,setUndo] = useState(()=>new Set(resume?.undo_ids))
-  const [lock,setLock] = useState(false)
   const byId = useMemo(()=>new Map(records.map(row=>[row.id,row])),[records])
   const rule = positions.find(p=>p.id===position)
   const { available, matching, excludedIds, resolvePosition } = drawingSelection({
@@ -183,9 +169,9 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const undecided = id=>available(id)&&!choices.has(id)&&!individual.has(id)
   const remaining = new Set(families.flatMap(f=>f.ids.filter(undecided)))
   const [showCompleted,setShowCompleted]=useState(false)
-  const {origins,samples,counts,batched:batchCount}=selectionOrigins(selection,fragments.options,examples,taught,!!resume)
-  const reused=counts.get('原式沿用')||0
-  const adjusted=counts.get('本轮手选')||0
+  const {originCodes,origins,samples,counts,batched:batchCount}=selectionOrigins(selection,fragments.options,examples,taught,!!resume)
+  const reused=counts.get('previous')||0
+  const adjusted=counts.get('manual')||0
   const compact=families.length>8
   // For a small set keep the selected fragments and their adjustment controls visible.
   const collapse=compact||affected.length>0||fragments.active||selection.batches?.length>0
@@ -263,13 +249,6 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     closePreview()
     setResumeAt({id:remaining.values().next().value})
   }
-  const draft = useMemo(()=>({
-    expected_head:expectedHead,job_id:jobId,instruction:trial.instruction,
-    individual:[...individual],position,excluded_ids:[...excluded],undo_ids:[...undo],
-    ...(batches.length?{batches}:{}),...(learned.size?{learned_ids:[...learned]}:{}),
-    ...(fragments.active?{fragment_picks:fragments.picks}:{}),
-    ...(fragments.redo.length?{fragment_redo:fragments.redo}:{}),
-  }),[expectedHead,jobId,trial.instruction,individual,position,excluded,undo,batches,learned,fragments.picks,fragments.redo])
   // Opening a result, or restoring a saved draft, should not trigger a discard warning.
   const fromScratch = !!resume && (resume===scratch?.draft || !!resume.fromScratch)
   const baseline = fromScratch && scratch?.draft || {
@@ -281,39 +260,13 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       waitingIds:[...remaining],chosenIds:[...choices.keys()]}
   },[progress,draft,fromScratch,dirty,unchanged,remaining.size,count,jobId])
 
-  function applyCompared({picks,choice}) {
-    // Keep a shared position switchable. Never extend the server's picks to an
-    // extra row, such as a previous teaching or an individually cleared decision.
-    const shared = positions.find(p=>p.id===choice)
-    const proposed = new Map()
-    for(const p of picks) {
-      const family=families.find(f=>f.key===p.family)
-      const option=family?.options.find(o=>o.key===p.option)
-      if(!option||!p.ids.length||p.ids.some(id=>!family.ids.includes(id)||!Object.hasOwn(option.assignments,id)||proposed.has(id))
-          ||new Set(p.ids).size!==p.ids.length) {
-        setError('建议与当前候选不符，请按原有候选核对。已选结果保持不变。')
-        return false
-      }
-      for(const id of p.ids)proposed.set(id,p.option)
+  function applyCompared(plan, lessonIds) {
+    const action = comparisonAction(plan, {positions, families, matching, untouched}, lessonIds)
+    if (!action) {
+      setError('建议与当前候选不符，请按原有候选核对。已选结果保持不变。')
+      return false
     }
-    fragments.forgetRedo([...proposed.keys()].filter(untouched))
-    if (shared && matching(shared).length===proposed.size &&
-        matching(shared).every(id=>proposed.get(id)===shared.options_by_id[id])) {
-      setPosition(shared.id)
-      setError('')
-      return true
-    }
-    const next = new Map(individual)
-    const lessons = new Map(examples)
-    for (const pick of picks) {
-      for (const id of pick.ids) {
-        if (!untouched(id)) continue
-        next.set(id,pick.option)
-        lessons.delete(id)
-      }
-    }
-    setExamples(lessons)
-    setIndividual(next)
+    dispatch(action)
     setError('')
     return true
   }
@@ -323,8 +276,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     const ids=plan.ids.filter(untouched)
     if (ids.length!==plan.ids.length) return
     const proposed=new Set(plan.picks.flatMap(p=>p.ids))
-    if(ids.length!==proposed.size||ids.some(id=>!proposed.has(id))||!applyCompared(plan))return
-    setLearned(new Set([...learned,...ids]))
+    if(ids.length!==proposed.size||ids.some(id=>!proposed.has(id))||!applyCompared(plan, ids))return
     if(lessonAnchor.current)lessonAnchor.current.open=false
     setShowCompleted(false)
     const unresolved=[...remaining].find(id=>!ids.includes(id))
@@ -332,10 +284,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   }
 
   function undoLesson(){
-    const next=new Map(individual)
-    for(const id of learned)next.delete(id)
-    setLearned(new Set())
-    setIndividual(next)
+    dispatch({type: 'undoLesson'})
     setError('')
   }
 
@@ -344,26 +293,11 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       setError('已有片段选择或单独调整。请按编号单独改选，或仅应用于未选的编号。')
       return
     }
-    fragments.detach(ids)
-    const keep=new Set(learned)
-    const next = new Map(individual)
-    const lessons = new Map(examples)
-    for (const id of ids) {
-      if (!available(id)) continue
-      // Explicitly clearing a row also holds it back from future shared actions.
-      keep.delete(id)
-      next.set(id,option || '')
-      if (option) lessons.set(id,{option})
-      else lessons.delete(id)
-    }
-    setExamples(lessons)
-    setIndividual(next)
-    setLearned(keep)
+    dispatch({type: 'choose', ids, option})
     setError('')
   }
   function exclude(id) {
-    fragments.detach([id])
-    setExcluded(toggle(excluded,id))
+    dispatch({type: 'exclude', id})
     setError('')
   }
 
@@ -381,11 +315,10 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   function selectPosition(value) {
     if(busy||fragments.invalid)return
     const applying=positions.find(p=>p.id===value)
-    if(applying)fragments.forgetRedo(matching(applying))
-    setPosition(value)
+    dispatch({type: 'position', value, ids: applying ? matching(applying) : []})
     setError('')
     if(!positionPanel||!value)return
-    const next=resolvePosition(positions.find(p=>p.id===value))
+    const next=resolvePosition(applying)
     if(next.affected.length&&next.count===records.length)check(null,next.selection)
   }
   const saveLabel=openDocument
@@ -451,7 +384,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           prominent={positionPanel} onChange={selectPosition}/>
         {!positionPanel&&affected.length>0&&<strong>按此位置选择 {affected.length} 条</strong>}
         {individual!==taught&&(individual.size>0||taught.size>0)&&<button className="text-button" type="button"
-          onClick={()=>{setIndividual(taught);setExamples(new Map());setLearned(new Set());setError('')}}>
+          onClick={()=>{dispatch({type: 'resetIndividual', taught});setError('')}}>
           {individual===initial?'撤销本轮预选，保留上次的拆分示例':'撤销本次逐类和逐条调整'}
         </button>}
       </div>
@@ -478,8 +411,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
             {network?.blocked?<button type="button" className="text-button preview-risk" onClick={()=>reveal(networkSection)}>
               通式待检查 · 影响 {unmatched.length} 条</button>:retainedOnly?
               <button type="button" className="text-button" onClick={()=>reveal(unmatchedSection)}>{reportSummary.applied} 条用新式 · {reportSummary.retained} 条沿用原式</button>:
-              [...pendingCounts].map(([label,n])=><button key={label} type="button" className="text-button preview-risk"
-                onClick={()=>openPending(label)}>{label} {n} 条</button>)}
+              [...pendingCounts].map(([code,n])=><button key={code} type="button" className="text-button preview-risk"
+                onClick={()=>openPending(code)}>{rowLabels[code]} {n} 条</button>)}
             {invalid.length>0&&<button type="button" className="text-button preview-risk" onClick={()=>reveal(invalidSection)}>导入异常 {invalid.length} 条</button>}
             {count>0&&!(unchanged&&trial.report?.drawing_summary)&&<strong>本图已选 {count} / {records.length} 条{complete&&!ready&&'，待核验'}</strong>}
             {batchCount>0&&<span>批选 {batchCount} 条{reused>0&&' · 沿用 '+reused+' 条'}{adjusted>0&&' · 单独调整 '+adjusted+' 条'}</span>}
@@ -510,7 +443,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       <MapCache.Provider value={mapCache}>
         <FragmentChoices tools={tools} issues={evidence.other} onProblems={unmatched.length?()=>openPending():null} focused={focused} remaining={remaining} records={byId} choices={choices} site={site} onSite={filterSite} focusGroup={focusGroup} model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
           setSingleId('');setError('');closePreview();setShowCompleted(false)
-        }} held={fragmentHolds({undo,excluded,individual,origins,choices,reserved:fragments.reserved})}
+        }} held={fragmentHolds({undo,excluded,individual,originCodes,choices,reserved:fragments.reserved})}
           onReview={reviewAt} onSingle={id=>reviewAt(id,true)}/>
       </MapCache.Provider>
       {network&&<NetworkCheck anchor={networkSection} onEdit={onEdit} onBack={backToPreview} check={network} active={networkFocus}
@@ -527,14 +460,13 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       {positionPanel&&!expectedHead&&positionChoices}
       {!!plans.size&&<BatchCutPlans back={returnLink('batch')} {...{plans,path,expectedHead,jobId,busy,untouched,remaining,batches,redo,available,choices}}
         data={result.batch_cuts} active={selection.batches||[]} examples={demonstrations} anchor={batchAnchor}
-        onChange={(next,stack)=>{
-          if(next.length>batches.length){
-            const applied=new Set(next.at(-1).ids)
-            fragments.forgetRedo(applied)
+        onChange={action=>{
+          if(action.type==='batch'){
+            const applied=new Set(action.batch.ids)
             const unresolved=[...remaining].find(id=>!applied.has(id))
             if(unresolved)reviewAt(unresolved)
           }
-          setShowCompleted(false);setBatches(next);setRedo(stack);setError('')
+          setShowCompleted(false);dispatch(action);setError('')
         }}
         onReview={reviewAt}/>}
       {previous&&previous.draft.job_id!==jobId&&<RematchNotice previous={previous}
@@ -597,16 +529,14 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       {undoable.length>0&&<details className="drawing-list">
         <summary>撤回上次的拆分示例并恢复原拆分结果{undo.size>0&&'（已选 '+undo.size+' 条）'}</summary>
         <div className="drawing-checks">{undoable.map(id=><label key={id}>
-          <input type="checkbox" checked={undo.has(id)} onChange={()=>{fragments.detach([id]);setUndo(toggle(undo,id));setError('')}}/>
+          <input type="checkbox" checked={undo.has(id)} onChange={()=>{dispatch({type: 'withdraw', id});setError('')}}/>
           撤回 {id}
         </label>)}</div>
       </details>}
       {!!heldBack.length&&<div className="drawing-family">
         <p>已明确暂不采用 {heldBack.length} 条，统一选择会跳过这些编号。</p>
         <button type="button" className="text-button" onClick={()=>{
-          const next=new Map(individual)
-          heldBack.forEach(id=>{ if (!taught.has(id)) next.delete(id); else next.set(id,taught.get(id)) })
-          setIndividual(next)
+          dispatch({type: 'releaseHeld', ids: heldBack, taught})
           setError('')
         }}>取消暂不采用，恢复已有拆分示例和统一选择</button>
       </div>}
@@ -643,7 +573,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         {canLearn&&!!lessonIds.length&&!transfer&&!hasBatchExamples?<button type="button" className="text-button" onClick={()=>visitTool('lesson')}>用 {lessonIds.length} 条示范批量拆分</button>:hasBatchExamples&&<button type="button" className="text-button" onClick={()=>visitTool('batch')}>查看符合示例的整批切法</button>}
         {transfer&&<button type="button" className="text-button" onClick={()=>focusSection(teachingAnchor)}>可按示例批量应用 {transfer.ids.length} 条 · 查看</button>}
         {manual>0&&<label className="check-inline" title="保存时保护这些编号的取代基归属。骨架锁定在通式编辑中单独设置。">
-          <input type="checkbox" checked={lock} onChange={e=>{setLock(e.target.checked);setError('')}}/>
+          <input type="checkbox" checked={lock} onChange={e=>{dispatch({type: 'lock', checked: e.target.checked});setError('')}}/>
           锁定本次选择的 {manual} 条分配结果
         </label>}
       </div>

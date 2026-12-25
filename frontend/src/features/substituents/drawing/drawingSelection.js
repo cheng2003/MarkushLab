@@ -1,3 +1,5 @@
+import { withheld } from './drawingStatus.js'
+
 export function initialChoices(families) {
   const selected = new Map()
   for (const family of families) {
@@ -29,11 +31,11 @@ export function sameChoices(left, right) {
 export function drawingSelection({
   excluded, undo, individual, fragments, batches, plans, families, learned, auto, lock, instruction,
 }) {
-  const available = id => !excluded.has(id)&&!undo.has(id)
+  const available = id => !withheld(id, undo, excluded)
   const batchIds=new Set(batches.flatMap(b=>b.ids.filter(id=>plans.get(b.strategy)?.options_by_id[id])))
   const matching = p => Object.keys(p.options_by_id).filter(id=>
     available(id)&&!individual.has(id)&&!fragments.reserved.has(id)&&!batchIds.has(id))
-  const excludedIds = [...excluded].filter(id=>!undo.has(id))
+  const excludedIds = [...excluded].filter(id=>withheld(id, undo, excluded)==='excluded')
   // Share the same precedence rules between rendering and a one-click preflight.
   // Individual decisions (including a deliberate deferral) always win.
   function resolvePosition(selected) {

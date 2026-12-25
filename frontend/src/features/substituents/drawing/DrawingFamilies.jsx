@@ -2,13 +2,6 @@ import React, { useState } from 'react'
 import { Badge, Field, Mol } from '../../../components/WorkbenchUi'
 import Fragment from '../review/AssignmentFragment'
 
-export function toggle(set, key) {
-  const next = new Set(set)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  return next
-}
-
 function Exception({id,excluded,undo,onExclude,previous}) {
   if(undo.has(id))return null
   return <div className="form-strip">

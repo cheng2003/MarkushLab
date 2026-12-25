@@ -1,18 +1,24 @@
 """User-drawn batch proposals. A selection names server-verified candidates, never raw fragments."""
 from collections import defaultdict
-from copy import deepcopy
 from math import prod
 
 from markush.chemistry import atom_variable_count, is_atom_variable, molecule, rebuild, split_linked_r_values
-from markush.contracts import AssignmentDecision, Group, Revision
+from markush.contracts import AssignmentDecision, Revision
 from markush.substituents.matching.cut_preferences import check_preference, site_names
 from markush.linked_r_batch import chain_pattern, chain_sites, linked_r_chain
-from markush.substituents.matching.site_mapping import LinkedMapping, TerminalExpansion, pair_groups, remap_terms, site_map, terminal_expansion
-from markush.substituents.matching.candidates import MAX_X_COMBINATIONS, drawing_positions, grouped_choices, multi_anchor_ports, solve_rows
+from markush.substituents.matching.site_mapping import TerminalExpansion, pair_groups, remap_terms, site_map, terminal_expansion
+from markush.substituents.matching.candidates import (
+    MAX_X_COMBINATIONS, drawing_positions, grouped_choices, multi_anchor_ports, solve_rows as solve_rows,
+)
 from markush.revisions.changes import Stage1Conflict, edit_alignment, normalize_evidence, summarize_change
 from markush.revisions.decisions import check_plan_constraints
 from markush.revisions.mutations import combo_key
-from markush.infrastructure.serialization import decode, digest, encode
+from markush.infrastructure.serialization import decode, digest as digest, encode
+from .ownership import (
+    eligible as _eligible, excluded_drawings, fold_assignments, for_drawing as _for_drawing,
+    history_protection as history_protection, matching_assignments as matching_assignments,
+    merge_assignments as _merge, same_formula as same_formula,
+)
 from .identity import canonical_formula as _formula, drawing_key, value_digest as _hash
 
 DRAW_VERSION = 9  # Expanded linked-cut catalog. Never reuse a pre-expansion drawing job.
@@ -35,24 +41,12 @@ def assignment_owner(groups, identifier):
     return dict(name=group["name"], formula=_formula(group), parts=group["assignments"][identifier])
 
 
-def _eligible(group):
-    return group.get("combinations") is None and not group.get("sub_definitions")
-
-
 def history_for(db, revision):
     if not revision or not db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage1_drawing_history'").fetchone():
         return {}
     row = db.execute("SELECT decisions FROM stage1_drawing_history WHERE revision_id=?", (revision,)).fetchone()
     return decode(row["decisions"]) if row else {}
-
-
-def excluded_drawings(item):
-    """Read both the first release's single exception and per-drawing exceptions."""
-    excluded = set(item.get("excluded_drawings", ()))
-    if item.get("excluded") and item.get("drawing"):
-        excluded.add(item["drawing"])
-    return excluded
 
 
 def _exceptions(item, *, moves=None, exclude=None, release=None):
@@ -76,29 +70,6 @@ def _exceptions(item, *, moves=None, exclude=None, release=None):
     if aliases := sorted(sorted(group) for group in retained if len(group) > 1):
         result["exclusion_aliases"] = aliases
     return result
-
-
-def _for_drawing(history, signature):
-    """A row has one current lesson, but can be excluded from several other drawings."""
-    scoped = {}
-    for key, item in history.items():
-        chosen = item.get("chosen") if item.get("drawing") == signature else None
-        excluded = signature in excluded_drawings(item)
-        if chosen or excluded:
-            scoped[key] = {"chosen":chosen, "excluded":excluded}
-    return scoped
-
-
-def history_protection(group, history):
-    """Return protected and reusable taught rows for this group only, before hard locks."""
-    if not history:
-        return set(), set()
-    scoped = _for_drawing(history, drawing_key(group))
-    protected = group["assignments"].keys() & scoped.keys()
-    taught = {key for key in protected if not scoped[key]["excluded"] and scoped[key]["chosen"]
-              and not history[key].get("batch_source")
-              and scoped[key]["chosen"] == list(combo_key(group["assignments"][key]))}
-    return protected, taught
 
 
 def check_switch_history(db, head, target):
@@ -139,25 +110,6 @@ def exclusion_signatures(before, after):
     if before["core"] != after["core"] and _history_mapping(before, after):
         signatures.add(drawing_key(before))
     return signatures
-
-
-def same_formula(left, right):
-    """Equivalent SMILES traversal alone must not create a fresh group.
-
-    An identical canonical drawing can hide a different ordering of the
-    internal joins. Reusing its *raw* assignments requires identical ports.
-    """
-    if _formula(left) == _formula(right):
-        return True
-    try:
-        if drawing_key(left) != drawing_key(right):
-            return False
-    except (ValueError, RuntimeError, OverflowError):
-        return False
-    mapping = site_map(left, right, allow_linked=True)
-    if mapping is None or any(n != m for n,m in mapping.items()):
-        return False
-    return not isinstance(mapping, LinkedMapping) or all(n == m for n,m in mapping.ports.items())
 
 
 def _drawing_transfers(previous, current):
@@ -261,51 +213,6 @@ def drawing_context(rules, decisions, history):
         protected.update(k for k, groups in _owners(rules["groups"]).items()
                          if len(groups) != 1 or not _eligible(groups[0]) or groups[0].get("partial_evidence", {}).get(k))
     return dict(protected=sorted(protected), history=history)
-
-
-def matching_assignments(formula, groups, context):
-    """Only a single unchanged destination can preserve the old port numbering."""
-    from markush.substituents.matching.site_equivalence import free_permutations
-    permutations = free_permutations(formula)
-    if not permutations:
-        return {}
-    # An unrelated or expanded drawing must prove its own assignments. Never
-    # transfer old values without a map, or treat absence of a map as a lock.
-    previous = {k: None for g in groups if g.get("pins") for k in g["assignments"]}
-    candidates = [g for g in groups if _eligible(g) and not g.get("pins")]
-    matches = [g for g in candidates if same_formula(g, formula)]
-    blocked = set(context.get("protected", ())) | previous.keys()
-    if matches:
-        # Multiple identical destinations do not establish a unique owner.
-        for group in matches:
-            for key, parts in group["assignments"].items():
-                if key not in blocked:
-                    previous[key] = parts if len(matches) == 1 and parts else None
-        return previous
-
-    # Other R numbers can change without invalidating an independent pair.
-    # Keep every interchangeable port fixed. Never infer a correspondence
-    # between two differently numbered sets of interchangeable siblings.
-    fixed = frozenset(permutations[0])
-    mapped = []
-    for group in candidates:
-        old = free_permutations(dict(group, partial_evidence={}))
-        if old and old[0].keys() == fixed and (mapping := site_map(group, formula, fixed=fixed)):
-            mapped.append((group, mapping))
-    for source, mapping in mapped:
-        for key, parts in source["assignments"].items():
-            if key not in blocked:
-                previous[key] = remap_terms(parts, mapping) if len(mapped) == 1 and parts else None
-    return previous
-
-
-def fold_assignments(group, rows, auto, pending, *, existing, preferred, protected, trace=None):
-    """Use the same ownership proof for a representative trial and its drawing."""
-    from markush.substituents.matching.site_equivalence import collapse
-    # A previous revision can contain other formulas or only part of this batch.
-    # Preserve known assignments, but new rows still qualify on their own evidence.
-    return collapse(group, rows, auto, pending, protected=protected,
-                    preferred=preferred, require_match=existing, trace=trace)
 
 
 def _reference_hints(group, auto, families, history):
@@ -564,56 +471,6 @@ def resolve_choices(trial, body, *, allow_empty=False):
     if not allow_empty and not (applied or undo or excluded or trial["excluded_ids"]):
         raise Stage1Conflict("请先选定要采用的拆分结果或例外。")
     return applied, manual, excluded, undo
-
-
-def _merge(previous, formula, applied, undo, history, *, targets=None):
-    groups = deepcopy(previous["groups"]) if previous else []
-    existing = {g["name"]:g for g in groups}
-    reserved = {item["before"]["name"] for item in history.values() if item.get("before")}
-    unavailable = existing.keys() | reserved
-    destinations = {}
-    for key,parts in applied.items():
-        concrete = targets[key] if targets is not None else formula
-        token = concrete["core"]
-        if token not in destinations:
-            # Identity includes X domains and the rule, not just the SMILES.
-            matches = [g for g in groups if _eligible(g) and g.get("attachment")==concrete.get("attachment")
-                       and same_formula(g,concrete)]
-            if len(matches)==1:
-                target = matches[0]
-            else:
-                prefix = "连接位置分式" if targets is not None else "手绘通式"
-                name = next(f"{prefix} {n}" for n in range(1,len(unavailable)+2) if f"{prefix} {n}" not in unavailable)
-                unavailable.add(name)
-                target = Group(name=name, **concrete, assignments={}).model_dump()
-                groups.append(target)
-            destinations[token] = target
-    affected = set(applied) | undo
-    touched = set()
-    for group in groups:
-        for key in affected.intersection(group["assignments"]):
-            touched.add(group["name"])
-            del group["assignments"][key]
-    for key,parts in applied.items():
-        token = targets[key]["core"] if targets is not None else formula["core"]
-        destinations[token]["assignments"][key] = parts
-    for key in sorted(undo):
-        old = history[key]["before"]
-        if not old:
-            continue
-        name = old["name"]
-        if name not in existing:
-            restored = Group(name=name, **old["formula"], assignments={}).model_dump()
-            groups.append(restored)
-            existing[name] = restored
-        destination = existing[name]
-        if not _eligible(destination) or not same_formula(destination, old["formula"]):
-            raise Stage1Conflict("原通式已改变，不能直接撤回拆分示例，请先核对当前拆分结果。")
-        destination["assignments"][key] = old["parts"]
-    groups = [g for g in groups if g["assignments"] or g["name"] not in touched]
-    if not groups or len(groups)>1000:
-        raise Stage1Conflict("撤回或拆分后需保留至少一套通式，且不超过 1000 套。")
-    return groups
 
 
 def drawing_summary(records, trial, groups, applied, manual, excluded, undo, outcome):

@@ -1,3 +1,5 @@
+import { fragmentLabels, originLabels, pendingCode, rowLabels, withheld } from './drawingStatus.js'
+
 function intersection(previous, values) {
   return previous?previous.filter(value=>values.includes(value)):values
 }
@@ -23,16 +25,14 @@ export function resolveFragments(book, picks) {
   return {possible,chosen,options}
 }
 
-// Match the precedence in drawingSelection. An undo temporarily supersedes
-// an exclusion, which should apply again if the undo is cancelled.
-export function fragmentHolds({undo,excluded,individual,origins,choices,reserved}){
+export function fragmentHolds({undo,excluded,individual,originCodes,choices,reserved}){
   return id=>{
-    if(undo.has(id))return 'undo'
-    if(excluded.has(id))return 'excluded'
+    const hold=withheld(id,undo,excluded)
+    if(hold)return hold
     if(!individual.has(id))return choices.has(id)&&!reserved.has(id)?'adopted':''
     if(!individual.get(id))return 'held'
-    if(origins.get(id)==='本轮手选')return 'manual'
-    return origins.get(id)==='原式沿用'?'previous':'adopted'
+    const origin=originCodes.get(id)
+    return origin==='manual'||origin==='previous'?origin:'adopted'
   }
 }
 
@@ -101,14 +101,14 @@ export function replayable(book,picks,restored,held){
 }
 
 function status(item,model,held){
-  if(model.chosen.has(item.id))return '已选'
-  if(item.openIds.size)return '待选择'
+  if(model.chosen.has(item.id))return 'chosen'
+  if(item.openIds.size)return 'pending'
   if(item.rows.some(r=>['mapping','review','rebuild'].includes(sourceState(r,held))||
-    (r.state==='available'&&!held(r.id)&&!model.options.has(r.id))))return '待核对'
-  if(item.kind==='not_applicable')return '不适用'
-  if(item.rows.every(r=>r.state==='protected'))return '已锁定'
-  if(item.rows.every(r=>r.state==='adopted'))return '自动确定'
-  return '已处理'
+    (r.state==='available'&&!held(r.id)&&!model.options.has(r.id))))return 'review'
+  if(item.kind==='not_applicable')return 'not_applicable'
+  if(item.rows.every(r=>r.state==='protected'))return 'protected'
+  if(item.rows.every(r=>r.state==='adopted'))return 'automatic'
+  return 'done'
 }
 
 
@@ -125,7 +125,8 @@ export function previewScope(items,model,held,remaining,site=''){
       }
     }
     const entry={...item,openIds}
-    entry.state=status(entry,model,held)
+    entry.status=status(entry,model,held)
+    entry.state=fragmentLabels[entry.status]
     if(openIds.size){
       for(const id of openIds)if(remaining.has(id))pendingRows.add(id)
       for(const row of item.rows)sources.add(row.id)
@@ -133,13 +134,13 @@ export function previewScope(items,model,held,remaining,site=''){
     return entry
   })
   const visible=all.filter(f=>!site||(site.includes(',')?site===f.sites.join(','):f.sites.includes(site)))
-  const pending=visible.filter(f=>f.state==='待选择')
-  const check=visible.filter(f=>f.state==='待核对')
-  const completed=visible.filter(f=>!['待选择','待核对'].includes(f.state))
+  const pending=visible.filter(f=>f.status==='pending')
+  const check=visible.filter(f=>f.status==='review')
+  const completed=visible.filter(f=>!['pending','review'].includes(f.status))
   return {all,visible,pending,check,completed,sources,pendingRows,
     pendingCount:all.filter(f=>f.openIds.size).length,
     other:[...remaining].filter(id=>!pendingRows.has(id)),
-    reviewCount:all.filter(f=>f.state==='待核对').length}
+    reviewCount:all.filter(f=>f.status==='review').length}
 }
 
 // A display identifier is not a row key. Never merge malformed or duplicate input.
@@ -155,21 +156,17 @@ export function previewRows(records,{auto,protectedIds,excluded,undo,individual,
     const server=proof?.id===id?proof:null
     const previous=server?.retained||[]
     const issue=problems.get(id)
-    const state=bad?'导入异常':undo.has(id)?'撤回示例':excluded.has(id)?'本图排除':
-      individual.get(id)===''?'暂不采用':remaining.has(id)?(linked.has(id)?'需联选':'待选拆分'):
-      choices.has(id)?'已选择':automatic.has(id)?'自动匹配':locked.has(id)?'受保护':
-      issue?pendingCategory(issue.code):'待核对'
-    return {line,id,state,protected:!bad&&locked.has(id),previous,review:server?.review,
+    const code=bad?'invalid':withheld(id,undo,excluded)||(
+      individual.get(id)===''?'held':remaining.has(id)?(linked.has(id)?'linked':'pending'):
+      choices.has(id)?'selected':automatic.has(id)?'automatic':locked.has(id)?'protected':
+      issue?pendingCode(issue.code):'review')
+    return {line,id,code,state:rowLabels[code],protected:!bad&&locked.has(id),previous,review:server?.review,
       reason:bad?invalid?.join('、'):issue?.reason||issue?.code||server?.reason}
   })
 }
 
 export function pendingCategory(code){
-  if(['timeout','search_limited','mapping_limit','alignment_limit'].includes(code))return '搜索未完成'
-  if(code==='calculation_failed')return '计算失败'
-  if(code==='drawing_blocked')return '通式待检查'
-  if(['template_mismatch','chemical_exclusion'].includes(code))return '暂未匹配'
-  return '原因待核对'
+  return rowLabels[pendingCode(code)]
 }
 
 // Each call is scoped to one drawing job. Only a unique, valid source row and
@@ -200,28 +197,29 @@ export function evidenceTasks(records,pending,issues){
 
 // Trace only IDs in the current submission. Equal cuts do not imply equal origins.
 export function selectionOrigins(selection,fragments,examples,taught,restored){
-  const origins=new Map(), samples=new Map(), counts=new Map()
-  const mark=(ids,label)=>{for(const id of ids||[])origins.set(id,label)}
-  mark(fragments.keys(),'片段批选')
-  mark(selection.position_pick?.ids,'位置批选')
-  for(const batch of selection.batches||[])mark(batch.ids,'整批切法')
-  mark(selection.learned_ids,'按规则填入')
+  const originCodes=new Map(), samples=new Map(), counts=new Map()
+  const mark=(ids,code)=>{for(const id of ids||[])originCodes.set(id,code)}
+  mark(fragments.keys(),'fragment')
+  mark(selection.position_pick?.ids,'position')
+  for(const batch of selection.batches||[])mark(batch.ids,'batch')
+  mark(selection.learned_ids,'learned')
   let batched=0
   for(const pick of selection.selections){
     for(const id of pick.ids){
-      let label=origins.get(id)
-      if(label)batched++
+      let code=originCodes.get(id)
+      if(code)batched++
       else {
         const example=examples.get(id)
         if(example?.option===pick.option){
-          label=example.previous?'原式沿用':'本轮手选'
+          code=example.previous?'previous':'manual'
           samples.set(id,pick.option)
-        }else if(!restored&&taught.get(id)===pick.option)label='原式沿用'
-        else label=restored?'暂存恢复，来源待核':'来源待核'
-        origins.set(id,label)
+        }else if(!restored&&taught.get(id)===pick.option)code='previous'
+        else code=restored?'restored':'unverified'
+        originCodes.set(id,code)
       }
-      counts.set(label,(counts.get(label)||0)+1)
+      counts.set(code,(counts.get(code)||0)+1)
     }
   }
-  return {origins,samples,counts,batched}
+  const origins=new Map([...originCodes].map(([id,code])=>[id,originLabels[code]]))
+  return {originCodes,origins,samples,counts,batched}
 }

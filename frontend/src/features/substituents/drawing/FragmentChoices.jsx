@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {EvidenceSites} from './NetworkCheck'
-import { api } from '../../../services/api'
 import {BondLayer,Diagram,Highlight,bondNames,palette} from './CutDiagram'
 import './FragmentChoices.css'
 import {cutEndpoints,comparisonLabels,togglePin} from './cutComparisonText'
@@ -22,65 +21,6 @@ const reasons={
   manual:'保留单独选择', held:'已暂不采用', excluded:'已排除', undo:'已撤回',
   mapping:'连接位置不唯一', review:'待核对', rebuild:'无法完整回拼', conflict:'与其他选择不兼容',
   different:'不适用此切口', waiting:'还需选择关联片段',
-}
-
-function without(picks, removed) {
-  return picks.map(p=>({...p,ids:p.ids.filter(id=>!removed.has(id))})).filter(p=>p.ids.length)
-}
-
-export function useFragments(path, jobId, expectedHead, instruction, resume, startOpen) {
-  const [picks,setPicks]=useState(()=>resume?.fragment_picks||[])
-  const [redo,setRedo]=useState(()=>resume?.fragment_redo||[])
-  const [open,setOpen]=useState(!!(startOpen||picks.length||redo.length))
-  const [book,setBook]=useState(null)
-  const [error,setError]=useState('')
-  const [retry,setRetry]=useState(0)
-  const requested=open||!!picks.length||!!redo.length
-  useEffect(()=>{
-    if(!requested||book)return
-    const controller=new AbortController()
-    setError('')
-    api(path+'/fragment-choices',{method:'POST',signal:controller.signal,
-      body:{job_id:jobId,expected_head:expectedHead,instruction:instruction||''}})
-      .then(value=>{if(!controller.signal.aborted)setBook(value)})
-      .catch(e=>{if(!controller.signal.aborted)setError(e.message)})
-    return ()=>controller.abort()
-  },[path,jobId,expectedHead,instruction,requested,book,retry])
-  const current=useMemo(()=>resolveFragments(book,picks),[book,picks])
-  const reserved=useMemo(()=>new Set(picks.flatMap(p=>p.ids)),[picks])
-  const active=!!picks.length
-  function detach(ids) {
-    const removed=new Set(ids)
-    if(active)setPicks(previous=>without(previous,removed))
-    if(redo.length)setRedo(previous=>without(previous,removed))
-  }
-  return {open,setOpen,error,book,picks,redo,active,reserved,detach,
-    options:current?.options||new Map(),possible:current?.possible||new Map(),
-    chosen:current?.chosen||new Map(),invalid:!current, retry:()=>setRetry(retry+1),
-    apply(pick){
-      if(!resolveFragments(book,[...picks,pick]))return
-      setPicks([...picks,pick])
-      setRedo([])
-    },
-    revise(pick){
-      setPicks(picks.filter(p=>p!==pick))
-      setRedo([...redo,pick])
-    },
-    undo(){
-      setRedo([...redo,picks.at(-1)])
-      setPicks(picks.slice(0,-1))
-    },
-    forgetRedo(ids){
-      if(redo.length)setRedo(previous=>without(previous,new Set(ids)))
-    },
-    replay(held){
-      const pick=replayable(book,picks,redo.at(-1),held)
-      if(!pick)return
-      setPicks([...picks,pick])
-      setRedo(redo.slice(0,-1))
-    },
-    reset(){setPicks([]);setRedo([])},
-  }
 }
 
 export const groupName=f=>f.labels.join(f.topology==='branch'||f.topology==='joint'?'、':'—')
@@ -231,8 +171,8 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
   const options=offered.filter(c=>pins.every(b=>contains(c,b)))
   const current=sourceState(row,held)
   const prior=sourceCut(item,row,choices,current)
-  const fixed=chosen?offered.find(c=>c.id===chosen.cut):item.state!=='待选择'?prior:null
-  const canPick=!chosen&&item.state==='待选择'
+  const fixed=chosen?offered.find(c=>c.id===chosen.cut):item.status!=='pending'?prior:null
+  const canPick=!chosen&&item.status==='pending'
   const cut=canPick?(options.find(c=>c.id===selected)||(options.includes(preferred)?preferred:options[0])):fixed
   const {groups,ids}=cut&&canPick?eligibility(item,cut,model,held):{groups:new Map(),ids:[]}
   const waiting=groups.get('waiting')?.length||0
@@ -378,7 +318,7 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
       </div>)}
     </div>}
     {chosen&&<button type="button" className="text-button" disabled={busy} onClick={()=>revise(chosen)}>重新选择此片段的切口</button>}
-    {(hasError||item.state==='待核对')&&<p role="alert">待核对 · {evidenceReasons[row.reason]||reasons[row.state]||'未证明可用切口'}。请对照原分子，按编号单独核对。</p>}
+    {(hasError||item.status==='review')&&<p role="alert">待核对 · {evidenceReasons[row.reason]||reasons[row.state]||'未证明可用切口'}。请对照原分子，按编号单独核对。</p>}
     {!!deferred.length&&<details><summary>{deferred.length} 条另有对称切法，无法唯一定位的切口未列入批选</summary>
       {deferred.map(r=>r.id).join('、')}。如需采用这些切法，请按编号单独核对。
     </details>}
@@ -440,7 +380,7 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
     const id=search.trim()
     if(!id)return
     const hits=visible.filter(f=>f.rows.some(r=>r.id===id))
-    const found=hits.find(f=>f.state==='待选择')||hits.find(f=>f.sites.length>1)||hits[0]
+    const found=hits.find(f=>f.status==='pending')||hits.find(f=>f.sites.length>1)||hits[0]
     if(!found){
       if(site&&all.some(f=>f.rows.some(r=>r.id===id))){
         setNotice('此编号在其他变量组，请先点全部待处理')
