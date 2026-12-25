@@ -6,9 +6,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from time import monotonic
 from typing import NamedTuple
-import httpx
 from rdkit import Chem, rdBase
-from markush.agents.providers import workbuddy_sdk
 from markush.agents.model_policy import deepseek_key
 from markush.agents.ai_preview import checkpoint, set_stage
 from markush.revisions.mutations import apply_linked_edit, combo_key
@@ -54,9 +52,28 @@ INTERACTIVE_MODEL_SECONDS = 120
 BACKGROUND_MODEL_SECONDS = 300
 
 
+def _advice_sdk():
+    from markush.agents.providers import workbuddy_sdk
+    return globals().get("workbuddy_sdk", workbuddy_sdk)
+
+
+def _http_client():
+    import httpx
+    return globals().get("httpx", httpx)
+
+
+def __getattr__(name):
+    """Keep legacy transport attributes available without loading them for local cuts."""
+    if name == "workbuddy_sdk":
+        return _advice_sdk()
+    if name == "httpx":
+        return _http_client()
+    raise AttributeError(name)
+
+
 def chain_advice_enabled(root):
     """Expose the single-use opt-in only when the installation can honor it."""
-    return (root / CHAIN_AI_SETTING).is_file() and workbuddy_sdk.available()
+    return (root / CHAIN_AI_SETTING).is_file() and _advice_sdk().available()
 
 
 def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=None, independent=False):
@@ -68,11 +85,11 @@ def chain_split_plan(group, records, edges, *, review_cut=None, terminal_rule=No
 def _direct_deepseek_key():
     # A missing SDK dependency or an unsuccessful request must never redirect
     # the user's input to a different provider.
-    return "" if workbuddy_sdk.api_keys() else deepseek_key()
+    return "" if _advice_sdk().api_keys() else deepseek_key()
 
 
 def _ai_model_available():
-    return workbuddy_sdk.available() or bool(_direct_deepseek_key())
+    return _advice_sdk().available() or bool(_direct_deepseek_key())
 
 
 def _call_ai_for_multi_unit_cuts(unique_multi, near_label, far_label, instruction):
@@ -96,6 +113,7 @@ def _call_ai_for_multi_unit_cuts(unique_multi, near_label, far_label, instructio
     )
 
     checkpoint()
+    workbuddy_sdk = _advice_sdk()
     if workbuddy_sdk.available():
         try:
             text, _ = workbuddy_sdk.complete(
@@ -111,6 +129,7 @@ def _call_ai_for_multi_unit_cuts(unique_multi, near_label, far_label, instructio
 
     deepseek_key = _direct_deepseek_key()
     if deepseek_key:
+        httpx = _http_client()
         set_stage("waiting_external")
         try:
             resp = httpx.post(
@@ -338,7 +357,7 @@ def batch_split(group, records, retained_fragment=None):
             "position_strategies": position_strategies,
             "unit_stats": unit_stats,
             "ai_available": _ai_model_available(),
-            "exception_ai_available": workbuddy_sdk.available(),
+            "exception_ai_available": _advice_sdk().available(),
             "options": [{**item, "other_sites": sorted(item["other_sites"])} for item in ordered],
             "preserved": len(preserved),
             "total": total,
@@ -375,6 +394,7 @@ def batch_split(group, records, retained_fragment=None):
 
 def classify_chain_cuts(group, records, edges, instruction="", *, progress=None, background=False, before_send=None):
     set_stage("local")
+    workbuddy_sdk = _advice_sdk()
     use_model = workbuddy_sdk.available()
     if progress:
         progress("正在整理候选切法")
@@ -509,6 +529,7 @@ def verify_chain_families(group, records, edges, pending, submitted, proposals, 
 def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=False, feedback=None, graph=None,
                        max_rounds=2):
     set_stage("local")
+    workbuddy_sdk = _advice_sdk()
     if not workbuddy_sdk.available():
         raise ValueError("当前工作台尚未配置 WorkBuddy，仍可在分组中选择切法。")
     max_rounds = max(1, min(int(max_rounds), 3))

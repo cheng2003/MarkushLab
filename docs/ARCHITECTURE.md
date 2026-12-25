@@ -70,6 +70,7 @@ flowchart TD
 - [formulas/designs](../markush/formulas/designs/__init__.py) 负责设计起点、候选试算和方案比较。
   [代表分子计算](../markush/formulas/designs/representatives.py) 共享选样、带图和无图对齐。后台比较构建内部输入，不构造 HTTP 请求。[接口适配](../markush/api/design_comparison.py) 继承相同输入约束，保留原请求字段、模式名和访问检查。
 - [substituents/matching](../markush/substituents/matching/__init__.py) 负责匹配、对称、成环与切口约束。
+  链式切口通过 [原回拼入口](../markush/linked_r_batch.py) 在计算时读取回拼函数。模型和 HTTP 客户端延迟至确需请求时载入。替换回拼函数并注入异常时，剩余切法不能自动获准，见 [双向导入测试](../tests/engineering/test_linked_trial_isolation.py)。
 - [substituents/fragments](../markush/substituents/fragments/__init__.py) 负责完整片段提取、分组、投影与批选。
 - [substituents/drawing](../markush/substituents/drawing/__init__.py) 负责手绘匹配、示教、诊断与暂存。
 - [substituents/review](../markush/substituents/review/__init__.py) 负责已保存版本的核对、证据、切口和恢复。

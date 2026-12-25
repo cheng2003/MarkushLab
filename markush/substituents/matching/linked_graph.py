@@ -20,7 +20,9 @@ from markush.chemistry import (
     validate_linked_r_values,
 )
 from .linked_topology import LinkedRForest, internal_connections, linked_r_chain, split_fragments
-from .linked_solver import chain_sites, chain_split_plan, cut_review, verified_cut
+from .linked_solver import chain_sites, cut_review, verified_cut
+# Resolve the current reconstruction hook for every batch, including local trials.
+from markush.linked_r_batch import chain_split_plan
 from markush.revisions.mutations import apply_linked_edit, migrate_limits
 from markush.chem.term_semantics import CandidateSearchLimit, ReconstructionUncertain
 
