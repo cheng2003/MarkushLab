@@ -36,6 +36,8 @@
 
 ## 撰写与交付
 
+概括取代基时，先判断固定基团、方向和环系，内置规则未命中时才尝试自定义规则。普通氢与氘分别判断。若移除普通氢后连接点孤立，即使另一片段有碳，也必须标为无效并留待核对。见 [分类反例](../tests/claims/test_fragment_classification.py)。
+
 | 情形 | 正例与拒绝条件 | 测试 |
 | --- | --- | --- |
 | 正文 | 以所选版本为准，保留手改、组合限制、引用、变量改名和待核原因。不能以旧摘要导出新内容 | [撰写](../tests/claims/test_workspace_manuscript.py)、[子定义回读](../tests/delivery/test_subdefinition_readback.py) |

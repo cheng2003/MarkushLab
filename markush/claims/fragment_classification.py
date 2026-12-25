@@ -291,8 +291,12 @@ class _AttachedFragment(NamedTuple):
     all_single: bool
 
 
-def _inspect_attachment(mol) -> _AttachedFragment:
+def _inspect_attachment(mol) -> _AttachedFragment | None:
     port = next(atom for atom in mol.GetAtoms() if atom.GetAtomicNum() == 0)
+    # A separate component can contain heavy atoms even when this port only
+    # touched hydrogen. Never infer an attachment across disconnected parts.
+    if port.GetDegree() != 1:
+        return None
     attach_bond = port.GetBonds()[0]
     root = port.GetNeighbors()[0]
     heavy = [atom for atom in mol.GetAtoms() if atom.GetAtomicNum() > 1]
@@ -792,7 +796,8 @@ def classify_fragment(smiles, *, rule_set=None):
         return {"smiles": smiles, "kind": "hydrogen", "covered": True, "is_h": True}
 
     mol = _strip_regular_hydrogens(raw)
-    if mol is None:
+    fragment = _inspect_attachment(mol) if mol is not None else None
+    if fragment is None:
         return {
             "smiles": smiles,
             "kind": "invalid",
@@ -802,7 +807,6 @@ def classify_fragment(smiles, *, rule_set=None):
             "connection_mode": "other",
         }
 
-    fragment = _inspect_attachment(mol)
     mode = _connection_mode(mol, fragment.root, bool(fragment.atom_rings))
     category = _structural_category(fragment, rs)
     covered = category["l3"] is not None

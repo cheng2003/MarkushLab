@@ -6,6 +6,17 @@ from markush.claims.fragment_classification import classify_fragment
 from markush.claims.generalization_rules import _compile_rule_set, default_rule_config
 
 
+def test_port_left_isolated_after_removing_hydrogen_cannot_approve_a_disconnected_carbon():
+    for smiles in ("[*:1][H].C", "CC.[H][*:7]"):
+        result = classify_fragment(smiles)
+        assert result["smiles"] == smiles
+        assert result["kind"] == "invalid" and not result["is_h"]
+        assert not result["covered"] and result["connection_mode"] == "other"
+    assert classify_fragment("[*:1][H]")["kind"] == "hydrogen"
+    assert classify_fragment("[*:1][2H]")["kind"] == "deuterium"
+    assert classify_fragment("[*:1]C")["kind"] == "substituent"
+
+
 @pytest.mark.parametrize(
     ("smiles", "mode", "special", "reason"),
     [
