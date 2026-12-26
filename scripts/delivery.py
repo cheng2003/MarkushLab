@@ -5,14 +5,16 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from scripts import policy, reviews, update_program, workflow
+from scripts import package_update, policy, reviews, update_program, workflow
+from scripts.package_sources import checked_path, source_file
 from scripts.reviews import require
 
-ARTIFACTS = ("baseline.zip", "candidate.zip")
+ARTIFACTS = ("baseline.zip", "candidate.zip", "baseline.sha256", "candidate.sha256")
 STEPS = (
     "build-baseline",
     "package-baseline",
@@ -85,6 +87,28 @@ def check(folder, info, record):
     require(record == receipt(folder, info), "Invalid release evidence, changed archive or stale candidate")
 
 
+def stage_inputs(root, assets, modules):
+    require(not assets.is_symlink() and not assets.is_junction(), "Unexpected link in offline assets")
+    checked_path(assets, "xlsx-wheels")
+    ocr = checked_path(assets, "ocr-runtime")
+    names = set(package_update.OCR_REQUIRED) | {p.name for p in ocr.glob("*.dll")}
+    for name in sorted(names):
+        file = source_file(assets, "ocr-runtime/" + name)
+        dest = root / "dist/ocr-runtime" / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, dest)
+
+    # Vite resolves junctions to external paths. Packaging needs local module IDs.
+    def reject_links(directory, names):
+        for name in names:
+            path = Path(directory) / name
+            require(not path.is_symlink() and not path.is_junction(), "Unexpected dependency link")
+        return {".vite", ".vite-temp", ".cache"}
+
+    require(not modules.is_symlink() and not modules.is_junction(), "Unexpected node_modules link")
+    shutil.copytree(modules, root / "frontend/node_modules", ignore=reject_links)
+
+
 def rehearse(folder, assets):
     info = workflow.plan("main")
     policy.history(info, workflow.git("branch", "--show-current"))
@@ -103,13 +127,8 @@ def rehearse(folder, assets):
         with TemporaryDirectory(dir=folder, prefix="lab-") as tmp:
             lab = Path(tmp)
             for name, sha in (("baseline", info["base"]), ("candidate", info["head"])):
-                with workflow.snapshot(sha, frontend=True, parent=folder) as root:
-                    source = assets / "ocr-runtime"
-                    require(
-                        source.is_dir() and not source.is_symlink() and not source.is_junction(),
-                        "Missing trusted offline OCR assets",
-                    )
-                    shutil.copytree(source, root / "dist/ocr-runtime", symlinks=True)
+                with workflow.snapshot(sha, frontend=False, parent=folder) as root:
+                    stage_inputs(root, assets, workflow.ROOT / "frontend/node_modules")
                     step("build-" + name, [npm, "run", "build"], root / "frontend")
                     archive = folder / (name + ".zip")
                     step(
@@ -156,6 +175,7 @@ def rehearse(folder, assets):
             all(result["receipt"]["hashes"][k] == v for k, v in expected_hashes.items()),
             "An archive changed during the rehearsal",
         )
+        validate(result)
         result["status"] = "passed"
     finally:
         save(folder / "rehearsal.json", result)
@@ -166,25 +186,43 @@ def save(path, data):
         json.dump(data, file, ensure_ascii=False, indent=2)
 
 
+def validate(result):
+    require([r["name"] for r in result["steps"]] == list(STEPS), "Missing rehearsal step")
+    for item in result["steps"]:
+        log = item["name"] + ".log"
+        require(
+            item["status"] == "passed"
+            and type(item["exit"]) is int
+            and item["exit"] == 0
+            and item["log"] == log
+            and isinstance(item["command"], list)
+            and item["command"]
+            and item["sha256"] == result["receipt"]["hashes"][log],
+            "Invalid step",
+        )
+    t = result["transition"]
+    require(
+        all(type(t[k]) is int and t[k] > 0 for k in ("before", "after", "restored"))
+        and t["restored"] == t["before"] + 1
+        and isinstance(t["original"], str)
+        and re.fullmatch("[a-f0-9]{64}", t["original"])
+        and t["original"] == t["rollback"],
+        "Invalid rollback proof",
+    )
+
+
 def accept(run, review, folder):
     info = workflow.plan("main")
     gate = policy.local_gate(info, workflow.git("branch", "--show-current"), run, review)
     result = reviews.read(folder / "rehearsal.json")
     require(result["status"] == "passed" and result["head"] == info["head"], "Incomplete rehearsal")
-    require([r["name"] for r in result["steps"]] == list(STEPS), "Missing rehearsal step")
-    for item in result["steps"]:
-        require(
-            item["status"] == "passed"
-            and item["exit"] == 0
-            and item["sha256"] == result["receipt"]["hashes"][item["name"] + ".log"],
-            "Invalid step",
-        )
+    validate(result)
     transition = result["transition"]
-    require(transition["original"] == transition["rollback"], "Failed rollback")
     check(folder, info, result["receipt"])
     require(info == workflow.plan("main"), "Source changed during acceptance")
     return dict(
         technical="passed",
+        rehearsal=update_program.digest(folder / "rehearsal.json"),
         head=info["head"],
         tree=info["tree"],
         base=info["base"],
@@ -211,7 +249,7 @@ def main():
             sub.add_argument("--" + key, type=Path, required=True)
     args = parser.parse_args()
     if args.action == "rehearse":
-        rehearse(args.out.resolve(), args.assets.resolve())
+        rehearse(args.out.resolve(), args.assets.absolute())
         return
     evidence = accept(args.run, args.review, args.rehearsal)
     path = args.rehearsal / "acceptance.json"
