@@ -142,3 +142,19 @@ try {
 | 核心 | 其余含未知路径。再测合成 CSV、锁定、授权、恢复、Word、手选锁定与下载浏览器场景 |
 
 默认组是最低要求。按业务影响追加具体模块的正反例，交互要覆盖实际改动的页面，核心改动另评估全量离线回归、性能与回退。仅列举用例不能算执行。下方广泛回归示例需另有材料授权，禁止无差别运行依赖 datasets 的整套用例。工具在临时副本中运行可信本地代码，复用本工作树已安装的开发依赖。Windows Edge 交互需要本工作树 .venv，端口 18765 须空闲。进程环境白名单不提供网络沙箱，运行新测试前审查输入和外部调用。
+
+## 独立评审记录
+
+主控负责需求与最终判断，可以兼任实施，不能兼任评审。提交后生成仓库外请求，列全主控和所有代码作者的实际标识。轻量至少一名架构评审兼核业务，普通分别委派 architecture、business，核心再加 data 审查权限、原件、外发和数据恢复。每人独立读需求、`git diff <base> <head>`、调用方、正反例与原始日志。只写自己的评审文件，不改受审代码。没有独立评审工具时标记缺席，保留阻断。脚本不发起模型请求。
+
+```powershell
+& $python -m scripts.reviews prepare "$proof\review-1" --authors /root
+# 按输出 roles 分别委派，给每人相同的 head 和 request 摘要
+& $python -m scripts.reviews check "$proof\review-1"
+# 修复并提交后生成新请求，沿用原目标
+& $python -m scripts.reviews prepare "$proof\review-2" --authors /root --previous "$proof\review-1"
+```
+
+各角色交付 UTF-8 的 `<role>.json`。必填 role、reviewer（唯一实际身份）、head、request、evidence（查过的差异、位置与实际证据），以及 findings 和 rechecks 两个数组，无项也要写空数组。问题逐条填写 key（小写英文、数字、短横线，同根因共用）、location、trigger、impact、severity（P0 至 P3）、confidence（high、medium、low）、evidence 和 hard（是否触犯硬性条件，布尔值）。任一阻断报告都有效。修复须保留旧请求和原件，用 --previous 传递待核问题。原方向复核后在 rechecks 填 key、fix 与 evidence。仍然失败时继续列入 findings。
+
+主控核对实际调度身份、原始答复、差异与历次证据。禁止隐去前轮问题、重开空白轮次、替人写报告或拿相同提交注销阻断。本地 JSON 能检查内容和版本，无法认证写入者身份或证明所有历史都已提供。未获业务确认的判据仍由负责人判断。
