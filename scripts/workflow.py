@@ -149,11 +149,11 @@ def offline():
 
 
 @contextmanager
-def snapshot(sha, *, frontend):
+def snapshot(sha, *, frontend, parent):
     """Export only development inputs. Never run builds in the source checkout."""
-    with TemporaryDirectory(prefix="ml-") as temp:
-        path = Path(temp)
-        archive = path / "source.zip"
+    with TemporaryDirectory(prefix="ml-", dir=parent) as temp:
+        path = Path(temp) / "src"
+        archive = Path(temp) / "source.zip"
         git(
             "archive",
             "--format=zip",
@@ -193,14 +193,40 @@ def execute(name, command, cwd, folder, timeout=900):
     log = folder / (name + ".log")
     start = monotonic()
     code = None
-    with log.open("xb") as file:
-        try:
-            code = subprocess.run(
-                command, cwd=cwd, env=offline(), stdout=file, stderr=subprocess.STDOUT, timeout=timeout
-            ).returncode
-            status = "passed" if code == 0 else "failed"
-        except subprocess.TimeoutExpired:
-            status = "timeout"
+    with log.open("xb") as file, TemporaryDirectory(dir=folder, prefix="tmp-") as temp:
+        env = dict(offline(), TEMP=temp, TMP=temp, TMPDIR=temp)
+        with subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=env,
+            stdout=file,
+            stderr=subprocess.STDOUT,
+            start_new_session=os.name != "nt",
+        ) as proc:
+            try:
+                code = proc.wait(timeout=timeout)
+                status = "passed" if code == 0 else "failed"
+            except subprocess.TimeoutExpired:
+                if os.name == "nt":
+                    subprocess.run(
+                        [
+                            str(Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"),
+                            "/F",
+                            "/T",
+                            "/PID",
+                            str(proc.pid),
+                        ],
+                        env=env,
+                        stdout=file,
+                        stderr=subprocess.STDOUT,
+                    )
+                else:
+                    import signal
+
+                    os.killpg(proc.pid, signal.SIGKILL)
+                if proc.poll() is None:
+                    proc.kill()
+                status = "timeout"
     body = log.read_text(encoding="utf8", errors="replace")
     if (
         not code
@@ -275,8 +301,8 @@ def run(base, folder):
     try:
         heavy = info["risk"] != "light"
         with (
-            snapshot(info["head"], frontend=heavy) as current,
-            snapshot(info["base"], frontend=heavy) as baseline,
+            snapshot(info["head"], frontend=heavy, parent=folder) as current,
+            snapshot(info["base"], frontend=heavy, parent=folder) as baseline,
         ):
             for name, cwd, command in checks(info, folder, current, baseline):
                 result = execute(name, command, cwd, folder)

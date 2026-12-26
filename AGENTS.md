@@ -11,3 +11,5 @@
 - 主控按[独立评审流程](docs/DEVELOPMENT.md)执行 `python -m scripts.reviews prepare`，实际调度相互独立的只读评审者，逐份核对原始回复后执行 `check`。缺席、版本不符和未关闭阻断项不能放行。
 
 - 新工作树先执行 `python -m scripts.policy install` 接入本地钩子，并核实生效路径。按开发文档检查分支、提交、PR 与授权。禁止绕过保护或擅开远端 CI。
+
+- 准备交付时按[部署与恢复](docs/DEPLOYMENT.md)执行 `python -m scripts.delivery` 的演练、验收和复核。技术通过、业务确认、合并、发布、回退和线上验证分开报告。

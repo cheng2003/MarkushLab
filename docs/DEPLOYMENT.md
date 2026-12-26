@@ -65,3 +65,19 @@ npm.cmd run build --prefix frontend
 ## 开发与发布权限
 
 本机 [Git 检查](DEVELOPMENT.md) 仅保护已接入的工作树。PR 通过、CI 成功和本地合并都不自动触发部署。远端运行、材料传输、目标机器发布与数据恢复分别确认授权范围，升级前核对实际运行提交与制品。
+
+## 提交与制品验收
+
+使用开发工作树的 Python 3.12 和已安装的两套前端依赖。准备可信的离线依赖目录，内有 ocr-runtime 与 xlsx-wheels，不含项目材料。以下 $proof 是仓库外本次证据根目录，run、review 指向当前 main 基线上的成功检查和独立评审原件。重跑时使用新的 rehearsal 目录。
+
+```powershell
+$python = (Resolve-Path .\.venv\Scripts\python.exe).Path
+& $python -m scripts.delivery rehearse --assets D:\LabDemo\OfflineAssets --out "$proof\rehearsal"
+$evidence = @('--run', "$proof\run", '--review', "$proof\review", '--rehearsal', "$proof\rehearsal")
+& $python -m scripts.delivery accept @evidence
+& $python -m scripts.delivery check @evidence
+```
+
+rehearse 使用当前开发依赖和同一份离线资源，分别从本地 main 与候选导出的临时源码构建增量包。它检查两个程序清单，演练升版、原样回退及本地附加文件保留。三次在包内用临时数据通过应用内测试客户端核对健康、匿名访问拒绝和首页，另跑合成数据备份恢复。基线包是重建对照，不代表实际机器上正在使用的文件。
+
+只有 accept 对比提交、评审、必跑步骤、制品和演练日志后才生成 acceptance.json。check 在交付前重验，任一项不匹配立即停止。记录只反映技术演练，不能授权合并、外发、上线或数据恢复。实际发布另存负责人决定、目标、旧版备份、数据快照、制品摘要、操作时间和线上验证。若切回旧版，另记对应数据版本及新增内容去向。出现旧版与新数据不兼容时先停写保全，不自动恢复旧快照。
