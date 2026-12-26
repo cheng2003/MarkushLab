@@ -155,6 +155,6 @@ try {
 & $python -m scripts.reviews prepare "$proof\review-2" --authors /root --previous "$proof\review-1"
 ```
 
-各角色交付 UTF-8 的 `<role>.json`。必填 role、reviewer（唯一实际身份）、head、request、evidence（查过的差异、位置与实际证据），以及 findings 和 rechecks 两个数组，无项也要写空数组。问题逐条填写 key（小写英文、数字、短横线，同根因共用）、location、trigger、impact、severity（P0 至 P3）、confidence（high、medium、low）、evidence 和 hard（是否触犯硬性条件，布尔值）。任一阻断报告都有效。修复须保留旧请求和原件，用 --previous 传递待核问题。原方向复核后在 rechecks 填 key、fix 与 evidence。仍然失败时继续列入 findings。
+请求目录只放 request.json 和要求的角色文件，汇总另存。额外意见必须先核清并纳入评审，不能直接丢弃。任一层重复 JSON 键都拒收。各角色交付 UTF-8 的 `<role>.json`。必填 role、reviewer（唯一实际身份）、head、request、evidence（查过的差异、位置与实际证据），以及 findings 和 rechecks 两个数组，无项也要写空数组。问题逐条填写 key（小写英文、数字、短横线，同根因共用）、location、trigger、impact、severity（P0 至 P3）、confidence（high、medium、low）、evidence 和 hard（是否触犯硬性条件，布尔值）。任一阻断报告都有效。修复须保留旧请求和原件，用 --previous 传递待核问题。原方向复核后在 rechecks 填 key、fix 与 evidence。仍然失败时继续列入 findings。
 
 主控核对实际调度身份、原始答复、差异与历次证据。禁止隐去前轮问题、重开空白轮次、替人写报告或拿相同提交注销阻断。本地 JSON 能检查内容和版本，无法认证写入者身份或证明所有历史都已提供。未获业务确认的判据仍由负责人判断。

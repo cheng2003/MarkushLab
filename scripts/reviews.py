@@ -115,8 +115,16 @@ def evaluate(req, reports):
     )
 
 
+def unique_fields(pairs):
+    obj = {}
+    for key, value in pairs:
+        require(key not in obj, f"Duplicate field: {key}")
+        obj[key] = value
+    return obj
+
+
 def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
 
 
 def prepare(folder, base, authors, previous=None):
@@ -136,6 +144,12 @@ def inspect(folder, plan=None):
     if plan is not None:
         require(all(req[k] == plan[k] for k in ("head", "base", "risk")), "Wrong review version")
     roles = set(ROLES[req["risk"]]).union(req["pending"])
+    require(roles <= set(ROLES["core"]), "Unknown review role")
+    allowed = {"request.json", *(role + ".json" for role in roles)}
+    require(
+        all(p.name in allowed and p.is_file() and not p.is_symlink() for p in folder.iterdir()),
+        "Unexpected review file; resolve extra opinions before continuing",
+    )
     require(set(req["roles"]) == roles and req["authors"], "Incomplete review request")
     reports = {}
     for role in roles:

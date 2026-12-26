@@ -109,3 +109,35 @@ def test_fix_requires_new_head_and_independent_retest():
     assert not cr.evaluate(new, reports)["passed"]
     reports["business"]["rechecks"] = [dict(key="lock", fix="skip locked", evidence="012 stayed locked")]
     assert cr.evaluate(new, reports)["passed"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        '{"findings":[{"severity":"P0"}],"findings":[]}',
+        '{"findings":[{"severity":"P0","severity":"P3"}]}',
+        '{"findings":[{"hard":true,"hard":false}]}',
+    ],
+)
+def test_duplicate_fields_rejected_at_any_depth(tmp_path, source):
+    path = tmp_path / "role.json"
+    path.write_text(source, encoding="utf8")
+    with pytest.raises(ValueError, match="Duplicate"):
+        cr.read(path)
+
+
+def test_cannot_drop_extra_blocker_on_check_or_repair(tmp_path):
+    import json
+
+    req, reports = example()
+    for name, data in {"request": req, **reports}.items():
+        (tmp_path / (name + ".json")).write_text(json.dumps(data), encoding="utf8")
+    assert cr.inspect(tmp_path)["passed"]
+    extra = dict(
+        reports["architecture"], role="data", reviewer="other", findings=[dict(ISSUE, severity="P0")]
+    )
+    (tmp_path / "data.json").write_text(json.dumps(extra), encoding="utf8")
+    with pytest.raises(ValueError, match="Unexpected"):
+        cr.inspect(tmp_path)
+    with pytest.raises(ValueError, match="Unexpected"):
+        cr.request(dict(req, head="d" * 40), req["authors"], cr.inspect(tmp_path))
