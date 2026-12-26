@@ -15,7 +15,7 @@ from markush.revisions.decisions import check_plan_constraints
 from markush.revisions.mutations import combo_key
 from markush.infrastructure.serialization import decode, digest as digest, encode
 from .ownership import (
-    eligible as _eligible, excluded_drawings, fold_assignments, for_drawing as _for_drawing,
+    changed_selections, compare_candidates, eligible as _eligible, excluded_drawings, fold_assignments, for_drawing as _for_drawing,
     history_protection as history_protection, matching_assignments as matching_assignments,
     merge_assignments as _merge, same_formula as same_formula,
 )
@@ -33,6 +33,7 @@ def _owners(groups):
 
 
 def assignment_owner(groups, identifier):
+    groups = [g for g in groups if identifier in g["assignments"]]
     if not groups:
         return None
     if len(groups) != 1:
@@ -255,7 +256,7 @@ def catalog_version(formula):
     if check and check["blocked"]:
         return f"{DRAW_VERSION}.blocked1"
     if formula.get("positions"):
-        return f"{DRAW_VERSION}.positions3"
+        return f"{DRAW_VERSION}.positions4"
     choices = formula.get("atom_choices") or {}
     version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
     core = molecule(formula.get("core"))
@@ -264,7 +265,7 @@ def catalog_version(formula):
     if core and has_adjacent_ports(core):
         version = f"{version}.adjacent1"
     if core and free_permutations(formula):
-        version = f"{version}.ports8"
+        version = f"{version}.ports9"
     if core and atom_variable_count(formula) and multi_anchor_ports(core):
         version = f"{version}.anchor1"
     if core:
@@ -272,7 +273,7 @@ def catalog_version(formula):
         if sum(len(g.edges) for g, _ in linked_r_components(core)) > 1:
             return f"{version}.batch2"
         if linked_r_chain(core):
-            return f"{version}.pair2"
+            return f"{version}.axis1.pair2"
     return version
 
 
@@ -374,9 +375,14 @@ def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=())
     if trace:
         trace.observe("batch", auto, undecided, families=reopened_families,
                       skip=None if batch else "not_applicable")
+    # A sole newly computed cut is not permission to discard a saved one.
+    for key, saved in (preferred or {}).items():
+        if key in auto and key not in history and (not saved or combo_key(saved) != combo_key(auto[key])):
+            undecided[key] = dict(reason="本次归属与原稿不同，请核对后选择。", options=[auto.pop(key)])
     families = grouped_choices(undecided)
     if reopened:
         families.append(dict(reopened, key=f"F{len(families)+1}"))
+    compare_candidates(group, active, families, preferred)
     _reference_hints(group, auto, families, history)
     positions = drawing_positions(group, active, undecided, families, permits=batch.permits if batch else None)
     undoable = []
@@ -586,6 +592,10 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     summary = summarize_change(previous,draft,prior,outcome,len(records),force=True,records=records)
     summary["drawing_summary"] = outcome["drawing_summary"] = drawing_summary(
         records, trial, groups, applied, manual, excluded, undo, outcome)
+    if differences := changed_selections(trial, body.selections):
+        summary["drawing_summary"]["ownership_changes"] = differences
+        summary["requires_confirmation"] = True
+        summary["risks"].append("已选切口与原稿不同，请逐号核对原子和连接位置。")
     if targets is not None:
         summary["drawing_summary"]["position_groups"] = [
             dict(name=g["name"],core=g["core"],x_sites=g.get("x_sites"),landing=g["attachment"]["landing"],

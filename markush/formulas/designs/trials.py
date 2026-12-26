@@ -411,7 +411,7 @@ def run_trial(
         option["ready_ids"] = [] if read_only else sorted(auto.keys() - held)
         option["review_ids"] = [] if read_only else sorted(set(summary["ambiguous"]) - held)
         option["deferred"] = sorted(
-            k for k, v in pending.items() if v["code"] in ("calculation_failed", "search_limited")
+            k for k, v in pending.items() if v["code"] in ("calculation_failed", "search_limited", "ownership_pending")
         )
         if keep and operation == "R" and not positions:
             option["seed"] = sorted(keep)

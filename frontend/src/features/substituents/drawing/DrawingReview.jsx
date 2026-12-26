@@ -1,3 +1,4 @@
+import OwnershipChange from './OwnershipChange'
 import React, { useEffect, useState } from 'react'
 import { api, issueName } from '../../../services/api'
 import { preselected } from './CutComparison'
@@ -91,6 +92,7 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
       {!!(counts.get('undecided')||flagged)&&<small>待选、待核对可能与前面的编号重合，详见匹配明细。</small>}
     </div>}
     {plan&&plan.scope_covered>verified&&<span className="v2-warn">正文覆盖数多出 {plan.scope_covered-verified} 条，仍需验证还原。</span>}
+    {summary.ownership_changes?.map(change=><OwnershipChange key={change.id} id={change.id} change={change}/>)}
     {!!summary.cut_changes?.length&&<details className="drawing-summary">
       <summary>与常规自动切口不同的 {summary.cut_changes.length} 条</summary>
       {summary.cut_changes.map(row=><p key={row.id}><strong>编号 {row.id}</strong><br/>

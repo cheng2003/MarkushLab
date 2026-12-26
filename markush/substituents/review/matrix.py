@@ -5,6 +5,7 @@ from ...chemistry import atom_variable_count, core_site_labels, linked_r_layout,
 from markush.substituents.drawing.identity import drawing_key
 from markush.revisions.mutations import term_key
 from markush.infrastructure.serialization import encode, fingerprint
+from ..matching.uncertainty import UNRESOLVED_COMPETITOR
 from .deferred import _pending
 from .joint_values import source_ring
 from .status import INCOMPLETE_CODES, finish_row, initial_status, summarize
@@ -35,13 +36,23 @@ def review_data(records, rules, result, decisions):
             # Incomplete trials and conflicting stereo still require review.
             retained[item["line"]] = item["retained"]
             code = item.get("code")
-            if code in INCOMPLETE_CODES or code in ("stereo_conflict", "drawing_blocked"):
+            if code in INCOMPLETE_CODES or code in UNRESOLVED_COMPETITOR or code == "stereo_conflict":
                 retained_issues[item["line"]] = code
                 reasons[item["line"]].append(item.get("reason") or "本次试算尚未完成，请重新核对。")
             continue
         if item.get("review") or item["status"] == "unmatched":
             reasons[item["line"]].append(item.get("reason") or "存在多个切分选择，请确认。")
     deferred = result.get("deferred", _pending(result.get("drawing_summary")))
+    for key, entry in deferred.items():
+        if not entry.get("retained"):
+            continue
+        line = entry["line"]
+        trace = traces.get(line, {})
+        if (trace.get("id") != key or set(entry["retained"]) != {a["group"] for a in trace["assignments"]}):
+            raise StaleReview("保留的待核原因与当前编号归属不一致，请重新核算。")
+        retained[line] = entry["retained"]
+        retained_issues[line] = entry["code"]
+        reasons[line].append(entry.get("reason") or "本次试算尚未完成，请重新核对。")
     locked = {d["line"] for d in decisions if d["kind"] == "lock"}
     groups, columns, values, rows = {}, {}, {}, []
     from markush.substituents.matching.site_equivalence import _rank, exchange_targets, free_permutations

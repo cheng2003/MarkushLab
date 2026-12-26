@@ -195,7 +195,8 @@ def segment_fragment_units(fragment, connection, *, reject_ties=False):
             # Never let atom traversal order decide between distinct branches.
             tied = [bond for child,bond in children if weight[child]==weight[best_nb]
                     and (nodes[child]["kind"]=="ring") == (nodes[best_nb]["kind"]=="ring")]
-            if len(tied)>1 and len({cut_bond_pair(fragment,b,connection) for b in tied})>1:
+            pairs = {cut_bond_pair(fragment, b, connection) for b in tied} if len(tied) > 1 else set()
+            if None in pairs or len(pairs) > 1:
                 # Earlier cuts are still uniquely defined. There is no
                 # meaningful "last unit" beyond the fork.
                 ambiguous_axis = True
@@ -235,6 +236,8 @@ def segment_fragment_units(fragment, connection, *, reject_ties=False):
 
 def choose_cut_for_strategy(seg, strategy_id):
     """Return the cut at the requested boundary, if that boundary is available."""
+    if seg.get("ambiguous_axis") and strategy_id in ("two_unit_exact", "before_last_unit"):
+        return None
     if strategy_id == "after_unit_1" or (strategy_id == "two_unit_exact" and seg["unit_count"] == 2):
         index = 1
     elif strategy_id == "after_first_ring" and "ring" in seg["unit_kinds"]:
@@ -284,7 +287,7 @@ def prepare_unsplit_context(group, records):
         index, = attached
         original = ordinary[index]
         if original not in segments_cache:
-            segments_cache[original] = segment_fragment_units(molecules_cache[original], connection)
+            segments_cache[original] = segment_fragment_units(molecules_cache[original], connection, reject_ties=True)
         originals[identifier] = (ordinary[:index] + ordinary[index + 1:], original)
 
     return {
@@ -499,6 +502,7 @@ def apply_position_split(group, records, strategy_id):
         cut = choose_cut_for_strategy(seg, strategy_id)
         if cut is None:
             pending[identifier] = (
+                "存在等重但切口不同的分支，请选择实际切口。" if seg.get("ambiguous_axis") else
                 "首环后未找到可切的重原子键，请核对环上连接位置。"
                 if strategy_id == "after_first_ring" and seg.get("terminal_first_ring_atoms")
                 else "该分子原片段无法按当前位置拆分为两段。"

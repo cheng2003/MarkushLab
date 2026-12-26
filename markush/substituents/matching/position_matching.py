@@ -6,6 +6,7 @@ from markush.agents.ai_preview import checkpoint
 from markush.chemistry import atom_variable_count, rebuild
 from .cut_preferences import site_names
 from .candidates import MAX_ROW_CHOICES
+from .uncertainty import UNRESOLVED_COMPETITOR, competitor_evidence
 from markush.revisions.changes import Stage1Conflict
 from markush.revisions.mutations import combo_key
 from markush.formulas.variable_attachment import expand, scope_diagram
@@ -31,6 +32,7 @@ def selected_cases(trial, body, applied):
 def _collect(payload, rows, cases):
     from markush.substituents.drawing.catalog import catalog
     hits, failures, misses = defaultdict(list), {}, {}
+    locations = defaultdict(list)
     deadline = monotonic()+SEARCH_SECONDS
     if len(rows)*len(cases)>MAX_EVALUATIONS:
         raise ValueError("待核对的编号与连接图组合过多，未开始匹配。请缩小位置范围或指定组合。")
@@ -60,8 +62,8 @@ def _collect(payload, rows, cases):
                 strategies[key,choice].append((plan.get("kind","position"),plan["title"],plan.get("detail","")))
         for entry in result["pending"]:
             key = entry["id"]
-            if entry["code"] in ("search_limited","calculation_failed","stereo_missing","prior_unresolved"):
-                failures[key] = entry
+            if entry["code"] in UNRESOLVED_COMPETITOR:
+                locations[key].append((case["title"], entry))
             else:
                 misses.setdefault(key,entry)
 
@@ -80,6 +82,8 @@ def _collect(payload, rows, cases):
                 for option in family["options"]:
                     parts = option["assignments"][key]
                     hits[key].append((label,parts,False,strategies[key,option["key"]],drawings(key, parts, option)))
+    for key, issues in locations.items():
+        failures[key] = dict(id=key, **competitor_evidence(issues))
     return hits, failures, misses
 
 
@@ -97,7 +101,7 @@ def position_catalog(payload):
     for row in rows:
         key = row["id"]
         values = hits[key]
-        if len(values)>MAX_ROW_CHOICES:
+        if len(values)>MAX_ROW_CHOICES and key not in failures:
             failures[key] = dict(id=key,code="search_limited",reason="连接位置和拆分候选过多，请缩小范围。")
         if key in failures or not values:
             issue = failures.get(key) or misses.get(key)

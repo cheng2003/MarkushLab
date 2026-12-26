@@ -1,3 +1,4 @@
+import OwnershipChange from './OwnershipChange'
 import React, { useState } from 'react'
 import { Badge, Field, Mol } from '../../../components/WorkbenchUi'
 import Fragment from '../review/AssignmentFragment'
@@ -260,6 +261,8 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
                     {bridges[n]?'连接 '+bridges[n]:'采用拆分方式 '+(n+1)}（{available.length} 条）
                   </button>}
             </div>
+            {option.retained_ids?.includes(sample)&&<strong>编号 {sample} · 沿用原稿切口</strong>}
+            {option.ownership_changes?.[sample]&&<OwnershipChange id={sample} change={option.ownership_changes[sample]}/>}
             {option.landing_core&&<div className="attachment-option">
               <Mol compact monochrome smiles={option.landing_core} xSites={option.x_sites} alt={'连接图 '+option.landing_id}/>
             </div>}

@@ -237,6 +237,14 @@ def _projection(row, group, parts, proof=None):
     return None if checked["missing_sites"] else checked["terms"]
 
 
+def preview_terms(row, group, parts):
+    """Return input atom and anchor evidence for display, or nothing for an unreadable cut."""
+    try:
+        return _projection(row, group, parts) or []
+    except (ValueError, RuntimeError, OverflowError):
+        return []
+
+
 def _projected(row, group, parts):
     terms = _projection(row, group, parts)
     return terms is not None and all(
@@ -568,6 +576,9 @@ def collapse(group, records, auto, pending, *, protected=(), preferred=None, req
             if not keep_manual and key not in protected and siblings and maps is siblings:
                 function = "_bridge_choices"
                 original = (preferred or {}).get(key)
+                if require_match and key in (preferred or {}) and not original:
+                    skip("preferred_missing")
+                    continue
                 bridge = _bridge_choices(group, row, item, siblings, combo_key(original) if original else None)
                 if bridge:
                     representatives, placements = bridge

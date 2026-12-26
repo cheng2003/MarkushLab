@@ -390,7 +390,7 @@ def test_retaining_an_old_assignment_never_hides_a_new_search_failure(lab):
     records = client.get(root+"/workspace").json()["batch"]["records"]
     rules = client.get(base).json()["revision"]["data"]
     verified = calculate(records, rules, [], lambda _: None)
-    for code in ["calculation_failed", "mapping_limit", "timeout", "search_limited", "stereo_conflict"]:
+    for code in ["calculation_failed", "mapping_limit", "timeout", "search_limited", "stereo_conflict", "ownership_pending"]:
         attempt = dict(id="001", line=records[0]["line"], status="unmatched", reason="试算未完成",
                        code=code, retained=[rules["groups"][0]["name"]])
         result = dict(verified, drawing_summary=dict(rows=[attempt]), stereo_preference=dict(generation=1, skip=True))

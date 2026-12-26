@@ -70,7 +70,7 @@ def same_formula(left, right):
 
 
 def matching_assignments(formula, groups, context):
-    """Only a single unchanged destination can preserve the old port numbering."""
+    """A row must have a unique source, even when several groups share its formula."""
     from markush.substituents.matching.site_equivalence import free_permutations
 
     permutations = free_permutations(formula)
@@ -83,11 +83,11 @@ def matching_assignments(formula, groups, context):
     matches = [g for g in candidates if same_formula(g, formula)]
     blocked = set(context.get("protected", ())) | previous.keys()
     if matches:
-        # Multiple identical destinations do not establish a unique owner.
+        # Destination naming is decided later, independently of the source row.
         for group in matches:
             for key, parts in group["assignments"].items():
                 if key not in blocked:
-                    previous[key] = parts if len(matches) == 1 and parts else None
+                    previous[key] = parts if key not in previous and parts else None
         return previous
 
     # Other R numbers can change without invalidating an independent pair.
@@ -104,8 +104,45 @@ def matching_assignments(formula, groups, context):
     for source, mapping in mapped:
         for key, parts in source["assignments"].items():
             if key not in blocked:
-                previous[key] = remap_terms(parts, mapping) if len(mapped) == 1 and parts else None
+                previous[key] = remap_terms(parts, mapping) if key not in previous and parts else None
     return previous
+
+
+def compare_candidates(group, rows, families, preferred):
+    """Show the actual source atoms of competing cuts, never a canonical SMILES index."""
+    if not preferred:
+        return
+    from markush.substituents.matching.site_equivalence import preview_terms
+
+    records = {row["id"]: row for row in rows}
+    for family in families:
+        for key in family["ids"]:
+            prior = preferred.get(key)
+            if not prior:
+                continue
+            original = combo_key(prior)
+            before = None
+            for option in family["options"]:
+                parts = option["assignments"][key]
+                if combo_key(parts) == original:
+                    option.setdefault("retained_ids", []).append(key)
+                    continue
+                if before is None:
+                    before = preview_terms(records[key], group, prior)
+                after = preview_terms(records[key], group, parts)
+                option.setdefault("ownership_changes", {})[key] = dict(before=before, after=after)
+
+
+def changed_selections(trial, selections):
+    """Report only the selected changes, including when a row moves between groups."""
+    choices = {(f["key"], o["key"]): o for f in trial["families"] for o in f["options"]}
+    changes = []
+    for selection in selections:
+        option = choices[selection.family, selection.option]
+        for key in selection.ids:
+            if delta := option.get("ownership_changes", {}).get(key):
+                changes.append(dict(id=key, **delta))
+    return changes
 
 
 def fold_assignments(group, rows, auto, pending, *, existing, preferred, protected, trace=None):
@@ -129,7 +166,8 @@ def fold_assignments(group, rows, auto, pending, *, existing, preferred, protect
 def merge_assignments(previous, formula, applied, undo, history, *, targets=None):
     groups = deepcopy(previous["groups"]) if previous else []
     existing = {g["name"]: g for g in groups}
-    reserved = {item["before"]["name"] for item in history.values() if item.get("before")}
+    reserved = {old["name"] for item in history.values()
+                if (old := item.get("before")) and old.get("name")}
     unavailable = existing.keys() | reserved
     destinations = {}
     for key, parts in applied.items():
@@ -168,8 +206,11 @@ def merge_assignments(previous, formula, applied, undo, history, *, targets=None
         destinations[token]["assignments"][key] = parts
     for key in sorted(undo):
         old = history[key]["before"]
-        if not old:
+        if old is None:
             continue
+        if (old.get("conflict") or not old.get("name") or not (old.get("formula") or {}).get("core")
+                or not isinstance(old.get("parts"), list)):
+            raise Stage1Conflict(f"编号 {key} 的原归属无法唯一核实，不能撤回，请核对历史稿。")
         name = old["name"]
         if name not in existing:
             restored = Group(name=name, **old["formula"], assignments={}).model_dump()

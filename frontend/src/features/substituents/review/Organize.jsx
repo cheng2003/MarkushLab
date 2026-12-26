@@ -99,6 +99,8 @@ export default function Organize({workspace,group,removed}){
           {!!Object.keys(plan.transferred||{}).length&&<details><summary>重新分配 {Object.keys(plan.transferred).length} 条</summary>
             {Object.entries(plan.transferred).map(([id,name])=><p key={id}>{id} → {name}</p>)}</details>}
           {plan.unassigned?.length>0&&<p className="v2-warn">回到待分配 {plan.unassigned.length} 条 · {plan.unassigned.join('、')}</p>}
+          {Object.entries(plan.pending||{}).map(([id,issue])=>
+            <p className="v2-warn" key={id}>编号 {id} 未自动转移 · {issue.reason}</p>)}
           <Impact item={plan.strict}/>
           <div className="modal-footer">
             <button className="button secondary" disabled={!!busy} onClick={()=>{setError('');setPlan(null)}}>重新选图</button>

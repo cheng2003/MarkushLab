@@ -69,6 +69,10 @@ try {
 
 实际界面见[账号与邀请](../frontend/tests/workspace-account.spec.js)和[共同撰写与恢复](../frontend/tests/workspace-collaboration.spec.js)。在临时合成项目中分别以普通成员和管理者操作，检查显示的确认账号、时间、版本和核对范围。单机预览具有管理能力，不能代替普通账号的检查。
 
+### 切口与归属
+
+修改切口归并或旧稿重画时，运行[归属竞争用例](../tests/substituents/test_assignment_competition.py)及[重画和整理浏览器用例](../frontend/tests/workspace-assignment-competition.spec.js)。分别交换组序和输入写法，检查未确认时的稿头、原子与锚点、重切后的撤销依据、锁定行和重开后的待核原因。
+
 ## 结构重放和性能
 
 大范围重构在隔离检出中用 `--freeze <新文件> --extended` 同时采集临时 SQLite 库结构、兼容模块名、浏览器用例和 Node 测试。它会执行 Node 单测和 Playwright 列举，需要前端开发依赖。比较时自动读取清单范围。用例按名字与出现次数检查，避免仅改行号就丢失历史对照。动态跳过与失败仍须另对全量日志。新增业务文件自动加入 [依赖方向检查](../tests/engineering/test_dependency_directions.py)，迁出旧依赖时同批移除对应记录。

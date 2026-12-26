@@ -8,6 +8,7 @@ from fastapi import Depends, File, Form, HTTPException, UploadFile
 from pydantic import Field, TypeAdapter, ValidationError
 from rdkit.Chem.Draw import rdMolDraw2D
 
+from ..matching.uncertainty import UNRESOLVED_COMPETITOR, competitor_evidence
 from . import recovery as workspace_recovery
 from ...chemistry import (CHAIN_LENGTH_LABEL, CUSTOM_VAR_LABEL, _svg_ring_labels, atom_variable_count,
                           core_site_labels, draw_variable_labels, molecule, ring_labels, validated_formula_smiles)
@@ -195,6 +196,7 @@ def install_review(api, edits, current, access, scoped, word_attachment):
         # Do not reinterpret lessons, deferred choices, or constrained formulas.
         hits = defaultdict(list)
         unresolved = set()
+        unverified = defaultdict(list)
         for group in keep:
             if not _eligible(group) or group.get("attachment") or group.get("partial_evidence"):
                 unresolved.update(orphan)
@@ -205,8 +207,10 @@ def install_review(api, edits, current, access, scoped, word_attachment):
                 if key not in history:
                     hits[key].append((group, parts))
             unresolved.update(k for family in trial["families"] for k in family["ids"])
-            unresolved.update(p["id"] for p in trial["pending"] if p["code"] in
-                              ("timeout", "mapping_limit", "calculation_failed", "search_limited", "drawing_blocked"))
+            for issue in trial["pending"]:
+                if issue["code"] in UNRESOLVED_COMPETITOR:
+                    unverified[issue["id"]].append((f"通式「{group['name']}」", issue))
+                    unresolved.add(issue["id"])
         moved = {}
         for key, options in hits.items():
             if len(options) == 1 and key not in unresolved:
@@ -221,9 +225,15 @@ def install_review(api, edits, current, access, scoped, word_attachment):
             raise HTTPException(409, "移交的分子未能全部还原，请先核对对应通式。")
         impact = summarize_change(rules, draft, prior, result, len(records), force=True, records=records)
         owner = edits.commits.owner(project, revision, user, "changes")
+        pending = {}
+        for row in rows:
+            key = row["id"]
+            if key in unverified:
+                pending[key] = dict(line=row["line"], disposition="unmatched", formula=None,
+                                    **competitor_evidence(unverified[key]))
         preview = edits.commits.put(owner, source, "revision.workspace_organize", {
-            "strict": dict(summary=impact, rules=draft, outcome=result)})
-        return {**preview, "removed": names, "transferred": moved, "unassigned": sorted(orphan-set(moved)),
+            "strict": dict(summary=impact, rules=draft, outcome=result, recovery={"pending": pending})})
+        return {**preview, "pending": pending, "removed": names, "transferred": moved, "unassigned": sorted(orphan-set(moved)),
                 "changes": workspace_recovery.destinations(records, rules, draft, affected)}
 
     @api.post(path+"/rename")

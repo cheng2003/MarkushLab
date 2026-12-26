@@ -194,6 +194,9 @@ def ai_split_linked_r(group, records, instruction=""):
     multi_groups = {}  # original_smiles -> {"key": "F1", "cuts": ..., "unit_kinds": ..., "members": [(id, ordinary)]}
     for identifier, (ordinary, original) in ctx["originals"].items():
         seg = ctx["segments"][original]
+        if seg.get("ambiguous_axis"):
+            pending[identifier] = "存在等重但切口不同的分支，请选择实际切口。"
+            continue
         if not seg["cuts"]:
             pending[identifier] = "该分子原片段只有 1 个不可再分单元。"
             continue
