@@ -98,6 +98,58 @@ def apply_scope_choices(rules, plan, before, matched):
     return c.Revision.model_validate(rules).model_dump()
 
 
+def exclusion_failed(result, excluded, records):
+    """A bare combination may rebuild to multiple numbered stereoisomers."""
+    targets = set(excluded)
+    if not targets:
+        return False
+    covered = set(result.get("covered_ids", ()))
+    return (
+        not result.get("complete")
+        or not result.get("claim_ranges")
+        or not targets.isdisjoint(result["generated_smiles"])
+        or any(not row["complete"] or not targets.isdisjoint(row["structures"])
+               for row in result["claim_ranges"])
+        or any(hit["smiles"] in targets for row in result["prior_comparison"] for hit in row["matches"])
+        or any(row["id"] in covered for row in records if row.get("key") in targets)
+    )
+
+
+def require_saved_exclusions(rules, result, records):
+    excluded = rules.get("prior_review", {}).get("excluded_structures", ())
+    if exclusion_failed(result, excluded, records):
+        raise HTTPException(409, "不能确认指定结构已从所有条款排除，请从原稿重新对照。")
+
+
+def _scope_mismatch(before, after, records, plan):
+    excluded = set(plan.excluded_structures)
+    if not excluded:
+        return False
+    retained = set(before["generated_smiles"]) - excluded
+    expected_ids = {r["id"] for r in records if not r["problems"] and r["key"] in retained}
+    if (exclusion_failed(after, excluded, records) or set(after["generated_smiles"]) != retained
+            or set(after["covered_ids"]) != expected_ids):
+        return True
+    previous = {row["claim_id"]: set(row["structures"]) for row in before["claim_ranges"]}
+    narrowed = set()
+    for row in after["claim_ranges"]:
+        key = row["claim_id"]
+        actual = set(row["structures"])
+        allowed = previous.pop(key) - excluded
+        if key in plan.dependent_structures:
+            allowed = set(plan.dependent_structures[key])
+            narrowed.add(key)
+        elif row["parent"] in narrowed:
+            # Inherited restrictions may narrow descendants beyond the exclusion.
+            narrowed.add(key)
+            if not actual <= allowed:
+                return True
+            continue
+        if actual != allowed:
+            return True
+    return bool(previous)
+
+
 def preview_revision(base, records, before, documents, plan):
     rules = prepared_rules(base, plan)
     old_comparison = compare_prior(before, documents)
@@ -113,6 +165,9 @@ def preview_revision(base, records, before, documents, plan):
               "scope": after["scope"]}
     if after["issues"] or after["pending"] or after["unassigned_ids"] or after["truncated"]:
         report["findings"].append({"reason": "存在回拼、输入或枚举问题，请在结构与草稿中核对。"})
+    if _scope_mismatch(before, after, records, plan):
+        report["blocked"] = True
+        report["findings"].append({"reason": "当前组合无法准确排除指定结构或构型，请核对各条款与原始编号。"})
     return revised, after, report
 
 

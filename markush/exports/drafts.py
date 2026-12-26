@@ -18,6 +18,7 @@ from rdkit import Chem as Chem
 from rdkit.Chem.Draw import rdMolDraw2D as rdMolDraw2D
 
 from .cdx_audit import DraftRenderingError, DrawingIntegrityError
+from .manuscript_audit import save_checked
 from markush.chemistry import (
     DIRECT_BONDS as DIRECT_BONDS,
     LINKED_R_VALUE as LINKED_R_VALUE,
@@ -55,7 +56,7 @@ from markush.claims.clauses import (
     vacancy_requirements as vacancy_requirements,
 )
 from markush.claims.subdefinitions import read_manual_definitions as read_manual_definitions
-from .claim_readback import WordCheck
+from .claim_readback import ClaimDrawings, WordCheck
 from markush.claims.text_audit import (
     APPLICABILITY_INTRO as APPLICABILITY_INTRO,
     CHOICE_INTRO as CHOICE_INTRO,
@@ -204,6 +205,7 @@ def add_formula_definition(doc, reference, group, *, draw=True, limit=1000, frag
 
 
 def add_stage1_claims(doc, draft, content, draw, dedupe=False):
+    checked = ClaimDrawings(content, draw, dedupe=dedupe)
     figures = {figure["label"]: figure for figure in content["fragments"]}
     variable_pattern = draft_word_variables(draft, figures.values(), content.get("body", ()))
     drawn = set()
@@ -212,17 +214,17 @@ def add_stage1_claims(doc, draft, content, draw, dedupe=False):
             if dedupe and block["label"] in drawn:
                 continue
             image = add_formula_figure(doc, block["label"], {"core": block["smiles"], "x_sites": block["x_sites"]},
-                                       3.7, draw=draw, strict=True)
+                                       3.7, draw=checked.draw, strict=True)
             drawn.add(block["label"])
             if draw is add_structure_image and len(image._p.xpath(".//w:drawing")) != 1:
                 raise DraftRenderingError(f"Word 正文缺少{block['label']}的通式图，无法导出。")
         elif block["kind"] == "fixed":
             groups = [{"name": figure["group"], "core": figure["smiles"]} for figure in block["figures"]]
-            table = add_fixed_structures(doc, groups, draft["structures"], draw=draw)
+            table = add_fixed_structures(doc, groups, draft["structures"], draw=checked.draw)
             if draw is add_structure_image and len(table._tbl.xpath(".//w:drawing")) != len(groups):
                 raise DraftRenderingError("Word 正文的固定结构图数量不一致，无法导出。")
         else:
-            paragraph = add_claim_definition(doc, block, figures, draw, variable_pattern)
+            paragraph = add_claim_definition(doc, block, figures, checked.draw, variable_pattern)
             if draw is add_structure_image and block.get("display_parts"):
                 output = "".join((node.text or "") if node.tag == qn("w:t") else (node.get("descr") or "")
                                  for node in paragraph._p.xpath(".//w:t | .//wp:docPr"))
@@ -230,9 +232,10 @@ def add_stage1_claims(doc, draft, content, draw, dedupe=False):
                     raise DraftRenderingError("Word 正文的片段图或排列未通过核对，无法导出。")
             if block["role"] in {"claim", "intro", "choice-heading", "notation", "draft-note", "summary-lead"}:
                 paragraph.paragraph_format.keep_with_next = True
+    checked.finish()
 
 
-def upper_draft_docx(project, revision, draft, upper, refs, *, draw=add_structure_image):
+def upper_draft_docx(project, revision, draft, upper, refs, *, draw=add_structure_image, used_refs=None):
     doc = Document()
     doc.core_properties.title = "上位取代基实施方案草稿"
     configure_draft_styles(doc)
@@ -300,6 +303,13 @@ def upper_draft_docx(project, revision, draft, upper, refs, *, draw=add_structur
                 split_rows=True,
             )
     references = {ref["id"]: ref for ref in refs}
+    printed = {}
+
+    def cite(identifier):
+        ref = references[identifier]
+        printed[identifier] = ref
+        return ref
+
     guidance = upper.get("patent_guidance") or {}
     if guidance.get("style_notes") or guidance.get("site_plans"):
         doc.add_heading("参考专利写法借鉴", 2)
@@ -307,14 +317,14 @@ def upper_draft_docx(project, revision, draft, upper, refs, *, draw=add_structur
             doc.add_paragraph(item["note"])
             for cid in item.get("case_ids", ()):
                 if cid in references:
-                    add_reference(doc, references[cid], 2)
+                    add_reference(doc, cite(cid), 2)
         for plan in guidance.get("site_plans", ()):
             formula = draft["structures"].get(plan["group"], {}).get("label", plan["group"])
             pref = f"（优选收窄：{'、'.join(plan['preferred_l3'])}）" if plan.get("preferred_l3") else ""
             doc.add_paragraph(f"{formula} {plan['variable']}{pref} · {plan.get('note', '')}")
             for cid in plan.get("case_ids", ()):
                 if cid in references:
-                    add_reference(doc, references[cid], 2)
+                    add_reference(doc, cite(cid), 2)
     for item in upper["definitions"]:
         formula = draft["structures"][item["group"]]["label"]
         variables = item.get("variables", [f"R{item['site']}a"])
@@ -333,24 +343,29 @@ def upper_draft_docx(project, revision, draft, upper, refs, *, draw=add_structur
         text_table(doc, ("子变量取值", "可还原的本案片段", "输入编号"), rows,
                    (1.65, 2.65, 1.7), compact=True, split_rows=True, variable_columns={0: pattern})
         for identifier in item["case_ids"] + item.get("support_ids", []):
-            add_reference(doc, references[identifier], 2)
+            add_reference(doc, cite(identifier), 2)
     cited = {identifier for item in upper["definitions"] for identifier in item["case_ids"] + item.get("support_ids", [])}
     case_links = upper.get("case_claim_links", ())
     pair_ids = {identifier for link in case_links for identifier in link.values()}
     if case_links:
         doc.add_heading("参考专利的母项与从属项", 2)
         for link in case_links:
-            parent, child = references[link["parent_id"]], references[link["child_id"]]
+            parent, child = cite(link["parent_id"]), cite(link["child_id"])
             doc.add_paragraph(f"{child['title']} · 母项 {parent['label']}（原件第 {parent['page']} 页）"
                               f" → 从属项 {child['label']}（原件第 {child['page']} 页）")
     other_refs = [ref for ref in refs if ref["id"] not in pair_ids]
     if other_refs and not cited:
         doc.add_heading("检索到的参考页", 2)
         for ref in other_refs:
-            add_reference(doc, ref, 2)
-    out = io.BytesIO()
-    doc.save(out)
-    return out.getvalue()
+            add_reference(doc, cite(ref["id"]), 2)
+    try:
+        data = save_checked(doc)
+    except ValueError as exc:
+        raise DrawingIntegrityError(str(exc)) from exc
+    if used_refs is not None:
+        # A requested image fallback replaces the editable attempt's citations.
+        used_refs[:] = printed.values()
+    return data
 
 
 def add_coverage_summary(doc, result):
@@ -677,11 +692,12 @@ def draft_docx(project, revision, rules, result, refs, *, comparison=None, revie
         tail.paragraph_format.space_after = Pt(0)
         tail.paragraph_format.line_spacing = Pt(1)
         tail.add_run().font.size = Pt(1)
-    out = io.BytesIO()
-    doc.save(out)
-    if stage1:
-        try:
-            check.verify(out.getvalue(), prefix, content["body"], supplement)
-        except ValueError as error:
-            raise DrawingIntegrityError(str(error)) from error
-    return out.getvalue()
+    try:
+        if not stage1:
+            return save_checked(doc)
+        out = io.BytesIO()
+        doc.save(out)
+        check.verify(out.getvalue(), prefix, content["body"], supplement)
+        return out.getvalue()
+    except ValueError as error:
+        raise DrawingIntegrityError(str(error)) from error

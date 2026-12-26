@@ -265,7 +265,7 @@ def _upper_summary(
                 reason = "本次分层模型调用失败" if model_request_failed else "本次未形成可引用的模型归纳"
                 notice = (notice + f" {reason}，以下上位候选根据本案原图回拼生成。").strip()
             with_case = len(definitions)
-            definitions = complete_definitions(candidates, definitions)
+            definitions = complete_definitions(candidates, definitions, groups=rules["groups"])
             if with_case and len(definitions) > with_case:
                 notice = (notice + " 无对应案例引用的并列定义按本案原图回拼生成。").strip()
         else:

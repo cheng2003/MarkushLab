@@ -4,10 +4,10 @@ from markush import contracts as c
 from markush.exports.delivery import word_attachment
 from markush.revisions.validation import clean_stage1
 from markush.storage import saved_manuscript, audit, decode, encode, now, save_revision
-from markush.claims.prior_art import evidence_signature, prior_documents, scope_blocked
+from markush.claims.prior_art import evidence_signature, prior_documents, require_saved_exclusions, scope_blocked
 from markush.api.formulas.schemes import complete_grouped_preview
 from markush.claims.coverage import calculate
-from markush.projects.access import access, scoped, evidence_rows, action_access
+from markush.projects.access import access, scoped, evidence_rows, action_access, word_access
 from markush.revisions.queries import (
     add_restore_sources, add_review_flags, revision_scheme, check_review_text, revision_comparison, review_note,
 )
@@ -208,9 +208,10 @@ def install_delivery(api, store, worker, current, assessments, working_copy, che
             rules = decode(version["data"])
             _checked_evidence(db, project, version, rules)
             if version["stage"] == 3:
+                records = decode(scoped(db, "batches", project, version["batch_id"])["records"])
+                require_saved_exclusions(rules, result, records)
                 snapshot = rules.get("prior_review", {}).get("evidence_signature")
                 if not snapshot:
-                    records = decode(scoped(db, "batches", project, version["batch_id"])["records"])
                     if scope_blocked(calculate(records, rules, [], lambda _: None)):
                         raise HTTPException(409, "旧版本需重新核算并处理条款范围问题。")
             if version["stage"] == 3 and not body.note:
@@ -244,6 +245,9 @@ def install_delivery(api, store, worker, current, assessments, working_copy, che
             if (row["stage"] >= 2 or chemdraw) and (not result or result["status"] != "done"):
                 raise HTTPException(409, "请等待草稿完成核算后再导出。")
             outcome = (decode(result["result"]) or {}) if result else {}
+            if row["stage"] == 3 and rules.get("prior_review", {}).get("excluded_structures"):
+                records = decode(scoped(db, "batches", project, row["batch_id"])["records"])
+                require_saved_exclusions(rules, outcome, records)
             if row["stage"] == 1 and result and result["status"] == "done":
                 raw_records = scoped(db, "batches", project, row["batch_id"])["records"]
                 assessment = assessments.read(db, row, result, raw_records)
@@ -277,7 +281,7 @@ def install_delivery(api, store, worker, current, assessments, working_copy, che
         suffix = ("-grouped" if grouped_preview else "") + ("-chemdraw" if chemdraw and not image_fallback else "")
         attachment = word_attachment(data, f"markush-{revision[:12]}{suffix}"+("-system" if manual else ""), word_format)
         with store.connection(write=True) as db:
-            current_project = access(db, project, user)
+            current_project = word_access(db, project, user["id"], revision, refs)
             if _word_source(db, project, revision) != source or current_project["name"] != p["name"]:
                 raise HTTPException(409, "导出时版本、确认记录或引用已变化，请重新核对后下载。")
             if "fragment_selection" in row:

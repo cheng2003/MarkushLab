@@ -8,7 +8,7 @@ from rdkit import Chem
 
 from markush.case_retrieval import normal_text
 from markush.chem.branches import HYDROGEN, UPPER_PORT, canonical, join_branch, normalized_fragment
-from markush.chemistry import LINKED_R_VALUE, atom_variable_positions, linked_r_layout, molecule
+from markush.chemistry import LINKED_R_VALUE, atom_variable_positions, core_site_labels, linked_r_layout, molecule
 from markush.documents.ocr import render_pages
 from markush.documents.pdf_quality import PDF_TEXT_VERSION
 from markush.storage import decode, digest
@@ -139,10 +139,17 @@ def double_branch_options(singles):
     return verified
 
 
-def named_definition(candidate, offset=0):
+def named_definition(candidate, offset=0, *, reserved=()):
+    from markush.substituents.fragments.nested_peeling import sub_layer_name
+
     drawn = molecule(candidate["scaffold"])
-    variables = [f"R{candidate['site']}{chr(ord('a') + offset + index)}"
-                 for index in range(len(option_values(candidate["options"][0])))]
+    variables = []
+    count = len(option_values(candidate["options"][0]))
+    while len(variables) < count:
+        offset += 1
+        name = sub_layer_name(f"R{candidate['site']}", offset)
+        if name not in reserved:
+            variables.append(name)
     for atom in drawn.GetAtoms():
         port = atom.GetAtomMapNum()
         if UPPER_PORT <= port < UPPER_PORT + len(variables):
@@ -219,13 +226,14 @@ def disjoint_candidates(candidates, *, limit, selected=()):
     return accepted
 
 
-def label_definitions(definitions):
-    offsets = defaultdict(int)
+def label_definitions(definitions, *, groups=()):
+    reserved = {label for group in groups for label in core_site_labels(group["core"]).values()}
+    reserved.update(name for group in groups for item in group.get("sub_definitions", ())
+                    for name in item.get("variables", ()))
     result = []
     for candidate in definitions:
-        key = candidate["group"], candidate["site"]
-        item = named_definition(candidate, offsets[key])
-        offsets[key] += len(item["variables"])
+        item = named_definition(candidate, reserved=reserved)
+        reserved.update(item["variables"])
         result.append(item)
     return result
 
@@ -264,10 +272,10 @@ def select_definitions(candidates, choices, case_ids, support_ids, *, original_i
     return disjoint_candidates(result, limit=MAX_DEFINITIONS)
 
 
-def complete_definitions(candidates, selected):
+def complete_definitions(candidates, selected, *, groups=()):
     remaining = [{**candidate, "case_ids": [], "support_ids": [], "category_max": 0,
                   "reason": "按本案已观察片段的共同骨架及取代位置归纳。"} for candidate in candidates]
-    return label_definitions(disjoint_candidates(remaining, limit=MAX_DEFINITIONS, selected=selected))
+    return label_definitions(disjoint_candidates(remaining, limit=MAX_DEFINITIONS, selected=selected), groups=groups)
 
 
 CASE_PATTERNS = (

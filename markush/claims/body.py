@@ -67,6 +67,7 @@ class _ClaimBody:
         self.matched_formulas = []
         self.issues = [item["reason"] for item in naming_issues(rules)]
         self.scope_definitions = []
+        self.name_conflicts = set()
         self.finite_draft = rules.get("stage") == 1 and not (
             inherit or generalization or upper or patent_guidance
         )
@@ -130,12 +131,20 @@ class _ClaimBody:
         applicability_review = None
         children = []
         extra, conditions = [], []
-        if self.finite_draft and not errors:
+        # Layered drafts use the same finite rows even when their headings
+        # inherit a parent. A list per site cannot encode correlated choices.
+        layered = self.inherit and self.rules.get("stage") in (2, 3)
+        restricted = group["name"] in self.restricted[claim["id"]]
+        if layered and errors:
+            self.issues.append(f"权利要求 {number} · {group['name']} · 组合限定待核对。")
+        if (self.finite_draft or layered) and not errors:
             try:
                 emitted = read_site_terms(paragraphs, core, layout, self.fragments.labels, _short_name)
                 if emitted != {part for combo in combinations for part in combo}:
                     raise ValueError("组合限定引用了正文未完整列出的取值。")
-                explicit = group["name"] in self.restricted[claim["id"]]
+                explicit = restricted or (layered and (
+                    self.rules.get("scope") == "finite" or group.get("combinations") is not None
+                ))
                 try:
                     whole, local = clause_limits(
                         group, combinations, explicit=explicit, write_all=self.write_limits
@@ -145,6 +154,8 @@ class _ClaimBody:
                     # conditions can be stated until the full scope is checked.
                     whole, local = False, []
                     applicability_review = str(reason)
+                    if layered:
+                        self.issues.append(f"权利要求 {number} · {group['name']} · {reason}")
                     anchors = vacancy_requirements(group, emitted)
                     names = core_site_labels(core)
                     extra = [
@@ -228,6 +239,15 @@ class _ClaimBody:
             item for item in group.get("sub_definitions", []) if item["site"] not in upper_sites
         ]
         combined = [*upper_for_group, *manual_for_group]
+        # Old saved opinions can predate collision-free allocation. Never
+        # silently relabel their text or certify two meanings for a name.
+        occupied = set(self.fragments.group_labels[group["name"]].values())
+        for item in combined:
+            for variable in item.get("variables", ()):
+                if variable in occupied:
+                    self.name_conflicts.add(variable)
+                    self.issues.append(f"{reference['label']} · 变量 {variable} 重名，请重新核对分层定义。")
+                occupied.add(variable)
         self.fragments.record_definitions(combined, claim, group, reference)
         return combined
 
@@ -440,6 +460,8 @@ class _ClaimBody:
             "sub_definitions": self.fragments.active_sub_definitions,
             "text_audit": {"ok": not self.issues, "issues": self.issues},
         }
+        if self.name_conflicts:
+            result["text_audit"]["name_conflicts"] = sorted(self.name_conflicts)
         if self.include_scope:
             result["scope_definitions"] = self.scope_definitions
         return result

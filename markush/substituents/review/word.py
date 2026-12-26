@@ -26,7 +26,32 @@ class InvalidVariables(Exception):
     """A selection is empty, duplicated or absent from this review."""
 
 
+def _verify_numbers(data, sources, actual):
+    # Read the serialized cells against the input, not the already filled
+    # table. A merged wide row prints its count and numbers in one paragraph.
+    doc = Document(BytesIO(data))
+    if actual:
+        expected = [f"第 {i} 项 · {len(ids)} 次 · 编号 " + "、".join(ids)
+                    for rows in sources for i, (_, ids) in enumerate(rows, 1)]
+        written = [p.text for p in doc.paragraphs if p.text.startswith("第 ") and " 次 · 编号 " in p.text]
+        if written != expected:
+            raise ValueError("Word 具体取代基编号与原始来源不一致。")
+        return
+    for table, rows in zip(doc.tables[:len(sources)], sources, strict=True):
+        for row, (count, ids) in zip(table.rows[1:], rows, strict=True):
+            cells = row.cells
+            numbers = "、".join(ids)
+            if cells[0]._tc is cells[2]._tc:
+                ok = f"出现 {count} 次 · 原始编号 {numbers}" in [p.text for p in cells[0].paragraphs]
+            else:
+                ok = cells[1].text == str(count) and cells[2].paragraphs[0].text == numbers
+            if not ok:
+                raise ValueError("Word 来源表的次数或编号与原始取值不一致。")
+
+
 def _document(selected, pending, draw, *, actual=False, centers=(), skipped=(), fragments=((), ())):
+    sources = [[(len(item["lines"]), tuple(item["ids"])) for item in column["values"]]
+               for column in selected if column["values"]]
     doc = Document()
     doc.sections[0].header.paragraphs[0].add_run("待核对稿 · 变量取值")
     doc.add_heading("具体取代基" if actual else "取代基来源表", 0)
@@ -121,7 +146,9 @@ def _document(selected, pending, draw, *, actual=False, centers=(), skipped=(), 
         doc.add_heading("原始手性（按导入结构的原子序号）", level=1)
         for identifier, detail in centers:
             doc.add_paragraph(identifier + " · " + detail)
-    return save_checked(doc), expected, count
+    data = save_checked(doc)
+    _verify_numbers(data, sources, actual)
+    return data, expected, count
 
 
 def variable_word(snapshot, body):

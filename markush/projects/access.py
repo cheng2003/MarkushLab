@@ -140,6 +140,28 @@ def action_access(db, project, user, action):
     return head
 
 
+def word_access(db, project, actor, revision, refs, *, upper_opinion=None):
+    """Check the rendered draft in the audit transaction. History need not be the current head."""
+    user = live_user(db, actor)
+    head = access(db, project, user)
+    if not db.execute("SELECT 1 FROM revisions WHERE project_id=? AND id=?", (project, revision)).fetchone():
+        missing()
+    if upper_opinion is not None and not db.execute(
+        """SELECT 1 FROM opinions o JOIN packets p ON p.id=o.packet_id AND p.project_id=o.project_id
+           WHERE o.project_id=? AND o.id=? AND o.revision_id=? AND p.task='upper_layering'""",
+        (project, upper_opinion, revision),
+    ).fetchone():
+        missing()
+    # Historical placeholders expose no source. A previously visible citation must still be readable.
+    ids = [ref["id"] for ref in refs if ref.get("document_id")]
+    if any(not ref.get("document_id") for ref in evidence_rows(db, project, ids, allow_withdrawn=True)):
+        raise HTTPException(409, "导出时引用已撤回，请刷新后重新核对。")
+    if upper_opinion is not None:
+        # The process setting is independent of SQLite's write lock.
+        require_layering_access(user)
+    return head
+
+
 @contextmanager
 def task_access_errors():
     """Keep the public reason when a task loses access to a project or shared page."""

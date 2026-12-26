@@ -12,6 +12,7 @@ from markush.agents.providers import workbuddy_sdk
 from markush.chemistry import chain_length_sites, molecule
 from markush.exports.chemdraw import word_available
 from markush.contracts import Strict
+from markush.projects.access import live_user
 from .outline import stage1_draft
 from .definitions import preferred_l3_sentence
 from .body import stage1_claim_body
@@ -101,7 +102,7 @@ def projection(data, rules, checked, config):
         # an unrelated branch. Never replace an explicitly split parent.
         existing = {g["name"] for g in groups if g.get("sub_definitions")}
         definitions = complete_definitions(
-            [c for c in upper_candidates(rules) if c["group"] not in existing], [])
+            [c for c in upper_candidates(rules) if c["group"] not in existing], [], groups=groups)
     except (ValueError, RuntimeError, IndexError, KeyError):
         definitions = []
         notes.append("部分片段的嵌套分层未能完成，已保留完整取值。")
@@ -459,10 +460,11 @@ def install_manuscript(api, edits, current, access, scoped, word_attachment):
         view, _ = read(project, revision, user, body)
         selected = selected_content(view, body)
         data, mode = render(view, *selected, editable=body.editable)
+        response = word_attachment(data, f"working-draft-{revision[:12]}", mode)
         with store.connection(write=True) as db:
-            verify(db, project, revision, user, view)
+            verify(db, project, revision, live_user(db, user["id"]), view)
             audit(db, project, user["id"], "workspace.manuscript.export", revision+" "+",".join(body.sections))
-        return word_attachment(data, f"working-draft-{revision[:12]}", mode)
+        return response
 
     def working_copy(project, revision, user, chemdraw, fallback, expected_serial):
         view, _ = read(project, revision, user)

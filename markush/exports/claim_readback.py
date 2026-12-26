@@ -6,6 +6,10 @@ from zipfile import BadZipFile, ZipFile
 
 from docx.oxml.ns import qn
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from rdkit import Chem
+
+from markush.chemistry import molecule
+from .cdx_audit import DrawingIntegrityError
 
 
 # Preserve each drawing's position in the visible prose without substituting
@@ -40,6 +44,48 @@ def _expected(prefix, blocks):
             yield "".join(visible), tuple(labels)
         else:
             yield block["text"], ()
+
+
+class ClaimDrawings:
+    """Bind each requested drawing to the source block before layout starts."""
+
+    def __init__(self, content, draw, *, dedupe):
+        self._draw = draw
+        figures = {item["label"]: item for item in content["fragments"]}
+        seen = set()
+        expected = []
+
+        def record(item, *, fixed="", fragment=""):
+            mol = molecule(item["smiles"])
+            if mol is None:
+                raise DrawingIntegrityError("正文图的来源结构无法解析。")
+            expected.append((Chem.MolToCXSmiles(mol), item.get("x_sites", 0), fixed, fragment))
+
+        for block in content["body"]:
+            if block["kind"] == "formula":
+                if not dedupe or block["label"] not in seen:
+                    record(block)
+                seen.add(block["label"])
+            elif block["kind"] == "fixed":
+                for item in block["figures"]:
+                    record(item, fixed=item["label"])
+            else:
+                for part in block.get("display_parts", ()):
+                    for entry in part.get("structures", ()):
+                        record(figures[entry["label"]], fragment=entry["label"])
+        self._expected = iter(expected)
+
+    def draw(self, container, mol, *args, **kwargs):
+        expected = next(self._expected, None)
+        fixed = container.paragraphs[0].text if hasattr(container, "_tc") else ""
+        fragment = kwargs.get("description", "") if kwargs.get("substituent") else ""
+        if (Chem.MolToCXSmiles(mol), kwargs.get("x_sites", 0), fixed, fragment) != expected:
+            raise DrawingIntegrityError("Word 正文中的图、变量或式号与原始稿件不一致。")
+        return self._draw(container, mol, *args, **kwargs)
+
+    def finish(self):
+        if next(self._expected, None) is not None:
+            raise DrawingIntegrityError("Word 正文缺少原始稿件中的结构图。")
 
 
 class WordCheck:

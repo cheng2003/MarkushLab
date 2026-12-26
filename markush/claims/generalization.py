@@ -382,6 +382,10 @@ def generalize_rules(rules, definitions=(), *, rule_config=None, split_variables
     from .review_policy import option_values
     from markush.substituents.fragments.nested_peeling import peel_variable_hierarchy
 
+    reserved = {label for group in rules.get("groups", ()) for label in core_site_labels(group["core"]).values()}
+    reserved.update(name for item in definitions for name in item.get("variables", ()))
+    reserved.update(name for group in rules.get("groups", ()) for item in group.get("sub_definitions", ())
+                    for name in item.get("variables", ()))
     for group in rules.get("groups", []):
         name = group["name"]
         core = molecule(group["core"])
@@ -437,7 +441,7 @@ def generalize_rules(rules, definitions=(), *, rule_config=None, split_variables
             nested_lookup = {}
             sub_var_reports = []
             # Pre-register all sub-variable names across every definition on this site to prevent collisions.
-            used_sub_names = {
+            used_sub_names = reserved | {
                 sub_var
                 for defn in site_defs
                 for sub_var in (defn.get("variables") or [f"{label}a"])
@@ -505,6 +509,7 @@ def generalize_rules(rules, definitions=(), *, rule_config=None, split_variables
             for peeled_sub in peeled_sub_reports:
                 peeled_sub.update({"group": name, "parent_site": site_num})
             sub_var_reports.extend(peeled_sub_reports)
+            reserved.update(sub["variable"] for sub in sub_var_reports)
 
             split_key = f"{name}:{label}"
             want_split = split_key in split_set or label in split_set

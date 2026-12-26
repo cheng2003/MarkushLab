@@ -1,6 +1,7 @@
 """Create editable drawings and orchestrate their verified embedding in Word."""
 
 import io
+from math import isclose
 from hashlib import sha256
 import os
 import re
@@ -17,7 +18,7 @@ from rdkit.Chem import rdDepictor
 from markush.chemistry import (FRAGMENT_CUT_FRACTION, atom_variable_positions, linked_scaffold_notes,
                         prepare_formula_layout, prepare_substituent_depiction, site_display_name)
 from .cdx_audit import DrawingIntegrityError, read_fragment
-from .figures import fragment_bond_points, fragment_inches, render_structure_png
+from .figures import checked_png, fragment_bond_points, fragment_inches, render_structure_png
 
 # The legacy markush.chemdraw module exposes the same binary tags and entry points.
 from .cdx_codec import (
@@ -202,6 +203,65 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend="", anonymous_cuts=False,
     return ET.tostring(document, encoding="utf-8", xml_declaration=True)
 
 
+def _check_stereo(mol, x_sites, root):
+    # Reference the original RDKit depiction, before the variable substitutions
+    # and CDXML transforms. Bond direction alone does not detect reflected XY.
+    source = Chem.Mol(mol)
+    prepare_formula_layout(source, x_sites)
+    if not source.GetNumConformers():
+        rdDepictor.Compute2DCoords(source)
+    original = ET.fromstring(Chem.MolToCDXMLBlock(source))
+
+    def marks(tree):
+        nodes = tree.findall(".//n")
+        indexes = {node.get("id"): index for index, node in enumerate(nodes)}
+        wedges = [(indexes[b.get("B")], indexes[b.get("E")], b.get("Display"))
+                  for b in tree.iter("b") if b.get("Display")]
+        groups = [(i, n.get("EnhancedStereoType"), n.get("EnhancedStereoGroupNum"))
+                  for i, n in enumerate(nodes) if n.get("EnhancedStereoType")]
+        return wedges, groups
+
+    expected = marks(original)
+    if marks(root) != expected:
+        raise ValueError("ChemDraw 图的楔键或立体分组与原结构不一致。")
+    if not expected[0] and not any(b.GetStereo() != Chem.BondStereo.STEREONONE for b in source.GetBonds()):
+        return
+    # The exporter only translates formula nodes and rounds to 0.01 pt.
+    def relative(tree):
+        points = [tuple(map(float, n.attrib["p"].split())) for n in tree.iter("n")]
+        x0, y0 = points[0]
+        return [(x - x0, y - y0) for x, y in points]
+    for pair, ref in zip(relative(root), relative(original), strict=True):
+        if not all(isclose(a, b, abs_tol=0.011) for a, b in zip(pair, ref)):
+            raise ValueError("ChemDraw 立体结构的二维位置与原图不一致。")
+
+
+def _check_cuts(mol, data, units):
+    root = ET.fromstring(data)
+    nodes = root.findall(".//n")
+    _, cuts = prepare_substituent_depiction(mol)
+    ends = {index for _, index, _ in cuts}
+    curves = root.findall("./page/curve")
+    if len(curves) != len(ends) or len(root.findall(".//curve")) != len(curves):
+        raise ValueError("ChemDraw 切口曲线数量不一致。")
+    for index, curve in zip(sorted(ends), curves, strict=True):
+        neighbor, = mol.GetAtomWithIdx(index).GetNeighbors()
+        x, y = map(float, nodes[index].attrib["p"].split())
+        nx, ny = map(float, nodes[neighbor.GetIdx()].attrib["p"].split())
+        # Read the visible curve itself, independently of the anonymous atom.
+        # Its middle anchor must bisect the wave at the source bond's cut.
+        cx = nx + FRAGMENT_CUT_FRACTION * (x - nx)
+        cy = ny + FRAGMENT_CUT_FRACTION * (y - ny)
+        points = list(map(float, curve.attrib["CurvePoints"].split()))
+        if len(points) != 30 or not (isclose(points[14], cx, abs_tol=0.011)
+                                     and isclose(points[15], cy, abs_tol=0.011)):
+            raise ValueError("ChemDraw 切口曲线未落在对应连接键上。")
+        expected = _cut_curve_points(nx, ny, x - nx, y - ny, units)
+        if not all(isclose(value, ref, abs_tol=0.025)
+                   for value, ref in zip(points, (v for pair in expected for v in pair), strict=True)):
+            raise ValueError("ChemDraw 切口曲线形状或方向不一致。")
+
+
 def _check_variable_nodes(mol, x_sites, data):
     """Check the editable variable and all its neighbours against the source graph."""
     root = ET.fromstring(data)
@@ -209,6 +269,7 @@ def _check_variable_nodes(mol, x_sites, data):
     ids = [node.get("id") for node in nodes]
     if len(nodes) != mol.GetNumAtoms() or not all(ids) or len(set(ids)) != len(ids):
         raise ValueError("ChemDraw 图的原子数或编号与通式不一致。")
+    _check_stereo(mol, x_sites, root)
     neighbours = {key: [] for key in ids}
     indexed = {key: i for i, key in enumerate(ids)}
     for bond in root.iter("b"):
@@ -299,6 +360,7 @@ class EditableFigures:
         self.files = []
         self._previews = {}
         self._sources = {}
+        self._checked_xml = {}
         self._sealed = None
 
     def draw(self, doc, mol, width, height, inches, *, monochrome=False, x_sites=0, substituent=False,
@@ -309,23 +371,26 @@ class EditableFigures:
             raise ValueError("含中文变量名的通式请使用图片版 Word。")
         inline_fragment = substituent and paragraph is not None
         atom_pixels = [] if inline_fragment and not legend else None
-        preview_png, px_w, px_h = render_structure_png(
-            mol, width, height, monochrome=monochrome, x_sites=x_sites, substituent=substituent,
+        preview_png, px_w, px_h = checked_png(
+            render_structure_png, mol, width, height, monochrome=monochrome, x_sites=x_sites, substituent=substituent,
             inline_fragment=inline_fragment, legend=legend, atom_pixels=atom_pixels,
         )
         if inline_fragment:
             inches = fragment_inches(px_w, paragraph, px_h)
-        data = cdxml(mol, x_sites=x_sites, substituent=substituent, legend=legend,
+        data = cdxml(Chem.Mol(mol), x_sites=x_sites, substituent=substituent, legend=legend,
                      anonymous_cuts=substituent,
                      inline_frame=(atom_pixels, px_w, px_h, inches*72/px_w) if atom_pixels else None)
-        if not substituent:
-            try:
+        try:
+            if substituent:
+                _check_cuts(mol, data, inches * 72 / px_w if atom_pixels else None)
+            else:
                 _check_variable_nodes(mol, x_sites, data)
-            except (ValueError, ET.ParseError, RuntimeError) as exc:
-                raise DrawingIntegrityError(str(exc)) from exc
+        except (ValueError, ET.ParseError, RuntimeError, KeyError, IndexError, TypeError) as exc:
+            raise DrawingIntegrityError(str(exc)) from exc
         width_pt = inches * 72.0
         height_pt = width_pt * (px_h / px_w) if px_w else inches * 72.0 * height / width
         marker = f"{self.marker_prefix}{len(self.files) + 1:04d}__"
+        self._checked_xml[marker] = sha256(data).digest()
         self.files.append((marker, data, inches, height_pt / 72.0))
         self._previews[marker] = (preview_png, width_pt, height_pt, description)
         self._sources[marker] = (description, sha256(preview_png).digest(), Chem.Mol(mol) if substituent else None)
@@ -398,6 +463,8 @@ class EditableFigures:
             if preview_info is None:
                 raise ValueError("Word 模板缺少结构图预览。")
             preview_png, width_pt, height_pt, description = preview_info
+            if sha256(data).digest() != self._checked_xml[marker]:
+                raise DrawingIntegrityError("ChemDraw 图与核对过的原件不一致。")
             cdx_bytes = cdxml_to_cdx(data)
             _verify_drawing(cdx_bytes, data)
             ole_bytes = pack_chemdraw_ole(cdx_bytes)

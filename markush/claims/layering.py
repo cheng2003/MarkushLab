@@ -10,7 +10,7 @@ from markush.exports.drafts import upper_draft_docx
 from .body import stage1_claim_body
 from markush.substituents.notation import fragment_sites
 from .generalization import default_rule_config, generalize_rules, load_rule_config, save_rule_config, validate_rule_config
-from markush.projects.access import action_access, evidence_rows, scoped, stable_read
+from markush.projects.access import action_access, evidence_rows, scoped, stable_read, word_access
 from markush.exports.delivery import render_word, word_attachment
 from markush.storage import audit, decode, encode, fingerprint, now, save_revision
 from markush.work import calculate, coverage_snapshot, groups_for_claim, independent_expanded, range_comparison
@@ -322,6 +322,8 @@ def install_layering(api, store, current):
             generalization=generalization,
             patent_guidance=upper.get("patent_guidance"),
         )
+        if content["text_audit"].get("name_conflicts"):
+            raise HTTPException(409, "上位稿变量重名，请重新生成并核对分层定义。")
         if any("片段插图或顺序与文字不一致" in issue for issue in content["text_audit"]["issues"]):
             raise HTTPException(409, "分层稿正文尚未通过结构图核对。")
         return {**draft, **content}
@@ -403,14 +405,18 @@ def install_layering(api, store, current):
     @api.get("/api/projects/{project}/layering/upper/{opinion}/word")
     def export_upper(project: str, opinion: str, chemdraw: bool = False, image_fallback: bool = False, user=Depends(current)):
         head, base, draft, upper, refs = read_upper(project, opinion, user)
-        data, word_format = render_word(upper_draft_docx, head, base, draft, upper, refs,
+        used_refs = []
+        data, word_format = render_word(upper_draft_docx, head, base, draft, upper, refs, used_refs=used_refs,
                                         chemdraw=chemdraw, image_fallback=image_fallback,
                                         available=word_available, figure_factory=EditableFigures)
         response = word_attachment(data, f"markush-upper-{opinion[:12]}", word_format)
         with store.connection(write=True) as db:
-            _, latest_base, latest, latest_refs = upper_source(db, project, opinion, user)
-            if (latest_base["id"] != base["id"] or latest["opinion_token"] != upper["opinion_token"]
-                    or latest_refs != refs):
+            latest_head, latest_base, latest, latest_refs = upper_source(db, project, opinion, user)
+            word_access(db, project, user["id"], base["id"], used_refs, upper_opinion=opinion)
+            current_refs = {ref["id"]: ref for ref in latest_refs}
+            if (latest_base != base or latest["opinion_token"] != upper["opinion_token"]
+                    or latest_head["name"] != head["name"]
+                    or any(current_refs.get(ref["id"]) != ref for ref in used_refs)):
                 raise HTTPException(409, "导出期间上位稿或共享依据已更新，请刷新后重试。")
             audit(db, project, user["id"], "upper_layering.export", opinion)
         return response

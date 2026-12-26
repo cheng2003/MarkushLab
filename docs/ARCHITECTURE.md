@@ -62,6 +62,10 @@ sequenceDiagram
 
 ## 从已保存稿到 Word
 
+[正文组装](../markush/claims/body.py)按当前条款取得继承后的组合，使用同一套限定句生成和独立回读规则。[上位定义](../markush/claims/upper_layering.py)在生成附图前预留母位及手动子变量的显示名。[现有技术试算](../markush/claims/prior_art.py)在回拼后另查整体结构、各项范围、命中和原始编号，保存时重做试算。
+
+[正文图核对](../markush/exports/claim_readback.py)在排版前按正文块固定通式、片段和固定结构的顺序、式号及原分子。分层、对照和上位稿仅对重复的通式图去重。[绘图](../markush/exports/figures.py)从输入分子的副本产生参照图，对照实际绘图入口返回的 PNG 和坐标，两路共用 RDKit。[可编辑图](../markush/exports/chemdraw.py)在编码前检查立体标注和可见切口，再逐层比对 CDX 属性、嵌入对象和预览。来源表从已保存的 Word 读回编号，对照填表前的取值清单。
+
 ```mermaid
 flowchart TD
     A[已保存版本与对应批次] --> B[重建来源和原子映射]
@@ -76,6 +80,10 @@ flowchart TD
 ```
 
 重新加载按版本取证。确认状态不能替代缺失的映射。未解决的记录必须能从编号追到原因。Word 使用当前版本的变量键、方向和来源。回读遇到完整性错误应向上传递，禁止当成一般排版失败静默降级。
+
+[普通稿](../markush/api/delivery.py)和[上位稿](../markush/claims/layering.py)在写事务外生成 Word 并准备响应。随后在同一个短写事务内[重新读取操作者并检查访问权](../markush/projects/access.py)，核对项目、所选版本、上位意见的归属和可见引用，再写导出审计。[人工正文](../markush/claims/manuscript.py)在同一事务中用最新身份复查当前稿、正文序号与构型设置。事务提交成功才返回响应。这个提交是服务端的交付决定，无法证明客户端已收到全部字节。
+
+[上位稿排版](../markush/exports/drafts.py)记录实际写入的引用，包含指导、定义、母从项和文末列出的参考页。回退到图片版时，以最终生成的文档为准。交付时只复查这些引用，查完数据库后再检查分层功能开关。
 
 ## 演进原则
 
