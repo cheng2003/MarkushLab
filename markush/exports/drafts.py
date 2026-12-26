@@ -5,6 +5,7 @@
 import io
 import re as re
 from collections import Counter as Counter, defaultdict
+from datetime import UTC, datetime
 from itertools import groupby as groupby
 
 from docx import Document
@@ -373,6 +374,18 @@ def add_coverage_summary(doc, result):
         doc.add_paragraph("、".join(stereo_ids))
 
 
+def _confirmation(revision):
+    if not revision.get("reviewed_at"):
+        return "待确认版本"
+    if not revision.get("reviewed_by_name") or not revision.get("review_scope"):
+        return "本版有历史确认记录，确认人或范围待核对。"
+    when = datetime.fromtimestamp(revision["reviewed_at"], UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    signer = ("本机预览已确认此版本（未记录个人身份）" if revision.get("reviewed_locally")
+              else f"账号「{revision['reviewed_by_name']}」已确认此版本")
+    return (f"{signer} · {when}\n"
+            f"版本 {revision['id']} · 确认范围为{revision['review_scope']}。")
+
+
 def add_stage1_document(doc, revision, rules, result, draw):
     from markush.revisions.validation import clean_stage1
 
@@ -412,6 +425,8 @@ def add_stage1_document(doc, revision, rules, result, draw):
         decision = "尚未人工确认。"
     program = "程序核验通过。" if passed else "程序核验尚未通过。" if validation else "尚无完整的程序核验结果。"
     doc.add_paragraph(program + decision)
+    if bound:
+        doc.add_paragraph(_confirmation(revision))
     if not scope or not scope["complete"]:
         doc.add_paragraph("成文范围尚未核完。")
     for item in (scope or {}).get("claim_checks", ()):
@@ -454,7 +469,7 @@ RELATIONS = {"independent": "独立项", "subset": "母项的真子集", "equal"
 def add_layered_document(doc, revision, rules, result, comparison, refs, draw=add_structure_image):
     draft = stage1_draft(rules)
     numbers = {claim["id"]: content["number"] for claim, content in zip(rules["claims"], draft["claims"])}
-    doc.add_paragraph("IP 已确认版本" if revision["reviewed_at"] else "供 IP 审阅的待确认版本")
+    doc.add_paragraph(_confirmation(revision))
     if rules["scope"] == "open":
         doc.add_paragraph("部分核算。下文的结构清单仅核算列明的通式及整组取代基组合。"
                           "自由文字限定及其对保护范围的影响待 IP 复核。")
@@ -473,10 +488,13 @@ def add_layered_document(doc, revision, rules, result, comparison, refs, draw=ad
     doc.add_heading("修订与结构核对记录" if stage3 else "分层修改与结构核对记录", level=1)
     doc.add_paragraph(f"本版 {revision['id']}")
     doc.add_paragraph(f"改前版本 {revision['parent_id']}")
+    if "restored_from" in revision:
+        doc.add_paragraph(f"恢复来源版本 {revision['restored_from'] or '待核对'}")
     application = rules.get("layering_application")
     if application:
         site = f" · {application['site']}" if application.get("site") else ""
-        doc.add_paragraph(f"采纳建议 {application['opinion_id']}")
+        label = "历史稿采纳建议" if "restored_from" in revision else "采纳建议"
+        doc.add_paragraph(f"{label} {application['opinion_id']}")
         if application.get("model"):
             doc.add_paragraph(f"生成模型 {application['model']}")
         add_word_text(doc.add_paragraph(), f"权利要求 {numbers[application['claim_id']]}{site}", variable_pattern)
@@ -562,10 +580,16 @@ def add_reference(doc, ref, stage):
     doc.add_paragraph(f"证据编号 {ref['id']} · 工作台版本记录可打开原件")
 
 
-def add_prior_review(doc, rules, result, review_note):
+def add_prior_review(doc, rules, result, review_note, *, revision=None, comparison=None):
     numbers = {claim["id"]: number for number, claim in enumerate(rules["claims"], 1)}
     before = {(row["claim_id"], row["document_id"]): row for row in rules.get("prior_review", {}).get("before", [])}
     doc.add_heading("指定现有技术对照", level=1)
+    previous_label = "改前"
+    if revision and "restored_from" in revision:
+        previous_label = "历史依据"
+        change = "本次结构变化见上方与改前版本的对照。" if comparison else "本次与改前版本的结构对照待核对。"
+        doc.add_paragraph(f"历史对照依据版本 {revision.get('prior_before_id') or '待核对'}。"
+                          f"历史命中沿用原修订记录。{change}")
     doc.add_paragraph("以下为已录入具体结构的核对结果。通式范围、文字披露、立体信息及新颖性由 IP 复核。")
     for row in result.get("prior_comparison", []):
         previous = before.get((row["claim_id"], row["document_id"]))
@@ -575,10 +599,10 @@ def add_prior_review(doc, rules, result, review_note):
         metadata = " · ".join(value for value in (row.get("publication"), row.get("published")) if value)
         if metadata:
             doc.add_paragraph(metadata)
-        old_count = f"改前 {len(previous['matches'])} 条命中，" if previous else ""
+        old_count = f"{previous_label} {len(previous['matches'])} 条命中，" if previous else ""
         doc.add_paragraph(f"{old_count}本版 {len(current_matches)} 条明确结构命中。")
         hits = {}
-        for label, snapshot in (("改前", previous), ("本版", row)):
+        for label, snapshot in ((previous_label, previous), ("本版", row)):
             if snapshot:
                 for hit in snapshot["matches"]:
                     item = hits.setdefault(hit["evidence_id"], {"hit": hit, "stages": []})
@@ -593,7 +617,7 @@ def add_prior_review(doc, rules, result, review_note):
         for reason in row.get("review_reasons", []):
             doc.add_paragraph(reason)
     if review_note:
-        doc.add_heading("IP 复核记录", level=1)
+        doc.add_heading("版本确认说明", level=1)
         doc.add_paragraph(review_note)
 
 
@@ -644,7 +668,7 @@ def draft_docx(project, revision, rules, result, refs, *, comparison=None, revie
             for ref in refs:
                 add_reference(doc, ref, revision["stage"])
         if result.get("prior_comparison"):
-            add_prior_review(doc, rules, result, review_note)
+            add_prior_review(doc, rules, result, review_note, revision=revision, comparison=comparison)
     if stage1 and doc.element.body[-2].tag == qn("w:tbl"):
         # Word keeps a terminal paragraph after the last table even when it
         # has no authored text. Size it explicitly so it can fit on the page.

@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react'
 import {api} from '../services/api'
+import {useWorkspaceGuard} from '../components/useWorkspaceGuard'
 import {pending,poll,readJob} from '../services/workspaceRequests'
 import {activeGoal,designView,needsSingleSearch} from '../features/formulas/design/designGoals'
 
@@ -30,6 +31,7 @@ function recoverPosition(key,server,batch){
 // A position is per actor and batch. It cannot select a different shared revision.
 export function useWorkspace(id, onLogout, actor) {
   const root = '/projects/'+id
+  const active=useWorkspaceGuard(root)
   const slotKey=batch=>JSON.stringify(['design-target',actor,id,batch])
   const [state, setState] = useState(null)
   const [cursor, setCursor] = useState(null)
@@ -58,12 +60,13 @@ export function useWorkspace(id, onLogout, actor) {
   },[root,actor])
 
   const report = useCallback(error => {
+    if (!active()) return
     if (error.status===401) onLogout()
     else setProblem(error.message)
-  },[onLogout])
+  },[onLogout,active])
 
   const navigate = useCallback(change => {
-    if (!current.current || conflicted.current) return
+    if (!active() || !current.current || conflicted.current) return
     const next = {...current.current,...change}
     // Reopening the current step after a save must not race the first
     // filtered row selection (or a reload) with a redundant generation.
@@ -73,7 +76,7 @@ export function useWorkspace(id, onLogout, actor) {
     savePosition(positionKey,next,generation.current,sending.current)
     // Serialize fast row changes, including a page change immediately after a click.
     writes.current = writes.current.then(async()=>{
-      if (conflicted.current) return
+      if (!active() || conflicted.current) return
       const {batch, ...body} = next
       const base=generation.current
       sending.current=next
@@ -84,7 +87,7 @@ export function useWorkspace(id, onLogout, actor) {
         })
         generation.current=result.generation
       }catch(error){
-        if(error.status!==409)throw error
+        if(!active()||error.status!==409)throw error
         // The original request may have finished just after a reload read.
         // Accept an identical write only. Never retry over another tab's choice.
         const latest=await api(root+'/workspace')
@@ -94,26 +97,29 @@ export function useWorkspace(id, onLogout, actor) {
       }finally{
         sending.current=null
       }
-      if(current.current===next)savePosition(positionKey,null)
+      if(active()&&current.current===next)savePosition(positionKey,null)
     }).catch(error=>{
+      if(!active())return
       conflicted.current = true
       // A browser may reject the fetch while unloading this page, even
       // before the new document reads the pending selection.
       if(error.status)savePosition(positionKey,null)
       report(error)
     })
-  },[root,positionKey,report])
+  },[root,positionKey,report,active])
 
   const refresh = useCallback(async (step=null,onFailure) => {
     const serial = ++request.current
     const pendingWrites = writes.current
+    const valid=()=>active()&&serial===request.current
     try {
       await pendingWrites
+      if (!valid()) return
       const data = await api(root+'/workspace')
-      if (serial!==request.current) return
+      if (!valid()) return
       const head = data.project.head_id
       const version = head ? await api(root+'/revisions/'+head) : null
-      if (serial!==request.current) return
+      if (!valid()) return
       if (data.project.id!==id || (head && (version.revision.id!==head ||
           version.revision.project_id!==id || version.revision.batch_id!==data.batch.id))) {
         throw new Error('版本与当前项目不一致，请刷新。')
@@ -146,11 +152,11 @@ export function useWorkspace(id, onLogout, actor) {
       else if (step&&!moved) navigate({step:step==='scope'&&version?.revision.stage===1&&!data.layering_enabled?'check':step})
       return true
     } catch(error) {
-      if (serial!==request.current)return
+      if (!valid())return
       if(error.status!==401&&onFailure)onFailure(error)
       else report(error)
     }
-  },[root,id,actor,positionKey,navigate,report])
+  },[root,id,actor,positionKey,navigate,report,active])
 
   useEffect(()=>{
     if(!id)return
@@ -168,6 +174,23 @@ export function useWorkspace(id, onLogout, actor) {
   const totalId=pending(state?.version?.total_formula_job)?state.version.total_formula_job.id:null
   const batchId=state?.batch?.id
   const head=state?.project.head_id
+  // The original auto-draft job is separate from the user's design trials.
+  // Refresh only its notice, never the cursor, drawing, or active trial.
+  const initial=state?.draft_in_progress
+  const draftId=!head&&pending(initial)&&initial.kind==='scaffolds'&&initial.target===batchId?initial.id:null
+  const serial=state?.readSerial
+  useEffect(()=>{
+    if(!draftId)return
+    return poll(async signal=>{
+      const job=await readJob(root,draftId,'scaffolds',batchId,signal)
+      if(signal.aborted||!active())return false
+      if(pending(job))return true
+      const handoff=job.status==='done'&&job.draft_pending===true?{...job,result:null}:null
+      setState(prev=>prev?.readSerial===serial&&!prev.project.head_id&&prev.batch?.id===batchId&&
+        prev.draft_in_progress?.id===draftId?{...prev,draft_in_progress:null,draft_pending:handoff}:prev)
+      return false
+    },report,{delay:350})
+  },[root,draftId,batchId,serial,report,active])
   useEffect(()=>{
     if (!designId&&!coverageId&&!totalId) return
     const matches=prev=>prev?.batch?.id===batchId&&prev?.project.head_id===head
@@ -201,7 +224,7 @@ export function useWorkspace(id, onLogout, actor) {
   // The old head would then be rejected and refresh would return to another row.
   async function flushNavigation() {
     await writes.current
-    return !conflicted.current
+    return active()&&!conflicted.current
   }
 
   async function run(task) {
@@ -246,6 +269,7 @@ export function useWorkspace(id, onLogout, actor) {
       const body={goal:extended?'single':target,intensity:extended?'extended':'standard',expected_head:head}
       const result=job?await api(root+'/jobs/'+job.id+'/retry',{method:'POST'}):
         await api(base+'/design-runs',{method:'POST',body})
+      if(!active())return
       const next=await readJob(root,result.job_id,'scaffolds',batchId)
       // Only a user-initiated single-formula run can request a second pass.
       // A refresh, old result or a change of goal never starts a calculation.
@@ -280,5 +304,5 @@ export function useWorkspace(id, onLogout, actor) {
       await refresh('check')
     })
   }
-  return {root,manuscript,state:state&&{...state,...view},cursor,problem,busy,navigate,flushNavigation,refresh,noteManuscript,adopt,compute,switchDesign,trackFormula,retryCoverage}
+  return {root,manuscript,state:state&&{...state,...view},cursor,problem,busy,draftId,navigate,flushNavigation,refresh,noteManuscript,adopt,compute,switchDesign,trackFormula,retryCoverage}
 }

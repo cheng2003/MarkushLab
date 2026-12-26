@@ -1,4 +1,5 @@
 """Revision edits, fragments, decisions and scope changes."""
+from contextlib import nullcontext
 from copy import deepcopy
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -89,8 +90,12 @@ class Stage1Edits:
         self.assessments = assessments
         self.commits = commits
 
-    def snapshot(self, project, revision, user, total_job=None, assisted=False, *, form=None, editing_group=None):
-        with self.store.connection() as db:
+    def snapshot(self, project, revision, user, total_job=None, assisted=False, *, form=None, editing_group=None,
+                 connection=None):
+        # A drawing also reads decisions and a job in the caller's transaction.
+        with (nullcontext(connection) if connection is not None else self.store.connection()) as db:
+            if connection is None:
+                db.execute("BEGIN")
             rules, records = editable_figure_rules(db, project, revision, user, total_job, assisted)
             row = scoped(db, "revisions", project, revision)
             if form is not None:

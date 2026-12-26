@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from markush.agents import ai_preview
-from markush.agents.model_policy import local_only
+from markush.agents.model_policy import check_delivery, local_only
 from .workbuddy_process import Runner
 
 MODEL = "deepseek-v4.1-flash"
@@ -271,9 +271,16 @@ class TaskSession:
                 self.prepared = warm = False
                 self.runner.initialize(end)
         wait = round(1000*(time.monotonic()-began))
-        if local_only() or (before_send is not None and before_send() is False):
-            raise WorkBuddySDKError("任务或访问权限已更新，已停止发送结构。")
-        reply = self.runner.exchange(prompt, images, end)
+
+        def ready_to_write():
+            if local_only() or (before_send is not None and before_send() is False):
+                raise WorkBuddySDKError("任务或访问权限已更新，已停止发送结构。")
+            check_delivery()
+            if local_only():
+                raise WorkBuddySDKError("纯本地模式已关闭外部模型。")
+
+        ready_to_write()
+        reply = self.runner.exchange(prompt, images, end, ready_to_write)
         if (reply.get("model") != MODEL or type(reply.get("turn")) is not int or reply["turn"] != self.turn
                 or not isinstance(reply.get("output"), str) or not reply["output"].strip()):
             raise WorkBuddySDKError("未收到当前轮次的有效回复。")
@@ -300,7 +307,7 @@ def _stage1_request(key, profile, prompt, images, end, *, before_send=None):
         raise WorkBuddySDKError("WorkBuddy 本地运行组件未能完成请求。") from None
 
 
-def _run_once(node, key, requested, prompt, system_prompt, timeout, images, thinking):
+def _run_once(node, key, requested, prompt, system_prompt, timeout, images, thinking, before_send=None, deadline=None):
     # The shell and the process command line never contain credentials or structures.
     payload = {"prompt": prompt, "systemPrompt": system_prompt, "model": requested}
     if images:
@@ -309,8 +316,19 @@ def _run_once(node, key, requested, prompt, system_prompt, timeout, images, thin
         payload["thinking"] = thinking
     try:
         with runner_environment(key) as env:
+            data = json.dumps(payload, ensure_ascii=False)
+            if before_send is not None and before_send() is False:
+                raise WorkBuddySDKError("任务或访问权限已更新，已停止发送结构。")
+            check_delivery()
+            if local_only():
+                raise WorkBuddySDKError("纯本地模式已关闭外部模型。")
+            ai_preview.checkpoint()
+            if deadline is not None:
+                timeout = min(timeout, deadline-time.monotonic())
+                if timeout <= 0:
+                    raise WorkBuddySDKError("模型调用超时。")
             reply = subprocess.run(
-                [node, str(RUNNER)], input=json.dumps(payload, ensure_ascii=False),
+                [node, str(RUNNER)], input=data,
                 cwd=RUNNER.parent, env=env, text=True, encoding="utf-8", errors="replace",
                 capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False, timeout=timeout,
             )
@@ -367,6 +385,7 @@ def complete(
             queue_seconds += time.monotonic()-queued
             if local_only() or (before_send is not None and before_send() is False):
                 raise WorkBuddySDKError("任务或访问权限已更新，已停止发送结构。")
+            check_delivery()
             remaining = timeout if deadline is None else min(timeout, deadline-time.monotonic())
             if remaining <= 0:
                 raise WorkBuddySDKError("模型调用超时。")
@@ -379,7 +398,8 @@ def complete(
                 output, meta = _stage1_request(key, profile, prompt, images, time.monotonic()+remaining,
                                                before_send=before_send)
                 return output, {**meta, "queue_ms": round(1000*queue_seconds)}
-            result, error = _run_once(node, key, requested, prompt, system_prompt, remaining, images, thinking)
+            result, error = _run_once(node, key, requested, prompt, system_prompt, remaining, images, thinking,
+                                      before_send, deadline)
         if result is not None:
             return result[0], {**result[1], "queue_ms":round(1000*queue_seconds)}
         last_error = error or last_error

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 
-from markush.agents.model_policy import local_only
+from markush.agents.model_policy import check_delivery, local_only
 
 
 DEFAULT_API_BASE = "https://www.workbuddy.cn"
@@ -136,6 +136,10 @@ def _access_token(client, settings):
 
 
 def _rpc_post(client, endpoint, token, connection_id, request, messages):
+    if request["method"] == "session/prompt":
+        check_delivery()
+        if local_only():
+            raise WorkBuddyAPIError("模型发送授权已失效。")
     response = client.post(
         endpoint,
         headers={

@@ -1,5 +1,6 @@
 """Drawing jobs, private selections, comparisons and verified previews."""
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import replace
 from threading import Lock
 from typing import Literal
@@ -23,7 +24,8 @@ from markush.storage import decode, digest, encode, enqueue
 from markush.agents.chain_advisor import compare_tools
 from markush.agents.drawing_advisor import DrawingTools
 from markush.substituents.drawing.scratch import job_key, job_payload
-from markush.projects.access import access, scoped
+from markush.projects.access import access, live_user, scoped, stable_read
+from markush.agents.model_policy import delivery_scope
 from .previews import preview_user
 from .selection import StructurePin
 
@@ -57,6 +59,17 @@ def pin_trial(plan, trial):
     plan["summary"]["pinned_count"] = len(trial["pins"])
 
 
+@contextmanager
+def drawing_read(store, project, user, check_access):
+    """Keep the grant, source and drawing result on one SQLite snapshot."""
+    with store.connection() as db:
+        db.execute("BEGIN")
+        current = check_access(db, project, user)
+        yield db, current
+        db.commit()
+        check_access(db, project, user)
+
+
 def drawing_router(edits, worker, current, local_trials):
     api = APIRouter()
     store, commits = edits.store, edits.commits
@@ -79,20 +92,22 @@ def drawing_router(edits, worker, current, local_trials):
                     books.popitem(last=False)
         return book
 
-    def drawing_source(project, batch, head, user):
-        with store.connection() as db:
-            current_project = access(db, project, user)
+    def drawing_source(project, batch, head, user, *, job_id=None):
+        with drawing_read(store, project, user, access) as (db, current_project):
             if current_project["head_id"] != head or current_project["batch_id"] != batch:
                 raise HTTPException(409, "当前批次或基础稿已更新，请重新预览。")
             if head is None:
                 records = decode(scoped(db,"batches",project,batch)["records"])
-                return Source("",None,fingerprint(encode(records)),""), None, records, None, {}, []
-            history = stage1_drawing.history_for(db,head)
-            decisions = decisions_for(db,head)
-        source, previous, records, prior, _ = edits.snapshot(project,head,user)
-        if source.reviewed_at:
-            raise HTTPException(409, "已审核的基础稿不能直接整批重拆，请先建立新版本。")
-        return source, previous, records, prior, history, decisions
+                source = Source("", None, fingerprint(encode(records)), "")
+                previous, prior, history, decisions = None, None, {}, []
+            else:
+                history = stage1_drawing.history_for(db, head)
+                decisions = decisions_for(db, head)
+                source, previous, records, prior, _ = edits.snapshot(project, head, user, connection=db)
+                if source.reviewed_at:
+                    raise HTTPException(409, "已审核的基础稿不能直接整批重拆，请先建立新版本。")
+            job = scoped(db, "jobs", project, job_id) if job_id is not None else None
+        return source, previous, records, prior, history, decisions, job
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/sites")
     def attachment_sites(project: str, batch: str, body: c.Drawing, user=Depends(current)):
@@ -111,7 +126,7 @@ def drawing_router(edits, worker, current, local_trials):
         mol = molecule(core)
         checked_atom_sites(mol, body.atom_choices)
         formula = dict(core=core,x_sites=count or None,atom_choices=body.atom_choices)
-        source, previous, records, _, history, decisions = drawing_source(project,batch,body.expected_head,user)
+        source, previous, records, _, history, decisions, _ = drawing_source(project,batch,body.expected_head,user)
         if body.positions:
             from markush.formulas.variable_attachment import validate_rule
             formula["positions"] = body.positions.model_dump()
@@ -137,7 +152,7 @@ def drawing_router(edits, worker, current, local_trials):
     @api.post("/api/projects/{project}/batches/{batch}/drawing/locks", status_code=202)
     def edit_locks(project: str, batch: str, body: StructureDecision, user=Depends(current)):
         head = body.expected_head
-        source, previous, _, prior, _, _ = drawing_source(project, batch, head, user)
+        source, previous, _, prior, _, _, _ = drawing_source(project, batch, head, user)
         if body.release:
             if body.group or body.pins:
                 raise ValueError("请单独解除一处骨架锁。")
@@ -163,18 +178,17 @@ def drawing_router(edits, worker, current, local_trials):
         return commits.owner(project,head,user,"drawing" if head else "drawing_first",batch)
 
     def drawing_snapshot(project,batch,body,user, *, fragments=False):
-        source, previous, records, prior, history, decisions = drawing_source(project,batch,body.expected_head,user)
-        with store.connection() as db:
-            job = scoped(db,"jobs",project,body.job_id)
-            if job["kind"] != "stage1_draw" or job["target"] != batch or job["status"] != "done":
-                raise HTTPException(409, "请等待本批次手绘拆分完成。")
-            payload = decode(job["payload"])
-            context = stage1_drawing.drawing_context(previous,decisions,history)
-            if (payload.get("version") != stage1_drawing.catalog_version(payload["formula"]) or payload["records"] != records
-                    or payload["expected_head"] != body.expected_head or payload["rules_digest"] != source.parent_digest
-                    or any(payload[k] != value for k,value in context.items())):
-                raise HTTPException(409, "拆分依据已更改，请重新预览。")
-            source = replace(source, drawing_job=body.job_id, drawing_digest=fingerprint(job["payload"]+":"+job["result"]))
+        source, previous, records, prior, history, decisions, job = drawing_source(
+            project, batch, body.expected_head, user, job_id=body.job_id)
+        if job["kind"] != "stage1_draw" or job["target"] != batch or job["status"] != "done":
+            raise HTTPException(409, "请等待本批次手绘拆分完成。")
+        payload = decode(job["payload"])
+        context = stage1_drawing.drawing_context(previous,decisions,history)
+        if (payload.get("version") != stage1_drawing.catalog_version(payload["formula"]) or payload["records"] != records
+                or payload["expected_head"] != body.expected_head or payload["rules_digest"] != source.parent_digest
+                or any(payload[k] != value for k,value in context.items())):
+            raise HTTPException(409, "拆分依据已更改，请重新预览。")
+        source = replace(source, drawing_job=body.job_id, drawing_digest=fingerprint(job["payload"]+":"+job["result"]))
         trial = decode(job["result"])
         if fragments or getattr(body, "fragment_picks", None) or getattr(body, "fragment_redo", None):
             trial["_fragment_book"] = fragment_book(source, payload, trial)
@@ -194,8 +208,7 @@ def drawing_router(edits, worker, current, local_trials):
                            mode: c.DesignMode = "provided", include_previous: bool = False,
                            user=Depends(current)):
         from markush.substituents.drawing.scratch import previous_formula, read
-        with store.connection() as db:
-            proj = access(db,project,user)
+        with drawing_read(store, project, user, access) as (db, proj):
             if proj["batch_id"] != batch:
                 raise HTTPException(409, "已切换批次，请重新加载。")
             saved = read(db, project, user["id"], batch, proj["head_id"], mode)
@@ -303,7 +316,24 @@ def drawing_router(edits, worker, current, local_trials):
             state["excluded_ids"] = [k for k in trial["excluded_ids"] if k not in body.undo_ids]
         key = ("drawing",project,batch,user["id"],source,digest(encode(state).encode()))
         tools.cancelled = ai_preview.cancelled
-        report = compare_tools(tools,body,began,fixed=True,cache=local_trials,snapshot=key)
+
+        def current_source(db):
+            actor = live_user(db, user["id"])
+            current = drawing_snapshot(project,batch,body,actor)[0]
+            if body.interpret and body.use_model and not (store.root / CHAIN_AI_SETTING).is_file():
+                raise HTTPException(409, "自动建议已关闭，请继续使用本机核对。")
+            return current
+
+        def check():
+            if stable_read(store, current_source) != source:
+                raise HTTPException(409, "批量拆分预览依据已更新，请重新比较。")
+
+        if body.use_model:
+            with delivery_scope(check):
+                report = compare_tools(tools,body,began,fixed=True,cache=local_trials,snapshot=key)
+            check()
+        else:
+            report = compare_tools(tools,body,began,fixed=True,cache=local_trials,snapshot=key)
         if (body.interpret and report["model_status"] == "interpreted"
                 and not report.get("combined") and not tools.cancelled()):
             from markush.agents.drawing_advisor import combined_interpretation

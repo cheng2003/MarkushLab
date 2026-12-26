@@ -4,10 +4,12 @@ from pydantic import ValidationError
 
 from markush import contracts as c
 from markush.agents.layering import FLASH, SDK_FAILURE, WorkBuddyAPIError, resolve_layering_model
+from markush.agents.model_policy import delivery_scope
 from markush.case_retrieval import PREVIEW_LIMIT, guided_preview
-from markush.projects.access import access, evidence_rows, require_layering_access, scoped
+from markush.projects.access import action_access, evidence_rows, scoped, stable_read
 from markush.storage import audit, decode, encode, now, uid
 from markush.substituents.notation import fragment_sites
+from .dispatch import Dispatch
 from .layering import program_layering
 from .outline import claim_content
 from .review_opinions import opinions
@@ -47,9 +49,8 @@ def auto_evidence_ids(db, project, rules, case_limit=2, support_limit=2, *, mode
 
 
 def preview_cases(store, project, body, user, *, models):
-    require_layering_access(user)
-    with store.connection() as db:
-        current_project = access(db, project, user)
+    def read(db):
+        current_project = action_access(db, project, user, "layer_preview")
         revision = scoped(db, "revisions", project, body.revision_id)
         if (
             revision["id"] != current_project["head_id"]
@@ -70,14 +71,23 @@ def preview_cases(store, project, body, user, *, models):
             "figure_review": [],
         }
 
+    return stable_read(store, read)
+
 
 def packet(store, project, body, user, *, models):
-    if body.task == "layering":
-        require_layering_access(user)
+    prepared, _ = _prepare_packet(store, project, body, user, models=models)
+    return prepared
+
+
+def _prepare_packet(store, project, body, user, *, models, automatic=False, delivered=None, expected=None):
     auto_selected = []
     with store.connection(write=True) as db:
-        p = access(db, project, user)
+        if delivered is not None:
+            delivered.validate(db)
+        p = action_access(db, project, user, "layer_draft" if body.task == "layering" else "draft")
         version = scoped(db, "revisions", project, body.revision_id) if body.revision_id else None
+        if expected is not None and dict(version) != dict(expected):
+            raise ReviewConflict("基础稿已更新，请重新生成。")
         if body.task != "scaffold" and not version:
             raise InvalidReview("请选择草稿版本和已确认可用于模型的证据。")
         rules = decode(version["data"]) if version else None
@@ -170,16 +180,20 @@ def packet(store, project, body, user, *, models):
             (identifier, project, body.task, body.revision_id, encode(payload), now()),
         )
         audit(db, project, user["id"], "packet.prepare", identifier)
+        dispatch = Dispatch.capture(
+            db, store, project, user, body.task, version, batch, evidence, packet=identifier
+        ) if automatic else None
     prompt = packet_prompt(body.task, evidence, payload)
-    return {"packet_id": identifier, "prompt": prompt, "payload": payload, "auto_evidence_ids": auto_selected}
+    return {"packet_id": identifier, "prompt": prompt, "payload": payload, "auto_evidence_ids": auto_selected}, dispatch
 
 
 def automatic_packet(store, project, body, user, *, models):
     if not models.workbuddy_api_available(store.root):
         raise ReviewConflict("请先配置 WorkBuddy 企业 ID、Agent ID 和本机 API Key。")
-    prepared = packet(store, project, body, user, models=models)
+    prepared, dispatch = _prepare_packet(store, project, body, user, models=models, automatic=True)
     try:
-        result = models.request_suggestions(prepared["prompt"], store.root)
+        with delivery_scope(dispatch.check):
+            result = models.request_suggestions(prepared["prompt"], store.root)
         feedback = c.Feedback(
             packet_id=prepared["packet_id"],
             source="workbuddy_api",
@@ -189,14 +203,14 @@ def automatic_packet(store, project, body, user, *, models):
         raise ReviewUnavailable(str(error)) from None
     except ValidationError:
         raise ReviewUnavailable("WorkBuddy 返回的建议字段不符合工作台要求。") from None
-    saved = opinions(store, project, feedback, user)
+    saved = opinions(store, project, feedback, user, dispatch=dispatch)
     return {"packet_id": prepared["packet_id"], **saved}
 
 
 def generate_layering(store, project, body, user, *, models):
-    require_layering_access(user)
     with store.connection() as db:
-        head = access(db, project, user)
+        db.execute("BEGIN")
+        head = action_access(db, project, user, "layer_draft")
         if body.task != "layering" or not body.revision_id or body.revision_id != head["head_id"]:
             raise ReviewConflict("请从当前已确认的基础稿生成建议。")
         base = scoped(db, "revisions", project, body.revision_id)
@@ -223,21 +237,25 @@ def generate_layering(store, project, body, user, *, models):
             ).fetchone()[0]
             for ref in evidence
         }
-    suggestion = {
-        **models.generate_deepseek_layering(batch, rules, evidence, hashes, store.root),
-        "model": FLASH,
-    }
-    prepared = packet(store, project, body, user, models=models)
+        dispatch = Dispatch.capture(
+            db, store, project, user, body.task, base, batch, evidence, approval=models.approved_documents
+        )
+    with delivery_scope(dispatch.check):
+        suggestion = {
+            **models.generate_deepseek_layering(batch, rules, evidence, hashes, store.root),
+            "model": FLASH,
+        }
+    prepared, _ = _prepare_packet(store, project, body, user, models=models, delivered=dispatch)
     feedback = c.Feedback(packet_id=prepared["packet_id"], source="deepseek", suggestions=[suggestion])
-    return opinions(store, project, feedback, user)
+    return opinions(store, project, feedback, user, dispatch=dispatch)
 
 
 def auto_layering(store, project, body, user, *, models):
-    require_layering_access(user)
-    provider = models.layering_provider(store.root)
-    model = resolve_layering_model(provider, body.model)
     with store.connection() as db:
-        head = access(db, project, user)
+        db.execute("BEGIN")
+        head = action_access(db, project, user, "layer_draft")
+        provider = models.layering_provider(store.root)
+        model = resolve_layering_model(provider, body.model)
         if body.task != "layering" or not body.revision_id or body.revision_id != head["head_id"]:
             raise ReviewConflict("请从当前已确认的基础稿生成分层稿。")
         base = scoped(db, "revisions", project, body.revision_id)
@@ -251,6 +269,8 @@ def auto_layering(store, project, body, user, *, models):
             raise InvalidReview("自动分层需要至少一条参考案例条款。")
     if provider == "deepseek":
         with store.connection() as db:
+            db.execute("BEGIN")
+            action_access(db, project, user, "layer_draft")
             base = scoped(db, "revisions", project, body.revision_id)
             batch = scoped(db, "batches", project, base["batch_id"])
             approval = models.approved_documents(batch, store.root)
@@ -266,11 +286,12 @@ def auto_layering(store, project, body, user, *, models):
                 store, project, body.model_copy(update={"evidence_ids": evidence_ids}), user, models=models
             )
         raise ReviewConflict("一键生成需要 WorkBuddy 访问密钥；也可用「生成证据包」手动回填。")
-    prepared = packet(
-        store, project, body.model_copy(update={"evidence_ids": evidence_ids}), user, models=models
+    prepared, dispatch = _prepare_packet(
+        store, project, body.model_copy(update={"evidence_ids": evidence_ids}), user, models=models, automatic=True, expected=base
     )
     try:
-        suggestions = models.suggest(provider, prepared["prompt"], store.root, model)
+        with delivery_scope(dispatch.check):
+            suggestions = models.suggest(provider, prepared["prompt"], store.root, model)
         used_fallback = False
         if not any(plan_has_changes(item) for item in suggestions):
             fallback = program_layering(rules, rules["claims"][0]["id"], evidence_ids)
@@ -289,5 +310,5 @@ def auto_layering(store, project, body, user, *, models):
         raise ReviewUnavailable(str(error)) from None
     except ValidationError:
         raise ReviewUnavailable("WorkBuddy 返回的建议字段不符合工作台要求。")
-    saved = opinions(store, project, feedback, user)
+    saved = opinions(store, project, feedback, user, dispatch=dispatch)
     return {"packet_id": prepared["packet_id"], "evidence_ids": evidence_ids, **saved}

@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from markush import contracts as c
 from markush.claims.review_policy import InvalidReview, MAX_DEFINITIONS, ReviewConflict
+from .model_policy import check_delivery
 from .providers import layering_models, workbuddy_sdk
 from .providers.deepseek_layering import (
     FLASH as FLASH,
@@ -82,6 +83,7 @@ class LayeringGateway:
             response = None
             last_error = None
             for candidate in candidates:
+                check_delivery()
                 try:
                     output, _ = workbuddy_sdk.complete(
                         prompt,

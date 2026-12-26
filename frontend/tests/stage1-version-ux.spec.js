@@ -135,6 +135,10 @@ test('恢复历史版已保存但读取项目失败时，显示回执并避免�
   await page.getByRole('button',{name:/历史样本/}).click()
   await button(page,'按此版恢复为新版本').click()
   const before=await (await page.request.get(root)).json()
+  const restore=page.getByRole('dialog',{name:'恢复历史版本'})
+  await expect(restore).toContainText('全组')
+  await expect(restore).toContainText('待确认')
+  await expect(restore).toContainText('browser-test')
   await page.route('**'+root+'/workspace',fail,{times:1})
   const [response]=await Promise.all([
     page.waitForResponse(r=>r.url().includes(first.path+'/restore?')),

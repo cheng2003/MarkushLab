@@ -22,7 +22,8 @@ from markush.storage import decode, digest, encode
 from markush.agents.chain_advisor import compare_chain_plans
 from markush.substituents.matching.repair import RepairFeedback, evaluate_repair, preview_repair, repair_group, selected_classes
 from markush.claims.coverage import coverage_snapshot
-from markush.projects.access import scoped
+from markush.projects.access import live_user, scoped, stable_read
+from markush.agents.model_policy import delivery_scope
 from .previews import preview_user
 from .schemes import editable_stage1_rules
 
@@ -75,8 +76,32 @@ def linked_router(edits, current, local_trials):
 
     @api.post("/api/projects/{project}/revisions/{revision}/linked-r-splits")
     def preview_linked_r_splits(project: str, revision: str, body: c.LinkedRSplit, user=Depends(preview_user(current))):
+        def basis(db, rows):
+            version = scoped(db, "revisions", project, revision)
+            batch = scoped(db, "batches", project, version["batch_id"])
+            return (version["batch_id"], batch["sha256"],
+                    Source.capture(version, rows, completed_coverage(db, project, revision)))
+
+        def current_basis(db):
+            actor = live_user(db, user["id"])
+            _, rows = editable_stage1_rules(db, project, revision, actor)
+            return basis(db, rows)
+
+        def check():
+            if stable_read(store, current_basis) != expected:
+                raise HTTPException(409, "拆分依据已更新，请重新核对。")
+
+        def advise(call, *args, **kwargs):
+            with delivery_scope(check):
+                result = call(*args, **kwargs)
+            check()
+            return result
+
         with store.connection() as db:
+            db.execute("BEGIN")
             rules, records = editable_stage1_rules(db, project, revision, user)
+            if body.ai_assign or body.ai_classify:
+                expected = basis(db, records)
             group = next((item for item in rules["groups"] if item["name"] == body.group), None)
             if group is None:
                 raise HTTPException(404, "当前基础草稿未引用该通式。")
@@ -104,7 +129,7 @@ def linked_router(edits, current, local_trials):
                     or body.review_cut or body.summary_only or body.remerge or body.strategy or body.retained_fragment):
                 raise ValueError("仅可对待处理的相连变量请求 AI 异常建议。")
             feedback = RepairFeedback(saved_group, records, previous, body.include_repair_structures)
-            proposal = suggest_chain_cuts(group, records, edges, body.instruction, exceptions=True,
+            proposal = advise(suggest_chain_cuts, group, records, edges, body.instruction, exceptions=True,
                                           feedback=feedback, graph=graph)
             # Never send other in-progress edits to the model. Verify against the
             # state the user sees, including cuts already chosen in this dialog.
@@ -132,10 +157,10 @@ def linked_router(edits, current, local_trials):
             if body.remerge or body.strategy or body.retained_fragment:
                 raise ValueError("多个串联变量请按连接顺序拆分，并核对有歧义的分组。")
             if body.ai_classify:
-                proposal = classify_chain_cuts(group, records, edges, body.instruction)
+                proposal = advise(classify_chain_cuts, group, records, edges, body.instruction)
                 return preview_repair(rules, records, previous, group, proposal)
             if body.ai_assign:
-                return suggest_chain_cuts(group, records, edges, body.instruction)
+                return advise(suggest_chain_cuts, group, records, edges, body.instruction)
             cut = tuple(body.review_cut) if body.review_cut is not None else None
             plan = chain_split_plan(group, records, edges, review_cut=cut)
             retained = None
@@ -161,7 +186,7 @@ def linked_router(edits, current, local_trials):
                 raise ValueError("请选择两个相连变量的片段。")
             return apply_review_cut(group, records, body.review_cut)
         if body.ai_assign:
-            result = ai_split_linked_r(group, records, instruction=body.instruction)
+            result = advise(ai_split_linked_r, group, records, instruction=body.instruction)
             return {**result, **({"merged_assignments": merged} if merged is not None else {})}
         if body.strategy is not None:
             result = apply_position_split(group, records, body.strategy)
@@ -172,32 +197,37 @@ def linked_router(edits, current, local_trials):
     @api.post("/api/projects/{project}/revisions/{revision}/linked-r-splits/compare")
     def compare_chain(project: str, revision: str, body: c.ChainComparison, user=Depends(preview_user(current))):
         began = perf_counter()
-        def snapshot():
-            with store.connection() as db:
-                rules, records = editable_stage1_rules(db, project, revision, user)
-                row = scoped(db, "revisions", project, revision)
-                if row["reviewed_at"]:
-                    raise HTTPException(409, "已审核的基础稿不能直接重新拆分。")
-                job = completed_coverage(db, project, revision)
-                source = Source.capture(row, records, job)
-                decisions = decisions_for(db, revision)
-                history = stage1_drawing.history_for(db, revision)
-                locked = {d["id"] for d in decisions if d["kind"] == "lock"}
-                held, taught = stage1_drawing.history_protection(repair_group(rules,body.group), history)
-                protected = {d["id"] for d in decisions} | held
-                raw = scoped(db, "batches", project, row["batch_id"])["records"]
-                return (source, frozenset(protected), frozenset((locked-held) | taught)), rules, records, row, job, raw
+        def snapshot(db):
+            actor = live_user(db, user["id"])
+            rules, records = editable_stage1_rules(db, project, revision, actor)
+            row = scoped(db, "revisions", project, revision)
+            if row["reviewed_at"]:
+                raise HTTPException(409, "已审核的基础稿不能直接重新拆分。")
+            job = completed_coverage(db, project, revision)
+            source = Source.capture(row, records, job)
+            decisions = decisions_for(db, revision)
+            history = stage1_drawing.history_for(db, revision)
+            locked = {d["id"] for d in decisions if d["kind"] == "lock"}
+            held, taught = stage1_drawing.history_protection(repair_group(rules,body.group), history)
+            protected = {d["id"] for d in decisions} | held
+            batch = scoped(db, "batches", project, row["batch_id"])
+            state = (source, frozenset(protected), frozenset((locked-held) | taught), batch["id"], batch["sha256"])
+            return state, rules, records, row, job, batch["records"]
 
-        context, rules, records, version, job, raw = snapshot()
+        context, rules, records, version, job, raw = stable_read(store, snapshot)
         with store.connection() as db:
             previous = assessments.read(db, version, job, raw).result
         request_key = digest(encode([body.group, body.assignments, sorted(body.excluded_ids)]).encode())
         key = (project, version["batch_id"], revision, user["id"], context, request_key)
-        report = compare_chain_plans(rules, records, previous, body, protected_ids=context[1], taught_ids=context[2],
-                                     cache=local_trials, snapshot=key)
+        def check():
+            if stable_read(store, snapshot)[0] != context:
+                raise HTTPException(409, "草稿、拆分示例或核验结果已更新，请重新比较。")
+
         # No SQLite connection is held while the local tools or external model run.
-        if snapshot()[0] != context:
-            raise HTTPException(409, "草稿、拆分示例或核验结果已更新，请重新比较。")
+        with delivery_scope(check):
+            report = compare_chain_plans(rules, records, previous, body, protected_ids=context[1], taught_ids=context[2],
+                                         cache=local_trials, snapshot=key)
+        check()
         report["timing"]["request_ms"] = round(1000*(perf_counter()-began))
         return report
 

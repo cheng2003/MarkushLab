@@ -10,7 +10,7 @@ from markush.exports.drafts import upper_draft_docx
 from .body import stage1_claim_body
 from markush.substituents.notation import fragment_sites
 from .generalization import default_rule_config, generalize_rules, load_rule_config, save_rule_config, validate_rule_config
-from markush.projects.access import access, action_access, evidence_rows, require_layering_access, scoped
+from markush.projects.access import action_access, evidence_rows, scoped, stable_read
 from markush.exports.delivery import render_word, word_attachment
 from markush.storage import audit, decode, encode, fingerprint, now, save_revision
 from markush.work import calculate, coverage_snapshot, groups_for_claim, independent_expanded, range_comparison
@@ -286,25 +286,35 @@ def add_layers(rules, root, layers, refs):
 
 
 def install_layering(api, store, current):
-    def read_upper(project, opinion, user):
+    def authorized_rules(project, user):
+        # The rules file is outside SQLite. Recheck the grant after reading it.
+        config = load_rule_config(store.root)
         with store.connection() as db:
-            head = dict(access(db, project, user))
-            row = scoped(db, "opinions", project, opinion)
-            packet = scoped(db, "packets", project, row["packet_id"])
-            if packet["task"] != "upper_layering":
-                raise HTTPException(404, "上位分层稿不存在。")
-            base = dict(scoped(db, "revisions", project, row["revision_id"]))
-            suggestion = decode(row["body"])
-            upper = {**suggestion["upper_draft"], "model": suggestion["model"], "source": row["source"]}
-            refs = evidence_rows(db, project, suggestion["evidence_ids"], allow_withdrawn=True)
-        upper["opinion_token"] = fingerprint(encode(suggestion))
-        return head, base, render_upper(base, upper), upper, refs
+            action_access(db, project, user, "layer_preview")
+        return config
 
-    def render_upper(base, upper):
+    def upper_source(db, project, opinion, user):
+        head = action_access(db, project, user, "layer_preview")
+        row = scoped(db, "opinions", project, opinion)
+        packet = scoped(db, "packets", project, row["packet_id"])
+        if packet["task"] != "upper_layering" or packet["revision_id"] != row["revision_id"]:
+            raise HTTPException(404, "上位分层稿不存在。")
+        base = dict(scoped(db, "revisions", project, row["revision_id"]))
+        suggestion = decode(row["body"])
+        upper = {**suggestion["upper_draft"], "model": suggestion["model"], "source": row["source"]}
+        refs = evidence_rows(db, project, suggestion["evidence_ids"], allow_withdrawn=True)
+        upper["opinion_token"] = fingerprint(encode(suggestion))
+        return head, base, upper, refs
+
+    def read_upper(project, opinion, user):
+        head, base, upper, refs = stable_read(store, lambda db: upper_source(db, project, opinion, user))
+        return head, base, render_upper(base, upper, project, user), upper, refs
+
+    def render_upper(base, upper, project, user):
         rules = decode(base["data"])
         generalization = upper.get("generalization")
         if generalization is None:
-            generalization = generalize_rules(rules, upper["definitions"], rule_config=load_rule_config(store.root))
+            generalization = generalize_rules(rules, upper["definitions"], rule_config=authorized_rules(project, user))
             upper["generalization"] = generalization
         draft = stage1_draft(rules)
         content = stage1_claim_body(
@@ -318,10 +328,9 @@ def install_layering(api, store, current):
 
     @api.get("/api/projects/{project}/layering/rules")
     def get_generalization_rules(project: str, user=Depends(current)):
-        require_layering_access(user)
         with store.connection() as db:
-            access(db, project, user)
-        config = load_rule_config(store.root)
+            action_access(db, project, user, "layer_preview")
+        config = authorized_rules(project, user)
         return {"rules": config, "default_rules": default_rule_config(), "rules_token": fingerprint(encode(config))}
 
     @api.put("/api/projects/{project}/layering/rules")
@@ -357,8 +366,7 @@ def install_layering(api, store, current):
     def regeneralize_upper(project: str, opinion: str, payload: dict = Body(default={}), user=Depends(current)):
         # The legacy explicit save flag only applies the result to this opinion.
         apply = payload.get("apply", payload.get("save_rules")) is True
-        with store.connection() as db:
-            row, base, refs = current_upper(db, project, opinion, user, apply)
+        row, base, refs = stable_read(store, lambda db: current_upper(db, project, opinion, user, apply))
         suggestion = decode(row["body"])
         if payload.get("opinion_token", fingerprint(encode(suggestion))) != fingerprint(encode(suggestion)):
             raise HTTPException(409, "建议已更新，请刷新后重试。")
@@ -368,7 +376,7 @@ def install_layering(api, store, current):
             raise HTTPException(400, "分句选项格式无效。")
         try:
             config = (validate_rule_config(payload["rules"]) if payload.get("rules") is not None
-                      else draft.get("rule_config") or load_rule_config(store.root))
+                      else draft.get("rule_config") or authorized_rules(project, user))
             draft["generalization"] = generalize_rules(decode(base["data"]), draft["definitions"],
                                                        rule_config=config, split_variables=splits)
         except ValueError as exc:
@@ -377,7 +385,7 @@ def install_layering(api, store, current):
         draft["rule_config"] = config
         upper = {**draft, "model": suggestion["model"], "source": row["source"],
                  "opinion_token": fingerprint(encode(suggestion))}
-        content = render_upper(base, upper)
+        content = render_upper(base, upper, project, user)
         if apply:
             with store.connection(write=True) as db:
                 if current_upper(db, project, opinion, user, True) != (row, base, refs):
@@ -389,40 +397,41 @@ def install_layering(api, store, current):
 
     @api.get("/api/projects/{project}/layering/upper/{opinion}")
     def preview_upper(project: str, opinion: str, user=Depends(current)):
-        require_layering_access(user)
         _, base, draft, upper, refs = read_upper(project, opinion, user)
         return {"draft": draft, "upper": upper, "references": refs, "revision_id": base["id"]}
 
     @api.get("/api/projects/{project}/layering/upper/{opinion}/word")
     def export_upper(project: str, opinion: str, chemdraw: bool = False, image_fallback: bool = False, user=Depends(current)):
-        require_layering_access(user)
         head, base, draft, upper, refs = read_upper(project, opinion, user)
         data, word_format = render_word(upper_draft_docx, head, base, draft, upper, refs,
                                         chemdraw=chemdraw, image_fallback=image_fallback,
                                         available=word_available, figure_factory=EditableFigures)
+        response = word_attachment(data, f"markush-upper-{opinion[:12]}", word_format)
         with store.connection(write=True) as db:
+            _, latest_base, latest, latest_refs = upper_source(db, project, opinion, user)
+            if (latest_base["id"] != base["id"] or latest["opinion_token"] != upper["opinion_token"]
+                    or latest_refs != refs):
+                raise HTTPException(409, "导出期间上位稿或共享依据已更新，请刷新后重试。")
             audit(db, project, user["id"], "upper_layering.export", opinion)
-        return word_attachment(data, f"markush-upper-{opinion[:12]}", word_format)
+        return response
 
-    def preview(project, opinion, user):
-        with store.connection() as db:
-            head = access(db, project, user)
+    def preview(project, opinion, user, *, apply=False):
+        def read(db):
+            head = action_access(db, project, user, "layer_apply" if apply else "layer_preview")
             row = scoped(db, "opinions", project, opinion)
-            context = read_layering_context(db, project, head, row)
+            return read_layering_context(db, project, head, row)
+
+        context = stable_read(store, read)
         return make_preview(*context), context[1]
 
     @api.get("/api/projects/{project}/layering/{opinion}/preview")
     def preview_layering(project: str, opinion: str, user=Depends(current)):
-        require_layering_access(user)
         draft, _ = preview(project, opinion, user)
         return {key: value for key, value in draft.items() if key != "rules"}
 
     @api.post("/api/projects/{project}/layering/{opinion}/apply", status_code=201)
     def apply_layering(project: str, opinion: str, body: c.ApplyLayering, user=Depends(current)):
-        require_layering_access(user)
-        with store.connection() as db:
-            action_access(db, project, user, "layer_apply")
-        draft, records = preview(project, opinion, user)
+        draft, records = preview(project, opinion, user, apply=True)
         if draft["gaps"]:
             raise HTTPException(409, " ".join(draft["gaps"]))
         rules = draft["rules"]

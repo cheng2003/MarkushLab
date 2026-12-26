@@ -1,10 +1,11 @@
+import {versionNumber} from './VersionRecord'
 import { missingLabel } from '../../app/workspaceStatus'
 import React,{useEffect,useState} from 'react'
 import { api } from '../../services/api'
 import { Modal, Field } from '../../components/WorkbenchUi'
 import { scopeWarnings } from './DraftOverview'
 
-export function RevisionReview({dialog,setDialog,staleReview,version,root,run,refresh,onLayering,afterReview,
+export function RevisionReview({versions,dialog,setDialog,staleReview,version,root,run,refresh,onLayering,afterReview,
   source,outcome,report,savedDraft,retainedStereo}) {
   const checkStereo=version?.revision.stage===1&&retainedStereo.length>0&&!staleReview
   const [stereo,setStereo]=useState(null)
@@ -31,19 +32,21 @@ export function RevisionReview({dialog,setDialog,staleReview,version,root,run,re
     run(async()=>{
       try {
         await api(root+'/revisions/'+dialog.baseId+'/review',{method:'POST',
-          body:{note,acknowledge_differences,expected_result_digest:dialog.resultDigest,manuscript_serial:version.manuscript?.serial,stereo_generation:stereo?.generation}})
+          body:{note,acknowledge_differences,expected_result_digest:dialog.resultDigest,manuscript_serial:dialog.serial,stereo_generation:stereo?.generation}})
       } catch (error) {
         setDialog({...dialog,error:error.message})
         throw error
       }
       setDialog(null)
       const updated=await refresh()
+      if(updated?.project.head_id!==dialog.baseId)return
       if(afterReview){
-        if(updated?.project.head_id===dialog.baseId)afterReview()
+        afterReview()
       }else if(version.revision.stage===1&&onLayering)onLayering()
     },acknowledge_differences?'已记录人工复核，差异仍待核对。':destination?'已确认版本，正在进入'+destination+'。':'已记录人工复核。')}}>
     {staleReview?<div className="alert warn" role="alert">版本或核验依据已更新，请关闭窗口后重新核对。</div>:
       dialog.error&&<div className="alert error" role="alert">{dialog.error}</div>}
+    {!staleReview&&<p>本次仅确认{versionNumber(versions,dialog.baseId)}的{['','系统基础稿（不含人工正文）','分层稿','现有技术修订稿'][version.revision.stage]}。专利判断仍需单独复核。</p>}
     {!staleReview&&dialog.differences&&<div className="alert warn review-differences" role="status">
       <strong>整稿还原 {outcome?.verified_ids?.length??0} / {source?.records.length??'—'}</strong>
       {!!outcome?.missing_ids?.length&&<span>按已列搭配核对 · {missingLabel(outcome.missing_ids,outcome.drawing_summary)}</span>}

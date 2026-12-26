@@ -1,3 +1,4 @@
+import WordLink from '../../components/WordLink'
 import React, { useState } from 'react'
 import { ClipboardCopy, ExternalLink, FileJson, MessageSquare, SearchCheck, Sparkles } from 'lucide-react'
 import { api, fileUrl, dateTime, stageName } from '../../services/api'
@@ -68,7 +69,8 @@ function PacketForm({project,data,version,selectedRefs,run,refresh,onMaterials})
     </section>
 }
 
-export default function Reviews({project,data,version,selectedRefs,reviewable,run,refresh,onMaterials}) {
+export default function Reviews({project,data,version,selectedRefs,run,refresh,onMaterials}) {
+  const manager=data.project.can_manage===true
   const root='/projects/'+project
   const [resolve,setResolve]=useState(null)
   const [evidence,setEvidence]=useState(null)
@@ -94,11 +96,11 @@ export default function Reviews({project,data,version,selectedRefs,reviewable,ru
           <div className="form-strip">{row.body.evidence_ids.map((id,index)=><button key={id} className="text-button"
             onClick={()=>run(async()=>setEvidence(await api(root+'/evidence/'+id)))}>{evidenceLabel(id,index)}</button>)}</div>
           {row.resolution&&<small>{row.resolution} {row.applied_revision&&'· '+(versionName(data.versions.find(v=>v.id===row.applied_revision))||'历史稿')}</small>}
-          {row.task==='upper_layering'&&<a className="button secondary small"
-            href={'/api'+root+'/layering/upper/'+row.id+'/word'}>导出 Word</a>}
-          {reviewable&&row.task!=='upper_layering'&&<div className="form-strip opinion-actions">
+          {row.task==='upper_layering'&&<WordLink className="button secondary small"
+            href={'/api'+root+'/layering/upper/'+row.id+'/word'}>导出 Word</WordLink>}
+          {(manager||!row.guidance_id)&&row.task!=='upper_layering'&&<div className="form-strip opinion-actions">
             <button className="button secondary small" onClick={()=>setResolve(row)}>记录处理</button>
-            {row.status==='accepted'&&row.task==='layering'&&!row.guidance_id&&
+            {manager&&row.status==='accepted'&&row.task==='layering'&&!row.guidance_id&&
               data.versions.some(item=>item.id===row.applied_revision&&item.reviewed_at)&&
               <button className="button secondary small" onClick={()=>run(async()=>{
                 const refs=await Promise.all(row.body.evidence_ids.map(id=>api(root+'/evidence/'+id)))
@@ -106,11 +108,11 @@ export default function Reviews({project,data,version,selectedRefs,reviewable,ru
                 if (!cases.length) throw new Error('没有可关联的案例证据。')
                 setGuidance({row,cases})
               })}>发布通用指导</button>}
-            {row.guidance_id&&<button className="text-button" onClick={()=>setGuidance({row,withdraw:true})}>撤回通用指导</button>}
+            {manager&&row.guidance_id&&<button className="text-button" onClick={()=>setGuidance({row,withdraw:true})}>撤回通用指导</button>}
           </div>}
         </article>)}</div>}
     </section>
-    {resolve&&<Modal title="记录意见处理" onClose={()=>setResolve(null)}><form className="dialog-form" onSubmit={event=>{
+    {resolve&&data.opinions.some(row=>row.id===resolve.id&&(manager||!row.guidance_id))&&<Modal title="记录意见处理" onClose={()=>setResolve(null)}><form className="dialog-form" onSubmit={event=>{
       event.preventDefault();const values=Object.fromEntries(new FormData(event.currentTarget))
       run(async()=>{await api(root+'/opinions/'+resolve.id,{method:'PATCH',body:{...values,applied_revision_id:values.applied_revision_id||null}})
         setResolve(null);await refresh()},'处理记录已保存。')
@@ -122,7 +124,7 @@ export default function Reviews({project,data,version,selectedRefs,reviewable,ru
           {stageName[item.stage]} · {versionName(item)}</option>)}</select></Field>
       <button className="button primary">保存处理记录</button>
     </form></Modal>}
-    {guidance&&<Modal title={guidance.withdraw?'撤回通用指导':'发布通用指导'} onClose={()=>setGuidance(null)}>
+    {guidance&&manager&&<Modal title={guidance.withdraw?'撤回通用指导':'发布通用指导'} onClose={()=>setGuidance(null)}>
       <form className="dialog-form" onSubmit={event=>{
         event.preventDefault(); const body=Object.fromEntries(new FormData(event.currentTarget))
         run(async()=>{

@@ -32,8 +32,8 @@ export function SchemePreview({schemePreview,schemeMessage,versionSwitching,chai
       <div>
         <strong>当前稿保持不变</strong>
         <p>{schemePreview.reason || (chainAiPending?'AI 辅助归类结束后可采用为当前草稿。':schemePreview.saved
-          ? '采用后将回到该方案上次保存的版本。'
-          : '采用后生成新草稿，仍需单独确认基础稿。')}</p>
+          ? '采用后将回到该方案上次保存的版本，并将它设为全组当前稿。'
+          : '采用后生成全组当前稿，仍需单独确认基础稿。')}</p>
       </div>
       <button type="button" className="button primary small"
         disabled={Boolean(schemePreview.reason)||switchingScheme||versionSwitching||batchAction||chainAiPending}

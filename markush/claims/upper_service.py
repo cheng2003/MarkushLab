@@ -10,11 +10,13 @@ from markush.agents.layering import (
     layering_models,
     resolve_layering_model,
 )
+from markush.agents.model_policy import delivery_scope
 from markush.documents.pdf_quality import ocr_needs_vision_review
-from markush.projects.access import access, evidence_rows, scoped
+from markush.projects.access import action_access, evidence_rows, scoped
 from markush.storage import audit, decode, encode, enqueue, now, uid
 from .coverage import coverage_snapshot
-from .generalization import generalize_rules, load_rule_config
+from .dispatch import Dispatch
+from .generalization import generalize_rules
 from .review_policy import ReviewConflict, upper_prompt, validate_patent_guidance
 from .upper_layering import (
     case_claim_links,
@@ -40,9 +42,10 @@ def auto_support_ids(db, project, limit, approved_hash=None):
 
 
 def validate_upper_request(models, store, project, revision_id, user, requested_model=None):
-    provider = models.layering_provider(store.root)
     with store.connection() as db:
-        head = access(db, project, user)
+        db.execute("BEGIN")
+        head = action_access(db, project, user, "layer_draft")
+        provider = models.layering_provider(store.root)
         base = scoped(db, "revisions", project, revision_id)
         if head["head_id"] != base["id"] or base["stage"] != 1 or not base["reviewed_at"]:
             raise ReviewConflict("请从当前已确认的基础稿生成分层稿。")
@@ -65,7 +68,7 @@ def validate_upper_request(models, store, project, revision_id, user, requested_
 
 
 def queue_upper_layering(store, project, body, user, *, models, job_kind):
-    _, base, _, _, _, approved_hash = validate_upper_request(
+    provider, base, rules, _, approved, approved_hash = validate_upper_request(
         models,
         store,
         project,
@@ -73,12 +76,17 @@ def queue_upper_layering(store, project, body, user, *, models, job_kind):
         user,
         requested_model=body.model,
     )
-    with store.connection() as db:
-        if not upper_case_ids(db, project, approved_hash):
-            raise ReviewConflict("还没有可用的参考案例页。请上传参考专利并等解析完成。")
-    payload = {"model": body.model, "actor": user["id"], "batch_id": base["batch_id"], "allow_external": True}
+    evidence, dispatch = _upper_evidence(
+        store, project, upper_candidates(rules), provider, approved, approved_hash,
+        base=base, user=user, models=models, before_send=None,
+    )
+    payload = {
+        "model": _upper_model(provider, body.model, evidence.image_refs),
+        "actor": user["id"], "batch_id": base["batch_id"], "allow_external": True,
+        "provider": provider, "materials": dispatch.signature,
+    }
     with store.connection(write=True) as db:
-        access(db, project, user)
+        dispatch.validate(db)
         key = "upper:" + base["id"]
         existing = db.execute(
             "SELECT id,status FROM jobs WHERE project_id=? AND request_key=?",
@@ -102,10 +110,12 @@ class _UpperEvidence:
     image_refs: list
     paired_case_ids: set
     claim_reasons: dict
+    image_sources: dict
 
 
-def _upper_evidence(store, project, candidates, provider, approved, approved_hash):
+def _upper_evidence(store, project, candidates, provider, approved, approved_hash, *, base, user, models, before_send):
     with store.connection() as db:
+        db.execute("BEGIN")
         case_ids = upper_case_ids(db, project, approved_hash, candidates=candidates)
         if not case_ids:
             raise ReviewConflict("还没有可用的参考案例页。请上传参考专利并等解析完成。")
@@ -143,29 +153,40 @@ def _upper_evidence(store, project, candidates, provider, approved, approved_has
             ): f"借鉴参考专利中{evidence_labels[child]}引用{evidence_labels[parent]}的从属写法。"
             for parent, child in claim_pairs
         }
-    return _UpperEvidence(prompt_refs, claim_links, image_refs, paired_case_ids, claim_reasons)
+        dispatch = Dispatch.capture(
+            db, store, project, user, "upper_layering", base,
+            scoped(db, "batches", project, base["batch_id"]), prompt_refs,
+            approval=models.approved_documents if provider == "deepseek" else None,
+            image_refs=image_refs, before_send=before_send,
+        )
+    return _UpperEvidence(prompt_refs, claim_links, image_refs, paired_case_ids, claim_reasons,
+                          dict(dispatch.image_sources)), dispatch
+
+
+def _upper_model(provider, model, image_refs):
+    if not model and provider == "workbuddy_sdk":
+        model = layering_models.configured_default(vision=bool(image_refs))
+    return resolve_layering_model(provider, model)
 
 
 def _upper_summary(
-    store, rules, candidates, evidence, *, partial_base, provider, model, models, report, before_send
+    store, rules, candidates, evidence, *, partial_base, provider, model, models, report, before_send, rule_config
 ):
     image_refs = evidence.image_refs
-    requested_model = model or (
-        layering_models.configured_default(vision=bool(image_refs)) if provider == "workbuddy_sdk" else None
-    )
-    chosen_model = resolve_layering_model(provider, requested_model)
+    chosen_model = _upper_model(provider, model, image_refs)
     source = provider
     images, definitions = [], []
     raw_guidance = None
     usable_case_ids = set()
     notice = ""
-    rule_config = load_rule_config(store.root)
     pre_generalization = generalize_rules(rules, (), rule_config=rule_config)
     has_variables = any(grp.get("variables") for grp in pre_generalization.get("groups", ()))
     if candidates or has_variables:
         report("正在准备参考案例页图与提示词", completed=2, total=4)
         if chosen_model in layering_models.VISION_MODELS:
-            images = case_images(store, image_refs)
+            images = case_images(store, image_refs, expected=evidence.image_sources)
+            if any(image["case_id"] not in {ref["id"] for ref in image_refs} for image in images):
+                raise ReviewConflict("案例页图与本次证据不一致，请重新确认。")
         on_wait = lambda ahead: report(f"排队等待 AI 通道（前方 {ahead} 个任务）", completed=2, total=4)
         report("正在调用模型归纳上位定义", completed=3, total=4)
         model_request_failed = False
@@ -176,6 +197,7 @@ def _upper_summary(
                 images,
                 evidence.claim_links,
                 generalization=pre_generalization,
+                include_titles=provider in ("workbuddy_api", "workbuddy_sdk"),
             )
             usable_case_ids = usable_ids
             if usable_ids:
@@ -211,6 +233,7 @@ def _upper_summary(
                 images,
                 evidence.claim_links,
                 generalization=pre_generalization,
+                include_titles=provider in ("workbuddy_api", "workbuddy_sdk"),
             )
             usable_case_ids = usable_ids
             if usable_ids:
@@ -290,17 +313,13 @@ def _upper_summary(
     return summary, source
 
 
-def _save_upper(store, project, user, base, summary, source, packet, *, report, before_send):
+def _save_upper(store, project, user, base, summary, source, packet, *, report, dispatch):
     evidence_ids = summary["evidence_ids"]
     identifier, packet_id = uid(), uid()
     report("正在保存上位分层草稿", completed=4, total=4)
-    if before_send and not before_send():
-        raise ReviewConflict("分层授权已失效，请重新确认。")
+    dispatch.check()
     with store.connection(write=True) as db:
-        head = access(db, project, user)
-        if head["head_id"] != base["id"]:
-            raise ReviewConflict("基础稿已更新，请从当前版本重新生成。")
-        evidence_rows(db, project, evidence_ids)
+        dispatch.validate(db)
         db.execute(
             "INSERT INTO packets VALUES(?,?,?,?,?,?)",
             (packet_id, project, "upper_layering", base["id"], encode(packet), now()),
@@ -315,7 +334,7 @@ def _save_upper(store, project, user, base, summary, source, packet, *, report, 
 
 
 def execute_upper_layering(
-    store, project, revision_id, user, *, model=None, progress=None, before_send=None, models=None
+    store, project, revision_id, user, *, model=None, progress=None, before_send=None, models=None, queued=None
 ):
     models = models or LayeringGateway()
     report = progress or (lambda *args, **kwargs: None)
@@ -330,24 +349,31 @@ def execute_upper_layering(
     )
     report("正在提取本案上位候选骨架", completed=1, total=4)
     candidates = upper_candidates(rules)
-    evidence = _upper_evidence(store, project, candidates, provider, approved, approved_hash)
-    summary, source = _upper_summary(
-        store,
-        rules,
-        candidates,
-        evidence,
-        partial_base=partial_base,
-        provider=provider,
-        model=model,
-        models=models,
-        report=report,
-        before_send=before_send,
+    evidence, dispatch = _upper_evidence(
+        store, project, candidates, provider, approved, approved_hash,
+        base=base, user=user, models=models, before_send=before_send,
     )
+    if queued is not None and (queued.get("provider") != provider or queued.get("materials") != dispatch.signature):
+        raise ReviewConflict("排队期间模型或材料已更新，请重新确认。")
+    with delivery_scope(dispatch.check):
+        summary, source = _upper_summary(
+            store,
+            rules,
+            candidates,
+            evidence,
+            partial_base=partial_base,
+            provider=provider,
+            model=model,
+            models=models,
+            report=report,
+            before_send=before_send,
+            rule_config=dispatch.rule_config,
+        )
     packet = {
         "evidence": evidence.refs,
         "case_claim_links": evidence.claim_links,
         "candidate_ids": [item["id"] for item in candidates],
     }
     return _save_upper(
-        store, project, user, base, summary, source, packet, report=report, before_send=before_send
+        store, project, user, base, summary, source, packet, report=report, dispatch=dispatch
     )

@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react'
-import {ChevronDown, FileText, Trash2, X, Folder, LogOut, Check, RotateCw} from 'lucide-react'
+import {ChevronDown, Users, FileText, Trash2, X, Folder, LogOut, Check, RotateCw} from 'lucide-react'
 import {api} from '../../services/api'
+import ProjectMembers from './ProjectMembers'
 import {Modal} from '../../components/WorkbenchUi'
 
 export function ProjectPicker({projects,project,choose,disabled,adding}){
@@ -42,7 +43,7 @@ export function ProjectPicker({projects,project,choose,disabled,adding}){
           value={filter} onChange={e=>setFilter(e.target.value)}/>
         <div className="pj-directory">{visible.map(p=><button type="button" className="list-link" key={p.id} aria-pressed={p.id===project}
           onClick={()=>{drawer.current.close();choose(p.id)}}>
-          <div><b>{p.name}</b><small>{tag(p)||p.owner} {p.role==='reviewer'?'审核人':''}</small></div>
+          <div><b>{p.name}</b><small>{tag(p)||p.owner} {p.can_manage===true?'可管理':p.can_manage===false?'协作成员':''}</small></div>
           {p.id===project&&<Check size={17}/>}
         </button>)}
           {!visible.length&&<p>没有找到匹配项目。</p>}</div>
@@ -53,6 +54,7 @@ export function ProjectPicker({projects,project,choose,disabled,adding}){
 
 export function ProjectMenu({user,project,open,onDelete,onLogout,manager,refresh,refreshing}) {
   const [menu,setMenu]=useState(false)
+  const [members,setMembers]=useState(false)
   const [deleting,setDeleting]=useState(false)
   const [busy,setBusy]=useState(false)
   const [problem,setProblem]=useState('')
@@ -73,12 +75,14 @@ export function ProjectMenu({user,project,open,onDelete,onLogout,manager,refresh
       onKeyDown={e=>{if(e.key==='Escape'){setMenu(false);button.current.focus()}}}>
       <button ref={button} className="v2-plain" aria-expanded={menu} onClick={()=>setMenu(!menu)}>项目管理 <ChevronDown size={14}/></button>
       {menu&&<div className="pj-pop">
-        <small>权限 · {user.admin?'管理员':manager?'IP 审核':'项目编辑'}</small>
+        <small>权限 · {manager?(user.admin?'管理员':'项目负责人'):'协作成员'}</small>
         <button onClick={()=>go('materials')}><FileText/>项目资料</button>
+        {manager&&<button onClick={()=>{setMenu(false);setMembers(true)}}><Users/>项目成员</button>}
         <button disabled={refreshing} onClick={()=>{setMenu(false);refresh()}}><RotateCw/>重新读取项目</button>
         {manager&&<button className="pj-danger" onClick={()=>{setMenu(false);setProblem('');setDeleting(true)}}><Trash2/>删除项目</button>}
       </div>}
     </div>
+    {members&&manager&&<ProjectMembers project={project} onClose={()=>setMembers(false)} onLogout={onLogout}/>}
     {deleting&&manager&&<Modal title="删除项目" pending={busy} onClose={()=>{if(!busy)setDeleting(false)}}>
       <form className="dialog-form" onSubmit={submit}>
         <p>确定删除「{project.name}」？项目将从工作台移除，共享案例将撤回，原始文件和记录仍会保留。</p>

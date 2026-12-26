@@ -25,7 +25,7 @@ from markush.storage import audit, decode, encode, enqueue, now, save_revision, 
 from markush.formulas.total_formula import ALIGNMENT_VERSION
 from markush.claims.coverage import calculate
 from markush.jobs.structures import enqueue_total_formula
-from markush.projects.access import action_access, access, scoped
+from markush.projects.access import action_access, access, scoped, stable_read
 from markush.revisions.queries import check_review_text, validation_summary, revision_scheme, stage1_scheme_tracks
 from markush.exports.delivery import word_attachment
 
@@ -384,7 +384,7 @@ def formula_router(store, worker, current, assessments, checked_draft_docx=None)
 
     @api.get("/api/projects/{project}/revisions/{revision}/total-formula")
     def view_total_formula(project: str, revision: str, assisted: bool = False, user=Depends(current)):
-        with store.connection() as db:
+        def read(db):
             access(db, project, user)
             base = scoped(db, "revisions", project, revision)
             job = total_formula_job(db, project, revision, assisted)
@@ -406,14 +406,21 @@ def formula_router(store, worker, current, assessments, checked_draft_docx=None)
                 # A non-match is a final result too. Bind it to the exact search
                 # so an older response cannot replace a new search on this draft.
                 candidate = {**candidate, "job_id": job["id"]}
-                if assisted and candidate.get("message") == "模型给出的骨架或连接位无法通过本地核对。":
-                    return {**candidate, "message": "模型已返回骨架，但该次本地核对抛出异常。旧版未保留具体原因。"}
                 layout = candidate.get("candidate_layout") if assisted else None
-                if layout and candidate.get("diagnostic", {}).get("code") == "invalid_core":
+                if assisted and candidate.get("message") == "模型给出的骨架或连接位无法通过本地核对。":
+                    candidate["message"] = "模型已返回骨架，但该次本地核对抛出异常。旧版未保留具体原因。"
+                elif layout and candidate.get("diagnostic", {}).get("code") == "invalid_core":
                     error = stage1_assist.invalid_core_error(layout["core"])
-                    return {**candidate, **stage1_assist.rejected(error.code, str(error))}
-                return {**candidate, "model_reason": "no_verified_formula"} if not assisted else candidate
+                    candidate.update(stage1_assist.rejected(error.code, str(error)))
+                if not assisted:
+                    candidate["model_reason"] = "no_verified_formula"
+                return base, job, None, candidate
             batch = scoped(db, "batches", project, base["batch_id"])
+            return base, job, batch, candidate
+
+        base, job, batch, candidate = stable_read(store, read)
+        if batch is None:
+            return candidate
         # Authorize and read the current job/locks on every GET. Key the expensive part
         # by the exact project, revision, job contents, inputs and chemistry policy.
         key = (job["kind"], ALIGNMENT_VERSION, assessment_identity(base, job, batch["records"])[2])
@@ -428,8 +435,7 @@ def formula_router(store, worker, current, assessments, checked_draft_docx=None)
 
     @api.get("/api/projects/{project}/revisions/{revision}/total-formula/designs/{identifier}")
     def preview_design(project: str, revision: str, identifier: str, job_id: str, user=Depends(current)):
-        with store.connection() as db:
-            snapshot = selected_design(db, project, revision, user, job_id, identifier)
+        snapshot = stable_read(store, lambda db: selected_design(db, project, revision, user, job_id, identifier))
         outcome, draft, blocked, token = review_design(snapshot, job_id, identifier, project, user["id"])
         _, rules, alignment, _ = snapshot
         return {"preview": token, "blocked": blocked, "title": rules["title"], "scheme": rules["scheme"],
@@ -440,8 +446,7 @@ def formula_router(store, worker, current, assessments, checked_draft_docx=None)
 
     @api.post("/api/projects/{project}/revisions/{revision}/total-formula/designs/{identifier}")
     def apply_design(project: str, revision: str, identifier: str, body: c.DesignSelection, user=Depends(current)):
-        with store.connection() as db:
-            snapshot = selected_design(db, project, revision, user, body.job_id, identifier)
+        snapshot = stable_read(store, lambda db: selected_design(db, project, revision, user, body.job_id, identifier))
         outcome, _, blocked, token = review_design(snapshot, body.job_id, identifier, project, user["id"])
         if blocked or not hmac.compare_digest(token, body.preview):
             raise HTTPException(409, blocked or "候选内容已变化，请重新预览。")
@@ -456,6 +461,7 @@ def formula_router(store, worker, current, assessments, checked_draft_docx=None)
     @api.post("/api/projects/{project}/stage1-scheme/switch")
     def switch_stage1_scheme(project: str, body: c.SchemeSwitch, user=Depends(current)):
         with store.connection() as db:
+            db.execute("BEGIN")
             current_project = access(db, project, user)
             batch_id = current_project["batch_id"]
             head_id = current_project["head_id"]
@@ -539,6 +545,7 @@ def formula_router(store, worker, current, assessments, checked_draft_docx=None)
                            total_job: str | None = None,
                            user=Depends(current)):
         with store.connection() as db:
+            db.execute("BEGIN")
             if confirm:
                 action_access(db, project, user, "review")
                 check_review_text(db, project, scoped(db, "revisions", project, revision))
@@ -573,6 +580,7 @@ def formula_router(store, worker, current, assessments, checked_draft_docx=None)
                            image_fallback: bool = False,
                            user=Depends(current)):
         with store.connection() as db:
+            db.execute("BEGIN")
             p = dict(access(db, project, user))
             base = scoped(db, "revisions", project, revision)
             batch = scoped(db, "batches", project, base["batch_id"])

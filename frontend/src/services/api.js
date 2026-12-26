@@ -2,17 +2,36 @@
 // have separate lifetimes. Lost connections still fall back to server expiry.
 const tickets = new Map()
 
+// Per document, never shared between tabs. The server authenticates the cookie
+// and uses this optional header only to reject a changed account.
+let workspaceSession = null
+export function bindWorkspaceActor(actor) {
+  // A second login by the same person is still a new editing session.
+  workspaceSession = actor ? { actor } : null
+}
+
+export function captureWorkspaceSession() {
+  const session = workspaceSession
+  return () => session !== null && session === workspaceSession
+}
+
+export function workspaceHeaders() {
+  return workspaceSession ? { 'X-Markush-Actor': workspaceSession.actor } : {}
+}
+
 function rememberTicket(path, id) {
   const project = path.match(/^\/projects\/[^/?]+(?=\/)/)?.[0]
   if (!project || !id) return
-  tickets.set(id, project)
+  tickets.set(id, {project, session:workspaceSession})
   setTimeout(()=>tickets.delete(id), 900000)
 }
 
 export function discardTicket(id) {
-  const project = tickets.get(id)
-  if (!project) return
+  const ticket = tickets.get(id)
+  if (!ticket) return
   tickets.delete(id)
+  const {project,session} = ticket
+  if (session !== workspaceSession) return
   api(project+'/previews/discard',{method:'POST',body:{preview_id:id},keepalive:true}).catch(()=>{})
 }
 
@@ -23,13 +42,17 @@ if (typeof window!=='undefined') window.addEventListener('pagehide', event=>{
 export async function api(path, { method = 'GET', body, signal, previewId, keepalive, cache } = {}) {
   // Never send a discard for a save that may have already reached the server.
   if (method==='POST' && body?.preview_id && /\/apply(?:\?|$)/.test(path)) tickets.delete(body.preview_id)
-  const headers = method === 'GET' ? {} : { 'X-Markush-Request': '1' }
+  const session = workspaceSession
+  const headers = workspaceHeaders()
+  if (method !== 'GET') headers['X-Markush-Request'] = '1'
   if (previewId) headers['X-Markush-Preview'] = previewId
   if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json'
   const response = await fetch('/api' + path, {
     method, headers, signal, keepalive, cache, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
   })
   const data = await response.json().catch(() => ({}))
+  // Do not hand old results or errors to a different login in this tab.
+  if (session && session !== workspaceSession) throw new DOMException('登录状态已变化。', 'AbortError')
   if (!response.ok) {
     const detail = Array.isArray(data.detail) ? data.detail.map(item => item.msg).join('；') : data.detail
     const message = typeof detail === 'string' ? detail : detail?.message

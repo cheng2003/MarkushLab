@@ -71,7 +71,7 @@ export default function LayerSetup({data,version,go,preferences,setPreferences,f
       {data.layering_auto&&<option value="claims">权利要求分层建议</option>}
     </select></Field>
     {upper?<p>根据基础稿取值自动检索参考页，提出上位类别。可单独导出实施方案，正式分层稿需另行撰写或采纳。</p>:
-      <><p>{refs.length?'使用本次勾选的条款。':'未勾选条款时，自动检索案例与本案依据。'}建议需审核人采纳后另存。</p>
+      <><p>{refs.length?'使用本次勾选的条款。':'未勾选条款时，自动检索案例与本案依据。'}采纳建议后会另存新稿。</p>
         <Field label="分层撰写要求（选填）"><textarea rows={4} maxLength={1600} value={question} disabled={busy}
           placeholder="说明希望保留的范围和从属项的限定顺序" onChange={e=>change({question:e.target.value})}/></Field></>}
     {models.length>0&&<details><summary>模型设置{model&&' · '+(models.find(m=>m.id===model)?.name||'已选择')}</summary><Field label="分层模型"><select value={model} disabled={busy} onChange={e=>change({model:e.target.value})}>

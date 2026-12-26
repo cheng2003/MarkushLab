@@ -148,6 +148,7 @@ def claim_parts(db, project):
     rows = db.execute("""
         SELECT e.document_id,e.page,e.excerpt,e.text_source,d.title,d.sha256
         FROM documents d JOIN evidence e ON e.document_id=d.id
+        JOIN projects p ON p.id=d.project_id AND p.deleted_at IS NULL
         WHERE (d.project_id=? OR d.shared=1) AND d.kind='case' AND d.status='ready'
           AND e.superseded=0 AND e.text_source IN ('pdf','ocr','llm_ocr','embedded_ocr')
         ORDER BY (d.project_id=?) DESC,d.rowid DESC,e.page,e.rowid

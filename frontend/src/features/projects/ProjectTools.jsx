@@ -1,9 +1,13 @@
+import WordLink from '../../components/WordLink'
+import {VersionRecord,versionNumber} from '../revisions/VersionRecord'
+import {RestoreNotice,canRestore,checkCurrent} from '../revisions/RestoreNotice'
 import { reviewLabel } from '../../app/workspaceStatus'
 import React,{Suspense,useCallback,useEffect,useRef,useState} from 'react'
 import '../claims/writing/writingStages.css'
 import {ArrowLeft} from 'lucide-react'
 import {api,revisionWordUrl,dateTime} from '../../services/api'
 import {Badge,Busy,Empty,Modal} from '../../components/WorkbenchUi'
+import {useWorkspaceGuard} from '../../components/useWorkspaceGuard'
 import StructureTools from '../formulas/StructureTools'
 import Materials from '../documents/Materials'
 import Reviews from '../claims/Reviews'
@@ -36,11 +40,10 @@ function versionLabel(v,byId){
 }
 
 function versionStamp(v,versions){
-  const number=versions.length-versions.findIndex(item=>item.id===v.id)
-  return draftNames[v.stage]+' · '+dateTime(v.created)+' · 第 '+number+' 版'
+  return draftNames[v.stage]+' · '+dateTime(v.created)+' · '+versionNumber(versions,v.id)
 }
 
-function VersionList({data,onSelect,filter}){
+function VersionList({data,onSelect,filter,actor}){
   const byId=new Map(data.versions.map(v=>[v.id,v]))
   const sources=filter==='sources'
   const versions=sources?data.versions.filter(v=>v.batch_id===data.batch?.id&&v.stage<=2&&v.reviewed_at):
@@ -53,23 +56,24 @@ function VersionList({data,onSelect,filter}){
           '历史稿只读。确认恢复后才会另存一版并重新核算。'}</p></div>
     </div>
     {!versions.length&&<Empty title={sources?'当前批次暂无已确认的基础稿或分层稿':filter?'暂无'+draftNames[filter]+'历史版本':'尚无草稿版本'}/>}
-    {versions.map(v=><button key={v.id} className="list-link" data-version={v.id} disabled={v.stage>1&&!data.layering_enabled}
+    {versions.map(v=><button key={v.id} className="list-link" data-version={v.id} disabled={v.stage===2&&!data.layering_enabled}
       onClick={()=>onSelect(v)}>
       <div><strong>{versionLabel(v,byId)}</strong><small>{versionStamp(v,data.versions)}
-        {v.stage>1&&!data.layering_enabled&&' · 当前账号未开放'}
+        {v.stage===2&&!data.layering_enabled&&' · 当前账号未开放'}
         {v.batch_id!==data.batch?.id?' · 历史批次':''}</small></div>
       <div className="chips">
         {v.id===data.project.head_id&&<Badge tone="good">当前</Badge>}
         <Badge tone={!v.reviewed_at?'':v.stage===1&&(v.reviewed_with_differences||v.validation_status!=='verified')?'warn':'good'}>
           {reviewLabel(v)}
         </Badge>
+        <VersionRecord revision={v} versions={data.versions} actor={actor} history/>
         {data.layering_enabled&&upper.has(v.id)&&<Badge tone="good">含分层稿</Badge>}
       </div>
     </button>)}
   </section>
 }
 
-function DraftExport({version,root}){
+function DraftExport({version,root,data,actor}){
   const {revision,job,layering_draft:draft}=version
   if(waiting(job))return <Busy>正在核算当前稿…</Busy>
   if(!job?.result||!draft?.body?.length)return <div role="alert" className="alert warn">
@@ -77,8 +81,8 @@ function DraftExport({version,root}){
   </div>
   return <section className="panel layer-workspace">
     <div className="panel-head">
-      <div><h2>{revision.title}</h2><p>{draftNames[revision.stage]} · {revision.reviewed_at?'已审核':'待审核'} · 导出本版完整权利要求及结构图</p></div>
-      <a className="button primary small" href={revisionWordUrl(root,revision.id)}>导出{draftNames[revision.stage]} Word</a>
+      <div><h2>{revision.title}</h2><p>{draftNames[revision.stage]} · {reviewLabel(revision)} · 导出本版完整权利要求及结构图</p><VersionRecord revision={revision} versions={data.versions} actor={actor}/></div>
+      <WordLink className="button primary small" href={revisionWordUrl(root,revision.id)}>导出{draftNames[revision.stage]} Word</WordLink>
     </div>
     <div className="panel-padding"><DraftDetails draft={draft}/></div>
   </section>
@@ -86,7 +90,7 @@ function DraftExport({version,root}){
 
 // Only these tools need opinions, document jobs and the full project history.
 // Never substitute the current revision when a requested historical read fails.
-export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,phase,approvalTarget,previewCache,setProgress,selected,filter,actions,workspace,tools,manager,close,open,refs,setRefs,primary}){
+export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,phase,approvalTarget,previewCache,setProgress,selected,filter,actions,workspace,tools,close,open,refs,setRefs,primary}){
   const {root,state,refresh:sync,onLogout}=workspace
   const project=state.project.id
   const {StructureEditor,EditorErrorBoundary}=tools
@@ -102,6 +106,7 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
   const serial=useRef(0)
   const live=useRef(true)
   const view=['materials','history'].includes(tool)?null:selected||state.project.head_id
+  const active=useWorkspaceGuard(JSON.stringify([root,state.project.batch_id,state.project.head_id,view]))
   const version=snapshot?.revision.id===view?snapshot:null
   const old=selected&&selected!==state.project.head_id
   const read=useCallback(async(reload=false,signal)=>{
@@ -117,7 +122,9 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
         return
       }
       const meta=next.versions.find(v=>v.id===view)
-      if(view&&(!meta||meta.stage!==1&&!next.layering_enabled))throw new Error('无法访问所选版本，请返回项目版本重新选择。')
+      const priorSource=tool==='prior'&&!selected&&meta?.id===next.project.head_id&&meta?.reviewed_at
+      if((view&&!meta)||(!next.layering_enabled&&(meta?.stage===2&&!priorSource||tool==='layers'||tool==='opinions')))
+        throw new Error('无法访问所选版本，请返回项目版本重新选择。')
       const current=view?await api(root+'/revisions/'+view,{signal}):null
       if(!valid())return
       if(view&&(current.revision.project_id!==project||current.revision.id!==view||current.revision.batch_id!==meta.batch_id||current.revision.stage!==meta.stage))
@@ -131,7 +138,7 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
         else setError(old?'历史版本加载失败。'+e.message:e.message)
       }
     }
-  },[root,project,view,state.project.head_id,state.project.batch_id,state.version?.revision.stage,state.version?.revision.reviewed_at,old,selected,sync,onLogout])
+  },[root,project,view,state.project.head_id,state.project.batch_id,state.version?.revision.stage,state.version?.revision.reviewed_at,old,selected,tool,sync,onLogout])
   useEffect(()=>{
     live.current=true
     read()
@@ -167,8 +174,8 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
     open(v.stage===3?'prior':v.stage===2?'layers':'approval',v.id===data.project.head_id?null:v.id,v.stage)
   }
   function requestRestore(target){
-    if(target.batch_id===data.batch?.id&&target.id!==data.project.head_id)
-      setRestore({target,expected:data.project.head_id})
+    if(!error&&canRestore(data,target)&&state.version?.revision.id===data.project.head_id)
+      setRestore({target:data.versions.find(item=>item.id===target.id),current:state.version,expected:data.project.head_id})
   }
   // Freeze the old document between the write receipt and a verified read.
   // A retry after a failed read must never issue another restore.
@@ -185,19 +192,22 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
     setSaving(true)
     try{
       const {target,expected}=restore
+      if(data.project.head_id!==expected||!canRestore(data,target))throw new Error('当前稿或可用阶段已变化，请重新读取项目。')
+      await checkCurrent(root,restore.current)
+      if(!active())return
       const saved=await restoreRevision(root,target.id,expected,restore.keep)
-      if(!live.current)return
+      if(!active())return
       setRestore(null)
       await loadHead({id:saved.revision_id,step:target.stage===1?'check':'scope'})
     }catch(e){setRestore(prev=>({...prev,error:e.message}))}
     finally{setSaving(false)}
   }
   const shared={evidenceEdits,onEvidenceSaved,project,data,version,phase,previewCache,setProgress,actor:workspace.actor,modelEnabled:workspace.modelEnabled,
-    go:step=>workspace.navigate({step}),selectedRefs:refs,setSelectedRefs:setRefs,reviewable:manager,run,refresh,
+    go:step=>workspace.navigate({step}),selectedRefs:refs,setSelectedRefs:setRefs,run,refresh,
     openEditor:(value,onSave,options)=>setEditing({value,onSave,options}),
-    onRestore:requestRestore,
+    onRestore:!old&&data?.versions.some(v=>v.id===version?.revision.parent_id&&canRestore(data,v))?requestRestore:undefined,
     onStructure:()=>open('approval',selected,version?.revision.stage),
-    afterReview:data?.layering_enabled&&approvalTarget===3&&tool==='approval'&&!selected&&version?.revision.stage<3
+    afterReview:approvalTarget===3&&tool==='approval'&&!selected&&version?.revision.stage<3
       ?()=>open('prior'):undefined,
     onLayering:data?.layering_enabled?()=>open('layers',selected):undefined}
   const blocked=!data||data.project.head_id!==state.project.head_id||!!view&&!version
@@ -219,7 +229,8 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
       {primary&&tool==='layers'&&phase==='scope'&&data?.layering_enabled&&version?.revision.stage===1&&!old&&
         <button className="button secondary small" onClick={()=>{close();workspace.refresh('scope')}}>查看基础稿范围概括</button>}
       {old&&<Badge tone="warn">历史稿 · 只读</Badge>}
-      {old&&version&&version.revision.batch_id===data?.batch?.id&&
+      {old&&version?.revision.stage===1&&!error&&<VersionRecord revision={version.revision} versions={data.versions} actor={workspace.actor}/>}
+      {old&&version&&!error&&canRestore(data,version.revision)&&
         <button className="button secondary small" onClick={()=>requestRestore(version.revision)}>{version.revision.stage===1?'按此版恢复为新版本':'恢复为此版本'}</button>}
       {actions}
       {task&&<Busy>{task.progress}</Busy>}
@@ -227,10 +238,10 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
     {message&&<div className={'alert '+message.type} role="status">{message.text}</div>}
     {error?<div className="alert error" role="alert">{error}<button className="text-button" onClick={()=>read(!old)}>重试</button></div>
     :blocked?<Busy>{old?'正在打开历史稿…':'正在读取项目与版本…'}</Busy>
-    :tool==='history'?<VersionList data={data} filter={filter} onSelect={showVersion}/>
+    :tool==='history'?<VersionList data={data} actor={workspace.actor} filter={filter} onSelect={showVersion}/>
     :tool==='materials'?<Materials {...shared}/>
     :tool==='opinions'?<Reviews {...shared} onMaterials={()=>open('materials')}/>
-    :tool==='draft'?<DraftExport {...{version,root}}/>
+    :tool==='draft'?<DraftExport {...{version,root,data}} actor={workspace.actor}/>
     :tool==='layers'?<Layering {...shared}/>
     :tool==='prior'?<PriorArt {...shared}/>
     :<div className="stage1-main pj-chemistry"><StructureTools {...shared} mode={tool==='scaffold'?'rules':tool}
@@ -238,9 +249,11 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
       direct={['variables','limits'].includes(tool)?{group,close,title:titles[tool]}:null}
       initialLine={old?null:workspace.decision?.line??workspace.cursor?.line} decision={workspace.decision} onSaved={saved}/></div>}
     {restore&&<Modal title="恢复历史版本" pending={saving} onClose={()=>{if(!saving)setRestore(null)}}>
-      <div className="dialog-form"><p>将「{versionLabel(restore.target,new Map(data.versions.map(v=>[v.id,v])))}」的结构和规则恢复为新版本，重新核算。当前稿会保留。</p><p>{versionStamp(restore.target,data.versions)} · {reviewLabel(restore.target)}</p>
+      <div className="dialog-form">
+        <RestoreNotice actorLabel={workspace.actorLabel} versions={data.versions} target={restore.target} current={restore.current.revision}/>
+        <p>来源「{versionLabel(restore.target,new Map(data.versions.map(v=>[v.id,v])))}」 · {versionStamp(restore.target,data.versions)} · {reviewLabel(restore.target)}</p>
         {restore.target.stage===1&&<><p>拆分示例和排除记录随历史稿恢复，保留当前锁定。默认恢复历史稿的人工正文，冲突文字会单列待核对。</p>
-        <label><input type="checkbox" checked={!!restore.keep} onChange={e=>setRestore({...restore,keep:e.target.checked})}/> 改为沿用当前版本的人工正文</label></>}
+        <label><input type="checkbox" checked={!!restore.keep} onChange={e=>setRestore({...restore,keep:e.target.checked})}/> 改为沿用当前分支基础稿的人工正文</label></>}
       {restore.error&&<div role="alert" className="alert error">{restore.error}</div>}
         <div className="modal-footer"><button className="button secondary" disabled={saving} onClick={()=>setRestore(null)}>取消</button>
           <button className="button primary" disabled={saving} onClick={confirmRestore}>确认恢复</button></div>

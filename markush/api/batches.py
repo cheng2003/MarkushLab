@@ -6,17 +6,18 @@ from markush import contracts as c
 from markush.agents import scaffold_assist as stage1_assist
 from markush.agents.candidate_comparison import DEMO_CSV
 from markush.chemistry import import_csv, normalize_markush_smiles
-from markush.jobs.consent import LOCAL_DOCUMENT_JOBS, MODEL_JOBS
+from markush.jobs.consent import LOCAL_DOCUMENT_JOBS, MODEL_JOBS, local_document_payload
 from markush.projects.spreadsheet import import_xlsx
-from markush.storage import audit, decode, digest, encode, enqueue, now, uid
+from markush.storage import audit, decode, digest, encode, enqueue, now, revoke_inactive_drafts, uid
+from markush.api.formulas.drawing import drawing_read
 from markush.api.formulas.schemes import require_model_available, assisted_total_input
-from markush.projects.access import access, scoped
+from markush.projects.access import access, action_access, scoped
 from markush.revisions.queries import job_view
 
 
 def install_batches(api, store, worker, current):
     def activate_batch(db, project, filename, checksum, records, source_batch_id=None, draft_author=None,
-                       synthetic_demo=False, validate_only=False):
+                       demo_actor=None, validate_only=False):
         identifier = uid()
         db.execute("""INSERT INTO batches(id,project_id,filename,sha256,records,created,source_batch_id)
                       VALUES(?,?,?,?,?,?,?)""",
@@ -24,9 +25,12 @@ def install_batches(api, store, worker, current):
         db.execute("UPDATE projects SET batch_id=?,head_id=NULL WHERE id=?", (identifier, project))
         if validate_only:
             return {"batch_id": identifier, "job_id": None}
-        job = enqueue(db, project, "scaffolds", identifier,
-                      {"records": records, "draft_author": draft_author, "synthetic_demo": synthetic_demo},
-                      "scaffolds:" + identifier)
+        payload = {"records": records, "draft_author": draft_author, "synthetic_demo": bool(demo_actor)}
+        if demo_actor:
+            payload["demo_actor"] = demo_actor
+        job = enqueue(db, project, "scaffolds", identifier, payload, "scaffolds:" + identifier)
+        if draft_author:
+            audit(db, project, draft_author, "draft.request", job)
         return {"batch_id": identifier, "job_id": job}
 
     def save_batch(project, user, raw, filename, auto_draft, synthetic_demo=False, *, validate_only=False):
@@ -35,12 +39,12 @@ def install_batches(api, store, worker, current):
             raise HTTPException(415, "请上传 Excel（.xlsx）或 CSV 文件。旧版 .xls 请先另存为 .xlsx。")
         records = parser(raw, retain_unspecified=True)
         with store.connection(write=True) as db:
-            existing = access(db, project, user)
+            existing = action_access(db, project, user, "draft")
             if validate_only and existing["batch_id"]:
                 raise HTTPException(409, "项目已有输入。请新建项目，保留原批次和已保存方案。")
             result = activate_batch(db, project, filename[:180], digest(raw), records,
                                     draft_author=user["id"] if auto_draft else None,
-                                    synthetic_demo=synthetic_demo, validate_only=validate_only)
+                                    demo_actor=user["id"] if synthetic_demo else None, validate_only=validate_only)
             audit(db, project, user["id"], "batch.import", result["batch_id"])
         if result["job_id"]:
             worker.wake.set()
@@ -79,6 +83,8 @@ def install_batches(api, store, worker, current):
             original = db.execute("""SELECT json_extract(payload, '$.synthetic_demo') AS synthetic FROM jobs
                                      WHERE project_id=? AND request_key=?""", (project, "scaffolds:" + batch)).fetchone()
             payload = {"records": decode(source["records"]), "synthetic_demo": bool(original and original["synthetic"])}
+            if payload["synthetic_demo"]:
+                payload["demo_actor"] = user["id"]
             job = enqueue(db, project, "scaffolds", batch, payload, "scaffolds:" + batch + ":" + uid())
             audit(db, project, user["id"], "batch.recalculate_scaffolds", batch)
         worker.wake.set()
@@ -87,7 +93,7 @@ def install_batches(api, store, worker, current):
     @api.post("/api/projects/{project}/batches/{batch}/keep-unspecified-stereo", status_code=202)
     def keep_unspecified_stereo(project: str, batch: str, auto_draft: bool = False, user=Depends(current)):
         with store.connection(write=True) as db:
-            current_project = access(db, project, user)
+            current_project = action_access(db, project, user, "draft")
             source = scoped(db, "batches", project, batch)
             if current_project["batch_id"] != batch:
                 existing = db.execute("""SELECT b.id AS batch_id,j.id AS job_id FROM batches b
@@ -137,16 +143,17 @@ def install_batches(api, store, worker, current):
     @api.get("/api/projects/{project}/jobs/{job}")
     def job_status(project: str, job: str, user=Depends(current)):
         with store.connection() as db:
+            # A result published after membership loss cannot join an earlier access check.
+            db.execute("BEGIN")
             access(db, project, user)
-            return job_view(scoped(db, "jobs", project, job))
+            return job_view(scoped(db, "jobs", project, job), db=db)
 
     @api.get("/api/projects/{project}/jobs/{job}/drawing-fragments")
     def drawing_fragments(project: str, job: str, site: str | None = None, fragment: str | None = None,
                           identifier: str | None = None, user=Depends(current)):
         from markush.substituents.fragments.index import SCHEMA, fragment_index, select
 
-        with store.connection() as db:
-            current_project = access(db, project, user)
+        with drawing_read(store, project, user, access) as (db, current_project):
             task = scoped(db, "jobs", project, job)
             if task["kind"] != "stage1_draw":
                 raise HTTPException(404, "未找到手绘匹配任务。")
@@ -169,8 +176,7 @@ def install_batches(api, store, worker, current):
         from markush.substituents.fragments.index import saved_index, select
         from markush.revisions.decisions import decisions_for
 
-        with store.connection() as db:
-            current_project = access(db, project, user)
+        with drawing_read(store, project, user, access) as (db, current_project):
             row = scoped(db, "revisions", project, revision)
             if row["stage"] != 1:
                 raise HTTPException(409, "请从对应的基础稿核对取代基。")
@@ -196,8 +202,7 @@ def install_batches(api, store, worker, current):
     @api.get("/api/projects/{project}/jobs/{job}/drawing-diagnostics")
     def drawing_diagnostics(project: str, job: str, line: int | None = None, user=Depends(current)):
         from markush.revisions.decisions import decisions_for
-        with store.connection() as db:
-            access(db, project, user)
+        with drawing_read(store, project, user, access) as (db, _):
             task = scoped(db, "jobs", project, job)
             if task["kind"] != "stage1_draw":
                 raise HTTPException(404, "未找到手绘匹配任务。")
@@ -222,16 +227,21 @@ def install_batches(api, store, worker, current):
             row = scoped(db, "jobs", project, job)
             if row["status"] != "failed":
                 raise HTTPException(409, "仅失败任务可重新排队。")
+            if row["kind"] == "scaffolds":
+                if row["target"] != state["batch_id"]:
+                    raise HTTPException(409, "原始输入已变更，不能重试旧批次。")
+                revoke_inactive_drafts(db, job)
+                # Retrying a local calculation does not authorize a second model comparison.
+                db.execute("""UPDATE jobs SET payload=json_remove(payload,'$.synthetic_demo','$.demo_actor')
+                              WHERE id=? AND json_extract(payload,'$.synthetic_demo')""", (job,))
             if row["kind"]=="scaffolds" and (row["request_key"] or "").startswith("workspace:"):
                 from markush.formulas.designs.runs import identify, identities
                 batch = state["batch_id"]
-                if batch!=row["target"]:
-                    raise HTTPException(409, "原始输入已变更，不能重试旧批次。")
                 records = decode(scoped(db,"batches",project,batch)["records"])
                 if not identify(row,batch,records,identities(batch,records)):
                     raise HTTPException(409, "搜索条件已更新，请重新计算候选。")
             if row["kind"] in LOCAL_DOCUMENT_JOBS:
-                db.execute("UPDATE jobs SET payload=json_remove(payload,'$.allow_external','$.actor') WHERE id=?", (job,))
+                db.execute("UPDATE jobs SET payload=? WHERE id=?", (local_document_payload(row["payload"]), job))
             if row["kind"] == stage1_assist.JOB_KIND:
                 if decode(row["payload"]).get("refine"):
                     raise HTTPException(409, "请从当前通式重新确认发送调整要求。")

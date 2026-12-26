@@ -102,7 +102,9 @@ def test_end_to_end(tmp_path, monkeypatch):
         assert client.post(project + "/revisions", json=data).status_code == 409
         good(client.put(project + "/members", json={"username": "chemist", "role": "editor"}))
         login(client, "chemist")
-        assert client.post(project + f"/revisions/{first_id}/review", json={}).status_code == 403
+        # Membership permits confirmation, but never skips the difference check.
+        assert client.post(project + f"/revisions/{first_id}/review", json={}).status_code == 409
+        assert good(client.get(project))["versions"][0]["reviewed_by"] is None
         other = "/api/projects/" + good(client.post("/api/projects", json={"name": "其他申请"}))["id"]
         login(client, "reviewer")
         assert client.get(other).status_code == 404
@@ -143,10 +145,12 @@ def test_end_to_end(tmp_path, monkeypatch):
         good(client.post(project + f"/revisions/{second_id}/review", json={"note": "人工核对本案支持"}))
         data3 = {**data2, "parent_id": second_id, "stage": 3, "title": "现有技术对照", "prior_document_ids": [prior]}
         login(client, "chemist")
-        assert client.post(project + "/revisions", json=data3).status_code == 403
+        assert client.post(project + "/revisions", json={**data3, "prior_document_ids": []}).status_code == 400
         assert good(client.get(project))["project"]["head_id"] == second_id
-        login(client, "reviewer")
         third = good(client.post(project + "/revisions", json=data3))
+        assert good(client.get(project))["versions"][0]["author"] == good(client.get("/api/me"))["id"]
+        login(client, "reviewer")
+        assert client.post(project + "/revisions", json=data3).status_code == 409
         compared = wait_job(client, project, third["job_id"])
         assert compared["prior_comparison"][0]["matches"][0]["evidence_id"] == direct
         assert compared["prior_comparison"][1]["matches"] == []

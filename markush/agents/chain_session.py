@@ -3,6 +3,7 @@ from contextlib import contextmanager, ExitStack
 from time import monotonic
 
 from . import ai_preview
+from .model_policy import check_delivery
 from .providers import workbuddy_sdk as sdk
 
 
@@ -21,12 +22,13 @@ class _Channel:
         self.task = sdk.TaskSession(sdk._next_key(self._keys), "chain")
         self._stack.callback(self.task.close)
 
-    def complete(self, prompt, *, deadline, timeout, **_):
+    def complete(self, prompt, *, deadline, timeout, before_send=None, **_):
         end = min(monotonic()+timeout, deadline)
         try:
             if not self.task:
                 self.start(end)
-            output, meta = self.task.request(prompt, None, end)
+            check_delivery()
+            output, meta = self.task.request(prompt, None, end, before_send=before_send)
             return output, {**meta, "queue_ms": self.queue_ms if self.task.turn == 1 else 0}
         except OSError:
             raise sdk.WorkBuddySDKError("当前轮次未在时限内完成。") from None

@@ -273,7 +273,8 @@ def test_switch_protects_exclusions_and_explicit_restore_recovers_each_snapshot(
     assert reopened["excluded_ids"] == ["C"] and reopened["undoable_ids"] == ["A"]
 
 
-def test_restoration_across_stages_keeps_parent_and_reads_target_teaching(project_client):
+def test_restoration_across_stages_keeps_parent_and_reads_target_teaching(project_client, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
     client, root, path, _, core = batch(project_client)
     body, trial = start(client, root, path, core=core)
     chosen = selected(trial, "A", "R56=[H][*:2]")

@@ -1,5 +1,6 @@
 """Local calculations and explicit scaffold-to-draft and draft-to-search transitions."""
 from markush.agents.candidate_comparison import assess_candidates, compare_demo
+from markush.agents.model_policy import delivery_scope
 from markush.chemistry import coverage, decompose
 from markush.contracts import Revision
 from markush.formulas.total_formula import ALIGNMENT_VERSION, checked_total_candidate, formula_metrics, same_formula
@@ -71,7 +72,11 @@ def verified_formula_for_input(db, job, records):
     return None
 
 
-def scaffold_candidates(payload, progress, propose, calculate, *, previous=None):
+class _DemoInterrupted(Exception):
+    """Keep the locally calculated candidates when only the optional comparison stops."""
+
+
+def scaffold_candidates(payload, progress, propose, calculate, *, previous=None, allow_demo=None):
     progress("沿用同批分组，继续核对整批通式" if previous else "正在提取通式与取代基")
     candidates = previous["candidates"] if previous else propose(payload["records"], progress=progress)
     if not previous and any(candidate.get("alternatives") for candidate in candidates):
@@ -93,8 +98,18 @@ def scaffold_candidates(payload, progress, propose, calculate, *, previous=None)
                                    notes=["部分候选未能核算，保留初始分组。"])
         if payload.get("design"):
             result["design"] = payload["design"]
-    if payload.get("synthetic_demo"):
-        result["comparison"] = compare_demo(payload["records"], candidates, progress)
+    if payload.get("synthetic_demo") and allow_demo:
+        def check_demo():
+            if not allow_demo():
+                raise _DemoInterrupted()
+
+        try:
+            with delivery_scope(check_demo):
+                comparison = compare_demo(payload["records"], candidates, progress)
+                check_demo()
+                result["comparison"] = comparison
+        except _DemoInterrupted:
+            pass
     return result
 
 
@@ -150,12 +165,6 @@ def local_job(kind, payload, progress, calculate):
 
 def follow_up(db, row, payload, result):
     """Schedule dependent work only while publishing the original result."""
-    if row["kind"] == "scaffolds" and payload.get("draft_author"):
-        project = db.execute("SELECT batch_id,head_id FROM projects WHERE id=?", (row["project_id"],)).fetchone()
-        if project and project["batch_id"] == row["target"] and not project["head_id"]:
-            save_first_groups(db, row["project_id"], row["target"], result, payload["records"],
-                              author=payload["draft_author"], title="基础马库什权利要求草稿",
-                              action="revision.auto_save")
     if (row["kind"] == "coverage" and payload.get("auto_total")
             and result["exact"] and result["generated_count"] > 1):
         rules = payload["rules"]

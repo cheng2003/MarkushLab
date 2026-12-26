@@ -150,8 +150,10 @@ class Stage1Commits:
 
     def put(self, owner, source, action, plans, *, ai_result=None):
         project, revision = owner[:2]
+        user = {"id": owner[2]}
         with self.store.connection() as db:
-            self._purge_obsolete(db)
+            db.execute("BEGIN")
+            self.access(db, project, user)
             decisions = decisions_for(db, revision)
             locks = structure_locks.for_revision(db, revision)
             from markush.claims.manuscript import preview_edits
@@ -177,7 +179,12 @@ class Stage1Commits:
             blocked = plan["summary"].get("blocked_reasons")
             if blocked and owner[3] == "changes":
                 raise Stage1Conflict(" ".join(blocked))
-        token = self._remember(owner, source, action, plans, ai_result)
+        # Computing a plan's impact can outlive membership. Do not issue a
+        # ticket or return excerpts from the manual text to a former member.
+        with self.store.connection() as db:
+            self._purge_obsolete(db)
+            self.access(db, project, user)
+            token = self._remember(owner, source, action, plans, ai_result)
         return {"preview_id": token, **{k: v["summary"] for k, v in plans.items()}}
 
     def submit(self, project, revision, user, source, action, plan, *, ai_result=None):

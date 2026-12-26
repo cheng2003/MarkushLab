@@ -10,7 +10,7 @@ from markush.agents.layering import (
     workbuddy_api_available, workbuddy_sdk,
 )
 from markush.jobs.models import UPPER_LAYERING_JOB
-from markush.projects.access import evidence_rows, require_layering_access
+from markush.projects.access import evidence_rows
 from . import review_opinions as decisions
 from . import review_packets as packets
 from . import upper_service
@@ -93,7 +93,6 @@ def install_review(api, store, worker, current):
 
     @api.post("/api/projects/{project}/layering/upper", status_code=201)
     def upper_layering(project: str, body: c.UpperLayeringIn, background: bool = False, user=Depends(current)):
-        require_layering_access(user)
         if not background:
             return execute_upper_layering(store, project, body.revision_id, user, model=body.model)
         result, queued = _http(upper_service.queue_upper_layering, store, project, body, user,

@@ -7,7 +7,7 @@ from functools import lru_cache
 from time import monotonic
 from typing import NamedTuple
 from rdkit import Chem, rdBase
-from markush.agents.model_policy import deepseek_key
+from markush.agents.model_policy import check_delivery, deepseek_key
 from markush.agents.ai_preview import checkpoint, set_stage
 from markush.revisions.mutations import apply_linked_edit, combo_key
 from markush.chem.term_semantics import CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain
@@ -116,6 +116,7 @@ def _call_ai_for_multi_unit_cuts(unique_multi, near_label, far_label, instructio
     workbuddy_sdk = _advice_sdk()
     if workbuddy_sdk.available():
         try:
+            check_delivery()
             text, _ = workbuddy_sdk.complete(
                 prompt, profile="standard", priority=workbuddy_sdk.PRIORITY_INTERACTIVE, retries=0,
                 timeout=INTERACTIVE_MODEL_SECONDS, deadline=monotonic() + INTERACTIVE_MODEL_SECONDS,
@@ -132,6 +133,11 @@ def _call_ai_for_multi_unit_cuts(unique_multi, near_label, far_label, instructio
         httpx = _http_client()
         set_stage("waiting_external")
         try:
+            checkpoint()
+            check_delivery()
+            if _direct_deepseek_key() != deepseek_key:
+                return {}, "模型授权已更新，请重新核对。", "model_error"
+            checkpoint()
             resp = httpx.post(
                 "https://api.deepseek.com/chat/completions",
                 headers={"Authorization": f"Bearer {deepseek_key}", "Content-Type": "application/json"},
@@ -439,6 +445,7 @@ def classify_chain_cuts(group, records, edges, instruction="", *, progress=None,
             if progress:
                 progress("正在等待 WorkBuddy 返回归类建议")
             budget = BACKGROUND_MODEL_SECONDS if background else INTERACTIVE_MODEL_SECONDS
+            check_delivery()
             output, _ = workbuddy_sdk.complete(
                 prompt, profile="standard", timeout=budget, deadline=monotonic() + budget, retries=0,
                 before_send=before_send,
@@ -678,6 +685,7 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
         rounds_used += 1
         prompt, allow_new_rules = build_prompt(pending_codes, retry_errors, accepted_notes if retry_errors else None)
         try:
+            check_delivery()
             response, _ = workbuddy_sdk.complete(
                 prompt, profile="standard", priority=workbuddy_sdk.PRIORITY_INTERACTIVE, retries=0,
                 timeout=INTERACTIVE_MODEL_SECONDS, deadline=deadline,

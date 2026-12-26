@@ -6,6 +6,7 @@ from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 from markush.documents import pdf_vision
 from markush.agents.providers import workbuddy_sdk
+from markush.jobs.consent import local_document_payload, take_upload_consent
 from markush.documents.pdf_quality import (
     PDF_TEXT_VERSION, graphics_and_hidden_text, has_inline_structure_gaps, ocr_defect_count,
     text_language, usable_body,
@@ -121,7 +122,7 @@ def parse_document(store, document, progress):
 
 
 def reindex_case_documents(db):
-    rows = db.execute("""SELECT d.id,d.project_id,j.id AS job_id
+    rows = db.execute("""SELECT d.id,d.project_id,j.id AS job_id,j.payload
                          FROM documents d JOIN projects p ON p.id=d.project_id
                          LEFT JOIN jobs j ON j.project_id=d.project_id AND j.request_key='pdf:'||d.id
                          WHERE d.kind='case' AND d.status='ready' AND p.deleted_at IS NULL
@@ -129,12 +130,26 @@ def reindex_case_documents(db):
                            AND (j.status IS NULL OR j.status='done')""", (PDF_TEXT_VERSION,)).fetchall()
     for row in rows:
         if row["job_id"]:
-            db.execute("UPDATE jobs SET status='queued',error=NULL,progress='等待更新原件索引' WHERE id=?",
-                       (row["job_id"],))
+            db.execute("UPDATE jobs SET status='queued',payload=?,error=NULL,progress='等待更新原件索引' WHERE id=?",
+                       (local_document_payload(row["payload"]), row["job_id"]))
         else:
             enqueue(db, row["project_id"], "pdf", row["id"], {}, "pdf:" + row["id"])
-        db.execute("""UPDATE jobs SET status='done' WHERE project_id=? AND request_key=? AND status='queued'""",
-                   (row["project_id"], "pdf-ocr:" + row["id"]))
+        # Direct reindexing must also retire work from the previous scan.
+        children = db.execute("""SELECT id,kind,status,payload FROM jobs WHERE project_id=? AND target=?
+                                 AND kind IN ('pdf_ocr','pdf_ai_ocr') AND status IN ('queued','running')""",
+                              (row["project_id"], row["id"])).fetchall()
+        for child in children:
+            local = local_document_payload(child["payload"])
+            if child["status"] == "running":
+                # An outstanding response still holds this id. Keep its history
+                # but free the deduplication key so new work gets a different id.
+                db.execute("UPDATE jobs SET request_key='interrupted:'||id WHERE id=?", (child["id"],))
+            if child["kind"] == "pdf_ocr":
+                db.execute("""UPDATE jobs SET status=CASE WHEN status='running' THEN 'cancelled' ELSE 'done' END,
+                              payload=?,progress='等待新索引' WHERE id=?""", (local, child["id"]))
+            else:
+                db.execute("""UPDATE jobs SET status='failed',payload=?,progress='任务中断',
+                              error='原件索引已更新，请重新确认精读。' WHERE id=?""", (local, child["id"]))
 
 
 def replace_pdf_evidence(db, document, pages=None, *, sources=None):
@@ -369,6 +384,7 @@ def persist_document(db, row, payload, document):
         if other_pages:
             replace_pdf_evidence(db, row["target"], other_pages, sources=replace_sources)
     else:
+        upload_consent = take_upload_consent(db, row, payload)
         replace_pdf_evidence(db, row["target"])
     for page, section, label, excerpt in sections:
         text_source = (
@@ -385,14 +401,13 @@ def persist_document(db, row, payload, document):
     if ocr:
         db.execute("UPDATE jobs SET result=? WHERE id=?", (encode(scan), document.source_id))
     elif parsed["pages_without_text"] or parsed["embedded_ocr_pages"]:
-        ocr_payload = {k: payload[k] for k in ("allow_external", "actor") if k in payload}
-        job = enqueue(db, row["project_id"], "pdf_ocr", row["target"], ocr_payload, "pdf-ocr:" + row["target"])
+        job = enqueue(db, row["project_id"], "pdf_ocr", row["target"], upload_consent, "pdf-ocr:" + row["target"])
         db.execute("UPDATE jobs SET status='queued',payload=?,result=NULL,error=NULL,progress='排队中' WHERE id=?",
-                   (encode(ocr_payload), job))
-    elif (parsed.get("inline_figure_pages") and payload.get("allow_external") is True
+                   (encode(upload_consent), job))
+    elif (parsed.get("inline_figure_pages") and upload_consent
           and pdf_vision.enabled() and pdf_vision.auto_page_limit() > 0):
         ai_pages = parsed["inline_figure_pages"][:min(8, pdf_vision.auto_page_limit())]
-        ai_payload = {"pages": ai_pages, "allow_external": True, "actor": payload.get("actor")}
+        ai_payload = {"pages": ai_pages, **upload_consent}
         job = enqueue(db, row["project_id"], "pdf_ai_ocr", row["target"], ai_payload,
                       "pdf-ai-ocr:" + row["target"])
         db.execute("UPDATE jobs SET status='queued',payload=?,result=NULL,error=NULL,progress='AI 精读排队中' WHERE id=?",

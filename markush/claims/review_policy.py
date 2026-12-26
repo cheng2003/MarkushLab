@@ -60,7 +60,7 @@ def tag_model(suggestions, model):
     return suggestions
 
 
-def upper_prompt(candidates, references, images, claim_links=(), generalization=None):
+def upper_prompt(candidates, references, images, claim_links=(), generalization=None, *, include_titles=True):
     image_ids = {image["case_id"] for image in images}
     image_pages = {(ref["document_id"], ref["page"]) for ref in references if ref["id"] in image_ids}
     on_image = {ref["id"] for ref in references if (ref["document_id"], ref["page"]) in image_pages}
@@ -73,7 +73,8 @@ def upper_prompt(candidates, references, images, claim_links=(), generalization=
         {
             "id": ref["id"],
             "page": ref["page"],
-            "title": ref["title"],
+            # The PDF digest cannot authorize a separate upload form field.
+            **({"title": ref["title"]} if include_titles else {}),
             "kind": ref["kind"],
             "label": ref["label"],
             "source": ref["text_source"],

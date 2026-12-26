@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { BookOpen, ExternalLink, FilePlus2, FileText, Pencil, Search, Upload } from 'lucide-react'
 import { api, fileUrl, kindName, sectionName } from '../../services/api'
 import { Badge, Busy, Empty, Field, Modal, Mol } from '../../components/WorkbenchUi'
+import { useWorkspaceGuard } from '../../components/useWorkspaceGuard'
 
 function cleanProgress(text) {
   if (!text) return ''
@@ -60,6 +61,7 @@ export function documentStatus(doc) {
 }
 
 export function MaterialUpload({project,categories,onUploaded,label='上传 PDF',primary=false,disabled=false}) {
+  const active=useWorkspaceGuard(project)
   const [open,setOpen]=useState(false)
   const [error,setError]=useState('')
   const [saving,setSaving]=useState(false)
@@ -80,6 +82,7 @@ export function MaterialUpload({project,categories,onUploaded,label='上传 PDF'
     try {
       if (!files.length) throw new Error('请选择 PDF 文件。')
       for (const [index,pdf] of files.entries()) {
+        if (!active()) return
         if (files.length>1) setProgress(`正在上传 ${index+1}/${files.length}：${pdf.name}`)
         const body=new FormData()
         const title=pdf.name.replace(/\.pdf$/i,'').trim()||'未命名 PDF'
@@ -95,7 +98,7 @@ export function MaterialUpload({project,categories,onUploaded,label='上传 PDF'
       setError(error.message)
     } finally {
       setProgress('');setSkipped(duplicates)
-      try {if(first) await onUploaded(first.document_id)}
+      try {if(first&&active()) await onUploaded(first.document_id)}
       catch(error) {setError(error.message);setOpen(true)}
       finally {setSaving(false)}
     }
@@ -123,7 +126,7 @@ export function MaterialUpload({project,categories,onUploaded,label='上传 PDF'
   </div>
 }
 
-export default function Materials({ project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable,layering=false,automaticCase=false,priorOnly=false,showUpload=true,focusedDoc=null,selection=null,onEvidenceSaved }) {
+export default function Materials({ project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,layering=false,automaticCase=false,priorOnly=false,showUpload=true,focusedDoc=null,selection=null,onEvidenceSaved }) {
   const root='/projects/'+project
   const [dialog,setDialog]=useState(null)
   const [rows,setRows]=useState([])
@@ -146,6 +149,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
   },[focusedDoc?.id,focusedDoc?.seq])
 
   const current=data.documents.find(item=>item.id===docId)
+  const canSupplement=current?.project_id===project&&(!current.shared||data.project.can_manage===true)
   const currentStatus=documentStatus(current)
   const ocrPending=current?.ocr_status==='queued'||current?.ocr_status==='running'
   const aiOcrPending=current?.ai_ocr_status==='queued'||current?.ai_ocr_status==='running'
@@ -239,13 +243,13 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
       <p>{current?(isDocProcessing?currentStatus.detail:
         current.status==='failed'?'该文件解析失败，请检查 PDF 原件。':
         `共提取 ${contentRows.length} 条可读内容${sectionCounts.claim?`（含 ${sectionCounts.claim} 条权利要求）`:''}`):
-        priorOnly?'由 IP 在原件对应页录入具体结构。':automaticCase?'选择专利或搜索条款。':
+        priorOnly?'请对照原件页录入已核实的具体结构。':automaticCase?'选择专利或搜索条款。':
         '选中证据后，可关联到草稿或准备 AI 审核资料。'}</p></div>
       {!priorOnly&&selectedRefs.length>0&&<Badge tone="good">已选 {selectedRefs.length}</Badge>}</div>
       {current?<>
         {!showProcessingPlaceholder&&<div className="panel-padding material-tools">
           <a className="button secondary small" target="_blank" rel="noreferrer" href={fileUrl(project,current.id)}><ExternalLink size={15}/>打开原件</a>
-          {priorOnly&&reviewable&&current.status==='ready'&&
+          {priorOnly&&canSupplement&&current.status==='ready'&&
             <button className="button secondary small" onClick={()=>addEvidence(1,true)}><FilePlus2 size={15}/>录入结构证据</button>}
         </div>}
         {current.status==='failed'&&<div className="alert error" role="alert">解析失败。{current.message} 可上传可读的 PDF 重试。</div>}
@@ -282,12 +286,12 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
             <div className="alert warn scan-notice">
               <div><strong>{missingPages.length?'以下原件页缺少可检索文字':'以下原件页的文字层待核对'}</strong>
                 {ocrError&&<p>{ocrError}</p>}
-                <p>可直接打开原件页查看结构图或文字。{current.project_id===project?'需要时可补录证据。':'如需补录，请联系案例所属项目。'}</p>
+                <p>可直接打开原件页查看结构图或文字。{canSupplement?'需要时可补录证据。':'如需补录，请联系案例所属项目负责人。'}</p>
                 {canQueueOcr&&<button className="button secondary small" onClick={()=>run(async()=>{
                   await api(root+'/documents/'+current.id+'/ocr',{method:'POST'})
                   await refresh()
                 })}>{current.ocr_status?'重新识别扫描页':'识别缺文字页'}</button>}
-                <MissingPages {...{pages:unparsedPages,project,document:current,addEvidence}}/>
+                <MissingPages pages={unparsedPages} project={project} document={current} addEvidence={canSupplement?addEvidence:null}/>
               </div>
             </div>}
         </>}
@@ -315,12 +319,12 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
             {!current&&<span className="muted">{row.title}</span>}
             <a target="_blank" rel="noreferrer" href={fileUrl(project,row.document_id,row.page)}>原件第 {row.page} 页 <ExternalLink size={13}/></a></div>
           <p>{row.excerpt}</p>
-          {!!row.guidance?.length&&<div className="case-guidance"><strong>IP 通用指导</strong>
+          {!!row.guidance?.length&&<div className="case-guidance"><strong>部门通用指导</strong>
             {row.guidance.map(note=><p key={note.id}>{note.text}</p>)}
           </div>}{row.smiles&&<div className="evidence-mol"><Mol compact smiles={row.smiles}/><code>{row.smiles}</code></div>}
         </article>)}</div>)}
     </section>
-    {dialog==='evidence'&&current&&<Modal title="录入原件证据" onClose={()=>setDialog(null)}><form className="dialog-form" onSubmit={event=>{
+    {dialog==='evidence'&&canSupplement&&<Modal title="录入原件证据" onClose={()=>setDialog(null)}><form className="dialog-form" onSubmit={event=>{
       event.preventDefault();const values=Object.fromEntries(new FormData(event.currentTarget))
       const body={...values,page:Number(values.page),smiles:smiles.trim()||null}
       submit(async()=>{await api(root+'/documents/'+docId+'/evidence',{method:'POST',body})
@@ -344,7 +348,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
 function MissingPages({pages,project,document,addEvidence}) {
   const links=(items)=>items.map(page=><span key={page} className="scan-page">
     <a target="_blank" rel="noreferrer" href={fileUrl(project,document.id,page)}>原件第 {page} 页</a>
-    {document.project_id===project&&<button className="text-button" onClick={()=>addEvidence(page)}>补录第 {page} 页</button>}
+    {addEvidence&&document.project_id===project&&<button className="text-button" onClick={()=>addEvidence(page)}>补录第 {page} 页</button>}
   </span>)
   return <div>
     {links(pages.slice(0,8))}

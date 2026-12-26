@@ -1,3 +1,5 @@
+import WordLink from '../../components/WordLink'
+import {confirmationName,VersionRecord,versionNumber} from '../revisions/VersionRecord'
 import React, { useEffect, useState } from 'react'
 import { ArrowRight, Download, ExternalLink } from 'lucide-react'
 import { api, revisionWordUrl, fileUrl, kindName, structureUrl } from '../../services/api'
@@ -310,9 +312,9 @@ function UpperDraft({project,root,identifier,value,onUpdated,readOnly=false}) {
   return <>
     <div className="form-strip">
       <h3>上位分层实施方案草稿</h3>
-      <a className="button primary small" href={'/api'+root+'/layering/upper/'+identifier+'/word?chemdraw=true&image_fallback=true'}>
+      <WordLink className="button primary small" href={'/api'+root+'/layering/upper/'+identifier+'/word?chemdraw=true&image_fallback=true'}>
         <Download size={16}/>导出 Word
-      </a>
+      </WordLink>
     </div>
     {upper.notice&&<p className="alert warn" role="status">{upper.notice}</p>}
     {regenError&&<p className="alert error" role="alert">{regenError}</p>}
@@ -424,7 +426,7 @@ export function Comparison({comparison,result,draft,project,layerNotes=[],refs=[
   </div>
 }
 
-export default function Layering({project,data,version,phase,go,modelEnabled,setProgress,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onStructure}) {
+export default function Layering({project,data,version,phase,go,modelEnabled,setProgress,selectedRefs,setSelectedRefs,actor,run,refresh,openEditor,onStructure}) {
   const root='/projects/'+project
   const [preview,setPreview]=useState(null)
   const [previewError,setPreviewError]=useState('')
@@ -478,7 +480,8 @@ export default function Layering({project,data,version,phase,go,modelEnabled,set
     await refresh()
   }
   function openDialog(type) {
-    setError('');setDialog(type)
+    setError('')
+    setDialog({type,revision:revision.id,opinion:selected?.id,preview:tested})
   }
 
   async function submit(action) {
@@ -512,11 +515,14 @@ export default function Layering({project,data,version,phase,go,modelEnabled,set
     <section className="panel"><div className="panel-head">
       <div><h2>分层撰写</h2><p>{!current&&revision
         ? '该历史基础稿尚未生成分层稿。'
-        : '请先完成基础稿的覆盖核算，并由项目审核人确认版本。'}</p></div>
+        : '请先完成基础稿的覆盖核算，并确认当前版本。'}</p></div>
       <button className="button secondary small" onClick={onStructure}>查看基础稿</button></div></section>
   </div>
 
   const tested=preview?.id===selected?.id?preview?.value:null
+  const applying=dialog?.type==='apply'
+  const staleDialog=!!dialog?.type&&(!current||dialog.revision!==revision.id||
+    (applying?dialog.opinion!==selected?.id||!tested||tested!==dialog.preview||tested.gaps.length>0:!!revision.reviewed_at))
   const isLayered=revision.stage===2
   const confirmed=revision.reviewed_at
   const findings=result?[...result.issues,...result.pending,...result.claim_issues,...(result.claim_blockers||[])]:[]
@@ -535,7 +541,7 @@ export default function Layering({project,data,version,phase,go,modelEnabled,set
           readyCount?'勾选参考条款后可手动撰写':hasPendingCase?'参考专利解析中':'请先上传参考专利'}</span>
         {canProceed&&<button className="button primary small" onClick={()=>go('scope')}>前往分层撰写 <ArrowRight size={15}/></button>}
       </div>
-      <Materials {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,reviewable}}
+      <Materials {...{project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor}}
         layering automaticCase showUpload={false} focusedDoc={focusDoc}/>
     </section>:<div className={active&&!isLayered?'st-split':'st-saved'}>
       {active&&!isLayered&&<LayerSetup {...{data,version,go,refs,canWrite,editRules,hasCase,modelEnabled,refresh,preferences,setPreferences}}
@@ -548,12 +554,14 @@ export default function Layering({project,data,version,phase,go,modelEnabled,set
             {current&&<button type="button" className="button secondary small" disabled={busy}
               onClick={editRules}>{confirmed?'另存分层稿':'编辑分层稿'}</button>}
             {result&&(current?<button className="button primary small" onClick={()=>go('document')}>核对正文与导出</button>:
-              <a className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出分层稿 Word</a>)}
-            {confirmed?<Badge tone="good">{revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge>:<Badge tone="warn">待 IP 确认</Badge>}
+              <WordLink className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出分层稿 Word</WordLink>)}
+            {confirmed?<Badge tone="good">{confirmationName(revision,actor)}</Badge>:<Badge tone="warn">待确认</Badge>}
           </div>
         </div>}
         <div className="panel-padding stack">
         {isLayered&&<>
+          <VersionRecord revision={revision} versions={data.versions} actor={actor}/>
+          {Object.hasOwn(revision,'restored_from')&&application&&<p>采纳建议来自原分层稿，以下保留历史采纳记录。</p>}
           {result?<>
             {uniqueFindings.length>0&&<ul className="layer-findings" role="status">{uniqueFindings.map((item,index)=><li key={index}>
               {item.claim_id||item.id||item.group} {item.reason}</li>)}</ul>}
@@ -567,7 +575,7 @@ export default function Layering({project,data,version,phase,go,modelEnabled,set
               })}>重试核算</button>}
             </div>:<Busy>正在核算分层草稿…</Busy>}
           {!!result?.missing_ids.length&&<p className="alert warn">独立项漏覆盖基础编号 {result.missing_ids.join('、')}。</p>}
-          {current&&reviewable&&!confirmed&&<div className="toolbar">
+          {current&&!confirmed&&<div className="toolbar">
             <button className="button primary small" disabled={Boolean(reviewBlocked)} onClick={()=>openDialog('review')}>确认本版本</button>
           </div>}
         </>}
@@ -604,9 +612,8 @@ export default function Layering({project,data,version,phase,go,modelEnabled,set
                 <DraftDetails draft={tested.draft}/>
                 <LayerResults key={selected.id} comparison={tested.comparison} result={tested.result} draft={tested.draft}
                   project={project} layerNotes={tested.layer_notes} refs={tested.references}/>
-                {current&&reviewable&&<button className="button primary small" disabled={tested.gaps.length>0}
+                {current&&<button className="button primary small" disabled={tested.gaps.length>0}
                   onClick={()=>openDialog('apply')}>采纳并保存分层稿</button>}
-                {current&&!reviewable&&<p className="muted">由项目审核人采纳并保存分层稿。</p>}
               </>}
           </>}
         </section>}
@@ -619,18 +626,21 @@ export default function Layering({project,data,version,phase,go,modelEnabled,set
         await api(root+'/revisions',{method:'POST',body:{...rules,stage:2,batch_id:revision.batch_id,parent_id:revision.id}})
         setDialog(null);await refresh()
       }}/>}
-    {(dialog==='apply'||dialog==='review')&&<Modal title={dialog==='apply'?'采纳并保存分层草稿':'记录人工复核'}
+    {(applying||dialog?.type==='review')&&<Modal title={applying?'采纳并保存分层草稿':'记录人工复核'}
       onClose={()=>{if(!busy)setDialog(null)}}>
       <form className="dialog-form" onSubmit={event=>{
         event.preventDefault()
+        if(busy||staleDialog)return
         const note=new FormData(event.currentTarget).get('note')
-        submit(()=>dialog==='apply'?api(root+'/layering/'+selected.id+'/apply',{method:'POST',body:{reason:note}}):
-          api(root+'/revisions/'+revision.id+'/review',{method:'POST',body:{note}}))
+        submit(()=>applying?api(root+'/layering/'+dialog.opinion+'/apply',{method:'POST',body:{reason:note}}):
+          api(root+'/revisions/'+dialog.revision+'/review',{method:'POST',body:{note}}))
       }}>
-        {dialog==='apply'&&<p>将按已核算的结构差异保存新版本，并记录该建议已采纳。</p>}
-        <Field label={dialog==='apply'?'采纳理由':'复核说明（选填）'}><textarea name="note" required={dialog==='apply'} maxLength={1600} rows={4}/></Field>
+        {dialog?.type==='review'&&<p>本次仅确认{versionNumber(data.versions,revision.id)}的分层稿。专利判断仍需单独复核。</p>}
+        {applying&&<p>将按已核算的结构差异保存新版本，并记录该建议已采纳。</p>}
+        {staleDialog&&<p role="alert" className="alert warn">{applying?'分层建议已变化':'当前稿或确认状态已变化'}，请关闭窗口后重新核对。</p>}
+        <Field label={applying?'采纳理由':'复核说明（选填）'}><textarea name="note" required={applying} maxLength={1600} rows={4}/></Field>
         {error&&<div className="alert error" role="alert">{error}</div>}
-        <button className="button primary" disabled={busy}>{busy?'保存中…':dialog==='apply'?'保存分层草稿':'确认版本'}</button>
+        <button className="button primary" disabled={busy||staleDialog}>{busy?'保存中…':applying?'保存分层草稿':'确认版本'}</button>
       </form>
     </Modal>}
   </div>

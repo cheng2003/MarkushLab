@@ -18,10 +18,11 @@ function prerequisite(stage,state){
   const revision=state?.version?.revision
   if(stage===1)return ''
   if(!state)return '请先新建项目或导入化合物。'
-  if(!state.layering_enabled)return '当前账号未开放分层撰写和现有技术对照。可从版本记录查看基础稿。'
+  if(!state.layering_enabled&&(stage===2||revision?.stage===2&&!revision.reviewed_at))
+    return '当前账号未开放分层撰写。可从版本记录查看基础稿和修订稿。'
   if(revision?.stage>=stage||revision?.reviewed_at)return ''
-  if(!revision)return '请先保存基础稿，再由项目审核人在「稿件审核」中确认。'
-  return '当前'+draftNames[revision.stage]+'已保存，待项目审核人在「稿件审核」中确认。'
+  if(!revision)return '请先保存基础稿，再在「稿件审核」中确认。'
+  return '当前'+draftNames[revision.stage]+'已保存，请在「稿件审核」中确认。'
 }
 
 // The server cursor holds an editing position. Opening another stage from a
@@ -57,7 +58,7 @@ export function useStageNavigation(workspace,storageKey){
     :stepFor[tool]||(stage!==current?'scope':stepFor[main]||step)
   const inHistory=!!selected||!!filter
   const blocked=tool==='history'||tool==='materials'?''
-    :tool==='opinions'&&!state?.layering_enabled?prerequisite(2,state)
+    :(tool==='opinions'||tool==='layers'||stage===2)&&!state?.layering_enabled?prerequisite(2,state)
     :!selected?prerequisite(stage,state):''
   function keepReview(id,position){
     if(id&&!selected&&current===1&&['assignments','rules'].includes(panel?.tool))
@@ -129,7 +130,7 @@ export function useStageNavigation(workspace,storageKey){
   }
   // An unapproved source may be prepared here, but never enters the layered workflow.
   const preparing=stage===1&&!tool&&step==='scope'&&!!state?.layering_enabled
-  return {stage,preparing,step:activeStep,tool,decision,keepReview,openApproval,approvalTarget:panel?.approvalTarget,setProgress,progress:progress?.head===head&&progress?.stage===stage?progress:null,group:panel?.group,selected,filter,blocked,reason,inHistory,open,close,switchStage,changeStep,
+  return {stage,preparing,requested,step:activeStep,tool,decision,keepReview,openApproval,approvalTarget:panel?.approvalTarget,setProgress,progress:progress?.head===head&&progress?.stage===stage?progress:null,group:panel?.group,selected,filter,blocked,reason,inHistory,open,close,switchStage,changeStep,
     primary:!inHistory&&primaryView}
 }
 
@@ -200,11 +201,11 @@ export default function StageNavigation({state,route,onStep,visited,onOpenApprov
   })
   const unlockHint=stage===1?(!state?.batch?'先导入化合物解锁后续步骤':!revision?'保存基础稿后可核对并导出取代基':''):
     !ready?'保存'+draftNames[stage]+'后可核对与导出':''
-  const canJumpApproval=!!(reason&&!blocked&&onOpenApproval&&revision&&!revision.reviewed_at&&state?.layering_enabled)
+  const canJumpApproval=!!(reason&&!blocked&&onOpenApproval&&revision&&!revision.reviewed_at&&(state?.layering_enabled||route.requested===3&&revision.stage===1))
   return <>
     {route.preparing&&<div className="v2-reason">
       <button className="button secondary small" onClick={()=>onStep({step:'check'})}>返回基础通式</button>
-      <span>当前查看基础稿的范围定义。{revision?.reviewed_at?'已审核，仅供查看。':'保存文字会更新基础稿，审核后才能生成分层稿。'}</span>
+      <span>当前查看基础稿的范围定义。{revision?.reviewed_at?'已确认，仅供查看。':'保存文字会更新基础稿，确认后才能生成分层稿。'}</span>
     </div>}
     {!route.preparing&&!inHistory&&!blocked&&<nav className="v2-steps" aria-label="工作步骤">
       {steps.map(([id,title],i)=>{
@@ -229,7 +230,7 @@ export default function StageNavigation({state,route,onStep,visited,onOpenApprov
     </nav>}
     {reason&&!blocked&&<div className="v2-reason" role="status">
       <span>{reason}</span>
-      {canJumpApproval&&stage===1&&<button className="button secondary small" onClick={()=>onStep({step:'scope'})}>准备分层范围草稿</button>}
+      {canJumpApproval&&route.requested===2&&stage===1&&state?.layering_enabled&&<button className="button secondary small" onClick={()=>onStep({step:'scope'})}>准备分层范围草稿</button>}
       {canJumpApproval&&<button className="button secondary small" onClick={onOpenApproval}>前往稿件审核</button>}
     </div>}
   </>

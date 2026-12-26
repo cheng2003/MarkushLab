@@ -6,6 +6,7 @@ from threading import Lock
 from time import monotonic
 
 from . import ai_preview
+from .model_policy import check_delivery
 from .providers import workbuddy_sdk
 from .chain_session import comparison_channel
 from .chain_tools import CutTools
@@ -146,6 +147,7 @@ def _model_action(payload, deadline, timing, channel):
     timing["prompt_chars"] = len(prompt)
     began = monotonic()
     try:
+        check_delivery()
         complete = channel.complete if channel else workbuddy_sdk.complete
         output, meta = complete(prompt, retries=0, timeout=30, deadline=deadline, thinking="disabled")
     finally:

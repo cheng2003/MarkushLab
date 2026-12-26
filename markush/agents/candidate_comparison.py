@@ -7,7 +7,7 @@ from rdkit import Chem
 
 from markush.chemistry import atom_variable_count, core_site_labels, coverage, import_csv, molecule
 from markush.contracts import Revision
-from .model_policy import deepseek_key
+from .model_policy import check_delivery, deepseek_key
 
 
 DEMO_CSV = b"no.,SMILES\n1,Fc1nccc(C)c1\n2,Fc1nccc(CC)c1\n3,Clc1nccc(C)c1\n"
@@ -270,7 +270,9 @@ def request_recommendation(client, options, timeout):
     )
     body = {"model": FLASH, "thinking": {"type": "disabled"}, "temperature": 0, "max_tokens": 512,
             "messages": [{"role": "user", "content": prompt}], "response_format": {"type": "json_object"}}
+    check_delivery()
     response = client.post("https://api.deepseek.com/chat/completions", json=body, timeout=timeout)
+    check_delivery()
     response.raise_for_status()
     choice = response.json()["choices"][0]
     if choice.get("finish_reason") != "stop":

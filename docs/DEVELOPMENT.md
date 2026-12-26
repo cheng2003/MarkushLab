@@ -48,6 +48,27 @@ try {
 
 `--freeze` 只新建文件。分别记录基线、上一批和候选的提交、工作区、依赖、输入摘要和构建结果。在候选运行 `python -m scripts.check_contracts --compare <原清单>`。检查 OpenAPI、资源和原有 Python 测试，另核对浏览器用例、Node 用例和跳过条件。请求模型换目录时，重名类的 OpenAPI 引用也可能改变。改用例路径需逐条保留旧名、新名和断言。原始失败、超时、跳过和复跑分列，不能删除旧用例或用最后一次通过覆盖首次结果。
 
+涉及外部模型时，在隔离环境运行 `python -m pytest -q -ra tests/claims/test_model_dispatch.py`。让独立连接在排队、会话就绪、末次授权读取过程中、重试和收到首轮后改变权限或依据。另测无关并发写入、只取消其他预览和已批准 PDF 上的人工补录。复核尚未结束时单独撤回文件许可、修改原件、调整规则或关闭功能，确保没有其他数据库写入掩盖问题。逐次检查假收件端的内容与次数，另查意见、稿件和任务状态。仅检查接口报错无法证明材料未交付。
+
+修改 PDF 导入、索引或任务恢复时，运行 `python -m pytest -q -ra tests/documents tests/projects/test_workspace_consent.py tests/projects/test_workspace_recovery.py`。在合成库中模拟解析版本变化，分别核对扫描页、行内图、在途旧结果、重试和重新确认的单页。另在最终授权读取中途提交删除项目、撤销成员、重建和无关写入，按请求阶段核对假接收端收件及原件、引用和审计。
+
+### 项目协作
+
+补测直接保存、采纳意见、另存修订和单一通式立即确认时的引用变化。保留材料未变的正例、另一成员重新试算的正例以及首稿任务完成前后打开工作台的对照。另查手绘结果在途时的成员变化，以及等待响应时换号的旧页面。
+
+```powershell
+& $python -m pytest -q tests/revisions/test_current_citations.py tests/projects/test_draft_wait.py tests/projects/test_drawing_membership.py
+```
+
+协作规则变动时，先在隔离环境中运行以下检查。用旧成员记录交换两位同事的身份，核对发起人离开后的匹配结果、接手署名、确认人、恢复后的新当前稿及原版记录。对照未开放分层、已换批、并发保存和备份恢复。另在 Word 准备期间撤回共享，核对文件和成功审计是否都被阻止。
+
+```powershell
+& $python -m pytest -q tests/projects/test_member_access.py tests/projects/test_draft_delegation.py tests/projects/test_collaboration_roundtrip.py
+& $python -m pytest -q tests/revisions/test_history_confirmation.py tests/delivery/test_revision_word_access.py
+```
+
+实际界面见[账号与邀请](../frontend/tests/workspace-account.spec.js)和[共同撰写与恢复](../frontend/tests/workspace-collaboration.spec.js)。在临时合成项目中分别以普通成员和管理者操作，检查显示的确认账号、时间、版本和核对范围。单机预览具有管理能力，不能代替普通账号的检查。
+
 ## 结构重放和性能
 
 大范围重构在隔离检出中用 `--freeze <新文件> --extended` 同时采集临时 SQLite 库结构、兼容模块名、浏览器用例和 Node 测试。它会执行 Node 单测和 Playwright 列举，需要前端开发依赖。比较时自动读取清单范围。用例按名字与出现次数检查，避免仅改行号就丢失历史对照。动态跳过与失败仍须另对全量日志。新增业务文件自动加入 [依赖方向检查](../tests/engineering/test_dependency_directions.py)，迁出旧依赖时同批移除对应记录。

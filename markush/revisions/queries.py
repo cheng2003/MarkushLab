@@ -12,8 +12,12 @@ from markush.claims.coverage import coverage_snapshot, range_comparison
 from markush.projects.access import scoped
 
 
-def job_view(row, full=True):
+def job_view(row, full=True, *, db=None):
     result = decode(row["result"]) if full else None
+    draft = {}
+    if db is not None and row["kind"] == "scaffolds":
+        from markush.jobs.drafts import pending
+        draft = pending(db, row)
     if result and row["kind"] == "stage1_draw":
         # Per-source atom maps are available on the job's drawing-fragments route.
         result.pop("_fragment_index", None)
@@ -24,7 +28,7 @@ def job_view(row, full=True):
         result = public_result(result)
     return {**{key: row[key] for key in ("id", "kind", "status", "target", "progress", "error", "created")},
             "timing": {key: value for key, value in (decode(row["timing"]) or {}).items() if key != "workload"} or None,
-            "result": result}
+            "result": result, **draft}
 
 
 def _formula_job_view(job):
@@ -173,8 +177,47 @@ def grouped_stage1_reference(db, revision):
             "job": {"status": "done", "result": grouping_check(checked)}}
 
 
+def add_restore_sources(db, project, versions):
+    """A restored prior-art snapshot can have a different basis from its new parent."""
+    by_id = {v["id"]: v for v in versions}
+    for version in versions:
+        if version["stage"] == 3:
+            version["prior_before_id"] = version["parent_id"]
+    # Keep the original revision.restore event (target = new ID) intact. Older
+    # restorations have no structured source. Never guess from a free-text reason.
+    for event in db.execute(
+            """SELECT action,target FROM audit WHERE project_id=?
+               AND action IN ('revision.restore','revision.restore_source') ORDER BY id""", (project,)):
+        if event["action"] == "revision.restore":
+            if version := by_id.get(event["target"]):
+                version["restored_from"] = None
+                if version["stage"] == 3:
+                    version["prior_before_id"] = None
+        else:
+            source = decode(event["target"])
+            if version := by_id.get(source["revision_id"]):
+                version["restored_from"] = source["restored_from"]
+                if version["stage"] == 3:
+                    version["prior_before_id"] = source["prior_before_id"]
+
+
+_REVIEW_SCOPES = {1: "系统基础稿（不含人工正文）", 2: "分层稿", 3: "现有技术修订稿"}
+
+
 def add_review_flags(db, project, versions):
     """Display recorded consent independently of today's verification status."""
+    if not versions:
+        return
+    add_restore_sources(db, project, versions)
+    # Membership today does not determine who signed a historical version.
+    names = {row["id"]: row["username"] for row in db.execute(
+        """SELECT id,username FROM users WHERE id IN (
+           SELECT reviewed_by FROM revisions WHERE project_id=? AND reviewed_at IS NOT NULL)""", (project,))}
+    names[LOCAL_PREVIEW_USER] = "本机预览"
+    for version in versions:
+        version["reviewed_locally"] = version["reviewed_by"] == LOCAL_PREVIEW_USER
+        version["reviewed_by_name"] = names.get(version["reviewed_by"]) if version["reviewed_at"] else None
+        version["review_scope"] = _REVIEW_SCOPES.get(version["stage"]) if version["reviewed_at"] else None
     reviewed = {v["id"]: v for v in versions if v["stage"] == 1 and v["reviewed_at"]}
     if not reviewed or not db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage1_review_assessments'").fetchone():

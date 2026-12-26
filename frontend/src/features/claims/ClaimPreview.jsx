@@ -270,7 +270,8 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
         {validation&&panelButton('trace','取代基来源')}
       </div>
       {wordReady&&<div className="title-actions"><a className="button secondary small" href={wordUrl.pathname+wordUrl.search}
-        aria-disabled={exporting||undefined} onClick={exportSchemeWord}>
+        aria-disabled={exporting||undefined} onClick={exportSchemeWord} draggable={false}
+        onAuxClick={event=>{if(event.button===1)exportSchemeWord(event)}} onContextMenu={event=>event.preventDefault()}>
         <Download size={16}/>{exporting?'正在导出…':version.manuscript?.edits?'仅导出系统稿（不含人工文字）':confirmedWord?'导出已确认稿 Word':'导出待核对稿 Word'}
       </a></div>}
     </div>

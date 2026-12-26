@@ -89,12 +89,20 @@ def test_inflight_preview_recycled_before_transaction_cannot_commit(service):
     token = issue(service, owner)
     invalid = refused(service, owner, "unknown")
     # Simulate new previews arriving between plan hashing and the transaction check.
-    def recycle(*_):
+    access = service.access
+    issued = []
+
+    def recycle(db, project, user):
+        # Only interrupt the commit. Each new preview now checks membership too.
+        assert db.in_transaction
+        service.access = access
         for _ in range(8):
-            issue(service, owner)
+            issued.append(issue(service, owner))
+        return access(db, project, user)
 
     service.access = recycle
     assert refused(service, owner, token) == invalid
+    assert len(set(issued)) == 8 and token not in service.previews
 
 
 def test_many_simultaneous_partitions_admit_only_32_and_preserve_every_ticket(service):

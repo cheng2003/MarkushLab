@@ -1,4 +1,6 @@
 """Revision creation, assessment snapshots and molecular traces."""
+from contextlib import contextmanager
+
 from fastapi import Depends, HTTPException
 from markush import contracts as c
 from markush.claims import scope_progress
@@ -22,6 +24,17 @@ from markush.revisions.queries import (
 
 
 def install_revisions(api, store, worker, current, assessments, edits):
+    @contextmanager
+    def read_version(project, user):
+        # Keep the membership, confirmation, manual text and traces on one snapshot.
+        # Recheck after releasing it, without repeating a potentially expensive assessment.
+        with store.connection() as db:
+            db.execute("BEGIN")
+            head = access(db, project, user)
+            yield db, head
+            db.commit()
+            access(db, project, user)
+
     @api.post("/api/projects/{project}/revisions", status_code=202)
     def create_revision(project: str, body: c.Revision, user=Depends(current)):
         rules = body.model_dump()
@@ -90,8 +103,7 @@ def install_revisions(api, store, worker, current, assessments, edits):
     def view_revision(project: str, revision: str, user=Depends(current), preview_only: bool = False):
         # preview_only remains a compatible flag. Both detail modes are read-only.
         assessment = None
-        with store.connection() as db:
-            proj = access(db, project, user)
+        with read_version(project, user) as (db, proj):
             row = scoped(db, "revisions", project, revision)
             rules = decode(row["data"])
             job = db.execute("SELECT * FROM jobs WHERE project_id=? AND kind='coverage' AND target=?", (project, revision)).fetchone()
@@ -181,8 +193,7 @@ def install_revisions(api, store, worker, current, assessments, edits):
 
     @api.get("/api/projects/{project}/revisions/{revision}/input-traces/{line}")
     def view_input_trace(project: str, revision: str, line: int, user=Depends(current)):
-        with store.connection() as db:
-            proj = access(db, project, user)
+        with read_version(project, user) as (db, proj):
             version = scoped(db, "revisions", project, revision)
             if version["stage"] != 1:
                 missing()

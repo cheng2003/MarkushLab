@@ -1154,7 +1154,8 @@ test('未开放分层时保留立体信息，主动建稿后核算、确认和�
   const nav = page.getByRole('navigation',{name:'项目工作台'})
   for(const name of ['分层撰写','现有技术对照']){
     await nav.getByRole('button',{name,exact:true}).click()
-    await expect(page.getByRole('status')).toContainText('当前账号未开放')
+    await expect(page.getByRole('status')).toContainText(name==='分层撰写'?'当前账号未开放':'请先保存基础稿')
+    await expect(page.getByRole('button',{name:'准备分层范围草稿'})).toHaveCount(0)
     await expect(page.locator('.layer-workspace')).toHaveCount(0)
   }
   await expect(page.locator('.stage-track')).toHaveCount(0)
@@ -1175,7 +1176,7 @@ test('未开放分层时保留立体信息，主动建稿后核算、确认和�
   const review = page.getByRole('dialog',{name:'记录人工复核'})
   await expect(review.getByText('本版有 1 个分子未标明手性/顺反构型，已按原样纳入，请核对后确认。')).toBeVisible()
   await review.getByRole('button',{name:'确认版本',exact:true}).click()
-  await expect(page.getByText('IP 已确认',{exact:true})).toBeVisible()
+  await expect(page.getByText('本人已确认',{exact:true})).toBeVisible()
   await expect(page.getByRole('button',{name:'进入分层撰写',exact:true})).toBeDisabled()
   await expect(page.getByText('当前账号未开放案例分层。',{exact:true})).toBeVisible()
   const download = page.waitForEvent('download')

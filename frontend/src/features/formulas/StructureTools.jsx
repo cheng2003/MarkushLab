@@ -1,6 +1,8 @@
+import WordLink from '../../components/WordLink'
 import { useHistoricalBatch } from './useHistoricalBatch'
 import { formulaStatus, poll, readFormula } from '../../services/workspaceRequests'
 import template from '../../molecules-template.xlsx?url'
+import {VersionRecord,confirmationName} from '../revisions/VersionRecord'
 import { reviewLabel } from '../../app/workspaceStatus'
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Atom, ChevronLeft, ChevronRight, Check, CircleAlert, Download, FileText, FlaskConical, Layers, Pencil, ZoomIn } from 'lucide-react'
@@ -60,7 +62,7 @@ function useTotalResponse(path, job) {
   return job?.status==='done'&&response?.id===job.id&&response.path===path ? response : null
 }
 
-export default function StructureTools({ project,mode,drawingMode,actor,direct,data,initialLine,decision,version,versionSwitching=false,selectedRefs,reviewable,run,refresh,openEditor,onSaved:commit,onLayering,afterReview,onRestore }) {
+export default function StructureTools({ project,mode,drawingMode,actor,direct,data,initialLine,decision,version,versionSwitching=false,selectedRefs,run,refresh,openEditor,onSaved:commit,onLayering,afterReview,onRestore }) {
   const root='/projects/'+project
   const navigationRef=useRef(null)
   const differencesRef=useRef(null)
@@ -79,7 +81,7 @@ export default function StructureTools({ project,mode,drawingMode,actor,direct,d
     ||version.total_formula_job)
   const revisionId=version?.revision.id
   const resultDigest=version?.stage1_assessment?.current?.result_digest
-  const staleReview=dialog?.review && (dialog.baseId!==revisionId || dialog.resultDigest!==resultDigest || old || versionSwitching)
+  const staleReview=dialog?.review && (dialog.baseId!==revisionId || dialog.resultDigest!==resultDigest || dialog.serial!==version?.manuscript?.serial || old || versionSwitching)
   const totalFormulaPath=revisionId ? root+'/revisions/'+revisionId+'/total-formula' : null
   const assistedJob=version&&(data.jobs.find(item=>item.kind==='total_formula_assisted'&&item.target===revisionId)
     ||version.assisted_total_formula_job)
@@ -428,7 +430,7 @@ export default function StructureTools({ project,mode,drawingMode,actor,direct,d
   }
   const toolbar=(
         <div className="toolbar">
-          {!stage1Structure&&version?.job.status==='done'&&<a className="button secondary small" href={revisionWordUrl(root,version.revision.id)}><Download size={16}/>导出 Word</a>}
+          {!stage1Structure&&version?.job.status==='done'&&<WordLink className="button secondary small" href={revisionWordUrl(root,version.revision.id)}><Download size={16}/>导出 Word</WordLink>}
           {mode==='rules'&&stage1Structure&&editVisibleFigures&&group&&<button type="button" className="button secondary small" disabled={batchAction||stage1CoverageBusy||switchingScheme}
             onClick={()=>openGroupFigure(group,groupRef?.label||group.name,previewingTotal)}>
             <Pencil size={14}/>{fixedStructure?'编辑固定结构':'修改通式结构'}
@@ -655,19 +657,19 @@ export default function StructureTools({ project,mode,drawingMode,actor,direct,d
         {version.revision.data.reason&&<p>修改理由 · {version.revision.data.reason}</p>}
       </details>}
       {mode==='approval' && version && !old && !previewingTotal && !viewingGroupedReference && !chainAiPending && <div className="panel-bottom pj-confirm">
-        {version.revision.reviewed_at ? <Badge tone={stage1ReviewBlock||version.revision.reviewed_with_differences?'warn':'good'}>{version.revision.reviewed_with_differences
-          ?reviewLabel(version.revision,outcome):stage1ReviewBlock?'已审核 · 差异待核对':version.revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge> : !reviewable ? <span className="muted">由项目审核人确认本版本。</span> : <>
+        {version.revision.reviewed_at ? <><VersionRecord revision={version.revision} versions={data.versions} actor={actor}/><Badge tone={stage1ReviewBlock||version.revision.reviewed_with_differences?'warn':'good'}>{version.revision.reviewed_with_differences
+          ?reviewLabel(version.revision,outcome):stage1ReviewBlock?'已确认 · 差异待核对':confirmationName(version.revision,actor)}</Badge></> : <>
           {stage1ReviewBlock&&<span className="muted">{version.job.status==='done'?'确认后仍会保留待核对标记。':'核算完成后可确认本版本。'}</span>}
           {!stage1ReviewBlock&&savedDraft?.text_audit?.ok===false&&<span className="muted">当前有成文待核对项，可核对或带差异确认继续。</span>}
           {canRecheckListed&&<button type="button" className="button secondary small" onClick={()=>edit(1,'finite')}>按已列组合重算</button>}
           <button className="button secondary small"
             disabled={versionSwitching||version.job.status!=='done'||
               (version.revision.stage===2&&outcome?.scope==='finite'&&(!outcome.complete||outcome.claim_issues.length>0||outcome.missing_ids.length>0))}
-            onClick={()=>setDialog({review:true,baseId:revisionId,resultDigest,
+            onClick={()=>setDialog({review:true,baseId:revisionId,resultDigest,serial:version.manuscript?.serial,
               differences:version.revision.stage===1&&(stage1ReviewBlock||savedDraft?.text_audit?.ok===false)})}>
             <Check size={16}/>{version.revision.stage===1&&(stage1ReviewBlock||savedDraft?.text_audit?.ok===false)?'带差异确认':'确认本版本'}</button>
         </>}
-        {reviewable&&version.revision.reviewed_at&&version.revision.stage===1&&<>
+        {version.revision.reviewed_at&&version.revision.stage===1&&<>
           <button type="button" className="button primary small" disabled={!onLayering} onClick={onLayering}
             aria-describedby={onLayering?undefined:'layering-development-notice'}>
             进入分层撰写<ArrowRight size={15}/>
@@ -724,7 +726,7 @@ export default function StructureTools({ project,mode,drawingMode,actor,direct,d
       firstDraft={!dialog.baseId&&dialog.stage===1} batchId={dialog.batchId} records={dialog.records}
       existingRefs={version?.references||[]} candidates={proposal} {...{data,root,selectedRefs,openEditor,refresh}} onClose={()=>setDialog(null)}
       onSubmit={submitRules}/>}
-    {dialog?.review&&<RevisionReview {...{dialog,setDialog,staleReview,version,root,run,refresh,
+    {dialog?.review&&<RevisionReview versions={data.versions} {...{dialog,setDialog,staleReview,version,root,run,refresh,
       onLayering,afterReview,source,outcome,report,savedDraft,retainedStereo}}/>}
   </>
 }

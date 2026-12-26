@@ -4,6 +4,8 @@ The writer owns no transaction or connection lifecycle. Its writes, inherited de
 and any subsequent receipt or manuscript insert must succeed or roll back together.
 """
 
+from .citations import check_draft_pages
+
 
 def _prepare_rules(rules):
     if rules["stage"] == 1:
@@ -56,6 +58,7 @@ def save_revision(writer, rules, records, prior, action, outcome, *,
                   structure_add, structure_release, disposition_source, recovery):
     db, project = writer.db, writer.project
     rules = _prepare_rules(rules)
+    check_draft_pages(db, project, rules)
     identifier = writer.insert(rules)
     _inherit_revision(db, project, identifier, rules, records, action, outcome, decision_change=decision_change,
                       lock_proof=lock_proof, teaching=teaching, structure_add=structure_add,

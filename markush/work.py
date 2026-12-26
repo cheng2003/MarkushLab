@@ -16,7 +16,8 @@ from .linked_r_batch import CHAIN_AI_JOB
 from markush.documents.ocr import recognize_pages
 from markush.jobs.progress import start_timing, update_timing
 from markush.formulas.total_formula import propose_total_formula
-from .storage import decode, encode, save_revision
+from .storage import decode, encode, revoke_inactive_drafts
+from markush.jobs import drafts
 from .jobs import structures as job_structures, documents as job_documents, models as job_models
 from markush.jobs.documents import (
     CLAIM, EXAMPLE, MAX_PAGES, EXCERPT_LIMIT, evidence_chunks, page_sections, vision_replacements,
@@ -76,21 +77,11 @@ class Worker:
             revoke_pending(db, "服务已重启，请重新确认模型请求。")
             db.execute("UPDATE jobs SET status='queued',timing=NULL,progress='服务重启后重新排队' WHERE status='running'")
             reindex_case_documents(db)
-            # Earlier automatic drafts treated an X position as open scope even when they listed only observed combinations.
-            legacy_drafts = db.execute("""
-                SELECT r.id,r.project_id,r.author,r.data,b.records
-                FROM projects p JOIN revisions r ON r.id=p.head_id
-                JOIN batches b ON b.id=r.batch_id AND b.id=p.batch_id
-                WHERE p.deleted_at IS NULL AND r.stage=1 AND r.reviewed_at IS NULL
-                  AND json_extract(r.data,'$.scope')='open'
-                  AND EXISTS (SELECT 1 FROM audit a WHERE a.project_id=p.id AND a.target=r.id
-                              AND a.action='revision.auto_save')
-            """).fetchall()
-            for draft in legacy_drafts:
-                rules = decode(draft["data"])
-                rules.update(scope="finite", parent_id=draft["id"])
-                save_revision(db, draft["project_id"], draft["author"], rules, decode(draft["records"]), [],
-                              "revision.auto_save")
+            revoke_inactive_drafts(db)
+            db.execute("""UPDATE jobs SET payload=json_remove(payload,'$.synthetic_demo','$.demo_actor')
+                          WHERE kind='scaffolds' AND status IN ('queued','failed')
+                            AND json_valid(payload) AND json_extract(payload,'$.synthetic_demo')""")
+            drafts.correct_auto_scope(db)
         worker_count = _pool_size("MARKUSH_WORKERS", 2, 6)
         ocr_count = _pool_size("MARKUSH_OCR_WORKERS", 2, 4)
         ai_count = _pool_size("MARKUSH_AI_WORKERS", 4, 12)
@@ -143,6 +134,8 @@ class Worker:
             if not row:
                 return None
             payload = decode(row["payload"])
+            if row["kind"] == "scaffolds" and (payload.get("draft_author") or payload.get("demo_actor")):
+                revoke_inactive_drafts(db, row["id"])
             timing = start_timing(db, row, payload)
             db.execute("UPDATE jobs SET status='running',progress='正在处理',timing=? WHERE id=?",
                        (encode(timing) if timing else None, row["id"]))
@@ -153,7 +146,9 @@ class Worker:
         if kind == "scaffolds":
             from markush.formulas.designs.runs import previous_run
             previous = previous_run(self.store, row, payload)
-            return job_structures.scaffold_candidates(payload, progress, propose, calculate, previous=previous)
+            return job_structures.scaffold_candidates(
+                payload, progress, propose, calculate, previous=previous,
+                allow_demo=lambda: drafts.allow_demo_comparison(self.store, row, payload))
         if kind == "total_formula":
             return job_structures.total_formula(self.store, row, payload, progress, propose_total_formula)
         if kind == stage1_assist.JOB_KIND:
@@ -180,8 +175,16 @@ class Worker:
                 return
             if row["kind"] == CHAIN_AI_JOB and result["status"] == "ready" and not active_chain_draft(db, row):
                 result = {"status": "stale", "assigned": 0}
+            if row["kind"] == "scaffolds" and "comparison" in result and not drafts.demo_active(db, row, payload):
+                result.pop("comparison")
             if isinstance(output, DocumentResult):
                 job_documents.persist_document(db, row, payload, output)
+            elif row["kind"] == "scaffolds" and payload.get("draft_author"):
+                if not db.execute("""SELECT 1 FROM jobs WHERE id=? AND project_id=? AND kind='scaffolds'
+                                      AND target=? AND request_key=? AND payload=?""",
+                                  (job_id, row["project_id"], row["target"], row["request_key"], row["payload"])).fetchone():
+                    return
+                drafts.publish(db, row, payload, result)
             else:
                 job_structures.follow_up(db, row, payload, result)
             if isinstance(output, DrawingResult):
@@ -230,7 +233,7 @@ class Worker:
             output = self._execute(row, payload, progress, authorized)
             if output is None:  # A running OCR wave was cancelled.
                 return True
-            saving = "正在保存基础草稿" if payload.get("draft_author") else "正在保存候选预览"
+            saving = "正在核对首稿委托" if payload.get("draft_author") else "正在保存候选预览"
             progress(saving if row["kind"] == "scaffolds" else "正在保存结果",
                      completed=11 if row["kind"] == "scaffolds" else None)
             self._complete(row, payload, timing, output)

@@ -3,7 +3,7 @@ from fastapi import Depends, HTTPException
 from markush import contracts as c
 from markush.chemistry import atom_variable_count, rebuild
 from .outline import stage1_draft
-from markush.projects.access import action_access, evidence_rows, scoped
+from markush.projects.access import action_access, evidence_rows, scoped, stable_read
 from markush.storage import decode, digest, encode, save_revision
 from markush.work import calculate, compare_prior, coverage_snapshot, groups_for_claim, range_comparison
 
@@ -27,8 +27,8 @@ def prior_documents(db, project, ids):
     return documents
 
 
-def token_for(plan, documents):
-    return digest(encode([plan.model_dump(), documents]).encode())
+def token_for(project, actor, plan, documents):
+    return digest(encode([project, actor, plan.model_dump(), documents]).encode())
 
 
 def evidence_signature(documents):
@@ -110,7 +110,7 @@ def preview_revision(base, records, before, documents, plan):
               "excluded_input_ids": sorted(set(before["covered_ids"]) - set(after["covered_ids"])),
               "draft": stage1_draft(revised), "blocked": scope_blocked(after),
               "findings": after["claim_blockers"] + after["claim_issues"],
-              "scope": after["scope"], "preview_token": token_for(plan, documents)}
+              "scope": after["scope"]}
     if after["issues"] or after["pending"] or after["unassigned_ids"] or after["truncated"]:
         report["findings"].append({"reason": "存在回拼、输入或枚举问题，请在结构与草稿中核对。"})
     return revised, after, report
@@ -136,18 +136,17 @@ def install_prior_art(api, store, current):
 
     @api.post("/api/projects/{project}/prior-art/preview")
     def preview(project: str, plan: c.PriorPreview, user=Depends(current)):
-        with store.connection() as db:
-            base, records, before, documents = context(db, project, plan, user)
+        base, records, before, documents = stable_read(store, lambda db: context(db, project, plan, user))
         _, _, report = preview_revision(base, records, before, documents, plan)
+        report["preview_token"] = token_for(project, user["id"], plan, documents)
         return report
 
     @api.post("/api/projects/{project}/prior-art/revisions", status_code=201)
     def save(project: str, body: c.SavePrior, user=Depends(current)):
         plan = body.plan
-        with store.connection() as db:
-            base, records, before, documents = context(db, project, plan, user, review=True)
-        if token_for(plan, documents) != body.preview_token:
-            raise HTTPException(409, "对比材料或修改方案已更新，请重新试算。")
+        base, records, before, documents = stable_read(store, lambda db: context(db, project, plan, user, review=True))
+        if token_for(project, user["id"], plan, documents) != body.preview_token:
+            raise HTTPException(409, "本次试算与当前账号、材料或修改方案不符，请重新试算。")
         rules, result, report = preview_revision(base, records, before, documents, plan)
         if report["blocked"]:
             raise HTTPException(409, "请先处理试算结果中的范围问题。")
@@ -158,7 +157,7 @@ def install_prior_art(api, store, current):
         with store.connection(write=True) as db:
             current_base(db, project, plan, user, review=True)
             current_documents = prior_documents(db, project, plan.document_ids)
-            if token_for(plan, current_documents) != body.preview_token:
+            if token_for(project, user["id"], plan, current_documents) != body.preview_token:
                 raise HTTPException(409, "对比材料已更新，请重新试算。")
             evidence_rows(db, project, rules["case_evidence_ids"], "case")
             evidence_rows(db, project, rules["support_evidence_ids"], "support")

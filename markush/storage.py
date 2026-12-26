@@ -173,6 +173,45 @@ def tokens(text):
     return terms
 
 
+_REVOKE_INACTIVE = """
+    INSERT INTO audit(project_id,user_id,action,target,created)
+    SELECT j.project_id,NULL,'draft.revoked',j.id,unixepoch()
+    FROM jobs j JOIN projects p ON p.id=j.project_id AND p.batch_id=j.target
+    JOIN users u ON u.id=CASE WHEN json_valid(j.payload) THEN
+        coalesce(json_extract(j.payload,'$.draft_author'),json_extract(j.payload,'$.demo_actor')) END
+    LEFT JOIN members m ON m.project_id=p.id AND m.user_id=u.id
+    WHERE j.kind='scaffolds' AND p.deleted_at IS NULL AND NOT u.admin AND m.user_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM audit a WHERE a.project_id=p.id AND a.target=j.id
+                      AND a.action='draft.revoked')
+"""
+
+
+def revoke_inactive_drafts(db, job_id=None):
+    """Keep an observed gap in authority even if an older writer removed the membership."""
+    if job_id is None:
+        db.execute(_REVOKE_INACTIVE)
+    else:
+        db.execute(_REVOKE_INACTIVE + " AND j.id=?", (job_id,))
+
+
+def _observe_draft_revocation(db):
+    """Record actual loss of access on application writes, even if restored before the worker runs.
+
+    These triggers live only on the current connection. The audit entries commit
+    or roll back with the membership change, without altering the job in flight.
+    """
+    # Observe both sides: an invitation can be the first application write after
+    # an external removal. A role-only update cannot interrupt draft access.
+    for name, event, affected in (
+        ("member_removed", "AFTER DELETE ON main.members", "u.id=OLD.user_id AND p.id=OLD.project_id"),
+        ("member_moved", "AFTER UPDATE OF user_id,project_id ON main.members", "u.id=OLD.user_id AND p.id=OLD.project_id"),
+        ("member_added", "BEFORE INSERT ON main.members", "u.id=NEW.user_id AND p.id=NEW.project_id"),
+        ("admin_lost", "AFTER UPDATE OF admin ON main.users WHEN OLD.admin AND NOT NEW.admin", "u.id=OLD.id"),
+        ("admin_added", "BEFORE UPDATE OF admin ON main.users WHEN NOT OLD.admin AND NEW.admin", "u.id=OLD.id"),
+    ):
+        db.execute(f"CREATE TEMP TRIGGER {name} {event} BEGIN {_REVOKE_INACTIVE} AND {affected}; END")
+
+
 class Store:
     def __init__(self, root):
         self.root = Path(root).resolve()
@@ -221,6 +260,7 @@ class Store:
         try:
             if write:
                 db.execute("BEGIN IMMEDIATE")
+                _observe_draft_revocation(db)
             yield db
             if write:
                 db.commit()
@@ -316,8 +356,11 @@ def save_revision(db, project, actor, rules, records, prior, action="revision.sa
 
 def reusable_guidance(db, evidence):
     return [dict(row) for row in db.execute(
-        """SELECT id,text,created FROM case_guidance WHERE evidence_id=? AND withdrawn=0
-           ORDER BY created DESC,rowid DESC LIMIT 8""", (evidence,))]
+        """SELECT g.id,g.text,g.created FROM case_guidance g
+           JOIN opinions o ON o.id=g.opinion_id
+           JOIN projects p ON p.id=o.project_id AND p.deleted_at IS NULL
+           WHERE g.evidence_id=? AND g.withdrawn=0
+           ORDER BY g.created DESC,g.rowid DESC LIMIT 8""", (evidence,))]
 
 
 def add_evidence(db, document, page, section, label, excerpt, smiles=None, *, text_source=None):

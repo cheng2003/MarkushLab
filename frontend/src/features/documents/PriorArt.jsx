@@ -1,3 +1,5 @@
+import WordLink from '../../components/WordLink'
+import {confirmationName,VersionRecord,versionNumber} from '../revisions/VersionRecord'
 import React, { useEffect, useRef, useState } from 'react'
 import { Download, ExternalLink, ArrowRight } from 'lucide-react'
 import { api, revisionWordUrl, fileUrl } from '../../services/api'
@@ -80,7 +82,7 @@ function PriorFindings({project, before, after, number, title}) {
   </section>
 }
 
-export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,version,phase,go,actor,previewCache,setProgress,selectedRefs,setSelectedRefs,reviewable,run,refresh,openEditor,onLayering}) {
+export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,version,phase,go,actor,previewCache,setProgress,selectedRefs,setSelectedRefs,run,refresh,openEditor,onLayering}) {
   const root='/projects/'+project
   const revision=version?.revision
   const result=version?.job.result
@@ -189,7 +191,7 @@ export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,
 
   if (!editing&&!saved) return <section className="panel"><div className="panel-head">
     <div><h2>现有技术对照与修订</h2><p>请先确认当前基础稿或分层稿，再进入本阶段。</p></div>
-    <button className="button secondary small" onClick={onLayering}>查看草稿</button>
+    {onLayering&&<button className="button secondary small" onClick={onLayering}>查看草稿</button>}
   </div></section>
 
   const count=tested?.before.filter(r=>r.matches.length).length||0
@@ -207,7 +209,7 @@ export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,
         {start}
       </div>
       {error&&<p role="alert" className="alert error">{error}</p>}
-      <Materials {...{onEvidenceSaved,project,data,selectedRefs,setSelectedRefs,reviewable,run,openEditor}} priorOnly
+      <Materials {...{onEvidenceSaved,project,data,selectedRefs,setSelectedRefs,run,openEditor}} priorOnly
         refresh={async()=>{clearTrial();await refresh()}} selection={{ids:documents,toggle:selectDocument,busy}}/>
     </section>:saved&&!composingView?<>
 
@@ -216,22 +218,27 @@ export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,
         <p>本稿已用原件 {revision.data.prior_document_ids.length} 份</p></div>
         <div className="toolbar">
           {saved&&result&&(current?<button className="button primary small" onClick={()=>go('document')}>核对正文与导出</button>:
-            <a className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出修订稿 Word</a>)}
-          {revision.reviewed_at?<Badge tone="good">{revision.reviewed_locally?'本机已确认':'IP 已确认'}</Badge>:
-            <Badge tone="warn">待 IP 确认</Badge>}
+            <WordLink className="button secondary small" href={revisionWordUrl(root,revision.id)}><Download size={16}/>导出修订稿 Word</WordLink>)}
+          {revision.reviewed_at?<Badge tone="good">{confirmationName(revision,actor)}</Badge>:
+            <Badge tone="warn">待确认</Badge>}
         </div>
       </div>
       {saved&&<div className="panel-padding stack">
+        <VersionRecord revision={revision} versions={data.versions} actor={actor}/>
+        {Object.hasOwn(revision,'restored_from')&&<p>历史对照依据为{versionNumber(data.versions,revision.prior_before_id)}。下方“改前明确命中”沿用这次历史对照。</p>}
         {revision.data.reason&&<p><strong>修订理由</strong>　{revision.data.reason}</p>}
-        {version.review_note&&<p><strong>IP 复核记录</strong>　{version.review_note}</p>}
+        {version.review_note&&<p><strong>版本确认说明</strong>　{version.review_note}</p>}
         {result?<><PriorFindings {...{project,number}} before={revision.data.prior_review?.before} after={result.prior_comparison} title="已保存的对照结果"/>
-          {version.delta&&<p>相对改前保留 {version.delta.retained_ids.length} 个输入编号。
+          {Object.hasOwn(revision,'restored_from')&&(version.prior_comparison||version.delta
+            ?<p>本次恢复相对{versionNumber(data.versions,revision.parent_id)}的变化</p>
+            :<p className="alert warn">本次与{versionNumber(data.versions,revision.parent_id)}的结构对照待核对。</p>)}
+          {version.delta&&<p>相对{Object.hasOwn(revision,'restored_from')?'恢复前的当前稿':'改前'}保留 {version.delta.retained_ids.length} 个输入编号。
             {version.delta.excluded_ids.length>0&&' 排除编号 '+version.delta.excluded_ids.join('、')+'。'}</p>}
           {analysis?<button className="button secondary small" onClick={()=>go('scope')}>核对修订范围</button>:
             <Comparison comparison={version.prior_comparison} result={result} draft={version.layering_draft}/>}
         </>:version.job.status==='failed'?<div className="alert error">{version.job.error}</div>:<Busy>正在核算修订稿…</Busy>}
         {current&&<div className="toolbar">
-          {!revision.reviewed_at&&reviewable&&<button className="button primary small" disabled={Boolean(scopeBlocked)}
+          {!revision.reviewed_at&&<button className="button primary small" disabled={Boolean(scopeBlocked)}
             onClick={()=>{setFormError('');setDialog('confirm')}}>确认本版本</button>}
           {result&&!composing&&<button className="button secondary small" onClick={()=>{setComposing(true);go('reference')}}>重新对照与修订</button>}
         </div>}
@@ -288,8 +295,8 @@ export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,
           {tested.comparison.complete&&!tested.comparison.added.length&&!tested.comparison.removed.length?
             <span>结构总范围未变，逐项变化见下方</span>:
             <span>新增 {tested.comparison.added.length} 个 · 移除 {tested.comparison.removed.length} 个结构</span>}
-          {reviewable?<button className={'button small prior-save '+(stale||tested.blocked||!canCalculate?'secondary':'primary')} disabled={busy||stale||tested.blocked||!canCalculate}
-            onClick={()=>{setFormError('');setDialog('save')}}>填写理由并另存</button>:<small>由项目审核人保存修订稿</small>}
+          <button className={'button small prior-save '+(stale||tested.blocked||!canCalculate?'secondary':'primary')} disabled={busy||stale||tested.blocked||!canCalculate}
+            onClick={()=>{setFormError('');setDialog('save')}}>填写理由并另存</button>
         </div>
         {error&&<div role="alert" className="alert error">{error}</div>}
         {stale&&<p className="alert warn" role="status">结构选择已更改，请重新核对范围后保存。</p>}
@@ -306,8 +313,8 @@ export default function PriorArt({evidenceEdits={},onEvidenceSaved,project,data,
       }}>
         {dialog==='save'&&<p>依据当前稿和 {documents.length} 份原件另存新稿，保留改前版本。{tested.excluded_input_ids.length?'将排除输入编号 '+tested.excluded_input_ids.join('、')+'。':''}</p>}
         <p>{dialog==='save'?'记录所依据的原件位置、处理理由和保留或排除的范围。':
-          '记录 IP 对明确命中、文字和通式及其对本案影响的复核结论。'}</p>
-        <Field label={dialog==='save'?'修订理由':'IP 复核依据'}><textarea name="note" rows={4} required maxLength={1600}/></Field>
+          '本次仅确认'+versionNumber(data.versions,revision.id)+'的现有技术修订稿。请记录对明确命中、文字和通式的处理依据，新颖性仍需单独判断。'}</p>
+        <Field label={dialog==='save'?'修订理由':'确认依据'}><textarea name="note" rows={4} required maxLength={1600}/></Field>
         {formError&&<div className="alert error" role="alert">{formError}</div>}
         <button className="button primary" disabled={busy}>{busy?'保存中…':dialog==='save'?'保存版本':'确认版本'}</button>
       </form>

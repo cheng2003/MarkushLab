@@ -28,12 +28,12 @@ export function missingLabel(ids,drawing){
 }
 
 export function reviewLabel(revision,result){
-  if(!revision.reviewed_at)return '待审核'
+  if(!revision.reviewed_at)return '待确认'
   if(revision.stage!==1)return '已确认'
   const scope=result?.draft_scope
   const validation=result?.validation?.status??revision.validation_status
   const label=revision.reviewed_with_differences?'带差异确认':
-    validation!=='verified'?'已审核 · 请核对差异':'已确认'
+    validation!=='verified'?'已确认 · 请核对差异':'已确认'
   const notes=[label]
   if(scope?.missing_ids?.length)notes.push(missingLabel(scope.missing_ids,result.drawing_summary))
   if(scope?.unverified_ids?.length)notes.push(scope.unverified_ids.length+' 条覆盖待核实')

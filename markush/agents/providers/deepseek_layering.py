@@ -10,7 +10,7 @@ from markush.agents.candidate_comparison import DEMO_CSV, FLASH
 from markush.chemistry import decompose, import_csv, propose
 from markush.contracts import Strict
 from markush.storage import digest
-from markush.agents.model_policy import deepseek_key
+from markush.agents.model_policy import check_delivery, deepseek_key
 
 
 # The developer key is authorized for the desktop's synthetic Stage 2 files.
@@ -46,6 +46,7 @@ def select_case_excerpt(db, project, rules, approved_hash=None, limit=1):
     clause = "d.sha256=?" if approved_hash else "1=1"
     arguments = (approved_hash, project, project) if approved_hash else (project, project)
     rows = db.execute(f"""SELECT e.id,e.section,e.excerpt FROM evidence e JOIN documents d ON d.id=e.document_id
+                       JOIN projects p ON p.id=d.project_id AND p.deleted_at IS NULL
                        WHERE d.kind='case' AND d.status='ready' AND {clause}
                          AND (d.project_id=? OR d.shared=1) AND e.superseded=0
                          AND e.text_source IN ('pdf','ocr','llm_ocr','embedded_ocr')
@@ -92,7 +93,10 @@ def ask_deepseek(prompt, max_tokens=1000, *, before_send=None):
         raise HTTPException(400, "未启用 DeepSeek。")
     try:
         with httpx.Client(headers={"Authorization": "Bearer " + key}, trust_env=False) as client:
-            if not deepseek_key() or (before_send and not before_send()):
+            if before_send and not before_send():
+                raise HTTPException(409, "模型发送授权已失效。")
+            check_delivery()
+            if key != deepseek_key():
                 raise HTTPException(409, "模型发送授权已失效。")
             response = client.post("https://api.deepseek.com/chat/completions", json={
                 "model": FLASH, "thinking": {"type": "disabled"}, "temperature": 0, "max_tokens": max_tokens,

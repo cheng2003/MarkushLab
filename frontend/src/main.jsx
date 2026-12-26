@@ -1,7 +1,7 @@
 import React, {lazy, Suspense, useCallback, useEffect, useState} from 'react'
 import { createRoot } from 'react-dom/client'
 import {ArrowRight, Eye, EyeOff, Hexagon, ShieldCheck} from 'lucide-react'
-import {api} from './services/api'
+import {api,bindWorkspaceActor} from './services/api'
 import {Busy, Field, Modal} from './components/WorkbenchUi'
 import './styles/global.css'
 import './styles/revisionStatus.css'
@@ -112,8 +112,12 @@ function Login({ onLogin }) {
 
 function App() {
   const [user,setUser] = useState(undefined)
-  const onLogout = useCallback(() => setUser(null), [])
+  const onLogout = useCallback(() => {
+    bindWorkspaceActor(null)
+    setUser(null)
+  }, [])
   const acceptUser = useCallback(value => {
+    bindWorkspaceActor(value.id)
     if (value?.local_only) document.documentElement.dataset.localOnly='true'
     else delete document.documentElement.dataset.localOnly
     setUser(value)

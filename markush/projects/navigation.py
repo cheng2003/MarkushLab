@@ -8,7 +8,9 @@ from markush.contracts import DesignMode, Strict
 from markush.linked_r_batch import chain_advice_enabled
 from markush.api.formulas.selection import Choices, StructurePin
 from markush.storage import audit, decode, encode, enqueue, now, uid
-from markush.work import save_first_groups
+from markush.jobs import drafts
+from markush.jobs.structures import save_first_groups
+from markush.projects.access import action_access, live_user
 from markush.formulas.designs.runs import DesignRequest, identities, identify, read_runs, slot_for
 
 
@@ -116,10 +118,23 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
             state = access(db, project, user)
             batch = state["batch_id"]
             result = {"project": dict(state), "batch": None, "design": None, "cursor": None,
-                      "layering_enabled": layering_enabled_for(user),
+                      "draft_pending": None, "draft_in_progress": None,
+                      "layering_enabled": layering_enabled_for(live_user(db, user["id"])),
                       "chain_ai_auto": chain_advice_enabled(store.root)}
             if not batch:
                 return result
+            if state["head_id"] is None:
+                initial = db.execute("""SELECT * FROM jobs WHERE project_id=? AND request_key=?
+                                        AND target=? AND status IN ('queued','running','done') AND kind='scaffolds'""",
+                                     (project, "scaffolds:" + batch, batch)).fetchone()
+                if initial and initial["status"] == "done":
+                    summary = job_view(initial, False, db=db)
+                    if summary.get("draft_pending"):
+                        result["draft_pending"] = summary
+                elif initial and decode(initial["payload"]).get("draft_author"):
+                    result["draft_in_progress"] = {key: initial[key] for key in ("id", "target", "status", "kind")}
+            elif warning := drafts.scope_warning(db, project):
+                result["draft_scope_warning"] = warning
             source = scoped(db, "batches", project, batch)
             records = decode(source["records"])
             designs = read_runs(db, project, batch, records, job_view)
@@ -331,18 +346,23 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
     def adopt_first_design(project: str, batch: str, body: Adopt, user=Depends(current)):
         """The initial grouping only. Later edits must pass the existing preview/commit checks."""
         with store.connection(write=True) as db:
-            state = active(db, project, batch, user)
+            state = action_access(db, project, user, "draft")
+            if state["batch_id"] != batch:
+                raise HTTPException(409, "输入批次已更新，请重新打开项目。")
             job = scoped(db, "jobs", project, body.job_id)
             records = decode(scoped(db, "batches", project, batch)["records"])
             slot = identify(job, batch, records, identities(batch, records))
+            handoff = body.goal is None and bool(drafts.pending(db, job))
             if (not body.confirmed or state["head_id"] is not None or job["status"]!="done"
-                    or slot not in ("balanced","series") or (body.goal and body.goal!=slot)):
+                    or (not handoff and (slot not in ("balanced","series") or (body.goal and body.goal!=slot)))):
                 raise HTTPException(409, "只能明确采用本批已完成的首次预览。当前稿已变化时请在原稿上编辑。")
             result = save_first_groups(db, project, batch, decode(job["result"]), records,
                                        author=user["id"], title="自动生成的基础通式",
-                                       action="revision.adopt_first_design")
+                                       action="revision.adopt_draft" if handoff else "revision.adopt_first_design")
             if result is None:
                 raise HTTPException(409, "没有可用的本批候选，请检查输入或手绘通式。")
+            if handoff:
+                drafts.record_adoption(db, job, result["revision_id"])
             audit(db, project, user["id"], "workspace.adopt_source", body.job_id)
         worker.wake.set()
         return result

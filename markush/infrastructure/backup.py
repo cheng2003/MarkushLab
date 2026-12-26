@@ -73,6 +73,15 @@ def restore(target, archive_path):
         with closing(sqlite3.connect(temp / "lab.sqlite3")) as db, db:
             db.execute("DELETE FROM sessions")
             revoke_pending(db, "恢复备份后请重新确认模型请求。")
+            # This applies to failed jobs too, and to any later attempt to
+            # correct the scope of an already saved, unreviewed automatic draft.
+            db.execute("""INSERT INTO audit(project_id,user_id,action,target,created)
+                          SELECT project_id,NULL,'draft.restored',id,unixepoch() FROM jobs
+                          WHERE kind='scaffolds' AND request_key='scaffolds:' || target
+                            AND json_valid(payload) AND json_extract(payload,'$.draft_author') IS NOT NULL""")
+            db.execute("""UPDATE jobs SET payload=json_remove(payload,'$.synthetic_demo','$.demo_actor')
+                          WHERE kind='scaffolds' AND status IN ('running','queued','failed')
+                            AND json_valid(payload) AND json_extract(payload,'$.synthetic_demo')""")
             db.execute("UPDATE jobs SET status='queued',progress='备份恢复后重新排队' WHERE status='running'")
         temp.rename(target)
     return target

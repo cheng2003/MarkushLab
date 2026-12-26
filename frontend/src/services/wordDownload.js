@@ -1,8 +1,11 @@
+import {workspaceHeaders} from './api'
+
 // System drafts use their signed GET URL. Selected columns and manual drafts
 // POST the exact digest and selection and require an explicit format receipt.
 export async function downloadWordFile(url,{body,signal,filename,failure,missingFormat}) {
-  const options=body===undefined?{signal}:{
-    signal,method:'POST',headers:{'Content-Type':'application/json','X-Markush-Request':'1'},
+  const headers=workspaceHeaders()
+  const options=body===undefined?{signal,headers}:{
+    signal,method:'POST',headers:{...headers,'Content-Type':'application/json','X-Markush-Request':'1'},
     body:JSON.stringify(body),
   }
   const response=await fetch(url,options)

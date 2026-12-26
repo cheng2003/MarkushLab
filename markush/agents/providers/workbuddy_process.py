@@ -1,5 +1,6 @@
 """Lifetime of a single private SDK runner, including its CLI descendant."""
 from contextlib import ExitStack, suppress
+from contextvars import copy_context
 import json
 import os
 from queue import Empty, Queue
@@ -105,6 +106,8 @@ class Runner:
                 value = self.inbox.get(timeout=min(0.08, left))
             except Empty:
                 continue
+            if isinstance(value, Exception):
+                raise value
             if value is None:
                 raise OSError("SDK closed")
             return value
@@ -114,14 +117,26 @@ class Runner:
         if self.receive(end) != {"stage": "ready"}:
             raise OSError("SDK not ready")
 
-    def exchange(self, prompt, images, end):
+    def _deliver(self, data, end, check):
+        try:
+            if check:
+                check()
+            ai_preview.checkpoint()
+            if monotonic() >= end or getattr(self, "closed", False):
+                raise TimeoutError
+            self._write(data)
+        except Exception as exc:
+            self.inbox.put(exc)
+
+    def exchange(self, prompt, images, end, check=None):
         ai_preview.checkpoint()
         self.completed = False
         left = int((end-monotonic())*1000)
         if left <= 0:
             raise TimeoutError
         data = json.dumps(dict(prompt=prompt, images=images, timeout_ms=left), ensure_ascii=False)
-        self.writer = threading.Thread(target=self._write, args=((data+"\n").encode(),),
+        self.writer = threading.Thread(target=copy_context().run,
+                                       args=(self._deliver, (data+"\n").encode(), end, check),
                                        name="workbuddy-input", daemon=True)
         self.writer.start()
         while True:

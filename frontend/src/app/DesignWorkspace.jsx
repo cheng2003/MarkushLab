@@ -6,6 +6,8 @@ import {ArrowRight, CirclePlus, Download, History,
 import {api, issueName} from '../services/api'
 import template from '../molecules-template.xlsx?url'
 import {Busy, Modal, Mol} from '../components/WorkbenchUi'
+import {useWorkspaceGuard} from '../components/useWorkspaceGuard'
+import DraftHandoff from '../features/projects/DraftHandoff'
 import RevisionActions from '../features/revisions/RevisionActions'
 import {useWorkspace} from './useWorkspace'
 import {useSelectedEvidence} from '../features/documents/useSelectedEvidence'
@@ -134,7 +136,12 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
   const batch=state?.batch
   const revision=state?.version?.revision
   const stage=revision?.stage
-  const manager=!!user.admin||state?.project.role==='reviewer'
+  const handoff=state?.draft_pending
+  const manager=state?.project.can_manage===true
+  const {rememberAccess}=header
+  useEffect(()=>{
+    if(typeof state?.project.can_manage==='boolean')rememberAccess(id,state.project.can_manage)
+  },[id,state?.project.can_manage,rememberAccess])
   const layering=state?.layering_enabled===true
   const route=useStageNavigation(workspace,'markushlab.panel.'+user.id+'.'+id)
   const {tool,selected,step,filter,primary,blocked,close}=route
@@ -200,7 +207,8 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
     }catch(e){e.status===401?onLogout():setCopyError(e.message)}
     finally{setCopying(false)}
   }
-  const projectWorkspace={...workspace,designMode,designVisit:visit,reviewTarget,decision:route.decision,keepReview:route.keepReview,actor:user.id,modelEnabled:!user.local_only,
+  const projectWorkspace={...workspace,designMode,designVisit:visit,reviewTarget,decision:route.decision,keepReview:route.keepReview,actor:user.id,
+    actorLabel:user.local_preview?'本机预览（未记录个人身份）':'账号「'+user.username+'」',modelEnabled:!user.local_only,
     mergeAgent:!user.local_only&&user.workspace_agents?.merge===true,onLogout,open,navigate:changeStep}
   const loading=!header.projects||id&&!state&&!problem
   const actions=<div className="pj-actions">
@@ -210,12 +218,12 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
     {basic&&stage===1&&!revision.reviewed_at&&<RevisionActions workspace={projectWorkspace} close={()=>open()}/>}
     {basic&&stage===1&&revision.reviewed_at&&<button className="button secondary small" title="在基础通式阶段另存可编辑的基础稿" onClick={askCopy}>另存可编辑基础稿</button>}
     {basic&&!tool&&revision&&step==='document'&&<button className="button secondary small" onClick={()=>open('approval')}>稿件审核</button>}
-    {revision&&!basic&&!route.inHistory&&<span className={revision.reviewed_with_differences?'v2-warn':'v2-meta'}>
+    {revision&&!basic&&!route.inHistory&&(stage!==2||layering||tool==='prior'&&revision.reviewed_at)&&<span className={revision.reviewed_with_differences?'v2-warn':'v2-meta'}>
       {stage===route.stage?'当前':'来源'}{draftNames[stage]}{revision.reviewed_at?' · '+reviewLabel(revision,state.version.job?.result):''}
     </span>}
     {route.stage===3&&tool==='prior'&&!route.inHistory&&<button className="button secondary small"
       onClick={()=>open('sources')}>选择来源稿</button>}
-    {route.stage>1&&stage===route.stage&&!route.inHistory&&<>
+    {route.stage>1&&stage===route.stage&&!route.inHistory&&(stage!==2||layering)&&<>
       {tool!=='rules'&&<button className="button secondary small" onClick={()=>open('rules')}>通式与规则</button>}
       {tool!=='approval'&&<button className="button secondary small" onClick={()=>open('approval')}>稿件审核</button>}
     </>}
@@ -232,13 +240,17 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
     {loading&&!header.error&&<Busy>正在读取项目…</Busy>}
     {problem&&<div role="alert" className="alert error">{problem} <button className="text-button" onClick={()=>refresh()}>重新读取</button></div>}
     {!id&&!loading&&<ImportPanel onImport={onImport} busy={importing}/>}
+    {state?.draft_scope_warning&&!route.inHistory&&<div role="status" className="alert warn">{state.draft_scope_warning}</div>}
+    {!tool&&workspace.draftId&&!problem&&<Busy>正在计算首稿候选…</Busy>}
+    {!tool&&batch&&!revision&&!state.project.head_id&&handoff?.draft_pending===true&&handoff.kind==='scaffolds'&&
+      handoff.status==='done'&&handoff.target===batch.id&&<DraftHandoff key={handoff.id} workspace={projectWorkspace}/>}
     {state&&<div className="v2-frame">
       {viewing&&<SystemDraft workspace={projectWorkspace} onBack={()=>setDraftId(null)}/>}
       <div style={{display:viewing?'none':'contents'}}>
       {blocked?<div className="alert warn" role="status">{blocked}</div>:
         tool?<React.Suspense fallback={<Busy>正在打开项目工具…</Busy>}>
           <ProjectTools key={[tool,selected,filter,revision?.id].join('/')} workspace={projectWorkspace} group={route.group} phase={step} approvalTarget={route.approvalTarget} previewCache={previewCache} setProgress={route.setProgress}
-            {...{primary,tool,selected,filter,tools,manager,open,close,refs,setRefs,actions,evidenceEdits,onEvidenceSaved}}/>
+            {...{primary,tool,selected,filter,tools,open,close,refs,setRefs,actions,evidenceEdits,onEvidenceSaved}}/>
         </React.Suspense>:
         !batch?<ImportPanel project={id} onImport={onImport} busy={importing}/>:
         step==='import'?<Inputs line={workspace.cursor?.line} batch={batch} navigate={changeStep} header={header}/>:
@@ -251,7 +263,7 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
         onClose={()=>setDesignDialog('')} onUse={locked?null:g=>drawing.current.openFormula(g)}/>}
       {copy&&<Modal title="另存可编辑基础稿" onClose={()=>{if(!copying)setCopy(null)}} pending={copying}>
         <div className="dialog-form">
-          <p>将复制当前基础稿的通式、取值和规则，保留已锁定的归属并重新核算。新版本仍是基础稿，需要重新审核。原稿和审核记录将保留。</p>
+          <p>将复制当前基础稿的通式、取值和规则，保留已锁定的归属并重新核算。新建的待确认基础稿会成为全组当前稿。原稿和确认记录将保留。</p>
           {copyError&&<p role="alert" className="alert error">{copyError}</p>}
           <div className="modal-footer">
             <button className="button secondary" disabled={copying} onClick={()=>setCopy(null)}>取消</button>
@@ -265,6 +277,7 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
 }
 
 export default function DesignWorkspace({user,onLogout,...tools}) {
+  const active=useWorkspaceGuard(user.id)
   const [projects,setProjects]=useState(null)
   const [project,setProject]=useState('')
   const [reload,setReload]=useState(0)
@@ -301,7 +314,7 @@ export default function DesignWorkspace({user,onLogout,...tools}) {
   }
   async function create(name) {
     const {id}=await api('/projects',{method:'POST',body:{name}})
-    setProjects(list=>[{id,name,role:'reviewer',owner:user.username},...list])
+    setProjects(list=>[{id,name,owner:user.username},...list])
     choose(id)
     return id
   }
@@ -316,6 +329,7 @@ export default function DesignWorkspace({user,onLogout,...tools}) {
     act(async()=>{
       if(!/\.(csv|xlsx)$/i.test(file.name)||file.size>5*1024*1024) throw new Error('请选择不超过 5 MB 的 .csv 或 .xlsx 文件。')
       const id=project||await create(file.name.replace(/\.[^.]+$/,'').slice(0,120).trim()||'新项目')
+      if(!active())return
       const body=new FormData()
       body.append('file',file)
       const result=await api('/projects/'+id+'/imports?start=validate_only',{method:'POST',body})
@@ -323,7 +337,10 @@ export default function DesignWorkspace({user,onLogout,...tools}) {
       setReload(i=>i+1)
     })
   }
-  const header={projects,project,choose,error,locked:busy,
+  const rememberAccess=useCallback((id,canManage)=>{
+    setProjects(list=>list.map(item=>item.id===id?{...item,can_manage:canManage}:item))
+  },[])
+  const header={projects,project,choose,error,rememberAccess,locked:busy,
     adding:from=>setAdding(from==='retry'?'retry':true),
     logout:()=>act(async()=>{await api('/logout',{method:'POST'});onLogout()})}
   return <div className="v2">

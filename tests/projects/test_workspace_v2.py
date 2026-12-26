@@ -226,7 +226,12 @@ def test_reviewed_copy_keeps_locks_and_project_access(lab):
     assert rev["parent_id"] == locked["revision_id"] and rev["reviewed_at"] is None
     assert client.get(base).json()["revision"]["reviewed_at"]
     assert client.get(latest+"/workspace/variables").json()["rows"][0]["locked"]
-    assert client.post(latest+"/review", json={"note": "test"}).status_code == 403
+    assert client.post(latest+"/review", json={"note": "test"}).status_code == 409
+    post(client, latest+"/review", json={"note": "test", "acknowledge_differences": True})
+    confirmed = client.get(latest).json()["revision"]
+    assert confirmed["reviewed_by"] == client.get("/api/me").json()["id"] and confirmed["reviewed_at"]
+    assert confirmed["reviewed_by"] != client.get(base).json()["revision"]["reviewed_by"]
+    assert client.post(latest+"/review", json={"acknowledge_differences": True}).status_code == 409
 
 
 def test_drawing_advice_availability_agrees_across_workspaces(lab, monkeypatch):

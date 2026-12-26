@@ -12,7 +12,9 @@ from markush.agents.providers.deepseek_layering import available as deepseek_ava
 from markush.linked_r_batch import chain_advice_enabled
 from markush.revisions.validation import RENDER_VERSION, VERSION as VALIDATION_VERSION
 from markush.storage import audit, decode, now, uid
-from markush.projects.access import missing, access, scoped, evidence_rows, layering_enabled_for
+from markush.projects.access import (
+    missing, access, action_access, scoped, evidence_rows, layering_enabled_for, live_user, stable_read, visible_projects,
+)
 from markush.revisions.queries import add_review_flags, job_view, version_view
 from markush.formulas.display import version_caption
 
@@ -25,20 +27,7 @@ def install_projects(api, store, current, workbuddy_api_available):
     @api.get("/api/projects")
     def projects(user=Depends(current)):
         with store.connection() as db:
-            if user["admin"]:
-                rows = db.execute(
-                    """SELECT p.*,m.role,u.username AS owner FROM projects p
-                       LEFT JOIN members m ON m.project_id=p.id AND m.user_id=?
-                       LEFT JOIN users u ON u.id=p.created_by
-                       WHERE p.deleted_at IS NULL
-                       ORDER BY p.created DESC,p.rowid DESC""", (user["id"],))
-            else:
-                rows = db.execute(
-                    """SELECT p.*,m.role FROM projects p
-                       LEFT JOIN members m ON m.project_id=p.id AND m.user_id=?
-                       WHERE p.deleted_at IS NULL AND m.role IS NOT NULL
-                       ORDER BY p.created DESC,p.rowid DESC""", (user["id"],))
-            return [dict(row) for row in rows]
+            return visible_projects(db, user)
 
     @api.post("/api/projects", status_code=201)
     def create_project(body: c.NewProject, user=Depends(current)):
@@ -59,7 +48,7 @@ def install_projects(api, store, current, workbuddy_api_available):
     @api.delete("/api/projects/{project}", status_code=204)
     def delete_project(project: str, user=Depends(current)):
         with store.connection(write=True) as db:
-            access(db, project, user, review=True)
+            action_access(db, project, user, "manage")
             db.execute("UPDATE projects SET deleted_at=? WHERE id=?", (now(), project))
             db.execute("UPDATE documents SET shared=0 WHERE project_id=? AND shared=1", (project,))
             db.execute("""UPDATE case_guidance SET withdrawn=1 WHERE withdrawn=0
@@ -71,27 +60,35 @@ def install_projects(api, store, current, workbuddy_api_available):
 
     @api.get("/api/projects/{project}/members")
     def members(project: str, user=Depends(current)):
-        with store.connection() as db:
-            access(db, project, user, review=True)
-            return [dict(row) for row in db.execute(
-                """SELECT u.username,m.role FROM members m JOIN users u ON u.id=m.user_id
-                   WHERE m.project_id=? ORDER BY m.role DESC,u.username""", (project,))]
+        def read(db):
+            head = action_access(db, project, user, "manage")
+            return [dict(row, is_owner=bool(row["is_owner"])) for row in db.execute(
+                """SELECT u.username,m.role,u.id IS ? AS is_owner
+                   FROM members m JOIN users u ON u.id=m.user_id
+                   WHERE m.project_id=? ORDER BY is_owner DESC,u.username""", (head["created_by"], project))]
+
+        return stable_read(store, read)
 
     @api.put("/api/projects/{project}/members")
     def member(project: str, body: c.Member, user=Depends(current)):
         with store.connection(write=True) as db:
-            access(db, project, user, review=True)
+            action_access(db, project, user, "manage")
             target = db.execute("SELECT id FROM users WHERE username=?", (body.username,)).fetchone()
             if not target:
                 missing()
-            db.execute("INSERT INTO members VALUES(?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET role=excluded.role",
-                       (project, target["id"], body.role))
-            audit(db, project, user["id"], "member." + body.role, target["id"])
+            # Both legacy request values mean "invite". Never rewrite an existing
+            # membership or grant a new reviewer role to an older installation.
+            added = db.execute(
+                """INSERT INTO members(project_id,user_id,role) VALUES(?,?,'editor')
+                   ON CONFLICT(project_id,user_id) DO NOTHING""", (project, target["id"]))
+            if added.rowcount:
+                audit(db, project, user["id"], "member.add", target["id"])
         return {"ok": True}
 
     @api.get("/api/projects/{project}")
     def project_detail(project: str, user=Depends(current)):
         with store.connection() as db:
+            db.execute("BEGIN")
             row = access(db, project, user)
             batch = scoped(db, "batches", project, row["batch_id"]) if row["batch_id"] else None
             labels = {}
@@ -113,13 +110,14 @@ def install_projects(api, store, current, workbuddy_api_available):
                 (VALIDATION_VERSION, RENDER_VERSION, project))]
             add_review_flags(db, project, versions)
             scope_progress.apply_statuses(db, project, {v["id"]:v for v in versions})
-            jobs = [job_view(item, False) for item in db.execute(
+            jobs = [job_view(item, False, db=db) for item in db.execute(
                 "SELECT * FROM jobs WHERE project_id=? ORDER BY created DESC,rowid DESC LIMIT 40", (project,))]
             docs = [dict(item) for item in db.execute(
                 """SELECT d.*,p.result AS parsed,p.status AS index_status,o.status AS ocr_status,o.progress AS ocr_progress,
                           o.error AS ocr_error,o.result AS ocr_result,
                           a.status AS ai_ocr_status,a.progress AS ai_ocr_progress,a.error AS ai_ocr_error
                    FROM documents d
+                   JOIN projects source ON source.id=d.project_id AND source.deleted_at IS NULL
                    LEFT JOIN jobs p ON p.project_id=d.project_id AND p.request_key='pdf:'||d.id
                    LEFT JOIN jobs o ON o.project_id=d.project_id AND o.request_key='pdf-ocr:'||d.id
                    LEFT JOIN jobs a ON a.project_id=d.project_id AND a.request_key='pdf-ai-ocr:'||d.id
@@ -158,7 +156,7 @@ def install_projects(api, store, current, workbuddy_api_available):
                         else "deepseek" if deepseek_ready else None)
             return {"project": dict(row), "batch": {**dict(batch), "records": decode(batch["records"])} if batch else None,
                     "versions": versions, "jobs": jobs, "documents": docs, "opinions": opinions,
-                    "layering_enabled": layering_enabled_for(user),
+                    "layering_enabled": layering_enabled_for(live_user(db, user["id"])),
                     "deepseek_layering": deepseek_ready,
                     "workbuddy_api": api_ready,
                     "layering_auto": api_ready or sdk_ready,
@@ -173,7 +171,9 @@ def install_projects(api, store, current, workbuddy_api_available):
 
     @api.get("/api/projects/{project}/batches/{batch}")
     def batch_detail(project: str, batch: str, user=Depends(current)):
-        with store.connection() as db:
+        def read(db):
             access(db, project, user)
-            row = scoped(db, "batches", project, batch)
-            return {**dict(row), "records": decode(row["records"])}
+            return scoped(db, "batches", project, batch)
+
+        row = stable_read(store, read)
+        return {**dict(row), "records": decode(row["records"])}

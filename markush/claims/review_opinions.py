@@ -1,7 +1,7 @@
 """Submit and resolve suggestions against the same project, evidence and revision."""
 
 from markush.chemistry import molecule
-from markush.projects.access import access, action_access, evidence_rows, require_layering_access, scoped
+from markush.projects.access import access, action_access, evidence_rows, require_management, scoped, stable_read
 from markush.storage import audit, decode, encode, now, uid
 from .coverage import coverage_snapshot, independent_expanded, range_comparison
 from .review_policy import InvalidReview, ReviewConflict
@@ -16,6 +16,14 @@ def validate_layering_adoption(db, project, packet, opinion, applied):
     if "case" not in kinds:
         raise InvalidReview("采纳分层意见需要引用参考案例。")
     rules = decode(applied["data"])
+    # Only a successful trial writes this attribution into a structured draft.
+    # A legacy opinion's applied_revision may have come from a status edit.
+    if suggestion.get("layering") and (
+        opinion["applied_revision"] != applied["id"]
+        or (rules.get("layering_application") or {}).get("opinion_id") != opinion["id"]
+        or applied["parent_id"] != packet["revision_id"]
+    ):
+        raise ReviewConflict("请在分层工作区核对试算结果并采纳此建议。")
     if applied["stage"] != 2 or suggestion["claim_id"] not in {claim["id"] for claim in rules["claims"]}:
         raise InvalidReview("请选择包含该条款的分层草稿版本。")
     descendant = db.execute(
@@ -62,12 +70,14 @@ def validate_layering_adoption(db, project, packet, opinion, applied):
             raise InvalidReview("扩大独立项范围时请关联本案依据。")
 
 
-def opinions(store, project, body, user):
+def opinions(store, project, body, user, *, dispatch=None):
     with store.connection(write=True) as db:
+        if dispatch is not None:
+            dispatch.validate(db)
         current_project = access(db, project, user)
         source = scoped(db, "packets", project, body.packet_id)
         if source["task"] == "layering":
-            require_layering_access(user)
+            action_access(db, project, user, "layer_draft")
         if source["task"] == "upper_layering":
             raise ReviewConflict("上位分层记录由工作台自动生成。")
         if (
@@ -132,27 +142,42 @@ def opinions(store, project, body, user):
 
 def resolve_opinion(store, project, opinion, body, user):
     with store.connection(write=True) as db:
-        access(db, project, user, review=True)
+        head = access(db, project, user)
         row = scoped(db, "opinions", project, opinion)
         packet_row = scoped(db, "packets", project, row["packet_id"])
+        if packet_row["task"] == "layering":
+            action_access(db, project, user, "layer_apply")
         if packet_row["task"] == "upper_layering":
             raise ReviewConflict("上位取代基草稿可直接导出 Word。")
+        # Reopening or dismissing an opinion also withdraws its published
+        # guidance. Rebinding the applied revision changes its provenance.
+        guidance = db.execute(
+            "SELECT revision_id FROM case_guidance WHERE opinion_id=? AND withdrawn=0", (opinion,)
+        ).fetchone()
+        if guidance:
+            require_management(head)
+            if body.status == "accepted" and body.applied_revision_id and body.applied_revision_id != guidance["revision_id"]:
+                raise ReviewConflict("请先撤回已发布的通用指导，再更换应用版本。")
         if body.status == "accepted" and not body.applied_revision_id:
             raise InvalidReview("请关联已体现修改的草稿版本。")
-        if body.applied_revision_id:
+        applied_id = body.applied_revision_id
+        if applied_id:
             applied = scoped(db, "revisions", project, body.applied_revision_id)
             batch_id = decode(packet_row["body"])["batch_id"]
             if applied["batch_id"] != batch_id or applied["id"] == row["revision_id"]:
                 raise InvalidReview("请关联同一批次的新草稿版本。")
-            if body.status == "accepted" and packet_row["task"] == "layering":
-                if decode(row["body"]).get("layering") and row["applied_revision"] != applied["id"]:
-                    raise ReviewConflict("请在分层工作区核对试算结果并采纳此建议。")
-                validate_layering_adoption(db, project, packet_row, row, applied)
+            if packet_row["task"] == "layering":
+                if body.status == "accepted":
+                    validate_layering_adoption(db, project, packet_row, row, applied)
         if body.status != "accepted":
+            if packet_row["task"] == "layering" and decode(row["body"]).get("layering"):
+                # A status change neither assigns a different trial nor erases the
+                # successful trial needed to accept the same draft again.
+                applied_id = row["applied_revision"]
             db.execute("UPDATE case_guidance SET withdrawn=1 WHERE opinion_id=? AND withdrawn=0", (opinion,))
         db.execute(
             "UPDATE opinions SET status=?,resolution=?,resolved_by=?,applied_revision=? WHERE id=?",
-            (body.status, body.reason, user["id"], body.applied_revision_id, opinion),
+            (body.status, body.reason, user["id"], applied_id, opinion),
         )
         audit(db, project, user["id"], "opinion." + body.status, opinion)
     return {"ok": True}
@@ -174,7 +199,7 @@ def publish_guidance(store, project, opinion, body, user):
         evidence = evidence_rows(db, project, [body.evidence_id], "case")[0]
         shared = db.execute("SELECT shared FROM documents WHERE id=?", (evidence["document_id"],)).fetchone()
         if not shared["shared"]:
-            raise ReviewConflict("请先由案例所属项目审核人发布该案例。")
+            raise ReviewConflict("请先由案例所属项目负责人或系统管理员共享该案例。")
         if db.execute(
             "SELECT 1 FROM case_guidance WHERE opinion_id=? AND withdrawn=0", (opinion,)
         ).fetchone():
@@ -191,7 +216,7 @@ def publish_guidance(store, project, opinion, body, user):
 
 def withdraw_guidance(store, project, opinion, user):
     with store.connection(write=True) as db:
-        access(db, project, user, review=True)
+        action_access(db, project, user, "manage")
         scoped(db, "opinions", project, opinion)
         row = db.execute(
             "SELECT id FROM case_guidance WHERE opinion_id=? AND withdrawn=0", (opinion,)
@@ -203,8 +228,8 @@ def withdraw_guidance(store, project, opinion, user):
 
 
 def audit_events(store, project, user):
-    with store.connection() as db:
-        access(db, project, user, review=True)
+    def read(db):
+        action_access(db, project, user, "manage")
         return [
             dict(row)
             for row in db.execute(
@@ -213,3 +238,5 @@ def audit_events(store, project, user):
                 (project,),
             )
         ]
+
+    return stable_read(store, read)

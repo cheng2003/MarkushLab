@@ -67,5 +67,5 @@ def upper_layering(store, row, payload, progress, authorized, *, gateway=None):
     with task_access_errors():
         return execute_upper_layering(
             store, row["project_id"], row["target"], actor, before_send=authorized,
-            model=payload.get("model"), progress=progress, models=gateway() if gateway else None,
+            model=payload.get("model"), progress=progress, queued=payload, models=gateway() if gateway else None,
         )

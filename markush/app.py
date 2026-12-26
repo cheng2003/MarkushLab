@@ -98,7 +98,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
             response.headers["Cache-Control"] = "no-cache"
         return response
 
-    def current(request: Request):
+    def session_actor(request: Request):
         if local_preview:
             return {"id": LOCAL_PREVIEW_USER, "username": "本机预览", "admin": 1, "local_preview": True}
         token = request.cookies.get(session_cookie)
@@ -124,6 +124,15 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
                 session_cache.clear()
             session_cache[token_hash] = (user, row["expires"], moment + SESSION_CACHE_TTL)
         return dict(user)
+
+    def current(request: Request):
+        user = session_actor(request)
+        # Tabs share a cookie jar. The page can only veto a change of actor,
+        # never select an identity or grant access to a project.
+        expected = request.headers.getlist("X-Markush-Actor")
+        if expected and expected != [user["id"]]:
+            raise HTTPException(409, "当前登录账号已变化，请刷新页面后重新核对。")
+        return user
 
     @api.exception_handler(Stage1Conflict)
     async def stage1_conflict(_, exc):

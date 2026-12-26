@@ -165,7 +165,7 @@ function WorkspaceContent({actions,workspace,path,view,setView,scopeView,inspect
       <strong>本次导出 {sections.some(s=>scoped.has(s)||s==='audit')&&view.variables.length>0&&
         (selected.length===1?variableName(selected[0])+' · ':selected.length+' / '+view.variables.length+' 个变量 · ')}
         {sections.map(k=>labels[k]).join('、')||'尚未选择内容'}</strong>
-      <span>{format==='chemdraw'?'ChemDraw 对象':'图片版 Word'}{(hasEdits||oneValue)&&!view.reviewed&&' · 待核对'}</span>
+      <span>{format==='chemdraw'?'ChemDraw 对象':'图片版 Word'}{(hasEdits||oneValue&&!view.reviewed)&&' · 待核对'}</span>
       {!!view.variables.length&&<SavedFragments workspace={workspace} column={oneValue?selected[0]:active}/>}
       {oneValue&&active&&active!==selected[0]&&<button className="text-button v2-warn" onClick={()=>{setPicks([active.key]);setNotice('')}}>
         改为导出当前查看的 {variableName(active)}</button>}

@@ -27,7 +27,8 @@ def install_feedback(api, store, current):
         with store.connection() as db:
             rows = db.execute(
                 """SELECT f.id,f.text,f.page,f.created,u.username FROM feedback f
-                   JOIN users u ON u.id=f.user_id WHERE ? OR f.user_id=?
+                   JOIN users u ON u.id=f.user_id JOIN users actor ON actor.id=?
+                   WHERE actor.admin OR f.user_id=actor.id
                    ORDER BY f.created DESC,f.rowid DESC LIMIT ?""",
-                (int(bool(user["admin"])), user["id"], LIMIT)).fetchall()
+                (user["id"], LIMIT)).fetchall()
         return [dict(row) for row in rows]

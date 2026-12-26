@@ -189,6 +189,27 @@ def test_stage2_pdf_adoption_and_shared_guidance(tmp_path, monkeypatch):
         login(client, "case_owner")
         good(client.put(owner + f"/documents/{case_doc}/share?shared=true"))
         good(client.post(publish_path, json=note))
+        # An active publication must remain bound to the reviewed application.
+        next_draft = good(client.post(owner + "/revisions", json={**rule, "parent_id": revision}))
+        wait_job(client, owner, next_draft["job_id"])
+        good(client.patch(owner + f"/opinions/{advice}", json=adopt))
+        other = {**adopt, "applied_revision_id": next_draft["revision_id"]}
+        assert client.patch(owner + f"/opinions/{advice}", json=other).status_code == 409
+        assert next(row for row in good(client.get(owner))["opinions"] if row["id"] == advice)["applied_revision"] == revision
+        good(client.put(owner + "/members", json={"username": "case_reader", "role": "reviewer"}))
+        login(client, "case_reader")
+        assert client.post(publish_path, json=note).status_code == 403
+        assert client.delete(publish_path).status_code == 403
+        assert client.patch(owner + f"/opinions/{advice}", json=adopt).status_code == 403
+        for status in ("open", "dismissed"):
+            assert client.patch(owner + f"/opinions/{advice}", json={
+                "status": status, "reason": "不能借处理意见撤回部门指导。",
+            }).status_code == 403
+        assert good(client.get(owner + f"/evidence/{case_ref}"))["guidance"][0]["text"] == note["text"]
+        with app.state.store.connection(write=True) as db:
+            db.execute("DELETE FROM members WHERE project_id=? AND user_id=(SELECT id FROM users WHERE username=?)",
+                       (owner.rsplit("/", 1)[1], "case_reader"))
+        assert client.get(owner).status_code == 404
         login(client, "case_reader")
         assert client.get(reader + f"/documents/{support_doc}/original").status_code == 404
         found = good(client.get(reader + "/evidence", params={"q": "layered", "kind": "case"}))
@@ -204,6 +225,14 @@ def test_stage2_pdf_adoption_and_shared_guidance(tmp_path, monkeypatch):
         login(client, "case_owner")
         good(client.delete(publish_path))
         assert good(client.get(owner + f"/evidence/{case_ref}"))["guidance"] == []
+        good(client.patch(owner + f"/opinions/{advice}", json=other))
+        assert client.post(publish_path, json=note).status_code == 409
+        good(client.post(owner + f"/revisions/{next_draft['revision_id']}/review", json={"note": "核对新稿。"}))
+        good(client.post(publish_path, json=note))
+        with app.state.store.connection() as db:
+            assert db.execute("SELECT revision_id FROM case_guidance WHERE opinion_id=? AND withdrawn=0",
+                              (advice,)).fetchone()[0] == next_draft["revision_id"]
+        good(client.delete(publish_path))
         good(client.put(owner + f"/documents/{case_doc}/share?shared=false"))
         login(client, "case_reader")
         assert client.get(reader + f"/documents/{case_doc}/original").status_code == 404
@@ -211,6 +240,107 @@ def test_stage2_pdf_adoption_and_shared_guidance(tmp_path, monkeypatch):
         assert snapshot["references"][0]["id"] == case_ref and "excerpt" not in snapshot["references"][0]
         assert client.post(reader + f"/revisions/{shared['revision_id']}/review",
                            json={"note": "核对引用"}).status_code == 404
+
+
+@pytest.mark.parametrize("mode", ["rules", "regeneralize"])
+@pytest.mark.parametrize("change", ["demote", "disable", "unrelated"])
+def test_global_rule_read_rechecks_layering_after_file_access(tmp_path, monkeypatch, mode, change):
+    from markush.claims import layering
+
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "admin")
+    monkeypatch.setattr(review, "workbuddy_api_available", lambda *_: True)
+    monkeypatch.setattr(review, "request_suggestions", lambda *_: {"suggestions": []})
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        store = app.state.store
+        actor = store.add_user("owner", PASSWORD, admin=True)
+        login(client, "owner")
+        project = good(client.post("/api/projects", json={"name": "规则读取"}))["id"]
+        root = "/api/projects/" + project
+        endpoint = root + "/layering/rules"
+        if mode == "regeneralize":
+            _, base = create_reviewed_base(client, root)
+            upload(client, root, "case", "Claim 1. A pyridine compound with layered dependent claims.")
+            opinion, = good(client.post(root + "/layering/upper", json={"revision_id": base}))["ids"]
+            endpoint = root + "/layering/upper/" + opinion + "/regeneralize"
+        load = layering.load_rule_config
+        changed = []
+
+        def update(directory):
+            if not changed:
+                with store.connection(write=True) as db:
+                    if change == "demote":
+                        db.execute("UPDATE users SET admin=0 WHERE id=?", (actor,))
+                    elif change == "disable":
+                        monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "0")
+                    else:
+                        db.execute("UPDATE projects SET name='unrelated' WHERE id=?", (project,))
+                config = load(directory)
+                config["l3_rules"][0]["name"] = "ruleafterchange"
+                layering.save_rule_config(directory, config)
+                changed.append(True)
+            return load(directory)
+
+        monkeypatch.setattr(layering, "load_rule_config", update)
+        response = client.get(endpoint) if mode == "rules" else client.post(endpoint, json={})
+        assert changed == [True]
+        if change == "unrelated":
+            assert response.status_code == 200 and "ruleafterchange" in response.text
+        else:
+            assert response.status_code == 403 and "ruleafterchange" not in response.text
+
+
+@pytest.mark.parametrize("change,expected", [("unshare", 409), ("member", 404), ("layering", 403), ("other", 200)])
+def test_upper_export_checks_access_and_shared_references_after_render(tmp_path, monkeypatch, change, expected):
+    from markush.claims import layering
+
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
+    monkeypatch.setattr(review, "workbuddy_api_available", lambda *_: True)
+    monkeypatch.setattr(review, "request_suggestions", lambda *_: {"suggestions": []})
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        store = app.state.store
+        store.add_user("owner", PASSWORD)
+        actor = store.add_user("peer", PASSWORD)
+        login(client, "owner")
+        source = "/api/projects/" + good(client.post("/api/projects", json={"name": "案例来源"}))["id"]
+        doc = upload(client, source, "case", "Claim 1. A pyridine compound with layered dependent claims.")
+        good(client.put(source + f"/documents/{doc}/share?shared=true"))
+        project = good(client.post("/api/projects", json={"name": "上位稿"}))["id"]
+        root = "/api/projects/" + project
+        _, base = create_reviewed_base(client, root)
+        good(client.put(root + "/members", json={"username": "peer", "role": "editor"}))
+        login(client, "peer")
+        result = good(client.post(root + "/layering/upper", json={"revision_id": base}))
+        opinion, = result["ids"]
+        route = root + "/layering/upper/" + opinion
+        assert good(client.get(route))["references"][0]["document_id"] == doc
+        render = layering.render_word
+        rendered = []
+
+        def change_after_render(*args, **kwargs):
+            data, kind = render(*args, **kwargs)
+            assert data.startswith(b"PK")
+            rendered.append(True)
+            with store.connection(write=True) as db:
+                if change == "unshare":
+                    db.execute("UPDATE documents SET shared=0 WHERE id=?", (doc,))
+                elif change == "member":
+                    db.execute("DELETE FROM members WHERE project_id=? AND user_id=?", (project, actor))
+                elif change == "layering":
+                    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "0")
+                else:
+                    db.execute("UPDATE projects SET name='无关改动' WHERE id<>?", (project,))
+            return data, kind
+
+        monkeypatch.setattr(layering, "render_word", change_after_render)
+        response = client.get(route + "/word")
+        assert rendered == [True] and response.status_code == expected
+        assert response.content.startswith(b"PK") == (expected == 200)
+        with store.connection() as db:
+            count = db.execute("SELECT count(*) FROM audit WHERE action='upper_layering.export' AND target=? AND user_id=?",
+                               (opinion, actor)).fetchone()[0]
+            assert count == int(expected == 200)
 
 
 def test_structured_suggestion_save_is_review_only_and_version_bound(tmp_path, monkeypatch):
@@ -249,17 +379,86 @@ def test_structured_suggestion_save_is_review_only_and_version_bound(tmp_path, m
         good(client.put(project + "/members", json={"username": "editor", "role": "editor"}))
         login(client, "editor")
         assert good(client.get(url + "/preview"))["gaps"] == []
+        monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "0")
         assert client.post(url + "/apply", json=reason).status_code == 403
-        login(client, "reviewer")
+        resolve = project + "/opinions/" + ids[1]
+        assert client.patch(resolve, json={**reason, "status": "dismissed"}).status_code == 403
+        monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
+        good(client.patch(resolve, json={**reason, "status": "dismissed"}))
+        editor_id = good(client.get("/api/me"))["id"]
         saved = good(client.post(url + "/apply", json=reason))
+        login(client, "reviewer")
         assert client.post(url + "/apply", json=reason).status_code == 409
         data = good(client.get(project))
         assert data["project"]["head_id"] == saved["revision_id"]
         assert next(row for row in data["opinions"] if row["id"] == ids[0])["status"] == "accepted"
+        assert next(row for row in data["opinions"] if row["id"] == ids[0])["resolved_by"] == editor_id
+        assert next(row for row in data["opinions"] if row["id"] == ids[1])["resolved_by"] == editor_id
         version = good(client.get(project + "/revisions/" + saved["revision_id"]))
+        assert version["revision"]["author"] == editor_id
         assert version["revision"]["reviewed_at"] is None
         assert version["layering_comparison"]["claims"][0]["added"] == [EXTRA_SMILES]
         assert version["job"]["result"]["claim_ranges"][1]["parent_excluded_smiles"] == [EXTRA_SMILES]
+        # A different opinion's saved draft must never stand in for a failed trial.
+        valid = project + "/opinions/" + ids[0]
+        invalid = project + "/opinions/" + ids[2]
+        adopt = {**reason, "status": "accepted", "applied_revision_id": saved["revision_id"]}
+        good(client.patch(valid, json=adopt))
+        good(client.patch(valid, json={**reason, "status": "dismissed"}))
+        good(client.patch(valid, json=adopt))
+        for status in ("dismissed", "open"):
+            good(client.patch(invalid, json={**adopt, "status": status}))
+            assert client.patch(invalid, json=adopt).status_code == 409
+            item = next(row for row in good(client.get(project))["opinions"] if row["id"] == ids[2])
+            assert item["status"] == status and item["applied_revision"] is None
+        # Existing databases can contain the same misbinding. Verify the original
+        # server-side application even when the old opinion row already points to it.
+        good(client.post(project + f"/revisions/{saved['revision_id']}/review", json={"note": "已核对案例与本案支持。"}))
+        case = good(client.get(project + "/evidence/" + ref_ids[0]))["document_id"]
+        good(client.put(project + f"/documents/{case}/share?shared=true"))
+        with app.state.store.connection(write=True) as db:
+            db.execute("UPDATE opinions SET status='accepted',applied_revision=? WHERE id=?", (saved["revision_id"], ids[2]))
+        assert client.patch(invalid, json=adopt).status_code == 409
+        note = {"evidence_id": ref_ids[0], "text": "核实组合覆盖后再采用。"}
+        assert client.post(invalid + "/guidance", json=note).status_code == 409
+        assert good(client.get(project + "/evidence/" + ref_ids[0]))["guidance"] == []
+        good(client.post(valid + "/guidance", json=note))
+
+
+def test_deleted_guidance_source_cannot_publish_through_an_active_case(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
+    app = create_app(tmp_path)
+    with TestClient(app, headers=HEADERS) as client:
+        app.state.store.add_user("owner", PASSWORD)
+        login(client, "owner")
+        source = "/api/projects/" + good(client.post("/api/projects", json={"name": "共享案例"}))["id"]
+        case = upload(client, source, "case", "Claim 1. Reference.")
+        ref = good(client.get(source + f"/documents/{case}/evidence"))[0]["id"]
+        good(client.put(source + f"/documents/{case}/share?shared=true"))
+        project = good(client.post("/api/projects", json={"name": "指导来源"}))["id"]
+        root = "/api/projects/" + project
+        data, base = create_reviewed_base(client, root)
+        support = upload(client, root, "support", "Example 1. Example support.")
+        local = good(client.get(root + f"/documents/{support}/evidence"))[0]["id"]
+        packet = good(client.post(root + "/packets", json={
+            "task": "layering", "revision_id": base, "evidence_ids": [ref, local],
+        }))
+        opinion, = good(client.post(root + "/opinions", json={
+            "packet_id": packet["packet_id"], "source": "human",
+            "suggestions": [{"severity": "info", "text": "合成意见", "claim_id": "C1", "evidence_ids": [ref, local]}],
+        }))["ids"]
+        saved = good(client.post(root + "/revisions", json=layered_rule(data, base, ref, local)))
+        wait_job(client, root, saved["job_id"])
+        good(client.patch(root + "/opinions/" + opinion, json={
+            "status": "accepted", "reason": "已核对", "applied_revision_id": saved["revision_id"],
+        }))
+        good(client.post(root + "/revisions/" + saved["revision_id"] + "/review", json={"note": "已核对依据。"}))
+        good(client.post(root + "/opinions/" + opinion + "/guidance", json={"evidence_id": ref, "text": "合成指导。"}))
+        url = source + "/evidence/" + ref
+        assert good(client.get(url))["guidance"][0]["text"] == "合成指导。"
+        with app.state.store.connection(write=True) as db:
+            db.execute("UPDATE projects SET deleted_at=1 WHERE id=?", (project,))
+        assert good(client.get(url))["guidance"] == []
 
 
 def test_reference_only_can_save_observed_layers_but_blocks_expansion(tmp_path, monkeypatch):

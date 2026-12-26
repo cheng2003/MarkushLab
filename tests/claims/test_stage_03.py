@@ -75,8 +75,9 @@ def test_prior_workbench_binds_selected_evidence_and_review(tmp_path, monkeypatc
         body["preview_token"] = revised["preview_token"]
         good(client.put(project + "/members", json={"username": "editor", "role": "editor"}))
         login(client, "editor")
-        assert client.post(endpoints + "/revisions", json=body).status_code == 403
-        login(client, "reviewer")
+        monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "0")
+        assert client.get(project + "/layering/rules").status_code == 403
+        assert client.post(endpoints + "/revisions", json={**body, "preview_token": "0" * 64}).status_code == 409
         record_structure(client, project, selected, "Brc1nccc(CC)c1", "新增的具体证据")
         assert client.post(endpoints + "/revisions", json=body).status_code == 409
         revised = good(client.post(endpoints + "/preview", json=plan))
@@ -85,10 +86,14 @@ def test_prior_workbench_binds_selected_evidence_and_review(tmp_path, monkeypatc
         assert client.post(endpoints + "/revisions", json=body).status_code == 409
         view = project + "/revisions/" + revision
         snapshot = good(client.get(view))
+        assert snapshot["revision"]["author"] == good(client.get("/api/me"))["id"]
         assert snapshot["revision"]["reviewed_at"] is None
         assert snapshot["prior_comparison"]["removed"] == [EXTRA_SMILES]
         note = "已复核合成材料中的结构及待人工核查的文字。"
         good(client.post(view + "/review", json={"note": note}))
+        assert good(client.get(view))["revision"]["reviewed_by"] == good(client.get("/api/me"))["id"]
+        assert client.get(project + "/layering/rules").status_code == 403
+        login(client, "reviewer")
         word = Document(io.BytesIO(client.get(view + "/word").content))
         paragraphs = [p.text for p in word.paragraphs]
         assert sum(not shape._inline.docPr.get("descr") for shape in word.inline_shapes) == 1

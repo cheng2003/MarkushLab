@@ -1,6 +1,8 @@
 """Propose and verify upper definitions for observed substituents at confirmed R sites."""
 
 from collections import defaultdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import re
 from rdkit import Chem
 
@@ -9,8 +11,8 @@ from markush.chem.branches import HYDROGEN, UPPER_PORT, canonical, join_branch, 
 from markush.chemistry import LINKED_R_VALUE, atom_variable_positions, linked_r_layout, molecule
 from markush.documents.ocr import render_pages
 from markush.documents.pdf_quality import PDF_TEXT_VERSION
-from markush.storage import decode
-from .review_policy import MAX_DEFINITIONS, option_values
+from markush.storage import decode, digest
+from .review_policy import MAX_DEFINITIONS, ReviewConflict, option_values
 
 
 MAX_CANDIDATES = 24
@@ -319,6 +321,7 @@ def upper_case_ids(db, project, approved_hash=None, *, candidates=()):
     rows = db.execute("""SELECT e.id,e.document_id,e.page,e.section,e.excerpt,e.text_source,
                                 json_extract(j.result,'$.figure_pages') AS figure_pages
                          FROM evidence e JOIN documents d ON d.id=e.document_id
+                         JOIN projects p ON p.id=d.project_id AND p.deleted_at IS NULL
                          JOIN jobs j ON j.project_id=d.project_id AND j.request_key='pdf:'||d.id
                          WHERE d.kind='case' AND d.status='ready' AND e.superseded=0
                            AND (d.project_id=:project OR d.shared=1)
@@ -444,13 +447,24 @@ def case_image_pages(db, references, *, priority_ids=()):
     return list(unique.values())[:3]
 
 
-def case_images(store, pages):
+def case_images(store, pages, *, expected=None):
     images = []
     by_document = defaultdict(list)
     for ref in pages:
         by_document[ref["document_id"]].append(ref)
     for document, refs in by_document.items():
-        pictures = render_pages(store.original(document), [ref["page"] for ref in refs])
+        # Render the verified bytes, never a path that can be replaced between
+        # validation and opening it in the renderer.
+        try:
+            data = store.original(document).read_bytes()
+        except OSError:
+            raise ReviewConflict("案例原件不可用，请重新确认。") from None
+        if expected is not None and expected.get(document) != digest(data):
+            raise ReviewConflict("案例原件已变更，请重新确认。")
+        with TemporaryDirectory(prefix="markush-case-") as folder:
+            source = Path(folder) / "case.pdf"
+            source.write_bytes(data)
+            pictures = render_pages(source, [ref["page"] for ref in refs])
         images.extend({"label": f"参考证据 {ref['id']} · 原件第 {ref['page']} 页",
                        "case_id": ref["id"], "data": pictures[ref["page"]]}
                       for ref in refs if ref["page"] in pictures)

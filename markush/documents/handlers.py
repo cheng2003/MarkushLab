@@ -10,14 +10,15 @@ from markush import contracts as c
 from . import pdf_vision
 from markush.chemistry import identity, molecule
 from .pdf_quality import PDF_TEXT_VERSION
-from markush.projects.access import access, evidence_rows, missing, scoped
+from markush.projects.access import access, action_access, evidence_rows, missing, require_management, scoped, stable_read
 from markush.storage import add_evidence, audit, decode, encode, enqueue, now, reusable_guidance, tokens, uid
 
 MAX_PDF = 250 * 1024 * 1024
 
 
 def read_document(db, project, identifier):
-    row = db.execute("SELECT * FROM documents WHERE id=? AND (project_id=? OR (kind='case' AND shared=1))",
+    row = db.execute("""SELECT d.* FROM documents d JOIN projects p ON p.id=d.project_id AND p.deleted_at IS NULL
+                        WHERE d.id=? AND (d.project_id=? OR (d.kind='case' AND d.shared=1))""",
                      (identifier, project)).fetchone()
     if not row:
         missing()
@@ -62,6 +63,7 @@ def install_materials(api, store, worker, current):
                 source = db.execute("""SELECT d.id,d.pages,d.message,d.shared,p.result,o.result AS ocr_result
                                        FROM documents d JOIN jobs p ON p.project_id=d.project_id
                                          AND p.request_key='pdf:'||d.id AND p.status='done'
+                                       JOIN projects source ON source.id=d.project_id AND source.deleted_at IS NULL
                                        LEFT JOIN jobs o ON o.project_id=d.project_id
                                          AND o.request_key='pdf-ocr:'||d.id
                                        WHERE d.sha256=? AND d.status='ready' AND d.pages IS NOT NULL
@@ -153,9 +155,11 @@ def install_materials(api, store, worker, current):
 
     @api.get("/api/projects/{project}/documents/{document}/original")
     def original(project: str, document: str, user=Depends(current)):
-        with store.connection() as db:
+        def read(db):
             access(db, project, user)
-            row = read_document(db, project, document)
+            return read_document(db, project, document)
+
+        row = stable_read(store, read)
         path = store.original(document)
         if not path.is_file():
             missing()
@@ -163,7 +167,7 @@ def install_materials(api, store, worker, current):
 
     @api.get("/api/projects/{project}/documents/{document}/evidence")
     def document_evidence(project: str, document: str, user=Depends(current)):
-        with store.connection() as db:
+        def read(db):
             access(db, project, user)
             material = read_document(db, project, document)
             rows = [dict(row) for row in db.execute(
@@ -173,10 +177,12 @@ def install_materials(api, store, worker, current):
                     item["guidance"] = reusable_guidance(db, item["id"])
             return rows
 
+        return stable_read(store, read)
+
     @api.put("/api/projects/{project}/documents/{document}/share")
     def share(project: str, document: str, shared: bool, user=Depends(current)):
         with store.connection(write=True) as db:
-            access(db, project, user, review=True)
+            action_access(db, project, user, "manage")
             row = scoped(db, "documents", project, document)
             if row['kind'] != 'case' or row['status'] != 'ready':
                 raise HTTPException(400, '仅已解析的参考案例可发布到部门案例库。')
@@ -187,8 +193,12 @@ def install_materials(api, store, worker, current):
     @api.post("/api/projects/{project}/documents/{document}/evidence", status_code=201)
     def new_evidence(project: str, document: str, body: c.EvidenceIn, user=Depends(current)):
         with store.connection(write=True) as db:
-            access(db, project, user, review=bool(body.smiles))
+            head = access(db, project, user)
             row = scoped(db, "documents", project, document)
+            # A new excerpt on an already shared case is immediately public
+            # to other projects, even when no structure is attached.
+            if row["shared"]:
+                require_management(head)
             if row["status"] != "ready" or body.page > row["pages"]:
                 raise HTTPException(400, "请在 PDF 解析后填写有效原件页码。")
             mol = molecule(body.smiles) if body.smiles else None
@@ -204,10 +214,12 @@ def install_materials(api, store, worker, current):
         if len(q) > 200 or len(tag) > 100:
             raise HTTPException(400, "检索条件过长。")
         terms = list(dict.fromkeys(tokens(q)))[:24]
-        with store.connection() as db:
+
+        def read(db):
             access(db, project, user)
             base = """SELECT e.*,d.kind,d.title,d.publication,d.published,d.tags
-                      FROM evidence e JOIN documents d ON d.id=e.document_id """
+                      FROM evidence e JOIN documents d ON d.id=e.document_id
+                      JOIN projects p ON p.id=d.project_id AND p.deleted_at IS NULL """
             conditions = """ WHERE (d.project_id=? OR (d.kind='case' AND d.shared=1)) AND d.status='ready' AND (?='' OR d.kind=?)
                              AND e.superseded=0 AND (?='' OR instr(lower(d.tags),lower(?))>0) """
             args = [project, kind, kind, tag, tag]
@@ -223,9 +235,13 @@ def install_materials(api, store, worker, current):
                     item["guidance"] = reusable_guidance(db, item["id"])
             return rows
 
+        return stable_read(store, read)
+
     @api.get("/api/projects/{project}/evidence/{identifier}")
     def evidence_detail(project: str, identifier: str, user=Depends(current)):
-        with store.connection() as db:
+        def read(db):
             access(db, project, user)
             return evidence_rows(db, project, [identifier])[0]
+
+        return stable_read(store, read)
 

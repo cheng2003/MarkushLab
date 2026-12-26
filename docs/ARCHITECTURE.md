@@ -40,6 +40,22 @@ sequenceDiagram
 
 试算结果与实际写入必须对应相同的输入。工作区暂存按项目、批次、模式和操作者隔离，不能用迟到的请求覆盖刚打开的项目。历史恢复创建新稿。用户看到的旧稿、来源和审计依然可追溯。应用内恢复与停服回退的区别见 [部署说明](DEPLOYMENT.md)。
 
+## 协作身份与后台写入
+
+同一页可供历史追溯，写入新版本则要求它仍然可用。[版本保存](../markush/revisions/service.py)在写事务中逐条核查继承和直接选取的[案例与支持页](../markush/revisions/citations.py)，范围包括单一通式和自动建稿。现有技术试算凭据同时关联当前项目、账号、计划与原件，另存前后端分别核对试算状态和本人资格。
+
+当前批次尚无稿件且旧首稿委托仍在排队或运行时，工作台只提供任务标识、目标批次、种类与状态供刷新。任务结束后重新核对接手条件。手绘片段、诊断、个人暂存与预览依据在同一读事务中核对成员和内容。人工段落影响计算完成后，登记预览前再次核对成员资格。
+
+标签页显示的登录账号可能落后于浏览器共享的会话。工作台可随请求携带 `X-Markush-Actor` 指明页面所见的账号 ID。[应用入口](../markush/app.py)先解析本次会话，再核对该值。不一致时返回 409，刷新后重新核对。这个可选字段既不能创建会话，也不能选择代签人。版本详情、仅预览和逐条追溯用同一读快照读取资格和内容，结束时再次核对成员资格。
+
+[项目访问](../markush/projects/access.py)把项目成员资格、管理权和功能开关分开核对。旧成员表和邀请请求保留原来的角色值以兼容已有客户端。界面根据服务端返回的 `can_manage` 展示管理操作，写入仍由服务端核对。[版本操作](../markush/api/delivery.py)在写事务中核对目标、当前稿和批次。确认记录绑定版本。历史稿作为恢复来源，保存前看到的当前稿作为新版本的父稿。
+
+整稿恢复、方案撤销和重做均绑定预期的当前稿 ID。保存时 `revision.restore` 记录新稿，`revision.restore_source` 另记来源、实际父稿、批次及适用的文字或对照依据。页面在恢复前复读当前稿的确认状态和正文序号。服务端的 `expected_head` 只约束版本 ID，不能单独证明同版正文在此期间未变。
+
+[匹配任务](../markush/jobs/structures.py)可先完成计算，提交结果时再判定个人委托是否仍可写入。需要接手时，工作台提供任务来源和本批候选。[首次采用](../markush/projects/navigation.py)按任务号、批次和操作者核对，保存后记录来源。普通工作台试算仍按原先的预览条件采用。
+
+[首稿委托](../markush/jobs/drafts.py)以原导入、任务、输入和发起人为依据。应用写连接在当前事务内观察成员和管理员资格变化，真正失权才记录中止。角色字段变动不等同于失权。连接上的临时触发器随连接关闭而释放，已提交的记录留在审计中。重新邀请不会抹掉已记录的中断。恢复备份另记委托停止原因。项目启动、领取、重试和发布结果仍要核对当前资格。其他程序直接改库且全程没有记录或观察到的短暂变化无法从最终状态还原。
+
 ## 从已保存稿到 Word
 
 ```mermaid
@@ -83,10 +99,13 @@ flowchart TD
 - [jobs](../markush/jobs/__init__.py) 负责后台任务、进度与授权。
 - [infrastructure](../markush/infrastructure/__init__.py) 负责数据归档和恢复。
 - [documents](../markush/documents/__init__.py) 负责材料、PDF、OCR 和页图。
+  [PDF 任务](../markush/jobs/documents.py)在首次解析落库的同一事务内[核对并消费上传授权](../markush/jobs/consent.py)。只有仍在首次导入、任务许可与领取时一致的原件，才能把许可交给本次 OCR 或行内图精读。旧案例重排时清除主任务许可，终止该原件旧索引的待处理子任务。直接重建若遇到正在运行的子任务，保留旧记录并释放去重键，新任务用新的编号，防止迟到的旧结果覆盖新索引。
+  扫描页与行内图交付前，在同一查询中检查任务、项目、成员及原件状态。[复核期间有并发提交](../markush/projects/access.py)时重新读取，权限失效或连续读取仍不稳定时停止交付。
 - [claims](../markush/claims/__init__.py) 负责正文、分层、组合限制与指定原件对照。
-  [分层服务](../markush/claims/upper_service.py) 让立即执行和后台任务共享基础稿、权限与保存检查。[输入与意见](../markush/claims/review_opinions.py) 和 [分层规则](../markush/claims/review_policy.py) 独立于 [模型调用](../markush/agents/layering.py)。发出请求前复核授权，保存时再核对当前稿。HTTP 冲突响应保留在 [请求入口](../markush/claims/layer_review.py)。
+  [分层服务](../markush/claims/upper_service.py) 让立即执行和后台任务共享基础稿、权限与保存检查。[输入与意见](../markush/claims/review_opinions.py) 和 [分层规则](../markush/claims/review_policy.py) 独立于 [模型调用](../markush/agents/layering.py)。[材料与授权](../markush/claims/dispatch.py)按本次读取的批次、稿件、引用和对应原件建立摘要。后台上位任务在排队时记录服务商、选定的模型和材料摘要，含出图页清单、概括规则及核算依据。执行时复核，保存意见时在写事务内再次校验。历史引用仍走原有读取规则。HTTP 冲突响应保留在 [请求入口](../markush/claims/layer_review.py)。
   [概括规则](../markush/claims/generalization_rules.py)、[片段分类](../markush/claims/fragment_classification.py) 和 [用语生成](../markush/claims/generalization.py) 分开检查。分层和嵌套剥离共用 [支链操作](../markush/chem/branches.py)，不通过文案模块取得化学函数。
 - [agents](../markush/agents/__init__.py) 负责模型策略、受限建议和服务商适配。
+  分层、自动证据包和交互拆分用[请求作用域](../markush/agents/model_policy.py)绑定复核函数。SDK 出队、每轮写入管道或交给子进程、托管会话发送提示、直接请求与重试均重新读取当前授权。写管道的线程继承本次上下文，预热进程不保存权限。[复核读取](../markush/projects/access.py)在同一连接上比较只读事务前后的 SQLite 数据版本。并发提交时重读原对象，连续三次仍不稳定时提示重试。文件和进程开关的变化不会推进数据库版本，完整读取材料后再核对许可、概括规则、所用原件和功能开关。检查结束后释放连接，模型调用期间不持有数据库写锁。
   [代表分子试算](../markush/formulas/designs/trials.py) 接收本地核验与可选的建议函数。手绘与代表分子共用[归属规则](../markush/substituents/drawing/ownership.py)。[模型适配](../markush/agents/representative_advice.py) 只接受候选编号和允许的下一步，试算层继续检查覆盖与锁定；本地试算不初始化供应商。
 - [exports](../markush/exports/__init__.py) 负责 Word 排版、CDX 与成品回读。正文、范围审计和版本校验可在未加载 Word 库的进程运行。
   可编辑图形从 [CDX 编解码](../markush/exports/cdx_codec.py) 进入 [OLE 容器](../markush/exports/chemdraw_ole.py)，再由 [Word 对象处理](../markush/exports/word_objects.py) 负责嵌入与读回。[导出入口](../markush/exports/chemdraw.py) 统一处理渲染与完整性错误。
