@@ -983,6 +983,29 @@ def test_prior_art_packet_checks_selected_reference(materials, monkeypatch, acti
     assert len(x.query("SELECT id FROM opinions")) == int(action == "ok")
 
 
+def test_continuous_job_progress_blocks_unstable_handoff(materials, monkeypatch):
+    from markush.claims.dispatch import Dispatch
+
+    x = materials
+    ready, writes = [], []
+    managed_client(x, monkeypatch, lambda: ready.append(True))
+    original = Dispatch._read
+
+    def write_progress(self, db, *args):
+        result = original(self, db, *args)
+        if ready:
+            x.query("UPDATE jobs SET progress=? WHERE kind='pdf' AND target=?", f"progress-{len(writes)}", x.doc)
+            writes.append(True)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Dispatch, "_read", write_progress)
+        assert request(x, "auto") == 409
+    assert len(writes) == 3 and not x.sent and not x.query("SELECT id FROM opinions")
+    assert request(x, "auto") == 201
+    assert len(x.sent) == len(x.query("SELECT id FROM opinions")) == 1
+
+
 @pytest.mark.parametrize("action", ["ok", "unrelated", "unshare", "setting-during"])
 def test_revoke_inside_final_read(materials, monkeypatch, action):
     from markush.claims.dispatch import Dispatch
@@ -1080,8 +1103,10 @@ def test_upper_queue_binds_figures_and_rules(materials, monkeypatch, action):
     from markush.claims import upper_layering
     from markush.claims.generalization_rules import (
         default_rule_config,
-        save_rule_config,
+        RULE_PUBLICATION,
+        write_rule_state,
     )
+    from markush.storage import audit
 
     x = materials
     sdk_only(monkeypatch)
@@ -1094,11 +1119,16 @@ def test_upper_queue_binds_figures_and_rules(materials, monkeypatch, action):
             x.doc,
         )
 
+    published = []
+
     def update_rules():
         rules = default_rule_config()
         for rule in rules["l3_rules"]:
             rule["name"] = "REVISED-" + rule["name"]
-        save_rule_config(x.store.root, rules)
+        with x.store.connection(write=True) as db:
+            publication = audit(db, x.a, x.actor, RULE_PUBLICATION, "custom")
+            write_rule_state(db, rules, publication)
+        published.append(True)
 
     rendered = []
     if action.endswith("-during"):
@@ -1141,6 +1171,8 @@ def test_upper_queue_binds_figures_and_rules(materials, monkeypatch, action):
         "ok": [(False, True, sdk.MODEL), (False, False, sdk.MODEL)],
         "new-default": [(False, False, sdk.MODEL)],
     }.get(action, [])
+    if action.startswith("rules"):
+        assert published
     assert x.sent == expected
     assert x.query("SELECT status FROM jobs WHERE id=?", job)[0][0] == ("done" if expected else "failed")
     assert len(x.query("SELECT id FROM opinions")) == int(bool(expected))
@@ -1535,3 +1567,46 @@ def test_approval_restore_requires_new_job_and_current_file(approval_lab, tmp_pa
                 db.execute("SELECT count(*) FROM audit WHERE action='upper_layering.generate'").fetchone()[0]
                 == 1
             )
+
+
+@pytest.mark.parametrize("action", ["ok", "candidate", "batch", "head"])
+def test_manual_scaffold_feedback_is_bound_to_snapshot(lab, action):
+    x = lab
+    data = b"id,SMILES\n1,Fc1nccc(C)c1\n2,Fc1nccc(CC)c1\n3,Clc1nccc(C)c1\n"
+    imported = good(x.client.post(x.root + "/imports", files={"file": ("input.csv", data)}))
+    job = imported["job_id"]
+    assert x.worker.once()
+    candidate = json.loads(x.query("SELECT result FROM jobs WHERE id=?", job)[0][0])["candidates"][0]["id"]
+    packet = good(x.client.post(x.root + "/packets", json={"task": "scaffold", "revision_id": None}))
+    if action == "batch":
+        next_batch = good(
+            x.client.post(x.root + "/imports", files={"file": ("next.csv", b"id,SMILES\n4,CC\n5,CCC\n")})
+        )
+        assert next_batch["batch_id"] != imported["batch_id"]
+    elif action == "candidate":
+        x.query("UPDATE jobs SET result='{}' WHERE id=?", job)
+    elif action == "head":
+        good(
+            x.client.post(
+                x.root + "/revisions",
+                json={
+                    "stage": 1,
+                    "batch_id": imported["batch_id"],
+                    "title": "head",
+                    "groups": [GROUP],
+                    "write_combination_limits": True,
+                },
+            )
+        )
+    before = x.query("SELECT count(*) FROM opinions")[0][0]
+    audit_count = x.query("SELECT count(*) FROM audit")[0][0]
+    suggestion = dict(severity="warning", text="合成核对建议", candidate_id=candidate, evidence_ids=[])
+    response = x.client.post(
+        x.root + "/opinions",
+        json=dict(packet_id=packet["packet_id"], source="workbuddy", suggestions=[suggestion]),
+    )
+    assert response.status_code == (201 if action == "ok" else 409), response.text
+    assert x.query("SELECT count(*) FROM opinions")[0][0] == before + int(action == "ok")
+
+    if action != "ok":
+        assert x.query("SELECT count(*) FROM audit")[0][0] == audit_count

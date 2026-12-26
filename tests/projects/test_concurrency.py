@@ -125,6 +125,7 @@ def test_async_upper_layering_deduplicates_and_runs_in_background(tmp_path, monk
             }}],
         }))
         assert wait_job(client, project, saved["job_id"])["exact"]
+        wait_job(client, project, imported["job_id"])
         rev_id = saved["revision_id"]
         good(client.post(project + f"/revisions/{rev_id}/review", json={}))
         upload(client, project, "case", "Claim 1. R3 is selected from C1-C3 alkoxy optionally substituted by R3a.")

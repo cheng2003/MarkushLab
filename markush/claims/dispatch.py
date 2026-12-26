@@ -29,6 +29,11 @@ def _job(db, project, kind, target):
     return fingerprint(encode(tuple(row)))
 
 
+def scaffold_snapshot(db, project, head):
+    batch = head["batch_id"]
+    return fingerprint(encode([batch, head["head_id"], _job(db, project, "scaffolds", batch)]))
+
+
 def _guidance(db, page, item):
     row = db.execute(
         """SELECT g.*,o.project_id FROM case_guidance g
@@ -206,8 +211,8 @@ class Dispatch:
         if current != self.signature:
             raise ReviewConflict("基础稿、批次或证据已更新，请重新准备。")
 
-        # SQLite data_version cannot observe files or process switches. Recheck
-        # these after building the snapshot, before the final database fence.
+        # Check the published rules and external switches after building the snapshot.
+        # The final SQLite fence also detects a concurrent rule publication.
         if self.rule_config is not None and load_rule_config(self.store.root) != self.rule_config:
             raise ReviewConflict("概括规则已更新，请重新生成。")
         if self.before_send and not self.before_send():

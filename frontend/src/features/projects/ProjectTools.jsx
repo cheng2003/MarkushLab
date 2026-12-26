@@ -208,8 +208,8 @@ export default function ProjectTools({evidenceEdits,onEvidenceSaved,tool,group,p
     onRestore:!old&&data?.versions.some(v=>v.id===version?.revision.parent_id&&canRestore(data,v))?requestRestore:undefined,
     onStructure:()=>open('approval',selected,version?.revision.stage),
     afterReview:approvalTarget===3&&tool==='approval'&&!selected&&version?.revision.stage<3
-      ?()=>open('prior'):undefined,
-    onLayering:data?.layering_enabled?()=>open('layers',selected):undefined}
+      ?()=>{if(active())open('prior')}:undefined,
+    onLayering:data?.layering_enabled?()=>{if(active())open('layers',selected)}:undefined}
   const blocked=!data||data.project.head_id!==state.project.head_id||!!view&&!version
   const task=data?.jobs.find(waiting)
   if(transition){

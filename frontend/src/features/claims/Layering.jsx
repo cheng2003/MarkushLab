@@ -632,7 +632,7 @@ export default function Layering({project,data,version,phase,go,modelEnabled,set
         event.preventDefault()
         if(busy||staleDialog)return
         const note=new FormData(event.currentTarget).get('note')
-        submit(()=>applying?api(root+'/layering/'+dialog.opinion+'/apply',{method:'POST',body:{reason:note}}):
+        submit(()=>applying?api(root+'/layering/'+dialog.opinion+'/apply',{method:'POST',previewId:dialog.preview.preview_token,body:{reason:note}}):
           api(root+'/revisions/'+dialog.revision+'/review',{method:'POST',body:{note}}))
       }}>
         {dialog?.type==='review'&&<p>本次仅确认{versionNumber(data.versions,revision.id)}的分层稿。专利判断仍需单独复核。</p>}

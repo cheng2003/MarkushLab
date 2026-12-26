@@ -473,3 +473,193 @@ def test_final_sdk_read_rechecks_concurrent_commit(lab, monkeypatch, inline, act
     with connection() as db:
         count = db.execute("SELECT count(*) FROM evidence WHERE text_source='llm_ocr'").fetchone()[0]
         assert count == int(action == "unrelated")
+
+
+@pytest.mark.parametrize("mode", ["auto", "inline", "manual", "stream"])
+@pytest.mark.parametrize("action", ["member", "original", "before", "control"])
+def test_pdf_publication_rechecks_consent_and_source(lab, monkeypatch, mode, action):
+    if mode == "stream":
+        writer = PdfWriter()
+        writer.append(PdfReader(BytesIO(sample())))
+        writer.add_blank_page(width=600, height=800)
+        out = BytesIO()
+        writer.write(out)
+        doc = good(
+            lab.client.post(
+                lab.project + "/documents",
+                data={"kind": "case", "title": "合成案例", "allow_external": True},
+                files={"file": ("case.pdf", out.getvalue(), "application/pdf")},
+            )
+        )["document_id"]
+        monkeypatch.setattr(documents, "prioritize_ocr_waves", lambda pages: [[2], [3]])
+        monkeypatch.setattr(
+            pdf_vision, "select_vision_pages", lambda *args, **kw: [2] if 2 in args[1] else []
+        )
+    else:
+        doc = upload(lab, inline=mode == "inline", allow=mode != "manual")
+    assert lab.worker.once()
+    if mode == "manual":
+        assert lab.worker.once(ocr=True)
+        good(
+            lab.client.post(
+                lab.project + "/documents/" + doc + "/ai-read", json={"pages": [2], "allow_external": True}
+            )
+        )
+    receive = workbuddy_sdk.complete
+    path = lab.store.original(doc)
+
+    def change(*args, **kwargs):
+        result = receive(*args, **kwargs)
+        if action == "original":
+            path.write_bytes(pdf("Claim 1. Replaced original."))
+        else:
+            with lab.store.connection(write=True) as db:
+                if action == "member":
+                    db.execute("DELETE FROM members WHERE user_id=?", (lab.actor,))
+                else:
+                    db.execute("UPDATE projects SET name='unrelated'")
+        return result
+
+    monkeypatch.setattr(workbuddy_sdk, "complete", change)
+    if action == "before":
+        path.write_bytes(pdf("Claim 1. Different original."))
+    assert lab.worker.once(ocr=True)
+    page = 1 if mode == "inline" else 2
+    assert lab.received == ([] if action == "before" else [page])
+    with lab.store.connection() as db:
+        count = db.execute("SELECT count(*) FROM evidence WHERE text_source='llm_ocr'").fetchone()[0]
+    assert count == int(action == "control")
+    parsed = decode(job(lab.store, doc)["result"])
+    assert parsed.get("llm_ocr_pages", []) == ([page] if action == "control" else [])
+    if action in ("member", "original"):
+        kind = "pdf_ai_ocr" if mode in ("manual", "inline") else "pdf_ocr"
+        assert job(lab.store, doc, kind)["status"] == "failed"
+
+
+@pytest.mark.parametrize("reindex", [False, True])
+def test_replaced_pdf_cannot_populate_another_uploads_index(lab, monkeypatch, reindex):
+    doc = upload(lab, allow=False)
+    if reindex:
+        rebuild(lab.worker)
+        upgrade(monkeypatch)
+        with lab.store.connection(write=True) as db:
+            documents.reindex_case_documents(db)
+    lab.store.original(doc).write_bytes(pdf("Claim 1. Foreign replacement content."))
+    assert lab.worker.once()
+    assert not lab.received
+    with lab.store.connection() as db:
+        assert not db.execute("SELECT 1 FROM evidence WHERE excerpt LIKE '%Foreign replacement%'").fetchall()
+    assert job(lab.store, doc)["status"] == "failed"
+
+
+def test_pdf_render_reads_verified_copy_and_rechecks_before_send(lab, monkeypatch):
+    doc = upload(lab)
+    assert lab.worker.once()
+    path = lab.store.original(doc)
+    initial = path.read_bytes()
+    rendered = []
+
+    def replace(source, pages, **kwargs):
+        path.write_bytes(pdf("Claim 1. Foreign replacement content."))
+        rendered.append(source.read_bytes())
+        return {page: page for page in pages}
+
+    monkeypatch.setattr(pdf_vision, "render_pages", replace)
+    assert lab.worker.once(ocr=True)
+    assert rendered == [initial]
+    assert not lab.received
+    assert job(lab.store, doc, "pdf_ocr")["status"] == "failed"
+
+
+@pytest.mark.parametrize("route", ["read", "reuse", "healthy"])
+def test_pdf_original_is_bound_across_projects(lab, route):
+    doc = upload(lab, allow=False)
+    rebuild(lab.worker)
+    expected = sample()
+    path = lab.store.original(doc)
+    if route != "healthy":
+        path.write_bytes(pdf("Claim 1. Unrelated foreign PDF."))
+    if route == "read":
+        response = lab.client.get(lab.project + f"/documents/{doc}/original")
+        assert response.status_code == 409
+        return
+    lab.store.add_user("second", PASSWORD)
+    login(lab.client, "second")
+    root = "/api/projects/" + good(lab.client.post("/api/projects", json={"name": "Second"}))["id"]
+    saved = good(
+        lab.client.post(
+            root + "/documents",
+            data={"kind": "case", "title": "Same input"},
+            files={"file": ("same.pdf", expected, "application/pdf")},
+        )
+    )
+    link = root + "/documents/" + saved["document_id"] + "/original"
+    response = lab.client.get(link)
+    assert response.status_code == 200
+    assert response.content == expected
+    assert bool(saved.get("reused")) == (route == "healthy")
+    partial = lab.client.get(link, headers={"Range": "bytes=1-12"})
+    assert partial.status_code == 206 and partial.content == expected[1:13]
+
+
+@pytest.mark.parametrize("route", ["duplicate", "after_check", "link_swap"])
+def test_pdf_reuse_keeps_the_verified_upload(lab, monkeypatch, route):
+    from markush.documents import handlers
+
+    doc = upload(lab, allow=False)
+    rebuild(lab.worker)
+    expected = sample()
+    path = lab.store.original(doc)
+    other = pdf("Claim 1. Wrong source content.")
+    if route == "after_check":
+        send = handlers.FileResponse.__call__
+
+        async def change(response, *args, **kwargs):
+            path.write_bytes(other)
+            return await send(response, *args, **kwargs)
+
+        monkeypatch.setattr(handlers.FileResponse, "__call__", change)
+        response = lab.client.get(
+            lab.project + f"/documents/{doc}/original", headers={"Range": "bytes=0-300"}
+        )
+        assert response.status_code == 206 and response.content == expected[:301]
+        return
+    if route == "duplicate":
+        path.write_bytes(other)
+        second = upload(lab, allow=False)
+        assert second != doc
+    else:
+        link = handlers.os.link
+
+        def swap(source, dest):
+            path.write_bytes(other)
+            link(source, dest)
+
+        monkeypatch.setattr(handlers.os, "link", swap)
+        lab.project = "/api/projects/" + good(lab.client.post("/api/projects", json={"name": "New"}))["id"]
+        second = upload(lab, allow=False)
+    assert lab.store.original(second).read_bytes() == expected
+    assert not lab.received
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_original_download_rechecks_access_and_removes_snapshot(lab, monkeypatch, revoke):
+    from markush.documents import handlers
+
+    doc = upload(lab, allow=False)
+    rebuild(lab.worker)
+    copy = handlers.shutil.copyfile
+    snapshots = []
+
+    def copying(source, destination, **kwargs):
+        copy(source, destination, **kwargs)
+        snapshots.append(destination)
+        if revoke:
+            with lab.store.connection(write=True) as db:
+                db.execute("DELETE FROM members WHERE user_id=?", (lab.actor,))
+
+    monkeypatch.setattr(handlers.shutil, "copyfile", copying)
+    response = lab.client.get(lab.project + f"/documents/{doc}/original")
+    assert response.status_code == (404 if revoke else 200)
+    assert len(snapshots) == 1 and not snapshots[0].parent.exists()
+    assert lab.store.original(doc).read_bytes() == sample()

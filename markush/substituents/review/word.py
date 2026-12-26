@@ -5,6 +5,7 @@ from zipfile import ZipFile
 from defusedxml import ElementTree
 from docx import Document
 from docx.shared import Inches
+from rdkit import Chem
 
 from markush.chemistry import molecule
 from markush.exports.chemdraw import EditableFigures, word_available
@@ -49,7 +50,44 @@ def _verify_numbers(data, sources, actual):
                 raise ValueError("Word 来源表的次数或编号与原始取值不一致。")
 
 
-def _document(selected, pending, draw, *, actual=False, centers=(), skipped=(), fragments=((), ())):
+def _figure_sources(selected, fragments):
+    # Freeze the reviewed rows before the layout selects a drawing. This must
+    # not consult figure_value, which is the selection path under test.
+    expected = []
+
+    def record(tag, value):
+        mol = molecule(value)
+        if mol is None:
+            raise ValueError("取代基来源结构无法解析。")
+        expected.append((tag, Chem.MolToCXSmiles(mol)))
+
+    for column in selected:
+        for item in column["values"]:
+            if item["kind"] in ("absent", "atom", "unresolved"):
+                continue
+            value = item.get("ring", {}).get("figure", item["value"])
+            record(f"{column['key']}#{item['id']}", value)
+    for item in fragments[0]:
+        stem = f"fragment/{item['keys'][0]}/{item['id']}"
+        record(stem + "/whole", item["structure"])
+        for plan in item["plans"]:
+            for part in plan["segments"]:
+                record(f"{stem}/{plan['id']}/{part['site']}", part["value"])
+    return expected
+
+
+def _document(selected, pending, renderer, figures, *, actual=False, centers=(), skipped=(), fragments=((), ())):
+    position = 0
+
+    def draw(doc, mol, *args, **kwargs):
+        nonlocal position
+        if (position >= len(figures) or mol is None
+                or figures[position] != (kwargs.get("description"), Chem.MolToCXSmiles(mol))):
+            raise ValueError("取代基图与原始取值或顺序不一致。")
+        renderer(doc, mol, *args, **kwargs)
+        # A wide-row retry must still consume the same source.
+        position += 1
+
     sources = [[(len(item["lines"]), tuple(item["ids"])) for item in column["values"]]
                for column in selected if column["values"]]
     doc = Document()
@@ -76,10 +114,10 @@ def _document(selected, pending, draw, *, actual=False, centers=(), skipped=(), 
                     paragraph.add_run("、")
                 if item["text"]:
                     paragraph.add_run(item["text"])
-                if not figure_value(item):
+                if not (structure := figure_value(item)):
                     continue
                 description = f"{column['key']}#{item['id']}"
-                draw(doc, molecule(figure_value(item)), 680, 360, 1.45,
+                draw(doc, molecule(structure), 680, 360, 1.45,
                      monochrome=True, substituent=True, paragraph=paragraph, description=description)
                 if item["direction"] and not column.get("joint"):
                     paragraph.add_run(item["direction"])
@@ -146,6 +184,8 @@ def _document(selected, pending, draw, *, actual=False, centers=(), skipped=(), 
         doc.add_heading("原始手性（按导入结构的原子序号）", level=1)
         for identifier, detail in centers:
             doc.add_paragraph(identifier + " · " + detail)
+    if position != len(figures) or expected != [tag for tag, _ in figures]:
+        raise ValueError("取代基图与原始取值数量或顺序不一致。")
     data = save_checked(doc)
     _verify_numbers(data, sources, actual)
     return data, expected, count
@@ -166,8 +206,8 @@ def variable_word(snapshot, body):
     skipped = [r["id"] for r in snapshot["rows"] if r["status"] == "skipped"]
     pending = pending_count(snapshot["rows"])
     fragments = workspace_fragments.selection(snapshot, selected)
-    figures = sum(bool(figure_value(item)) for c in selected for item in c["values"])
-    figures += sum(1 + sum(len(p["segments"]) for p in f["plans"]) for f in fragments[0])
+    sources = _figure_sources(selected, fragments)
+    figures = len(sources)
     lines = {line for c in selected for v in c["values"] for line in v["lines"]}
     centers = [(r["id"], r["input_centers"]) for r in snapshot["rows"]
                if r["line"] in lines and r.get("input_centers")]
@@ -175,11 +215,11 @@ def variable_word(snapshot, body):
         if not word_available():
             raise ReviewConflict("本机不具备可编辑对象导出条件，可改选图片版 Word。")
         objects = EditableFigures()
-        data, _, count = _document(selected, pending, objects.draw, actual=body.actual, centers=centers, skipped=skipped, fragments=fragments)
+        data, _, count = _document(selected, pending, objects.draw, sources, actual=body.actual, centers=centers, skipped=skipped, fragments=fragments)
         if len(objects.files) != count or count != figures:
             raise ValueError("结构对象数目不一致，已停止导出。")
         return objects.checked_embed(data), "chemdraw"
-    data, expected, count = _document(selected, pending, add_structure_image, actual=body.actual, centers=centers, skipped=skipped, fragments=fragments)
+    data, expected, count = _document(selected, pending, add_structure_image, sources, actual=body.actual, centers=centers, skipped=skipped, fragments=fragments)
     with ZipFile(BytesIO(data)) as archive:
         tree = ElementTree.fromstring(archive.read("word/document.xml"))
         descriptions = [node.get("descr") for node in tree.iter() if node.tag.endswith("}docPr")]

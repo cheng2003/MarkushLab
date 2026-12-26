@@ -160,11 +160,12 @@ class Worker:
                                               gateway=self.layering_gateway)
         if kind == "pdf":
             sections, result = parse_document(self.store, row["target"], progress)
-            return DocumentResult(result, sections)
-        if kind == "pdf_ocr":
-            return job_documents.read_ocr(self.store, self.stop, row, payload, progress, authorized, recognize_pages)
-        if kind == "pdf_ai_ocr":
-            return job_documents.read_vision(self.store, self.stop, row, payload, progress, authorized)
+            digest = result.pop("source_sha256", None)
+            return DocumentResult(result, sections, source_digest=digest)
+        if kind in ("pdf_ocr", "pdf_ai_ocr"):
+            return job_documents.read_verified_ocr(
+                self.store, self.stop, row, payload, progress, authorized, recognize_pages
+            )
         return job_structures.local_job(kind, payload, progress, calculate)
 
     def _still_running(self, db, row):
@@ -184,7 +185,7 @@ class Worker:
             if row["kind"] == "scaffolds" and "comparison" in result and not drafts.demo_active(db, row, payload):
                 result.pop("comparison")
             if isinstance(output, DocumentResult):
-                job_documents.persist_document(db, row, payload, output)
+                job_documents.persist_document(self.store, db, row, payload, output)
             elif row["kind"] == "scaffolds" and payload.get("draft_author"):
                 if not db.execute("""SELECT 1 FROM jobs WHERE id=? AND project_id=? AND kind='scaffolds'
                                       AND target=? AND request_key=? AND payload=?""",

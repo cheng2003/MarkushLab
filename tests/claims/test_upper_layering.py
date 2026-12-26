@@ -77,6 +77,7 @@ def test_upper_draft_selects_verified_position_and_exports_without_adoption(tmp_
             }}],
         }))
         assert wait_job(client, project, saved["job_id"])["exact"]
+        wait_job(client, project, imported["job_id"])
         base = saved["revision_id"]
         good(client.post(project + f"/revisions/{base}/review", json={}))
         case_doc = upload(client, project, "case", "Claim 1. R3 is selected from C1-C3 alkoxy, optionally substituted by cyano.")
@@ -206,6 +207,8 @@ def test_parallel_upper_definitions_keep_only_observed_pairs_and_distinct_word_f
         base = saved["revision_id"]
         assert client.post(project + f"/revisions/{base}/review", json={}).status_code == 409
         good(client.post(project + f"/revisions/{base}/review", json={"acknowledge_differences": True}))
+        # This case checks Word content after the initial import, not a changing job snapshot.
+        wait_job(client, project, imported["job_id"])
         upload(client, project, "case", "Claim 1. R is aryl, wherein R10a and R10b are selected in pairs.")
         upper = project + "/layering/upper"
         result = good(client.post(upper, json={"revision_id": base}))
@@ -344,6 +347,7 @@ def test_core_r_removal_acknowledged_review_and_linked_r_upper_layering(tmp_path
             }}],
         }))
         assert wait_job(client, project, saved["job_id"])["exact"]
+        wait_job(client, project, imported["job_id"])
         edited = good(client.post(project + f"/revisions/{saved['revision_id']}/core", json={
             "group": "式 I", "replacement": "Fc1ccc([*:3])cc1", "format": "smiles",
         }))

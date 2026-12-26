@@ -9,7 +9,7 @@ from markush.case_retrieval import PREVIEW_LIMIT, guided_preview
 from markush.projects.access import action_access, evidence_rows, scoped, stable_read
 from markush.storage import audit, decode, encode, now, uid
 from markush.substituents.notation import fragment_sites
-from .dispatch import Dispatch
+from .dispatch import Dispatch, scaffold_snapshot
 from .layering import program_layering
 from .outline import claim_content
 from .review_opinions import opinions
@@ -183,9 +183,13 @@ def _prepare_packet(store, project, body, user, *, models, automatic=False, deli
                 for item in evidence
             ],
         }
+        stored = payload
+        if body.task == "scaffold":
+            # Bind the actual head and complete candidate result without adding them to the prompt.
+            stored = {**payload, "scaffold_snapshot": scaffold_snapshot(db, project, p)}
         db.execute(
             "INSERT INTO packets VALUES(?,?,?,?,?,?)",
-            (identifier, project, body.task, body.revision_id, encode(payload), now()),
+            (identifier, project, body.task, body.revision_id, encode(stored), now()),
         )
         audit(db, project, user["id"], "packet.prepare", identifier)
         dispatch = None

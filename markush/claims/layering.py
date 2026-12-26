@@ -1,6 +1,6 @@
 import re
 
-from fastapi import Body, Depends, HTTPException
+from fastapi import Body, Depends, HTTPException, Request
 from fastapi.responses import Response
 
 from markush import contracts as c
@@ -9,7 +9,7 @@ from .outline import stage1_draft
 from markush.exports.drafts import upper_draft_docx
 from .body import stage1_claim_body
 from markush.substituents.notation import fragment_sites
-from .generalization import generalize_rules, load_rule_config
+from .generalization import generalize_rules
 from .generalization_rules import (
     RULE_PUBLICATION, default_rule_config, read_rule_state, validate_rule_config, write_rule_state,
 )
@@ -290,11 +290,14 @@ def add_layers(rules, root, layers, refs):
 
 def install_layering(api, store, current):
     def authorized_rules(project, user):
-        # The rules file is outside SQLite. Recheck the grant after reading it.
-        config = load_rule_config(store.root)
-        with store.connection() as db:
+        def read(db):
             action_access(db, project, user, "layer_preview")
-        return config
+            state = read_rule_state(db)
+            # The process switch may also change without a database commit.
+            action_access(db, project, user, "layer_preview")
+            return state
+
+        return stable_read(store, read)
 
     def upper_source(db, project, opinion, user):
         head = action_access(db, project, user, "layer_preview")
@@ -317,7 +320,7 @@ def install_layering(api, store, current):
         rules = decode(base["data"])
         generalization = upper.get("generalization")
         if generalization is None:
-            generalization = generalize_rules(rules, upper["definitions"], rule_config=authorized_rules(project, user))
+            generalization = generalize_rules(rules, upper["definitions"], rule_config=authorized_rules(project, user)[0])
             upper["generalization"] = generalization
         draft = stage1_draft(rules)
         content = stage1_claim_body(
@@ -333,10 +336,7 @@ def install_layering(api, store, current):
 
     @api.get("/api/projects/{project}/layering/rules")
     def get_generalization_rules(project: str, user=Depends(current)):
-        with store.connection() as db:
-            action_access(db, project, user, "layer_preview")
-            config, token = read_rule_state(db)
-            action_access(db, project, user, "layer_preview")
+        config, token = authorized_rules(project, user)
         return {"rules": config, "default_rules": default_rule_config(), "rules_token": token}
 
     @api.put("/api/projects/{project}/layering/rules")
@@ -383,7 +383,7 @@ def install_layering(api, store, current):
             raise HTTPException(400, "分句选项格式无效。")
         try:
             config = (validate_rule_config(payload["rules"]) if payload.get("rules") is not None
-                      else draft.get("rule_config") or authorized_rules(project, user))
+                      else draft.get("rule_config") or authorized_rules(project, user)[0])
             draft["generalization"] = generalize_rules(decode(base["data"]), draft["definitions"],
                                                        rule_config=config, split_variables=splits)
         except ValueError as exc:
@@ -426,14 +426,20 @@ def install_layering(api, store, current):
             audit(db, project, user["id"], "upper_layering.export", opinion)
         return response
 
-    def preview(project, opinion, user, *, apply=False):
-        def read(db):
-            head = action_access(db, project, user, "layer_apply" if apply else "layer_preview")
-            row = scoped(db, "opinions", project, opinion)
-            return read_layering_context(db, project, head, row)
+    def adoption_source(db, project, opinion, user, apply):
+        head = action_access(db, project, user, "layer_apply" if apply else "layer_preview")
+        row = scoped(db, "opinions", project, opinion)
+        context = read_layering_context(db, project, head, row)
+        base, records, before, suggestion, refs = context
+        token = fingerprint(encode([project, user["id"], head["batch_id"], dict(row), dict(base),
+                                    records, before, suggestion, refs]))
+        return context, token
 
-        context = stable_read(store, read)
-        return make_preview(*context), context[1]
+    def preview(project, opinion, user, *, apply=False):
+        context, token = stable_read(store, lambda db: adoption_source(db, project, opinion, user, apply))
+        draft = make_preview(*context)
+        draft["preview_token"] = token
+        return draft, context[1]
 
     @api.get("/api/projects/{project}/layering/{opinion}/preview")
     def preview_layering(project: str, opinion: str, user=Depends(current)):
@@ -441,7 +447,7 @@ def install_layering(api, store, current):
         return {key: value for key, value in draft.items() if key != "rules"}
 
     @api.post("/api/projects/{project}/layering/{opinion}/apply", status_code=201)
-    def apply_layering(project: str, opinion: str, body: c.ApplyLayering, user=Depends(current)):
+    def apply_layering(project: str, opinion: str, body: c.ApplyLayering, request: Request, user=Depends(current)):
         draft, records = preview(project, opinion, user, apply=True)
         if draft["gaps"]:
             raise HTTPException(409, " ".join(draft["gaps"]))
@@ -453,6 +459,13 @@ def install_layering(api, store, current):
                 raise HTTPException(409, "建议或草稿已更新。请回到当前草稿重新核对。")
             evidence_rows(db, project, rules["case_evidence_ids"], "case")
             evidence_rows(db, project, rules["support_evidence_ids"], "support")
+            if any(ref.get("superseded") for ref in draft["references"]):
+                raise HTTPException(409, "引用页已被替换，请重新核对后保存新版本。")
+            # Require the displayed preview even for callers without workspace headers.
+            _, current_token = adoption_source(db, project, opinion, user, True)
+            if (request.headers.getlist("X-Markush-Preview") != [draft["preview_token"]]
+                    or current_token != draft["preview_token"]):
+                raise HTTPException(409, "分层建议或依据已变化，请重新预览并填写采纳理由。")
             suggestion = decode(row["body"])
             rules["reason"] = body.reason
             rules["layering_application"] = {"opinion_id": opinion, "text": suggestion["text"],

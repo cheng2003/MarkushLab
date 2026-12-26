@@ -11,12 +11,14 @@ from markush.storage import decode, digest, encode
 def workload(kind, payload):
     records = [row for row in payload.get("records", []) if not row["problems"]]
     structures = sorted({row["key"] for row in records})
+    # Retrying the same example keeps its timing cohort but never its comparison grant.
+    demo = bool(payload.get("synthetic_demo") or payload.get("demo_timing"))
     return {"records": len(records), "structures": len(structures),
             "atoms": sum(molecule(key).GetNumHeavyAtoms() for key in structures),
             "signature": digest(encode({"structures": structures, "count": len(records),
                                        "rules": payload.get("rules"),
-                                       "demo": bool(payload.get("synthetic_demo"))}).encode()),
-            "demo": bool(payload.get("synthetic_demo"))}
+                                       "demo": demo}).encode()),
+            "demo": demo}
 
 
 def timing_for_job(db, kind, payload):

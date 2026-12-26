@@ -95,6 +95,12 @@ def _write_copy(db, project, user, row, target, records, *, editable, keep_text)
         if original:
             alignment = (decode(original["result"] or original["payload"]) or {}).get("alignment")
     prior = _checked_evidence(db, project, target, rules)
+    if target["stage"] == 3 and rules.get("prior_review", {}).get("excluded_structures"):
+        saved = db.execute(
+            "SELECT result FROM jobs WHERE project_id=? AND target=? AND kind='coverage' AND status='done'",
+            (project, revision),
+        ).fetchone()
+        require_saved_exclusions(rules, decode(saved["result"]) if saved and saved["result"] else {}, records)
     action = "revision.editable_copy" if editable else "revision.restore"
     result = save_revision(db, project, user["id"], rules, records, prior, action, alignment=alignment, disposition_source=revision)
     if not editable and target["stage"] == 1:

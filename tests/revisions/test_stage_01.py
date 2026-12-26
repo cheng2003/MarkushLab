@@ -221,6 +221,10 @@ def test_scaffold_progress_and_estimate_survive_polling_and_retry(tmp_path, monk
         assert app.state.worker.once()
         retried = good(client.get(job_path))
         assert retried["status"] == "done" and retried["timing"]["estimate_samples"] == 1
+        assert "comparison" not in retried["result"]
+        with app.state.store.connection() as db:
+            payload = json.loads(db.execute("SELECT payload FROM jobs WHERE id=?", (repeated["job_id"],)).fetchone()[0])
+            assert "synthetic_demo" not in payload and "demo_actor" not in payload
         low, high = retried["timing"]["estimate_seconds"]
         assert 0 < low < high
 

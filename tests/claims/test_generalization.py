@@ -123,6 +123,7 @@ def test_generalize_rules_preserves_substitution_permission_and_word_export(tmp_
             }}],
         }))
         assert wait_job(client, project, saved["job_id"])["exact"]
+        wait_job(client, project, imported["job_id"])
         base = saved["revision_id"]
         good(client.post(project + f"/revisions/{base}/review", json={}))
         upload(client, project, "case", "Claim 1. R3 is C1-C6 alkoxy optionally substituted by R3a.")
@@ -217,6 +218,7 @@ def test_multilevel_recursive_peeling_and_patent_guidance_with_multiple_pdfs(tmp
             "groups": [{"name": "式 I", "core": "c1ccccc1[*:1]", "assignments": {k: [v] for k, v in frags.items()}}],
         }))
         assert wait_job(client, project, saved["job_id"])["exact"]
+        wait_job(client, project, imported["job_id"])
         base = saved["revision_id"]
         good(client.post(project + f"/revisions/{base}/review", json={}))
         # Upload TWO reference patent PDFs (no support PDF!)
@@ -317,6 +319,7 @@ def test_editable_rules_json_regeneralize_and_split_by_mode_api(tmp_path, monkey
             "groups": [{"name": "式 I", "core": "c1ccccc1[*:1]", "assignments": {k: [v] for k, v in frags.items()}}],
         }))
         assert wait_job(client, project, saved["job_id"])["exact"]
+        wait_job(client, project, imported["job_id"])
         base = saved["revision_id"]
         # The biphenyl input allows exchanging the scaffold with the substituent.
         assert client.post(project + f"/revisions/{base}/review", json={}).status_code == 409

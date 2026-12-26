@@ -18,6 +18,7 @@ def create_reviewed_base(client, project):
     version = good(client.post(project + "/revisions", json=item))
     assert wait_job(client, project, version["job_id"])["validation"]["status"] == "verified"
     good(client.post(project + f"/revisions/{version['revision_id']}/review", json={}))
+    wait_job(client, project, batch["job_id"])
     return item, version["revision_id"]
 
 

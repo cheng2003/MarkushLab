@@ -1,12 +1,16 @@
 """Local PDF extraction, OCR waves and authorized page transcription."""
 from collections import Counter
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from dataclasses import dataclass, field
 import re
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 from markush.documents import pdf_vision
 from markush.agents.providers import workbuddy_sdk
-from markush.jobs.consent import local_document_payload, take_upload_consent
+from markush.jobs.consent import authorized_user, local_document_payload, take_upload_consent
 from markush.documents.pdf_quality import (
     PDF_TEXT_VERSION, graphics_and_hidden_text, has_inline_structure_gaps, ocr_defect_count,
     text_language, usable_body,
@@ -64,8 +68,52 @@ def vision_replacements(recognized, transcribed):
     return replacements
 
 
+def _original(store, document, db, expected=None):
+    source = db.execute("SELECT sha256 FROM documents WHERE id=?", (document,)).fetchone()
+    try:
+        data = store.original(document).read_bytes()
+    except OSError:
+        raise ValueError("PDF 原件无法读取，请核对材料。") from None
+    digest = sha256(data).hexdigest()
+    if not source or digest != source["sha256"] or (expected is not None and digest != expected):
+        raise ValueError("PDF 原件与上传时不一致，请核对材料。")
+    return data, digest
+
+
+def _check_publication(store, db, row, digest, *, vision):
+    _original(store, row["target"], db, digest)
+    if vision and not authorized_user(store, row, connection=db):
+        raise ValueError("精读授权已失效，未保存本次识别结果。")
+
+
+def read_verified_ocr(store, stop, row, payload, progress, authorized, recognize_pages):
+    with store.connection() as db:
+        data, digest = _original(store, row["target"], db)
+
+    def ready():
+        with store.connection() as db:
+            _original(store, row["target"], db, digest)
+        return authorized()
+
+    # Both local OCR and page rendering pass a path to a subprocess. Never
+    # let them reopen a mutable original after checking the uploaded bytes.
+    with TemporaryDirectory(prefix="markush-ocr-") as folder:
+        source = Path(folder) / "verified.pdf"
+        source.write_bytes(data)
+        del data
+        if row["kind"] == "pdf_ocr":
+            output = read_ocr(store, stop, row, payload, progress, ready, recognize_pages, source, digest)
+        else:
+            output = read_vision(store, stop, row, payload, progress, ready, source)
+        if output is not None:
+            output.source_digest = digest
+        return output
+
+
 def parse_document(store, document, progress):
-    reader = PdfReader(store.original(document), strict=False)
+    with store.connection() as db:
+        data, digest = _original(store, document, db)
+    reader = PdfReader(BytesIO(data), strict=False)
     if reader.is_encrypted:
         raise ValueError("PDF 已加密。请上传可读的原件版本。")
     if not 1 <= len(reader.pages) <= MAX_PAGES:
@@ -115,7 +163,7 @@ def parse_document(store, document, progress):
         document_language = next(iter(language_counts))
         for page in set(empty) | set(hidden_pages):
             ocr_languages.setdefault(page, document_language)
-    return sections, {"pages": len(reader.pages), "sections": len(sections), "pages_without_text": empty,
+    return sections, {"source_sha256": digest, "pages": len(reader.pages), "sections": len(sections), "pages_without_text": empty,
                       "figure_pages": figures, "inline_figure_pages": inline_figures,
                       "embedded_ocr_pages": hidden_pages, "ocr_languages": ocr_languages,
                       "parser_version": PDF_TEXT_VERSION}
@@ -202,9 +250,10 @@ class DocumentResult:
     vision_pages: set = field(default_factory=set)
     replace_pages: set | None = None
     replace_sources: tuple | None = None
+    source_digest: str | None = None
 
 
-def read_ocr(store, stop, row, payload, progress, authorized, recognize_pages):
+def read_ocr(store, stop, row, payload, progress, authorized, recognize_pages, path, digest):
     job_id = row["id"]
     sections = replace_pages = replace_sources = None
     vision_pages = set()
@@ -235,7 +284,7 @@ def read_ocr(store, stop, row, payload, progress, authorized, recognize_pages):
             wave_langs = {str(p): ocr_languages[p] for p in wave if p in ocr_languages}
         options = {"languages": wave_langs} if wave_langs else {}
         recognized, failed = recognize_pages(
-            store.original(row["target"]), wave, progress, stop, **options,
+            path, wave, progress, stop, **options,
         )
         if wave_index == 0 and not ocr_languages and recognized:
             if inferred := infer_document_language(recognized):
@@ -255,7 +304,7 @@ def read_ocr(store, stop, row, payload, progress, authorized, recognize_pages):
             if vision_targets and authorized():
                 progress(f"AI 精读关键页 0/{len(vision_targets)} 页")
                 vision_recognized, _ = pdf_vision.transcribe_pages(
-                    store.original(row["target"]), vision_targets, progress, stop, before_send=authorized,
+                    path, vision_targets, progress, stop, before_send=authorized,
                 )
                 vision_budget = max(0, vision_budget - len(vision_targets))
                 vision_recognized = vision_replacements(recognized, vision_recognized)
@@ -279,6 +328,7 @@ def read_ocr(store, stop, row, payload, progress, authorized, recognize_pages):
             with store.connection(write=True) as db:
                 if not db.execute("SELECT 1 FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone():
                     return None
+                _check_publication(store, db, row, digest, vision=bool(wave_vision))
                 if wave_vision:
                     replace_pdf_evidence(db, row["target"], wave_vision,
                                          sources=("pdf", "ocr", "llm_ocr", "embedded_ocr"))
@@ -304,7 +354,7 @@ def read_ocr(store, stop, row, payload, progress, authorized, recognize_pages):
     return DocumentResult(result, sections, scan, source["id"], vision_pages, replace_pages, replace_sources)
 
 
-def read_vision(store, stop, row, payload, progress, authorized):
+def read_vision(store, stop, row, payload, progress, authorized, path):
     if not authorized():
         raise ValueError("原页外发未获授权，请明确同意后重新发起。")
     with store.connection() as db:
@@ -339,7 +389,7 @@ def read_vision(store, stop, row, payload, progress, authorized):
         raise ValueError("WorkBuddy 视觉模型尚未配置，无法执行 AI 原页精读。")
     progress(f"AI 精读原页 0/{len(pages)} 页")
     vision_recognized, failed = pdf_vision.transcribe_pages(
-        store.original(row["target"]), pages, progress, stop,
+        path, pages, progress, stop,
         priority=workbuddy_sdk.PRIORITY_USER_JOB, before_send=authorized,
     )
     if not vision_recognized and failed:
@@ -366,8 +416,10 @@ def read_vision(store, stop, row, payload, progress, authorized):
     return DocumentResult(result, sections, scan, source["id"], vision_pages, replace_pages, replace_sources)
 
 
-def persist_document(db, row, payload, document):
+def persist_document(store, db, row, payload, document):
     """Apply the last wave under the worker's running-job check and transaction."""
+    _check_publication(store, db, row, document.source_digest,
+                       vision=bool(document.result.get("llm_ocr_pages")) or row["kind"] == "pdf_ai_ocr")
     sections = document.sections
     if sections is None:
         return

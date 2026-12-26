@@ -48,7 +48,7 @@ def revoke_pending(db, reason):
                    ((local_document_payload(raw), job) for job, raw in pending))
 
 
-def authorized_user(store, task):
+def authorized_user(store, task, *, connection=None):
     """Recheck the saved authorization, live membership and target after queue waits."""
     payload = decode(task["payload"])
     actor = payload.get("actor")
@@ -87,6 +87,8 @@ def authorized_user(store, task):
         return user
 
     if task["kind"] in ("pdf_ocr", "pdf_ai_ocr"):
+        if connection is not None:
+            return read(connection)
         # A concurrent reindex or revocation can invalidate even a single
         # statement's snapshot while the final delivery check is in progress.
         from markush.projects.access import stable_read

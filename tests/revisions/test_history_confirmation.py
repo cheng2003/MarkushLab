@@ -432,9 +432,9 @@ def test_restored_layer_keeps_original_adoption_and_withdrawn_case_is_read_only(
             json={"packet_id": packet["packet_id"], "source": "human", "suggestions": [suggestion]},
         )
     )["ids"][0]
-    layer = _finish(
-        client, root, client.post(f"{root}/layering/{opinion}/apply", json={"reason": "核对合成支持"})
-    )
+    path = f"{root}/layering/{opinion}"
+    headers = {"X-Markush-Preview": good(client.get(path + "/preview"))["preview_token"]}
+    layer = _finish(client, root, client.post(path + "/apply", headers=headers, json={"reason": "核对合成支持"}))
     head = _finish(client, root, _restore(client, root, base, layer))
     before = _state(client, root)[-1]
     _member(client, root, "editor")

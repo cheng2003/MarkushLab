@@ -4,6 +4,7 @@ from markush.chemistry import molecule
 from markush.projects.access import access, action_access, evidence_rows, require_management, scoped, stable_read
 from markush.storage import audit, decode, encode, now, uid
 from .coverage import coverage_snapshot, independent_expanded, range_comparison
+from .dispatch import scaffold_snapshot
 from .review_policy import InvalidReview, ReviewConflict
 
 
@@ -88,6 +89,12 @@ def opinions(store, project, body, user, *, dispatch=None):
         ):
             raise ReviewConflict("草稿已更新，请对当前版本重新生成建议。")
         payload = decode(source["body"])
+        if source["task"] == "scaffold" and (
+            payload.get("batch_id") != current_project["batch_id"]
+            or (source["revision_id"] and source["revision_id"] != current_project["head_id"])
+            or payload.get("scaffold_snapshot") != scaffold_snapshot(db, project, current_project)
+        ):
+            raise ReviewConflict("分子批次、稿件或骨架候选已变化，请重新生成证据包。")
         available = {item["id"] for item in payload["evidence"]}
         evidence_rows(db, project, available)
         claims = {item["id"] for item in payload["claims"]}

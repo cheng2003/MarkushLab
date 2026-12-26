@@ -490,3 +490,35 @@ test('批量上传期间工作台退出，不得用新账号继续上传下一�
     release()
   }
 })
+
+test('确认后的工作台刷新迟到时保留刚打开的版本记录', async ({ page }) => {
+  const { root, base, read, actor } = await shared(page, 'reviewer')
+  await openApproval(page)
+  await button(page, '确认本版本').click()
+  const confirm = page.getByRole('dialog', { name: '记录人工复核' })
+  const submit = confirm.getByRole('button', { name: /^确认版本$|^确认并进入分层撰写$/ })
+  let release, reached
+  const paused = new Promise((resolve) => { reached = resolve })
+  const resume = new Promise((resolve) => { release = resolve })
+  await page.route('**' + root + '/workspace', async (route) => {
+    const response = await route.fetch()
+    reached()
+    await resume
+    await route.fulfill({ response })
+  }, { times: 1 })
+  await submit.click()
+  await paused
+  const row = page.locator('[data-version="' + base + '"]')
+  let refreshed
+  try {
+    await button(page, '版本记录').click()
+    await expect(row).toContainText('本人已确认')
+    refreshed = page.waitForResponse((r) => r.url().endsWith(root + '/revisions/' + base) && r.ok())
+  } finally {
+    release()
+  }
+  await refreshed
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await expect(row).toContainText('本人已确认')
+  expect((await read()).versions[0].reviewed_by).toBe(actor)
+})

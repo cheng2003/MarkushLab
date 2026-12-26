@@ -263,10 +263,10 @@ def test_global_rule_read_rechecks_layering_after_file_access(tmp_path, monkeypa
             upload(client, root, "case", "Claim 1. A pyridine compound with layered dependent claims.")
             opinion, = good(client.post(root + "/layering/upper", json={"revision_id": base}))["ids"]
             endpoint = root + "/layering/upper/" + opinion + "/regeneralize"
-        load = layering.load_rule_config
+        load = layering.read_rule_state
         changed = []
 
-        def update(directory):
+        def update(connection):
             if not changed:
                 with store.connection(write=True) as db:
                     if change == "demote":
@@ -275,13 +275,14 @@ def test_global_rule_read_rechecks_layering_after_file_access(tmp_path, monkeypa
                         monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "0")
                     else:
                         db.execute("UPDATE projects SET name='unrelated' WHERE id=?", (project,))
-                config = load(directory)
-                config["l3_rules"][0]["name"] = "ruleafterchange"
-                layering.save_rule_config(directory, config)
+                    config, _ = load(db)
+                    config["l3_rules"][0]["name"] = "ruleafterchange"
+                    publication = layering.audit(db, project, actor, layering.RULE_PUBLICATION, "custom")
+                    layering.write_rule_state(db, config, publication)
                 changed.append(True)
-            return load(directory)
+            return load(connection)
 
-        monkeypatch.setattr(layering, "load_rule_config", update)
+        monkeypatch.setattr(layering, "read_rule_state", update)
         response = client.get(endpoint) if mode == "rules" else client.post(endpoint, json={})
         assert changed == [True]
         if change == "unrelated":
@@ -378,7 +379,8 @@ def test_structured_suggestion_save_is_review_only_and_version_bound(tmp_path, m
         assert client.post(wrong_url + "/apply", json=reason).status_code == 409
         good(client.put(project + "/members", json={"username": "editor", "role": "editor"}))
         login(client, "editor")
-        assert good(client.get(url + "/preview"))["gaps"] == []
+        shown = good(client.get(url + "/preview"))
+        assert shown["gaps"] == []
         monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "0")
         assert client.post(url + "/apply", json=reason).status_code == 403
         resolve = project + "/opinions/" + ids[1]
@@ -386,7 +388,7 @@ def test_structured_suggestion_save_is_review_only_and_version_bound(tmp_path, m
         monkeypatch.setenv("MARKUSH_ENABLE_LAYERING", "1")
         good(client.patch(resolve, json={**reason, "status": "dismissed"}))
         editor_id = good(client.get("/api/me"))["id"]
-        saved = good(client.post(url + "/apply", json=reason))
+        saved = good(client.post(url + "/apply", json=reason, headers={"X-Markush-Preview": shown["preview_token"]}))
         login(client, "reviewer")
         assert client.post(url + "/apply", json=reason).status_code == 409
         data = good(client.get(project))
@@ -494,8 +496,10 @@ def test_reference_only_can_save_observed_layers_but_blocks_expansion(tmp_path, 
         reason = {"reason": "核对了基础组合范围。"}
         assert "缺本案支持页" in good(client.get(endpoint + wide + "/preview"))["gaps"][0]
         assert client.post(endpoint + wide + "/apply", json=reason).status_code == 409
-        assert good(client.get(endpoint + narrow + "/preview"))["gaps"] == []
-        saved = good(client.post(endpoint + narrow + "/apply", json=reason))
+        shown = good(client.get(endpoint + narrow + "/preview"))
+        assert shown["gaps"] == []
+        saved = good(client.post(endpoint + narrow + "/apply", json=reason,
+                                 headers={"X-Markush-Preview": shown["preview_token"]}))
         version = project + "/revisions/" + saved["revision_id"]
         snapshot = good(client.get(version))
         assert snapshot["revision"]["data"]["support_evidence_ids"] == []

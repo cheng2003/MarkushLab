@@ -232,7 +232,8 @@ def install_batches(api, store, worker, current):
                     raise HTTPException(409, "原始输入已变更，不能重试旧批次。")
                 revoke_inactive_drafts(db, job)
                 # Retrying a local calculation does not authorize a second model comparison.
-                db.execute("""UPDATE jobs SET payload=json_remove(payload,'$.synthetic_demo','$.demo_actor')
+                db.execute("""UPDATE jobs SET payload=json_set(
+                                  json_remove(payload,'$.synthetic_demo','$.demo_actor'),'$.demo_timing',1)
                               WHERE id=? AND json_extract(payload,'$.synthetic_demo')""", (job,))
             if row["kind"]=="scaffolds" and (row["request_key"] or "").startswith("workspace:"):
                 from markush.formulas.designs.runs import identify, identities

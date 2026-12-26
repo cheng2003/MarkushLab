@@ -2,6 +2,8 @@ import hashlib
 import os
 import shutil
 from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fastapi import Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -14,6 +16,49 @@ from markush.projects.access import access, action_access, evidence_rows, missin
 from markush.storage import add_evidence, audit, decode, encode, enqueue, now, reusable_guidance, tokens, uid
 
 MAX_PDF = 250 * 1024 * 1024
+
+
+def _intact(path, expected):
+    try:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest() == expected
+    except OSError:
+        return False
+
+
+def _reuse_verified(source, uploaded, expected):
+    # Keep the new upload until the actual link has passed the check. If the
+    # filesystem lacks hard links, reuse the index with the client's own PDF.
+    link = uploaded.with_suffix(".link")
+    try:
+        os.link(source, link)
+    except OSError:
+        return _intact(source, expected)
+    try:
+        if not _intact(link, expected):
+            return False
+        os.replace(link, uploaded)
+        return True
+    finally:
+        link.unlink(missing_ok=True)
+
+
+class _VerifiedPDF(FileResponse):
+    """Serve byte ranges from the checked snapshot, including after a path swap."""
+
+    def __init__(self, folder, path, row):
+        self.folder = folder
+        super().__init__(path, media_type="application/pdf", filename=row["filename"],
+                         content_disposition_type="inline", headers={"ETag": f'"{row["sha256"]}"'})
+
+    async def __call__(self, scope, receive, send):
+        try:
+            # Do not delegate opening a temporary file to the server after cleanup.
+            extensions = dict(scope.get("extensions", {}))
+            extensions.pop("http.response.pathsend", None)
+            await super().__call__({**scope, "extensions": extensions}, receive, send)
+        finally:
+            self.folder.cleanup()
 
 
 def read_document(db, project, identifier):
@@ -54,9 +99,11 @@ def install_materials(api, store, worker, current):
                     checksum.update(chunk)
             with store.connection(write=True) as db:
                 access(db, project, user)
-                duplicate = db.execute(
+                existing = db.execute(
                     "SELECT id FROM documents WHERE project_id=? AND sha256=? AND kind=? AND status<>'failed'",
-                    (project, checksum.hexdigest(), kind)).fetchone()
+                    (project, checksum.hexdigest(), kind)).fetchall()
+                duplicate = next((item for item in existing
+                                  if _intact(store.original(item["id"]), checksum.hexdigest())), None)
                 if duplicate:
                     path.unlink(missing_ok=True)
                     return {"document_id": duplicate["id"], "duplicate": True}
@@ -71,12 +118,7 @@ def install_materials(api, store, worker, current):
                                          AND (o.id IS NULL OR o.status='done')
                                        ORDER BY (d.project_id=?) DESC,d.created,d.rowid LIMIT 1""",
                                     (checksum.hexdigest(), PDF_TEXT_VERSION, project)).fetchone()
-                if source and store.original(source["id"]).is_file():
-                    path.unlink(missing_ok=True)
-                    try:
-                        os.link(store.original(source["id"]), path)
-                    except OSError:
-                        shutil.copyfile(store.original(source["id"]), path)
+                if source and _reuse_verified(store.original(source["id"]), path, checksum.hexdigest()):
                     db.execute("""INSERT INTO documents(id,project_id,kind,filename,title,publication,published,tags,sha256,created,pages,status,message)
                                   VALUES(?,?,?,?,?,?,?,?,?,?,?,'ready',?)""",
                                (identifier, project, kind, (file.filename or "source.pdf")[:160], title.strip(),
@@ -163,7 +205,22 @@ def install_materials(api, store, worker, current):
         path = store.original(document)
         if not path.is_file():
             missing()
-        return FileResponse(path, media_type="application/pdf", filename=row["filename"], content_disposition_type="inline")
+        folder = TemporaryDirectory(prefix="markush-original-")
+        try:
+            snapshot = Path(folder.name) / "source.pdf"
+            try:
+                shutil.copyfile(path, snapshot)
+            except OSError:
+                missing()
+            if not _intact(snapshot, row["sha256"]):
+                raise HTTPException(409, "PDF 原件与上传记录不符，请核对材料。")
+            current_row = stable_read(store, read)
+            if current_row["sha256"] != row["sha256"]:
+                raise HTTPException(409, "PDF 原件已变更，请重新打开。")
+            return _VerifiedPDF(folder, snapshot, current_row)
+        except BaseException:
+            folder.cleanup()
+            raise
 
     @api.get("/api/projects/{project}/documents/{document}/evidence")
     def document_evidence(project: str, document: str, user=Depends(current)):

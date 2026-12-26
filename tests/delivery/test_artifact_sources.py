@@ -390,6 +390,12 @@ def test_exclusion_must_hold_in_each_claim_and_in_saved_word(workspace, mode):
         for edit in (True, False):
             assert client.get(result_path + "/word", params={"chemdraw": edit}).status_code == 409
         assert unchanged == state()
+        restored = good(client.post(path + "/restore", params={"expected_head": saved}))
+        wait_job(client, project, restored["job_id"])
+        unchanged = state()
+        retry = client.post(result_path + "/restore", params={"expected_head": restored["revision_id"]})
+        assert retry.status_code == 409
+        assert state() == unchanged
         return
     good(client.post(result_path + "/review", json={"note": "逐号核对合成证据。"}))
     result = good(client.get(result_path))["job"]["result"]
@@ -408,6 +414,13 @@ def test_exclusion_must_hold_in_each_claim_and_in_saved_word(workspace, mode):
         if ordinary:
             body = text[text.index("权利要求草稿") : text.index("修订与结构核对记录")]
             assert any("氯" in line for line in body) and all("溴" not in line for line in body)
+    if ordinary:
+        earlier = good(client.post(path + "/restore", params={"expected_head": saved}))
+        wait_job(client, project, earlier["job_id"])
+        restored = good(client.post(result_path + "/restore", params={"expected_head": earlier["revision_id"]}))
+        result = wait_job(client, project, restored["job_id"])
+        assert set(result["generated_smiles"]) == set(expected)
+        assert set(result["covered_ids"]) == {"1"}
 
 
 @pytest.mark.parametrize("stage", ["upper", "layered", "prior"])
@@ -469,3 +482,36 @@ def test_later_claims_reject_a_source_swap_before_both_renderers(workspace, monk
 
     monkeypatch.setattr(drafts, "add_fixed_structures", swap)
     assert client.get(url, params=params).status_code == 409
+
+
+@pytest.mark.parametrize("edit", [False, True])
+@pytest.mark.parametrize("actual", [False, True])
+def test_variable_figure_cannot_trade_places(workspace, monkeypatch, edit, actual):
+    from markush.substituents.review import word
+
+    client, project = workspace
+    path = revision(
+        client,
+        project,
+        {"001": "FC", "002": "FCC"},
+        [dict(name="甲", core="F[*:1]", assignments={"001": ["C[*:1]"], "002": ["CC[*:1]"]})],
+    )
+    url = path + "/workspace/variables"
+    body = dict(digest=good(client.get(url))["digest"], variables=["0/R1"], editable=edit, actual=actual)
+    original = word.figure_value
+    observed = {}
+
+    def record(item):
+        value = original(item)
+        observed[item["id"]] = value
+        return value
+
+    monkeypatch.setattr(word, "figure_value", record)
+    valid = client.post(url + "/word", json=body)
+    assert valid.status_code == 200
+    first, second = observed.values()
+    assert first and second and first != second
+    swapped = {first: second, second: first}
+    monkeypatch.setattr(word, "figure_value", lambda item: swapped[original(item)])
+    result = client.post(url + "/word", json=body)
+    assert result.status_code == 400
