@@ -24,3 +24,4 @@ tests/fixtures/** -text !eol
 datasets/** -text !eol
 datasets/**/README.md text eol=lf
 datasets/README.md text eol=lf
+.githooks/* text eol=lf

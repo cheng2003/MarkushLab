@@ -1,25 +1,43 @@
 name: Offline checks
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   synthetic:
-    if: vars.MARKUSH_ENABLE_CI == '1'
+    if: vars.MARKUSH_ENABLE_CI == '1' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      TASK_BRANCH: ${{ github.head_ref || github.ref_name }}
+      BASE_REV: ${{ github.event.pull_request.base.sha || 'refs/remotes/origin/main' }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/datasets/
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: python -m pip install -r requirements-dev.txt
-      - run: npm ci --prefix frontend
+      - name: Check candidate, task branch, commits and PR description
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python -B -m scripts.policy ci --base "$env:BASE_REV"
+      - run: python -m venv .venv
+      - run: .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+      - run: npm ci --prefix frontend --ignore-scripts
       - run: npm ci --prefix frontend/quality --ignore-scripts
-      - run: python -m scripts.verify --quality
+      - name: Run selected offline checks without uploading evidence
+        run: .\.venv\Scripts\python.exe -B -m scripts.workflow run --base "$env:BASE_REV" --out "$env:RUNNER_TEMP\proof-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"

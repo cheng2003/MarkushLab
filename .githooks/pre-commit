@@ -1,0 +1,6 @@
+#!/bin/sh
+branch=$(git symbolic-ref --quiet --short HEAD) || exit 1
+if [ "$branch" = main ]; then
+  echo "MarkushLab: use an independent task branch" >&2
+  exit 1
+fi
