@@ -64,6 +64,7 @@ def test_git_hooks_protect_main_and_messages(tmp_path):
         return proc.stdout.strip()
 
     git("init", "-b", "main")
+    git("config", "extensions.worktreeConfig", "true")
     git("config", "user.email", "test@example.invalid")
     git("config", "user.name", "Fixture")
     git("commit", "--allow-empty", "-m", "fixture")
@@ -76,6 +77,12 @@ def test_git_hooks_protect_main_and_messages(tmp_path):
     git("commit", "--allow-empty", "-m", "fix(api): synthetic")
     git("update-ref", "refs/heads/main", "HEAD", fail=True)
     git("hook", "run", "pre-push", fail=True)
+    bad = subprocess.run(
+        ["git", "hook", "run", "pre-push", "--", "origin", "https://fixture.invalid/unapproved"],
+        cwd=tmp_path,
+        capture_output=True,
+    )
+    assert bad.returncode and b"Unapproved push destination" in bad.stderr
     assert git("rev-parse", "main") == old
     git("switch", "-c", "ad-hoc")
     git("commit", "--allow-empty", "-m", "fix(api): ok", fail=True)
@@ -83,8 +90,82 @@ def test_git_hooks_protect_main_and_messages(tmp_path):
 
 def test_install_does_not_replace_existing_hooks(tmp_path):
     subprocess.run(["git", "init", "-b", "main"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "extensions.worktreeConfig", "true"], cwd=tmp_path, check=True)
     existing = tmp_path / ".git/hooks/pre-commit"
     existing.write_text("personal")
     with pytest.raises(ValueError):
         policy.install(tmp_path)
     assert existing.read_text() == "personal"
+
+
+def test_per_worktree_and_reinstall_recheck_every_hook(tmp_path, monkeypatch):
+    import shutil
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+
+    git("init", "-b", "main")
+    git("config", "extensions.worktreeConfig", "false")
+    with pytest.raises(ValueError, match="worktree"):
+        policy.install(tmp_path)
+    git("config", "extensions.worktreeConfig", "true")
+    hooks = tmp_path / "hooks"
+    shutil.copytree(policy.HOOKS, hooks)
+    monkeypatch.setattr(policy, "HOOKS", hooks)
+    policy.install(tmp_path)
+    policy.install(tmp_path)
+    (hooks / "pre-push").unlink()
+    with pytest.raises(ValueError, match="Missing"):
+        policy.install(tmp_path)
+
+
+def test_push_authorization_binds_real_destination_and_fast_forward(monkeypatch):
+    ref = "refs/heads/fix/task"
+    head = "b" * 40
+    new = "0" * 40
+    url = "https://fixture.invalid/approved"
+    monkeypatch.setenv("MARKUSH_APPROVED_URL", url)
+    monkeypatch.setenv("MARKUSH_APPROVED_PUSH", head)
+
+    def check(remote="origin", actual=url, old=new):
+        policy.check_push(remote, actual, [f"{ref} {head} {ref} {old}"], "fix/task", head)
+
+    check()
+    for kw in [dict(remote="elsewhere"), dict(actual=url + "-wrong"), dict(old="bad")]:
+        with pytest.raises(ValueError):
+            check(**kw)
+
+    def reject(*args):
+        assert args == ("merge-base", "--is-ancestor", "a" * 40, head)
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(policy.workflow, "git", reject)
+    with pytest.raises(subprocess.CalledProcessError):
+        check(old="a" * 40)
+
+
+@pytest.mark.parametrize("path", ["Datasets/fixture.txt", "app/.ENV", "instance/demo", "token.clixml"])
+def test_private_file_removed_before_tip_still_blocks(tmp_path, monkeypatch, path):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path).decode().strip()
+
+    git("init", "-b", "main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    git("config", "core.hooksPath", "unused")
+    git("commit", "--allow-empty", "-m", "base")
+    git("switch", "-c", "fix/demo")
+    file = tmp_path / path
+    file.parent.mkdir(exist_ok=True)
+    file.write_text("fixture")
+    git("add", "-f", path)
+    git("commit", "-m", "fix(task): transient")
+    git("rm", path)
+    (tmp_path / "README.md").write_text("net change")
+    git("add", ".")
+    git("commit", "-m", "fix(task): remove")
+    monkeypatch.setattr(policy.workflow, "ROOT", tmp_path)
+    info = policy.workflow.plan("main")
+    assert info["changes"]["committed"] == ["README.md"]
+    with pytest.raises(ValueError, match="Private"):
+        policy.history(info, "fix/demo")

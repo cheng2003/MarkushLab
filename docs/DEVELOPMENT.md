@@ -161,11 +161,11 @@ try {
 
 ## 分支和主线
 
-在 Windows Git 和 Python 3.12 环境中使用。从目标分支开 `feat/topic`、`fix/topic` 等独立分支，名称用小写英文、数字和短横线。提交标题如 `fix(review): preserve locked decisions`，一个提交说明一件事。允许的类型见 `scripts/policy.py`。保留有意义的阶段提交，不定期改写已发布历史。
+在 Windows Git 和 Python 3.12 环境中使用。从目标分支开 `feat/topic`、`fix/topic` 等独立分支，名称用小写英文、数字和短横线。提交标题如 `fix(review): preserve locked decisions`，一个提交说明一件事。允许的类型见 `scripts/policy.py`。保留有意义的阶段提交，禁止改写已发布历史。
 
-每个新工作树在根目录运行 `python -m scripts.policy install` 并用 `git config --show-origin --get core.hooksPath` 核实。已有自定义钩子先评估兼容性。共享仓库须已启用 Git 的独立工作树配置。钩子引用本检出的 .githooks，保留该目录。迁移前先准备可信副本，确认来源后再迁移引用。撤销本次安装只在相应工作树取消本次新增的 core.hooksPath。其他检出不会自动继承。Git 客户端的 PATH 要能运行 python。
+每个新工作树在根目录运行 `python -m scripts.policy install` 并用 `git config --show-origin --get core.hooksPath` 核实。已有自定义钩子先评估兼容性。安装前须确认 Git 已启用独立工作树配置。仅对新建且不共享的普通检出，可用 `git config --local extensions.worktreeConfig true` 开启。钩子引用本检出的 .githooks，保留该目录。迁移前先准备可信副本，确认来源后再迁移引用。撤销本次安装只在相应工作树取消本次新增的 core.hooksPath。其他检出不会自动继承。Git 客户端的 PATH 要能运行 python。
 
-本地钩子拒绝直接改 main，检查任务分支、标题和待推送的单个同名分支。仅在负责人明确授权此次传输后，为该次进程提供 MARKUSH_APPROVED_PUSH（完整 SHA）、MARKUSH_CHECK_RUN 和 MARKUSH_CHECK_REVIEW（对应两份证据目录），以当前 main 重验。禁止常驻授权。合并、主线同步和发布另行决策，先核实差异、数据和恢复点，再按本次授权临时调整本地主线保护并立即恢复。钩子只能减少误操作，有本机写权限的人能绕过。
+本地钩子拒绝直接改 main，检查任务分支、标题和待推送的单个同名分支。仅在负责人明确授权此次传输后，为该次进程提供 MARKUSH_APPROVED_URL（此次获准的 origin 实际推送地址，不含凭据）、MARKUSH_APPROVED_PUSH（完整 SHA）、MARKUSH_CHECK_RUN 和 MARKUSH_CHECK_REVIEW（对应两份证据目录），以当前 main 重验。仅允许新建或快进同名任务分支。检查所有新增提交的敏感路径，删除文件不能消除历史记录。路径筛查不能证明材料可外发，另核对接收方、分支、历史与内容。禁止常驻授权。合并、主线同步和发布另行决策，先核实差异、数据和恢复点，再按本次授权临时调整本地主线保护并立即恢复。钩子只能减少误操作，有本机写权限的人能绕过。
 
 按[PR 模板](../.github/pull_request_template.md)逐栏写入可披露的摘要，禁止贴原件、内部路径和未脱敏日志。离线用 CANDIDATE_SHA、TASK_BRANCH、PR_BODY 模拟事件，运行 `python -m scripts.policy ci --base main`，再按相同基线执行流程检查。只有可信代码和材料获准远端处理后才考虑启用 MARKUSH_ENABLE_CI。检出即使排除了 datasets 工作目录，也可能取得历史及相关对象。日志和依赖安装同样涉及传输。当前配置保留人工触发与同仓 PR 入口，不自动上传制品、不部署。CI 不持有本机独立评审原件。
 

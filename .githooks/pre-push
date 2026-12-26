@@ -1,2 +1,2 @@
 #!/bin/sh
-exec python -I -B "$(dirname "$0")/../scripts/policy.py" push
+exec python -I -B "$(dirname "$0")/../scripts/policy.py" push "$@"
