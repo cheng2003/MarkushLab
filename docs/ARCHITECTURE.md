@@ -106,3 +106,7 @@ flowchart TD
 | 导出显示错误 | [片段来源](../markush/claims/fragment_sources.py) → [图形](../markush/exports/figures.py) → [装配](../markush/exports/drafts.py) | 图文分别读回。[旧入口](../markush/export.py) 将对渲染和正文函数的临时替换及恢复转交给实现模块 |
 
 前端从 app 组织页面，features 按业务归属，components 放共享组件，services 放请求适配，styles 只放跨功能样式。后端的计算与存储共享稳定的 [序列化约定](../markush/infrastructure/serialization.py)。核对表投影可在未启动服务、模型和 Word 的进程内独立导入。完整片段和历史验证路径仍会间接加载部分交付依赖。
+
+## 开发检查的隔离边界
+
+`scripts.workflow` 从 Git 读取变更并在临时目录导出受审提交和基线，排除 datasets、instance 与旧构建。测试不借用运行中的服务。开发依赖目录由工作树提供，浏览器使用本地测试服务。检查器和证据只服务于[开发验收](DEVELOPMENT.md)，应用启动、业务计算和数据写入不依赖它们。

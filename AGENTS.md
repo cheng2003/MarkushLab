@@ -1,7 +1,7 @@
 # MarkushLab 协作入口
 
 - 开始前核对当前提交和工作区。先读 [项目入口](README.md)，再读 [架构](docs/ARCHITECTURE.md)、[业务正反例](docs/BUSINESS_RULES.md) 与相关测试。先固定正常例和必须拒绝的反例，再动实现。
-- 用 `python -m scripts.verify` 做离线快检，按 [开发与验收](docs/DEVELOPMENT.md) 选择扩展测试并更新对应正文。移动代码时查旧调用、动态资源、包清单和[仓库外启动](docs/DEPLOYMENT.md)。禁止删除失败用例、扩大容差、把未测记作通过。
+- 先运行 `python -m scripts.workflow plan`，提交后按同一基线执行 `run --out <仓库外新目录>`。单独用 `python -m scripts.verify` 可做离线快检，按 [开发与验收](docs/DEVELOPMENT.md) 选择扩展测试并更新对应正文。移动代码时查旧调用、动态资源、包清单和[仓库外启动](docs/DEPLOYMENT.md)。禁止删除失败用例、扩大容差、把未测记作通过。
 - 独立复核看原始差异与证据。报告位置、触发条件、影响、严重度、置信度、修复和复测。业务判据改变、未解决的关键风险和发布决定留给负责人。
 - 只用隔离数据。不要自行发送项目材料、上传日志、合并、部署或更改仓库可见性。
 
