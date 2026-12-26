@@ -205,7 +205,10 @@ def execute(name, command, cwd, folder, timeout=900):
     if (
         not code
         and status == "passed"
-        and re.search(r"\b[1-9]\d* (?:skipped|xfailed|xpassed|flaky)\b|# (?:skipped|todo) [1-9]|# SKIP", body)
+        and re.search(
+            r"\b[1-9]\d* (?:skipped|xfailed|xpassed|flaky)\b|(?:#|ℹ) (?:skipped|todo) [1-9]|# (?:SKIP|TODO)\b",
+            body,
+        )
     ):
         status = "skipped"
     return dict(

@@ -119,3 +119,29 @@ def test_failed_skipped_timeout_and_success_are_separate(tmp_path):
         assert item["status"] == status
         assert (tmp_path / (name + ".log")).is_file()
     assert len(list(tmp_path.glob("*.log"))) == 4
+
+
+@pytest.mark.parametrize("mode,expected", [("todo", "skipped"), ("skip", "skipped"), ("test", "passed")])
+def test_node_report_is_not_just_its_exit_code(tmp_path, mode, expected):
+    script = f"require('node:test').{mode}('fixture', () => {{}})"
+    result = flow.execute("node-case", ["node", "-e", script], tmp_path, tmp_path)
+    assert result["exit"] == 0
+    assert result["status"] == expected
+
+
+@pytest.mark.parametrize(
+    "summary,expected",
+    [
+        ("ℹ todo 1", "skipped"),
+        ("ℹ skipped 3", "skipped"),
+        ("# todo 2", "skipped"),
+        ("ℹ skipped 0", "passed"),
+        ("# todo 0", "passed"),
+        ("3 passed", "passed"),
+    ],
+)
+def test_report_summary(tmp_path, summary, expected):
+    assert (
+        flow.execute("summary", [flow.PY, "-c", f"print({summary!r})"], tmp_path, tmp_path)["status"]
+        == expected
+    )
