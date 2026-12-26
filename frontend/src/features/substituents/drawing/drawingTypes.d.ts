@@ -59,7 +59,13 @@ export type SelectionInput = Pick<
   DecisionState,
   'excluded' | 'undo' | 'individual' | 'batches' | 'learned' | 'lock'
 > & {
-  fragments: { reserved: Set<string>; options: Choices; active: boolean; picks: FragmentPick[] }
+  fragments: {
+    reserved: Set<string>
+    options: Choices
+    active: boolean
+    picks: FragmentPick[]
+    redo?: FragmentPick[]
+  }
   plans: Map<string, Plan>
   families: Family[]
   auto: string[]

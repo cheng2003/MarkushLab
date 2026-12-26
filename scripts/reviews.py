@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 
@@ -127,20 +128,45 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
 
 
-def prepare(folder, base, authors, previous=None):
+def prepare(folder, base, authors, previous_folder=None):
     plan = workflow.plan(base)
     workflow.ready(plan)
+    previous = inspect(previous_folder) if previous_folder else None
     if previous:
         workflow.git("merge-base", "--is-ancestor", previous["head"], plan["head"])
     req = request(plan, authors, previous)
+    if previous:
+        req["previous_folder"] = os.path.relpath(previous_folder.resolve(), folder.resolve())
     workflow.new_folder(folder)
     with (folder / "request.json").open("x", encoding="utf8") as f:
         json.dump(req, f, indent=2, ensure_ascii=False)
     return dict(req, request=identity(req))
 
 
-def inspect(folder, plan=None):
+def inspect(folder, plan=None, *, seen=frozenset()):
+    folder = folder.resolve()
+    require(folder not in seen, "Cycle in review history")
+    require((folder / "request.json").is_file(), "Missing original review request")
     req = read(folder / "request.json")
+    if req["previous"] is not None:
+        link = Path(text(req, "previous_folder"))
+        require(not link.anchor, "Expected relative review path")
+        previous = inspect(folder / link, seen=seen | {folder})
+        require(req["previous"] == identity(previous), "Changed previous review")
+        require(req["pending"] == previous["pending"], "Changed pending issues")
+        require(set(previous["authors"]) <= set(req["authors"]), "Missing previous authors")
+        require(req["base"] == previous["base"] and req["head"] != previous["head"], "Wrong review chain")
+        for sha in (req["base"], previous["head"], req["head"]):
+            require(re.fullmatch("[a-f0-9]{40}", sha), "Expected full Git commit")
+        workflow.git("merge-base", "--is-ancestor", previous["head"], req["head"])
+    else:
+        require(not req["pending"] and "previous_folder" not in req, "Incomplete review history")
+    if seen:
+        for sha in (req["base"], req["head"]):
+            require(re.fullmatch("[a-f0-9]{40}", sha), "Expected full Git commit")
+        workflow.git("merge-base", "--is-ancestor", req["base"], req["head"])
+        changes = workflow.git("diff", "--no-renames", "--name-only", "-z", req["base"], req["head"])
+        require(workflow.risk_for(filter(None, changes.split("\0"))) == req["risk"], "Wrong previous risk")
     if plan is not None:
         require(all(req[k] == plan[k] for k in ("head", "base", "risk")), "Wrong review version")
     roles = set(ROLES[req["risk"]]).union(req["pending"])
@@ -168,8 +194,7 @@ def main():
     parser.add_argument("--previous", type=Path)
     args = parser.parse_args()
     if args.action == "prepare":
-        previous = inspect(args.previous) if args.previous else None
-        result = prepare(args.folder, args.base, args.authors, previous)
+        result = prepare(args.folder, args.base, args.authors, args.previous)
     else:
         plan = workflow.plan(args.base)
         workflow.ready(plan)

@@ -434,3 +434,115 @@ def test_ordinary_download_of_manual_text_rechecks_current_admin(drafts, monkeyp
     response = x.reader.get(path + "/word")
     assert completed == ["images"]
     assert_denied(response, 404, x)
+
+
+def test_two_readers_download_only_the_upper_version_they_saw(drafts):
+    x = drafts
+    login(x.reader, "reader")
+    url = x.upper.removesuffix("/word")
+    original = good(x.reader.get(url))["upper"]["opinion_token"]
+    assert x.reader.get(x.upper, params={"opinion_token": original}).status_code == 200
+    update = good(x.owner.post(url + "/regeneralize", json={"apply": True, "opinion_token": original}))
+    current = update["upper"]["opinion_token"]
+    assert current != original
+    before = x.exports()
+    for token in ("", original):
+        expired = x.reader.get(x.upper, params={"opinion_token": token})
+        assert expired.status_code == 409 and "content-disposition" not in expired.headers
+    assert x.exports() == before
+    assert good(x.reader.get(url))["upper"]["opinion_token"] == current
+    assert x.reader.get(x.upper, params={"opinion_token": current, "chemdraw": True}).status_code == 200
+    assert len(x.exports()) == len(before) + 1
+
+
+def _legacy_opinion(x):
+    with x.store.connection(write=True) as db:
+        row = db.execute("SELECT body FROM opinions WHERE id=?", (x.opinion,)).fetchone()
+        body = json.loads(row[0])
+        body["upper_draft"] = {"definitions": [], "notice": ""}
+        db.execute("UPDATE opinions SET body=? WHERE id=?", (json.dumps(body), x.opinion))
+
+
+def _publish_alkoxy(x):
+    with x.store.connection(write=True) as db:
+        db.execute("UPDATE users SET admin=1 WHERE id=?", (x.actor,))
+    login(x.reader, "reader")
+    path = x.root + "/layering/rules"
+    current = good(x.reader.get(path))
+    rule = next(item for item in current["rules"]["l3_rules"] if item["id"] == "c1_6_alkoxy")
+    rule["constraint"]["max_carbons"] = 8
+    rule["name"] = "C1-C8烷氧基"
+    good(x.reader.put(path, json={"rules": current["rules"], "rules_token": current["rules_token"]}))
+
+
+def _preview_and_list(x):
+    preview = good(x.owner.get(x.upper.removesuffix("/word")))
+    row = next(item for item in good(x.owner.get(x.root))["opinions"] if item["id"] == x.opinion)
+    assert row["opinion_token"] == preview["upper"]["opinion_token"]
+    return preview["upper"]["opinion_token"], [item.get("text", "") for item in preview["draft"]["body"]]
+
+
+@pytest.mark.parametrize("operation", ["no-token", "download", "regenerate", "trial", "preview", "frozen"])
+def test_upper_token_tracks_only_rules_that_materialize_the_opinion(drafts, operation):
+    x = drafts
+    if operation != "frozen":
+        _legacy_opinion(x)
+    old, text = _preview_and_list(x)
+    assert any("C1-C6烷氧基" in p for p in text)
+    _publish_alkoxy(x)
+    current, changed = _preview_and_list(x)
+    path = x.upper.removesuffix("/word") + "/regeneralize"
+    if operation == "frozen":
+        assert (old, text) == (current, changed)
+        assert x.owner.get(x.upper).status_code == 200
+    elif operation in ("regenerate", "trial"):
+        for args in ({"opinion_token": old}, {}):
+            response = x.owner.post(path, json={**args, "apply": operation == "regenerate"})
+            assert response.status_code == 409 and "刷新" in response.json()["detail"]
+        result = good(x.owner.post(path, json={"opinion_token": current, "apply": True}))
+        current = result["upper"]["opinion_token"]
+        assert _preview_and_list(x)[0] == current
+        assert x.owner.post(path, json={"apply": True}).status_code == 409
+        rules = x.root + "/layering/rules"
+        reset = {"reset": True, "rules_token": good(x.reader.get(rules))["rules_token"]}
+        good(x.reader.put(rules, json=reset))
+        assert _preview_and_list(x)[0] == current
+    elif operation == "preview":
+        assert any("C1-C8烷氧基" in p for p in changed)
+        assert old != current
+    else:
+        params = {} if operation == "no-token" else {"opinion_token": old}
+        assert_denied(x.owner.get(x.upper, params=params), 409, x)
+    expected = "C1-C6烷氧基" if operation == "frozen" else "C1-C8烷氧基"
+    for edit in (False, True):
+        word = x.owner.get(x.upper, params={"opinion_token": current, "chemdraw": edit})
+        assert word.status_code == 200
+        assert any(expected in p.text for p in Document(BytesIO(word.content)).paragraphs)
+
+
+@pytest.mark.parametrize("operation", ["images", "chemdraw", "regenerate"])
+def test_legacy_rules_rechecked_in_delivery_transaction(drafts, monkeypatch, operation):
+    x = drafts
+    _legacy_opinion(x)
+    old, _ = _preview_and_list(x)
+    if operation == "regenerate":
+        original = layering.generalize_rules
+
+        def change_rules(*args, **kwargs):
+            result = original(*args, **kwargs)
+            _publish_alkoxy(x)
+            return result
+
+        monkeypatch.setattr(layering, "generalize_rules", change_rules)
+        path = x.upper.removesuffix("/word") + "/regeneralize"
+        assert x.owner.post(path, json={"opinion_token": old, "apply": True}).status_code == 409
+        with x.store.connection() as db:
+            assert not db.execute("SELECT 1 FROM audit WHERE action='upper_layering.regeneralize'").fetchone()
+    else:
+        rendered = after_render(monkeypatch, layering, lambda: _publish_alkoxy(x))
+        params = {"opinion_token": old, "chemdraw": operation == "chemdraw"}
+        assert_denied(x.owner.get(x.upper, params=params), 409, x)
+        assert rendered == [operation]
+    with x.store.connection() as db:
+        body = json.loads(db.execute("SELECT body FROM opinions WHERE id=?", (x.opinion,)).fetchone()[0])
+        assert "generalization" not in body["upper_draft"]

@@ -23,6 +23,9 @@ function releaseInventory() {
         if (item.type !== 'chunk') continue
         for (const id of Object.keys(item.modules)) {
           const name = relative(root, id.split('?')[0]).replaceAll('\\', '/')
+          if (name === 'node_modules/ketcher-standalone/dist/main.js' && item.modules[id].renderedLength > 0) {
+            modules[name] = file
+          }
           if (name.startsWith('src/') && /\.(js|jsx|css|xlsx)$/.test(name)) {
             modules[name] = file
             sources[name] = digest(resolve(root, name))

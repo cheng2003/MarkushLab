@@ -198,7 +198,7 @@ def reply(x):
     }
 
 
-def managed_client(x, monkeypatch, at_prompt, received=lambda: None):
+def managed_client(x, monkeypatch, at_prompt, received=lambda: None, *, response=None):
     original = managed._rpc_post
     queue = None
 
@@ -237,7 +237,7 @@ def managed_client(x, monkeypatch, at_prompt, received=lambda: None):
                         "params": {
                             "update": {
                                 "sessionUpdate": "agent_message_chunk",
-                                "content": {"type": "text", "text": encode(reply(x))},
+                                "content": {"type": "text", "text": encode(reply(x) if response is None else response)},
                             }
                         },
                     }
@@ -421,6 +421,8 @@ def test_upper_job_terminal_write_is_atomic(materials, monkeypatch, fault):
     assert len(x.sent) == 2
     assert len(x.query("SELECT id FROM packets")) == 1
     assert [tuple(row) for row in x.query("SELECT id FROM opinions")] == [(done["result"]["ids"][0],)]
+    (opinion,) = good(x.client.get(x.root))["opinions"]
+    assert opinion["opinion_token"] == done["result"]["opinion_token"]
     assert [row[0] for row in x.query("SELECT target FROM audit WHERE action='upper_layering.generate'")] == done["result"]["ids"]
     assert len(x.query("SELECT id FROM revisions")) == 1
 
@@ -1610,3 +1612,83 @@ def test_manual_scaffold_feedback_is_bound_to_snapshot(lab, action):
 
     if action != "ok":
         assert x.query("SELECT count(*) FROM audit")[0][0] == audit_count
+
+
+@pytest.mark.parametrize("switch", [False, True])
+def test_program_layering_reply_is_bound_to_requested_revision(materials, monkeypatch, switch):
+    x = materials
+    heads = [x.head]
+
+    def received():
+        if switch:
+            saved = good(x.client.post(x.root + "/revisions/" + x.head + "/editable-copy"))
+            heads.append(saved["revision_id"])
+
+    response = reply(x)
+    del response["suggestions"][0]["layering"]
+    managed_client(x, monkeypatch, lambda: None, received, response=response)
+    assert request(x, "auto") == (409 if switch else 201)
+    assert len(x.sent) == 1
+    assert x.query("SELECT head_id FROM projects WHERE id=?", x.a)[0][0] == heads[-1]
+    assert [tuple(row) for row in x.query("SELECT revision_id,source FROM opinions")] == (
+        [] if switch else [(x.head, "program")]
+    )
+    assert len(x.query("SELECT id FROM packets")) == 1
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_guidance_without_choices_only_for_upper(materials, monkeypatch, valid):
+    x = materials
+    guidance = {"style_notes": [{"case_ids": [x.case if valid else "unavailable"], "note": "合成写作指引"}]}
+    response = {"suggestions": [], "patent_guidance": guidance}
+    managed_client(x, monkeypatch, lambda: None, response=response)
+    assert request(x, "auto") == 502
+    assert not x.query("SELECT id FROM opinions")
+    assert request(x, "upper") == 201
+    assert len(x.sent) == 2
+    (row,) = x.query("SELECT source,body FROM opinions")
+    draft = json.loads(row["body"])["upper_draft"]
+    assert draft["patent_guidance"]["style_notes"] == (guidance["style_notes"] if valid else [])
+    assert row["source"] == ("workbuddy_api" if valid else "program")
+
+
+@pytest.mark.parametrize("candidates,valid", [(True, True), (True, False), (False, True), (False, False)])
+def test_upper_guidance_provenance_in_summary_and_word(lab, monkeypatch, candidates, valid):
+    from io import BytesIO
+    from docx import Document
+
+    x = lab
+    if candidates:
+        x.head = x.save(
+            b"id,SMILES\n1,COc1ccccc1\n2,N#CCOc1ccccc1\n3,COCc1ccccc1\n",
+            dict(name="式 I", core="c1ccccc1[*:3]",
+                 assignments={"1": ["CO[*:3]"], "2": ["N#CCO[*:3]"], "3": ["COC[*:3]"]}),
+        )
+        attach_materials(x)
+    else:
+        prepared_materials(x)
+    note = {"case_ids": [x.case if valid else "unknown"], "note": "模型提供的合法合成指引"}
+    response = {"suggestions": [], "patent_guidance": {"style_notes": [note]}}
+    managed_client(x, monkeypatch, lambda: None, response=response)
+    receipt = good(x.client.post(x.root + ROUTES["upper"], json={"revision_id": x.head}))
+    assert len(x.sent) == 1
+    url = x.root + "/layering/upper/" + receipt["ids"][0]
+    upper = good(x.client.get(url))["upper"]
+    row, = good(x.client.get(x.root))["opinions"]
+    assert bool(upper["definitions"]) == candidates
+    assert upper["patent_guidance"]["style_notes"] == ([note] if valid else [])
+    assert upper["source"] == row["source"] == ("workbuddy_api" if valid else "program")
+    if candidates and valid:
+        assert upper["definitions_source"] == "program"
+        assert "程序" in row["body"]["text"] and "写作指引" in row["body"]["text"]
+        assert "程序" in upper["notice"] and "写作指引" in upper["notice"]
+    for edit in (False, True):
+        result = x.client.get(url + "/word", params={"opinion_token": upper["opinion_token"], "chemdraw": edit})
+        assert result.status_code == 200
+        text = "\n".join(p.text for p in Document(BytesIO(result.content)).paragraphs)
+        assert ("WorkBuddy 企业 Agent" in text) == valid
+        assert (note["note"] in text) == valid
+        if candidates and valid:
+            assert "写作指引由 WorkBuddy 企业 Agent 提供。" in text
+            assert "上位候选由程序" in text and "未形成可引用的模型归纳" not in text
+    assert receipt["opinion_token"] == upper["opinion_token"] == row["opinion_token"]

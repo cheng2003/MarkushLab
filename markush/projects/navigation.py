@@ -236,7 +236,13 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
                            SELECT rowid FROM workspace_canvases WHERE project_id=? AND batch_id=? AND actor=?
                            AND coalesce(json_extract(snapshot,'$.mode'),'provided')=?
                            ORDER BY {RECENT_CANVAS_ORDER} LIMIT -1 OFFSET 5)""", (*owner, body.mode))
-        return {"sequence": body.sequence}
+        return {
+            "sequence": body.sequence,
+            "editor": body.editor,
+            "mode": body.mode,
+            "expected_head": body.expected_head,
+            "saved": True,
+        }
 
     ideas = "/api/projects/{project}/batches/{batch}/workspace/ideas"
 

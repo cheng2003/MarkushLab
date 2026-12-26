@@ -12,6 +12,9 @@ def test_receipt_binds_logs_artifact_and_commit(tmp_path):
     info = dict(head="a" * 40, base="b" * 40, tree="c" * 40)
     for name in delivery.ARTIFACTS:
         (tmp_path / name).write_bytes(b"synthetic bundle")
+    for archive in tmp_path.glob("*.zip"):
+        digest = delivery.update_program.digest(archive)
+        archive.with_suffix(".sha256").write_text(digest + "  " + archive.name)
     for step in delivery.STEPS:
         (tmp_path / (step + ".log")).write_text("successful")
     for name in ("recovery-cases.log", "recovery.xml", "program-inventories.json"):
@@ -280,3 +283,34 @@ def test_rehearsal_rejects_rewritten_rollback_summary(label):
     result[label].update(original="0" * 64, rollback="0" * 64)
     with pytest.raises(ValueError, match="Changed rollback summary"):
         delivery.validate_inventories(result, inventories, candidate)
+
+
+@pytest.mark.parametrize("label", ["transition", "legacy_transition"])
+def test_recomputed_inventory_rejects_plausible_count(label):
+    before = {"local-note.txt": "a" * 64, "app.py": "b" * 64}
+    candidate = {"app.py": "c" * 64}
+    proof = dict(original=before, upgraded={**before, **candidate}, restored=before)
+    summary = delivery.summarize_inventory(proof, candidate)
+    result = dict(transition=dict(summary), legacy_transition=dict(summary))
+    result[label]["after"] = 999
+    with pytest.raises(ValueError, match="Changed rollback summary"):
+        delivery.validate_inventories(result, dict(current=proof, legacy=proof), candidate)
+
+
+@pytest.mark.parametrize("name", ["baseline", "candidate"])
+def test_sidecar_must_match_before_first_receipt(tmp_path, name):
+    info = dict(head="a" * 40, base="b" * 40, tree="c" * 40)
+    for step in delivery.STEPS:
+        (tmp_path / (step + ".log")).write_text("successful")
+    for part in ("recovery-cases.log", "recovery.xml", "program-inventories.json"):
+        (tmp_path / part).write_text("fixture")
+    for label in ("baseline", "candidate"):
+        archive = tmp_path / (label + ".zip")
+        archive.write_bytes(label.encode())
+        digest = delivery.update_program.digest(archive)
+        archive.with_suffix(".sha256").write_text(digest + "  " + archive.name)
+        assert delivery.archive_digest(archive) == digest
+    sidecar = tmp_path / (name + ".sha256")
+    sidecar.write_text("0" * 64 + "  " + name + ".zip")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        delivery.receipt(tmp_path, info)

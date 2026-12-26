@@ -17,7 +17,7 @@ from time import monotonic
 from zipfile import ZipFile
 from xml.etree import ElementTree
 
-from scripts.check_contracts import _browser_cases
+from scripts.check_contracts import _browser_cases, _node_cases
 from scripts.verify import QUICK
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -469,17 +469,9 @@ def verify_evidence(folder, info, report):
             cases = pytest_collection(collection, targets)
             pytest_proof(folder / (name + ".xml"), body, cases)
         if name == "verify":
-            totals = re.findall(r"^# tests ([1-9]\d*)\s*$", body, re.MULTILINE)
-            node_cases = re.findall(r"^ok \d+ - (.+)$", body, re.MULTILINE)
+            node_cases = _node_cases(body)
             required_node = json.loads((folder / "contracts.json").read_text(encoding="utf8"))["node"]
-            require(
-                len(totals) == 1
-                and len(node_cases) >= int(totals[0])
-                and not (Counter(required_node) - Counter(node_cases))
-                and re.search(rf"^# pass {totals[0]}\s*$", body, re.MULTILINE)
-                and re.search(r"^# fail 0\s*$", body, re.MULTILINE),
-                "Incomplete Node execution",
-            )
+            require(not (Counter(required_node) - Counter(node_cases)), "Incomplete Node execution")
         elif name == "browser":
             collection = collected_log(folder, item, command)
             browser_proof(folder, body, _browser_cases(json.loads(collection)["suites"]))

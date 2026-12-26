@@ -91,6 +91,12 @@ try {
 
 修改规则发布、备份恢复或个人画布暂存时，执行 [合成恢复回归](../tests/projects/test_rule_canvas_recovery.py)。用延迟外键验证实际提交失败，用独立备份读取确认未提交规则不可见，用重开检查规则版本、审计及同秒画布淘汰。扩展契约对规则迁移新增的 `generalization_rule_state` 表、`generalization_rule_audit` 索引及所有旧对象核对完整定义。
 
+改动 Word 时追加 `python -m pytest -q tests/delivery/test_artifact_sources.py tests/delivery/test_word_access.py`。在保存和嵌入时分别检查隐藏标记与正常关闭标记，核对两种文件的逐号来源。修改上位下载时，另跑 `frontend/tests/workspace-writing-stages.spec.js` 中的上位稿下载场景，确认预览和列表分别提交各自的令牌。旧格式须复测管理员在预览后或导出期间更换规则。用 `python -m pytest -q tests/claims/test_model_dispatch.py -k guidance` 分别验证有无程序候选与指引是否有效。
+
+### 结构核对回归
+
+用[候选核验](../tests/formulas/test_candidate_assessments.py)的固定端口样本核对可扩展与应拒绝两种组合。找不到候选时报告尝试与失败原因。重开时要核对取值、切口与编号出现次数。相同结构分别来自 001 和 046 时，重复 001 不能补上缺少的 046。用[片段别名编辑](../tests/substituents/test_split_aliases.py)重放历史定义，核对重开前后的编号、同组组合、跨组隔离和 Word 子位句子。见[闭环回读](../tests/substituents/test_complex_closures.py)和[保存预览与重导](../frontend/tests/workspace-structure-review.spec.js)。
+
 ## 结构重放和性能
 
 大范围重构在隔离检出中用 `--freeze <新文件> --extended` 同时采集临时 SQLite 库结构、兼容模块名、浏览器用例和 Node 测试。它会执行 Node 单测和 Playwright 列举，需要前端开发依赖。比较时自动读取清单范围。用例按名字与出现次数检查，避免仅改行号就丢失历史对照。动态跳过与失败仍须另对全量日志。新增业务文件自动加入 [依赖方向检查](../tests/engineering/test_dependency_directions.py)，迁出旧依赖时同批移除对应记录。
@@ -186,6 +192,12 @@ try {
 
 默认组是最低要求。按业务影响追加具体模块的正反例，交互要覆盖实际改动的页面，核心改动另评估全量离线回归、性能与回退。仅列举用例不能算执行。下方广泛回归示例需另有材料授权，禁止无差别运行依赖 datasets 的整套用例。工具在临时副本中运行可信本地代码，复用本工作树已安装的开发依赖。Windows Edge 交互需要本工作树 .venv，端口 18765 须空闲。进程环境白名单不提供网络沙箱，运行新测试前审查输入和外部调用。
 
+## 合成基准与证据
+
+运行 `python -m scripts.benchmarks.drawing_review 400 position`。另用 `fragment` 和 `manual` 分别核对按片段批选和逐条选择，也可将 400 改成 12。记录每次切口请求的状态与耗时、完整预览时间、最终核对和墙钟时间。逐号核对请求和重开来源，执行条数、证据完整数、通过条数及待核编号分列。旧版基准的 `--module` 和对照脚本的 `--baseline` 可指向可信本地检出中的 `markush/chemistry.py` 或无包依赖的历史单文件。只在单线程命令中切换版本，保持数据冻结，不在服务进程内切换。
+
+Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分执行或缺少统计字段都不能通过。复审目录间保留相对位置并一同归档。复核逐轮重读前次请求、各方向原件、问题和提交关系。丢失原件时重新组织独立评审。
+
 ## 独立评审记录
 
 主控负责需求与最终判断，可以兼任实施，不能兼任评审。提交后生成仓库外请求，列全主控和所有代码作者的实际标识。轻量至少一名架构评审兼核业务，普通分别委派 architecture、business，核心再加 data 审查权限、原件、外发和数据恢复。每人独立读需求、`git diff <base> <head>`、调用方、正反例与原始日志。只写自己的评审文件，不改受审代码。没有独立评审工具时标记缺席，保留阻断。脚本不发起模型请求。
@@ -225,3 +237,5 @@ try {
 运行 [PDF 合成回归](../tests/documents/test_pdf_reindex_consent.py) 时核对首次解析、重建索引、普通 OCR、手动精读、行内与分波路径。区分交付前替换原件、渲染时换件、交付后撤员及无关写入，分别核对接收次数、原摘录和索引。
 
 原件复用同时测试同项目重复上传、跨项目正常复用及错误原件、创建硬链接时换件、复制后撤权和分段下载。核对实际字节、临时目录清理和原文件是否保留。
+
+核对交互变更时，在已构建的 frontend 目录以本地模式运行 `node ./node_modules/@playwright/test/cli.js test tests/workspace-fragment-continuity.spec.js tests/workspace-fragment-routes.spec.js`。核对新保存或恢复的版本，先等待本版核算完成，再比较各编号的原子、切口和锁定状态。大批次需先等片段目录响应，避免将请求未完成误判为片段缺失。用 `node --test unit/drawingSelection.test.js` 覆盖重复、缺失、畸形与乱序回读。画布、可变位点与普通预览入口均需实测返回和确认，并核对发出的匹配请求。

@@ -16,23 +16,88 @@ export function initialChoices(families) {
 }
 
 /**
+ * A receipt is untrusted JSON. Never collapse duplicate IDs into a Set or
+ * Map before checking uniqueness, even when the lengths look correct.
+ * @param {string[]} left
+ * @param {string[]} right
+ */
+function sameIds(left, right) {
+  if (!Array.isArray(left)||!Array.isArray(right)||left.length!==right.length) return false
+  const ids = new Set(left)
+  if (ids.size!==left.length) return false
+  for (const id of right) {
+    if (typeof id!=='string'||!id||!ids.delete(id)) return false
+  }
+  return true
+}
+
+/** @param {Drawing.DraftChoices['individual']} rows */
+function individualChoices(rows) {
+  if (!Array.isArray(rows)) return null
+  /** @type {Drawing.Choices} */
+  const choices = new Map()
+  for (const row of rows) {
+    if (!Array.isArray(row)||row.length!==2) return null
+    const [id,option] = row
+    if (typeof id!=='string'||!id||typeof option!=='string'||choices.has(id)) return null
+    choices.set(id,option)
+  }
+  return choices
+}
+
+/**
+ * Action order matters for undo/redo. ID order within each action does not.
+ * A fragment can participate only once across both stacks. Different
+ * fragments can legitimately constrain the same molecule.
+ * @param {Drawing.DraftChoices} left
+ * @param {Drawing.DraftChoices} right
+ */
+function sameHistory(left,right) {
+  const a = left.batches===undefined?[]:left.batches
+  const b = right.batches===undefined?[]:right.batches
+  if (!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length) return false
+  const batched = new Set()
+  for (const [index,batch] of a.entries()) {
+    const other = b[index]
+    if (!batch||!other||Object.keys(batch).length!==2||Object.keys(other).length!==2||
+      typeof batch.strategy!=='string'||!batch.strategy||batch.strategy!==other.strategy||
+      !sameIds(batch.ids,other.ids)||!batch.ids.length) return false
+    for (const id of batch.ids) {
+      if (batched.has(id)) return false
+      batched.add(id)
+    }
+  }
+  const fragments = new Set()
+  for (const key of /** @type {const} */ (['fragment_picks','fragment_redo'])) {
+    const picks = left[key]===undefined?[]:left[key]
+    const others = right[key]===undefined?[]:right[key]
+    if (!Array.isArray(picks)||!Array.isArray(others)||picks.length!==others.length) return false
+    for (const [index,pick] of picks.entries()) {
+      const other = others[index]
+      if (!pick||!other||Object.keys(pick).length!==3||Object.keys(other).length!==3||
+        typeof pick.fragment!=='string'||!pick.fragment||pick.fragment!==other.fragment||
+        typeof pick.cut!=='string'||!pick.cut||pick.cut!==other.cut||fragments.has(pick.fragment)||
+        !sameIds(pick.ids,other.ids)||!pick.ids.length) return false
+      fragments.add(pick.fragment)
+    }
+  }
+  return true
+}
+
+/**
  * @param {Drawing.DraftChoices} left
  * @param {Drawing.DraftChoices} right
  */
 export function sameChoices(left, right) {
-  /** @type {(a: string[], b: string[]) => boolean} */
-  const same = (a,b)=>{
-    if (a.length!==b.length) return false
-    const values = new Set(b)
-    return a.every(id=>values.has(id))
-  }
-  const current = new Map(left.individual)
-  return JSON.stringify(left.fragment_picks||[])===JSON.stringify(right.fragment_picks||[]) &&
-    JSON.stringify(left.fragment_redo||[])===JSON.stringify(right.fragment_redo||[]) &&
-    JSON.stringify(left.batches||[])===JSON.stringify(right.batches||[]) &&
-    same(left.learned_ids||[],right.learned_ids||[]) && left.position===right.position && same(left.excluded_ids,right.excluded_ids) &&
-    same(left.undo_ids,right.undo_ids) && current.size===right.individual.length &&
-    right.individual.every(([id,option])=>current.get(id)===option)
+  if (!left||!right||left.position!==right.position||
+      !sameIds(left.excluded_ids,right.excluded_ids)||!sameIds(left.undo_ids,right.undo_ids)||
+      !sameIds(left.learned_ids===undefined?[]:left.learned_ids,right.learned_ids===undefined?[]:right.learned_ids)||
+      !sameHistory(left,right)) return false
+  const current = individualChoices(left.individual)
+  const expected = individualChoices(right.individual)
+  if (!current||!expected||current.size!==expected.size) return false
+  for (const [id,option] of expected) if (current.get(id)!==option) return false
+  return true
 }
 
 // A trial and all its explicit edits form one snapshot. Looking at a different
@@ -47,12 +112,15 @@ export function drawingSelection({
   /** @param {Drawing.Plan} p */
   const matching = p => Object.keys(p.options_by_id).filter(id=>
     available(id)&&!individual.has(id)&&!fragments.reserved.has(id)&&!batchIds.has(id))
+  // Redo preserves a fragment's original scope even when the position is
+  // restored from a scratch. Only an explicit position choice may replace it.
+  const undone = new Set(fragments.redo?.flatMap(pick=>pick.ids))
   const excludedIds = [...excluded].filter(id=>withheld(id, undo, excluded)==='excluded')
   // Share the same precedence rules between rendering and a one-click preflight.
   // Individual decisions (including a deliberate deferral) always win.
   /** @param {Drawing.Plan | null} [selected] */
-  function resolvePosition(selected) {
-    const affected = selected ? matching(selected) : []
+  function resolvePosition(selected, explicit = false) {
+    const affected = selected ? matching(selected).filter(id=>explicit||!undone.has(id)) : []
     /** @type {Drawing.Choices} */
     const choices = new Map(selected ? affected.map(id=>[id,selected.options_by_id[id]]) : [])
     for(const [id,option] of fragments.options)choices.set(id,option)

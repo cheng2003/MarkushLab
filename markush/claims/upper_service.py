@@ -19,6 +19,7 @@ from markush.storage import audit, decode, encode, enqueue, now, uid
 from .coverage import coverage_snapshot
 from .dispatch import Dispatch
 from .generalization import generalize_rules
+from .generalization_rules import upper_opinion_basis
 from .review_policy import ReviewConflict, upper_prompt, validate_patent_guidance
 from .upper_layering import (
     case_claim_links,
@@ -184,6 +185,8 @@ def _upper_summary(
     raw_guidance = None
     usable_case_ids = set()
     notice = ""
+    with_case = 0
+    model_request_failed = False
     pre_generalization = generalize_rules(rules, (), rule_config=rule_config)
     has_variables = any(grp.get("variables") for grp in pre_generalization.get("groups", ()))
     if candidates or has_variables:
@@ -195,7 +198,6 @@ def _upper_summary(
                 raise ReviewConflict("案例页图与本次证据不一致，请重新确认。")
         on_wait = lambda ahead: report(f"排队等待 AI 通道（前方 {ahead} 个任务）", completed=2, total=4)
         report("正在调用模型归纳上位定义", completed=3, total=4)
-        model_request_failed = False
         try:
             prompt, usable_ids, support_ids, original_ids = upper_prompt(
                 candidates,
@@ -268,10 +270,6 @@ def _upper_summary(
                 except SDK_FAILURE:
                     model_request_failed = True
         if candidates:
-            if not definitions:
-                source = "program"
-                reason = "本次分层模型调用失败" if model_request_failed else "本次未形成可引用的模型归纳"
-                notice = (notice + f" {reason}，以下上位候选根据本案原图回拼生成。").strip()
             with_case = len(definitions)
             definitions = complete_definitions(candidates, definitions, groups=rules["groups"])
             if with_case and len(definitions) > with_case:
@@ -290,9 +288,19 @@ def _upper_summary(
 
     generalization = generalize_rules(rules, definitions, rule_config=rule_config)
     patent_guidance = validate_patent_guidance(raw_guidance, generalization, usable_case_ids)
-    if patent_guidance["style_notes"] or patent_guidance["site_plans"]:
-        if source == "program" and not candidates:
-            source = provider
+    has_guidance = bool(patent_guidance["style_notes"] or patent_guidance["site_plans"])
+    mixed_notice = ""
+    if candidates and not with_case:
+        if has_guidance:
+            mixed_notice = "写作指引来自模型，上位候选由程序根据本案原图回拼生成。"
+            notice = (notice + " " + mixed_notice).strip()
+        else:
+            source = "program"
+            reason = "本次分层模型调用失败" if model_request_failed else "本次未形成可引用的模型归纳"
+            notice = (notice + f" {reason}，以下上位候选根据本案原图回拼生成。").strip()
+    elif not candidates and raw_guidance and not has_guidance:
+        source = "program"
+        notice = (notice + " 模型写作指引缺少有效依据，仅保留程序生成的分层草稿。").strip()
 
     if partial_base:
         notice = (
@@ -306,7 +314,7 @@ def _upper_summary(
     has_content = definitions or generalization["summary"]["covered_fragments"]
     summary = {
         "severity": "info" if source != "program" else "warning",
-        "text": "生成了按位点的上位取代基草稿。" if has_content else notice,
+        "text": mixed_notice or ("生成了按位点的上位取代基草稿。" if has_content else notice),
         "evidence_ids": evidence_ids,
         "model": stored_model if source != "program" else None,
         "upper_draft": {
@@ -318,6 +326,8 @@ def _upper_summary(
             "image_case_ids": [image["case_id"] for image in images],
         },
     }
+    if mixed_notice:
+        summary["upper_draft"]["definitions_source"] = "program"
     return summary, source
 
 
@@ -342,7 +352,8 @@ class _UpperDraft:
             (identifier, project, packet_id, base, encode(self.summary), self.source, now()),
         )
         audit(db, project, self.dispatch.actor, "upper_layering.generate", identifier)
-        return {"ids": [identifier], "evidence_ids": self.summary["evidence_ids"]}
+        token, _ = upper_opinion_basis(db, self.summary)
+        return {"ids": [identifier], "evidence_ids": self.summary["evidence_ids"], "opinion_token": token}
 
 
 def prepare_upper_layering(

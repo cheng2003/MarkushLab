@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from markush.app import create_app
-from markush.chemistry import molecule, rebuild
+from markush.chemistry import identity, molecule, rebuild
 from markush.core_diff import _embedding
 from markush.stage1_mutations import combo_key
 from tests.support.stage1_test_actions import confirm_change, core_edit
@@ -90,6 +90,15 @@ def test_full_form_and_canvas_recover_the_same_assignments(project_client):
     view = good(client.get(_saved(root,saved)))
     rebuilt = view["revision"]["data"]["groups"][0]
     assert rebuilt["core"] == restore
+    expected = {
+        "x": ["C(COC[*:3])C[*:10]"],
+        "y": ["C(CSC[*:3])C[*:10]"],
+        "z": ["C(CNC[*:3])C[*:10]"],
+    }
+    assert rebuilt["assignments"] == expected
+    for key, hetero in zip("xyz", "OSN", strict=True):
+        target = molecule(f"CC(C)N1CCCC{hetero}CCC1")
+        assert rebuild(restore, expected[key]) == identity(target)
     assert all(rebuild(restore,parts) for parts in rebuilt["assignments"].values())
     assert not rebuilt["partial_evidence"]
 

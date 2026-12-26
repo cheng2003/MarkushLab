@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -110,16 +111,21 @@ def extract_archive(archive, destination):
         bundle.extractall(destination)
 
 
-def archive_digest(archive):
+def archive_hashes(archive):
     expected = update_program.digest(archive)
-    sidecar = archive.with_suffix(".sha256").read_text(encoding="ascii").split()
-    require(sidecar == [expected, archive.name], "Package digest mismatch")
-    return expected
+    sidecar = archive.with_suffix(".sha256")
+    data = sidecar.read_bytes()
+    require(data.decode("ascii").split() == [expected, archive.name], "Package digest mismatch")
+    return {archive.name: expected, sidecar.name: sha256(data).hexdigest()}
+
+
+def archive_digest(archive):
+    return archive_hashes(archive)[archive.name]
 
 
 def receipt(folder, info):
     files = [
-        *ARTIFACTS, *(name + ".log" for name in STEPS),
+        *(name + ".log" for name in STEPS),
         "recovery-cases.log", "recovery.xml", "program-inventories.json",
     ]
     return dict(
@@ -127,7 +133,11 @@ def receipt(folder, info):
         head=info["head"],
         base=info["base"],
         tree=info["tree"],
-        hashes={name: update_program.digest(folder / name) for name in files},
+        hashes={
+            **{name: update_program.digest(folder / name) for name in files},
+            **archive_hashes(folder / "baseline.zip"),
+            **archive_hashes(folder / "candidate.zip"),
+        },
     )
 
 
@@ -202,7 +212,7 @@ def rehearse(folder, assets):
                     step("build-" + name, commands["build-" + name], root / "frontend")
                     archive = folder / (name + ".zip")
                     step("package-" + name, [*commands["package-" + name], assets / "xlsx-wheels"], root)
-                    expected_hashes[archive.name] = archive_digest(archive)
+                    expected_hashes.update(archive_hashes(archive))
                     extract_archive(archive, lab / name)
             installed = lab / "baseline/app"
             legacy = lab / "legacy"

@@ -19,7 +19,7 @@ def _key(request, user, token):
     # The project and revision stay on the original, authorized request. A tab
     # cannot address a preview by project, revision, job id or a different login.
     from markush.storage import digest
-    return user["id"], digest(request.cookies.get("markush_session", "").encode()), token
+    return user["id"], digest(request.cookies.get(request.app.state.session_cookie, "").encode()), token
 
 
 async def _watch(disconnected, preview):

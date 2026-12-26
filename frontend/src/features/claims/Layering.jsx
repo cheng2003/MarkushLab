@@ -100,7 +100,7 @@ export function DraftDetails({draft,upper=false}) {
   </details>
 }
 
-function RulesEditorModal({root, identifier, onClose, onApplied}) {
+function RulesEditorModal({root, identifier, opinionToken, onClose, onApplied}) {
   const [text,setText]=useState('')
   const [defaultText,setDefaultText]=useState('')
   const [loading,setLoading]=useState(true)
@@ -127,7 +127,7 @@ function RulesEditorModal({root, identifier, onClose, onApplied}) {
       let parsed
       try {parsed=JSON.parse(text)} catch {throw new Error('规则库 JSON 格式有误，请检查括号与逗号。')}
       const updated=await api(root+'/layering/upper/'+identifier+'/regeneralize',{
-        method:'POST',body:{rules:parsed,apply:true},
+        method:'POST',body:{rules:parsed,apply:true,opinion_token:opinionToken},
       })
       onApplied(updated)
       onClose()
@@ -291,6 +291,7 @@ function UpperDraft({project,root,identifier,value,onUpdated,readOnly=false}) {
   const paired=new Set(claimLinks.flatMap(link=>[link.parent_id,link.child_id]))
   const otherRefs=references.filter(ref=>!used.has(ref.id)&&!paired.has(ref.id))
   const genSummary=upper.generalization?.summary
+  const parentLabel=item=>draft.structures?.[item.group]?.site_labels?.[item.site]||'R'+item.site
 
   async function toggleSplit(splitKey) {
     setRegenError('');setRegenBusy(true)
@@ -312,7 +313,7 @@ function UpperDraft({project,root,identifier,value,onUpdated,readOnly=false}) {
   return <>
     <div className="form-strip">
       <h3>上位分层实施方案草稿</h3>
-      <WordLink className="button primary small" href={'/api'+root+'/layering/upper/'+identifier+'/word?chemdraw=true&image_fallback=true'}>
+      <WordLink className="button primary small" href={'/api'+root+'/layering/upper/'+identifier+'/word?chemdraw=true&image_fallback=true&opinion_token='+encodeURIComponent(upper.opinion_token)}>
         <Download size={16}/>导出 Word
       </WordLink>
     </div>
@@ -328,14 +329,14 @@ function UpperDraft({project,root,identifier,value,onUpdated,readOnly=false}) {
       </summary>
       <div className="gen-body">
         {upper.definitions.map(item=><details className="layer-claim" key={item.id}>
-          <summary>{draft.structures?.[item.group]?.label||item.group} R{item.site} · 核对 {item.options.length} 种片段与案例</summary>
+          <summary>{draft.structures?.[item.group]?.label||item.group} {parentLabel(item)} · 核对 {item.options.length} 种片段与案例</summary>
           <p>{item.reason}</p>
           {item.category_max>0&&<p className="muted">上位类别的文字范围待核对本案支持。</p>}
           {item.range_source_warning&&<p className="alert warn">{item.range_source_warning}</p>}
           {[...item.case_ids,...(item.support_ids||[])].map(id=><Reference key={id} project={project} item={refs.get(id)}/>)}
           <div className="layer-molecules upper-fragment-grid">{item.options.flatMap(option=>option.fragments.map(fragment=>
             <div className="layer-molecule" key={fragment.smiles}>
-              <Mol compact monochrome substituent smiles={fragment.smiles} alt={'R'+item.site+' 具体结构'}/>
+              <Mol compact monochrome substituent smiles={fragment.smiles} alt={parentLabel(item)+' 具体结构'}/>
               <span>输入编号 {fragment.input_ids.join('、')}</span>
             </div>))}
           </div>

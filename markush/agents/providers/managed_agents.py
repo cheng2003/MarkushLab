@@ -230,7 +230,7 @@ def _await_response(messages, request_id, deadline, chunks=None):
             return message["result"]
 
 
-def _parse_suggestions(text):
+def _parse_suggestions(text, *, allow_guidance=False):
     cleaned = text.strip()
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I).strip()
     try:
@@ -243,12 +243,15 @@ def _parse_suggestions(text):
             result = json.loads(cleaned[start:end + 1])
         except ValueError:
             raise WorkBuddyAPIError("WorkBuddy Agent 返回的建议 JSON 无法解析。") from None
-    if not isinstance(result, dict) or not isinstance(result.get("suggestions"), list) or not result["suggestions"]:
+    items = result.get("suggestions") if isinstance(result, dict) else None
+    if not isinstance(items, list) or (not items and not (
+        allow_guidance and isinstance(result.get("patent_guidance"), dict) and result["patent_guidance"]
+    )):
         raise WorkBuddyAPIError("WorkBuddy Agent 未返回有效的 suggestions 数组。")
     return result
 
 
-def request_suggestions(prompt, data_root=None, *, before_send=None):
+def request_suggestions(prompt, data_root=None, *, before_send=None, allow_guidance=False):
     settings = _checked_settings(data_root)
     messages = queue.Queue()
     try:
@@ -289,7 +292,7 @@ def request_suggestions(prompt, data_root=None, *, before_send=None):
                 stop_reason = result.get("stopReason") if isinstance(result, dict) else None
                 if stop_reason not in (None, "end_turn"):
                     raise WorkBuddyAPIError(f"WorkBuddy Agent 本轮输出未完成（{stop_reason}）。")
-                return _parse_suggestions("".join(chunks))
+                return _parse_suggestions("".join(chunks), allow_guidance=allow_guidance)
     except WorkBuddyAPIError:
         raise
     except httpx.HTTPError:

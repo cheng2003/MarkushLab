@@ -30,6 +30,8 @@ function SearchDetails({result}) {
     {result.alignment?.provisional_ids?.length>0&&result.alignment.status==='consistent'&&<p>{result.alignment.message}</p>}
     {trace.scaffold_timeout&&<p>共同结构搜索达到时限，保留已发现的候选。</p>}
     {trace.merge_limited&&<p>部分系列尚未尝试合并。</p>}
+    {trace.topology?.search_limited>0&&<p>环系搜索达到上限 {trace.topology.search_limited} 次。</p>}
+    {trace.topology?.calculation_failed>0&&<p>环系计算失败 {trace.topology.calculation_failed} 次，未穷尽候选。</p>}
     {trace.calculation_failed>0&&<p>部分候选在本机核算时出错，未参与推荐。</p>}
     {steps.length>0&&<details><summary>系列合并过程 · {steps.length} 次</summary><ol>
       {steps.map((s,i)=><li key={i}>{s.level&&'第 '+s.level+' 层 · '}原分组 {s.from.map(group=>group.join('、')).join(' 与 ')} 合并，还原 {s.rows} 条。</li>)}

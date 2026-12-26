@@ -133,6 +133,41 @@ def compare_candidates(group, rows, families, preferred):
                 option.setdefault("ownership_changes", {})[key] = dict(before=before, after=after)
 
 
+def adjacent_redraw_changes(groups, formula, rows, automatic):
+    """Compare adjacent endpoints without changing the choice of symmetry representative."""
+    from markush.chemistry import molecule
+    from markush.substituents.matching.adjacent_rings import adjacent_pair
+    from markush.substituents.matching.site_equivalence import preview_terms
+
+    if not groups or not automatic:
+        return []
+    core = molecule(formula["core"])
+    relevant = {key for key, parts in automatic.items() if any(adjacent_pair(core, part) for part in parts)}
+    if not relevant:
+        return []
+    owners = {}
+    signature = drawing_key(formula)
+    for group in groups:
+        keys = group["assignments"].keys() & relevant
+        if not keys:
+            continue
+        prior = group if drawing_key(group) == signature else None
+        for key in keys:
+            owners[key] = prior if key not in owners else None
+
+    changes = []
+    for key, current in automatic.items():
+        prior = owners.get(key)
+        if not prior:
+            continue
+        original = prior["assignments"][key]
+        if combo_key(original) == combo_key(current):
+            continue
+        changes.append(dict(id=key, before=preview_terms(rows[key], prior, original),
+                            after=preview_terms(rows[key], formula, current)))
+    return changes
+
+
 def changed_selections(trial, selections):
     """Report only the selected changes, including when a row moves between groups."""
     choices = {(f["key"], o["key"]): o for f in trial["families"] for o in f["options"]}

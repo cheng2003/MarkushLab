@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -43,6 +44,22 @@ def _browser_cases(suites: list[dict]) -> list[str]:
     return sorted(cases)
 
 
+def _node_cases(tap: str) -> list[str]:
+    """Only a complete, flat run of the frontend unit suite is valid evidence."""
+    rows = re.findall(r"^ok (\d+) - (.+)$", tap, re.MULTILINE)
+    count = len(rows)
+    expected = {"tests": count, "pass": count, "fail": 0, "cancelled": 0, "skipped": 0, "todo": 0}
+    if (
+        not rows
+        or [int(number) for number, _ in rows] != list(range(1, count + 1))
+        or re.search(r"^not ok |^ok .+ #\s*(SKIP|TODO)\b", tap, re.MULTILINE | re.IGNORECASE)
+        or any(re.findall(rf"^# {key} (\d+)\s*$", tap, re.MULTILINE) != [str(value)]
+               for key, value in expected.items())
+    ):
+        raise ValueError("Incomplete Node execution")
+    return sorted(name for _, name in rows)
+
+
 def _frontend_cases() -> dict[str, list[str]]:
     front = ROOT / "frontend"
     options = dict(cwd=front, text=True, encoding="utf8")
@@ -54,9 +71,7 @@ def _frontend_cases() -> dict[str, list[str]]:
     if not files or not browser:
         raise RuntimeError("Empty frontend inventory")
     tap = subprocess.check_output(["node", "--test", "--test-reporter=tap", *files], **options)
-    unit = sorted(re.findall(r"^ok \d+ - (.+)$", tap, re.MULTILINE))
-    if not unit:
-        raise RuntimeError("Empty Node test inventory")
+    unit = _node_cases(tap)
     return {"browser": browser, "node": unit}
 
 
@@ -93,9 +108,27 @@ def snapshot(*, extended: bool = False) -> dict[str, Any]:
     return {"api": contract, "tests": nodes, "assets": assets, **extra}
 
 
+def _adds_manual_confirmation(before: dict, after: dict) -> bool:
+    """Only the four existing request models may gain the optional confirmation list."""
+    expected = deepcopy(before)
+    schemas = expected.get("components", {}).get("schemas", {})
+    for name in ("DrawingPreview", "DrawingScratch", "DrawingComparison", "DrawingLesson"):
+        model = schemas.get(name, {})
+        properties = model.get("properties")
+        if not isinstance(properties, dict) or "manual_ids" in properties or "manual_ids" in model.get("required", []):
+            return False
+        properties["manual_ids"] = {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 1000,
+            "title": "Manual Ids",
+        }
+    return after == expected
+
+
 def check(baseline: dict, current: dict) -> list[str]:
     errors = []
-    if current["api"] != baseline["api"]:
+    if current["api"] != baseline["api"] and not _adds_manual_confirmation(baseline["api"], current["api"]):
         errors.append("API contract changed")
     if "schema" in baseline and current.get("schema") != baseline["schema"]:
         previous = baseline["schema"]

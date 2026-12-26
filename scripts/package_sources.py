@@ -31,7 +31,7 @@ def tracked_paths(root: Path):
     result = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "--cached", "--",
          "markush", "scripts", "tests", "frontend", "docs", "integrations", "*.md", "*.txt",
-         ".github/workflows/verify.yml"],
+         ".githooks", ".github/workflows/verify.yml", ".github/pull_request_template.md"],
         check=True, stdout=subprocess.PIPE,
     )
     return set(result.stdout.decode("utf-8").rstrip("\0").split("\0"))
@@ -75,12 +75,17 @@ def offline_sources(root: Path):
     template = "frontend/src/molecules-template.xlsx"
     names = {template}
     for name in tracked:
-        if (name in {"AGENTS.md", ".github/workflows/verify.yml", "scripts/legacy_modules.json"}
+        if (name in {
+                "AGENTS.md", ".github/workflows/verify.yml", "scripts/legacy_modules.json",
+                ".github/pull_request_template.md", ".githooks/commit-msg", ".githooks/pre-commit",
+                ".githooks/pre-push", ".githooks/reference-transaction", "frontend/quality/package-lock.json",
+                "frontend/quality/package.json", "frontend/quality/eslint.config.mjs", "frontend/quality/tsconfig.json",
+            }
                 or (name.startswith("scripts/") and name.endswith((".py", ".ps1")))
                 or (name.startswith("tests/") and name.endswith(".py"))
                 or (name.startswith("tests/fixtures/stage1/") and name.endswith((".csv", "/README.md")))
                 or (name.startswith(("frontend/src/", "frontend/tests/", "frontend/unit/"))
-                    and name.endswith((".js", ".jsx", ".mjs", ".css")))
+                    and name.endswith((".js", ".jsx", ".mjs", ".css", ".d.ts")))
                 or name in {"frontend/index.html", "frontend/package.json", "frontend/package-lock.json",
                             "frontend/prepare-ketcher.mjs", "frontend/playwright.config.js", "frontend/vite.config.js"}):
             names.add(name)

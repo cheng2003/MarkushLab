@@ -76,16 +76,17 @@ def current_base(db, project, revision, user, access, scoped, stale):
     return row
 
 
-def bound_review(records, rules, checked, decisions):
+def bound_review(records, rules, checked, decisions, *, projection_cache=None, scope=None):
     """Build fresh columns per consumer. Proposed edits supply their own unsaved evidence."""
     data = review_data(records, rules, checked, decisions)
     bind_sources(data["variables"], checked, rules["groups"])
-    workspace_fragments.bind_fragments(data, records, rules, checked)
+    workspace_fragments.bind_fragments(data, records, rules, checked, projection_cache=projection_cache, scope=scope)
     return data
 
 
 def install_review(api, edits, current, access, scoped, word_attachment):
     store = edits.store
+    projection_cache = workspace_fragments.SavedProjection()
     workspace_recovery.install(api, edits, current)
 
     @api.post("/api/workspace/formula/resolve")
@@ -106,7 +107,7 @@ def install_review(api, edits, current, access, scoped, word_attachment):
             db.execute("BEGIN")
             row = current_base(db, project, revision, user, access, scoped, "当前基础稿已更新，请重新读取。")
             basis = read_review_basis(db, project, revision, row, edits.assessments, scoped)
-        return bound_review(*basis)
+        return bound_review(*basis, projection_cache=projection_cache, scope=(user["id"], project, revision))
 
     path = "/api/projects/{project}/revisions/{revision}/workspace/variables"
 

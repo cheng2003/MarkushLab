@@ -136,7 +136,7 @@ function ToDesign({workspace}) {
 }
 
 export function Bench({workspace,actions,summary,drawing,locked,onImportFormula,tools:{StructureEditor,EditorErrorBoundary}}) {
-  const {root,state:{version,batch,design},navigate,cursor,busy,refresh}=workspace
+  const {root,state:{version,batch,design},navigate,cursor,busy,afterDrawing}=workspace
   const [editor,setEditor]=useState(null)
   const [dismissals,setDismissals]=useState(0)
   const [search,setSearch]=useState({})
@@ -278,7 +278,7 @@ export function Bench({workspace,actions,summary,drawing,locked,onImportFormula,
     </div>}
     <ProjectDrawing drawingRef={drawing} {...{root,batch,version,mode}} actor={workspace.actor} onDismiss={()=>setDismissals(n=>n+1)}
       saveIdea={(jobId,expectedHead)=><SaveIdea key={jobId} {...{jobId,expectedHead}} path={root+'/batches/'+batch.id}/>}
-      openEditor={openEditor} onSaved={(_,options)=>refresh(options?.openDocument?'document':'check')} disabled={locked} autoAdvice={workspace.state.chain_ai_auto}/>
+      openEditor={openEditor} onSaved={afterDrawing} disabled={locked} autoAdvice={workspace.state.chain_ai_auto}/>
     </>}
     {dialog==='merge'&&!locked&&<MergeDialog workspace={workspace} onClose={closeDialog}/>}
     {dialog==='rename'&&savedControl.current&&!locked&&<RenameVariable workspace={workspace}

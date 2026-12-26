@@ -61,6 +61,7 @@ export function ScaffoldPanel({candidates,project,batch,version,outcome,old,wait
       </details>)}
       {!outcome?.prior_comparison?.length&&proposal.map(item=><React.Fragment key={item.id}><div className="list-row">
         <div><strong>{item.id} · {item.core||'指定骨架'}</strong><small>{item.method==='fixed_structure'?'单分子固定结构':item.groups.length+' 组候选结构'} · {item.pending.length} 条待确认</small>
+        {item.alignment_review&&<small>桥接位置{item.alignment_review.status==='review'?'待复核':'未核完'}，已保留原分组 · {item.alignment_review.ids.join('、')}</small>}
         {item.search_limited&&<small>公共骨架搜索达到时限，按当前候选继续核对</small>}</div>
         {!old&&item.core&&!item.groups.some(group=>atomSiteCount(group))&&<button type="button" className="text-button" onClick={()=>fillCore(item.core)}>填入骨架</button>}</div>
         {!version&&item.alternatives?.length>0&&<details className="inline-details">

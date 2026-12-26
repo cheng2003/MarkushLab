@@ -5,9 +5,9 @@ from pathlib import Path
 import re
 
 if __package__:
-    from .package_sources import source_file
+    from .package_sources import checked_path, source_file
 else:
-    from package_sources import source_file
+    from package_sources import checked_path, source_file
 
 
 # Allow an incremental migration, one entry point at a time. Never infer
@@ -38,6 +38,43 @@ def reachable(graph, dynamic=True):
         if dynamic:
             todo.extend(graph[key].get("dynamicImports", ()))
     return [graph[key] for key in visited]
+
+
+def ketcher_resources(root, modules, live, files):
+    """Check public dependencies independently of the generated Vite file inventory."""
+    prefix = "node_modules/ketcher-standalone/dist/main.js"
+    if modules.get(prefix) not in live:
+        # External Indigo deployments must include the actual WebAssembly runtime.
+        if "ketcher/indigo.wasm" not in files:
+            raise ValueError("Missing standalone Ketcher module or external Indigo runtime")
+    else:
+        source_file(root, "frontend/" + prefix)
+    expected = {}
+    for package in ("ketcher-react", "ketcher-standalone"):
+        base = "frontend/node_modules/" + package + "/dist"
+        dist = checked_path(root, base)
+        if not dist.is_dir() and modules.get(prefix) not in live:
+            continue
+        if not dist.is_dir():
+            raise ValueError("Missing Ketcher dependencies")
+        todo = [dist]
+        while todo:
+            for item in todo.pop().iterdir():
+                rel = item.relative_to(dist).as_posix()
+                if not (rel.split("/")[0] in {"assets", "fonts", "static", "indigo"}
+                        or re.fullmatch(r"[^/]+\.(wasm|woff2?|ttf|json|svg|png|data)", rel, re.I)):
+                    continue
+                path = checked_path(dist, rel)
+                if path.is_dir():
+                    todo.append(path)
+                else:
+                    expected["ketcher/" + rel] = digest(source_file(dist, rel))
+    actual = {key: value for key, value in files.items() if key.startswith("ketcher/")}
+    if modules.get(prefix) not in live and not expected:
+        expected["ketcher/indigo.wasm"] = files["ketcher/indigo.wasm"]
+    if expected != actual:
+        raise ValueError("Missing or changed public Ketcher assets")
+    return expected
 
 
 def frontend_files(root: Path, output: Path):
@@ -78,7 +115,7 @@ def frontend_files(root: Path, output: Path):
     assets = re.findall(r'(?:src|href)="/(assets/[^"]+)"', source_file(output, "index.html").read_text(encoding="utf-8"))
     if manifest["index.html"]["file"] not in assets or not set(assets) <= required:
         raise ValueError("Missing frontend entry assets")
-    required.update(name for name in files if name.startswith("ketcher/"))
+    required.update(ketcher_resources(root, modules, live, files))
     if required != files.keys():
         raise ValueError(f"Missing or unused build assets: {sorted(required ^ files.keys())}")
     paths = {}

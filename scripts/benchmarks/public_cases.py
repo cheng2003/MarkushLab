@@ -2,7 +2,6 @@
 import argparse
 import csv
 import hashlib
-import importlib.util
 import io
 import json
 import urllib.parse
@@ -13,6 +12,7 @@ from time import monotonic, sleep
 from rdkit import Chem, rdBase
 
 from markush import chemistry
+from scripts.benchmarks.baseline import engine_for
 
 
 PUG = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name"
@@ -180,12 +180,8 @@ def main():
         properties = json.loads(args.properties.read_text(encoding="utf-8"))["PropertyTable"]["Properties"] if args.properties else []
         freeze(args.directory, args.split, {row["Title"].casefold(): row for row in properties if row.get("Title")})
     if args.output:
-        engine = chemistry
-        if args.module:
-            spec = importlib.util.spec_from_file_location("baseline_chemistry", args.module)
-            engine = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(engine)
-        evaluate(args.directory, args.split or "development", engine, args.output)
+        with engine_for(args.module) as engine:
+            evaluate(args.directory, args.split or "development", engine, args.output)
 
 
 if __name__ == "__main__":

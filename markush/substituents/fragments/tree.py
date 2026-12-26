@@ -16,7 +16,7 @@ from markush.agents.ai_preview import checkpoint
 from markush.chemistry import molecule, ring_atom_systems
 from .split import (
     TemplateSearchLimit, preview_fragment_split, site_fragments_in_group,
-    sub_definition_sources, sub_definition_status,
+    source_alias, sub_definition_sources, sub_definition_status,
 )
 from markush.claims.upper_layering import canonical, option_values
 
@@ -111,7 +111,7 @@ def _site(rules, original, name, parent_id):
             continue
         if not parent_id:
             sources = site_fragments_in_group(group, site)
-            if original in sources:
+            if source_alias(sources, original):
                 targets.append((group, None, None, sources))
         else:
             for parent in group.get("sub_definitions", []):
@@ -119,7 +119,7 @@ def _site(rules, original, name, parent_id):
                     continue
                 for index in range(len(parent["variables"])):
                     sources = sub_definition_sources(parent, index)
-                    if original in sources:
+                    if source_alias(sources, original):
                         targets.append((group, parent, index, sources))
     if len(targets) != 1:
         raise ValueError("未能唯一确定要拆分的位置，请在当前草稿中重新选择具体片段。")
@@ -194,7 +194,7 @@ def propose_tree(previous, original, name=None, parent_id=None, *, deadline=None
     rules = deepcopy(previous)
     group, parent, index, sources = _site(rules, original, name, parent_id)
     definitions = group.setdefault("sub_definitions", [])
-    work = deque([(parent, index, sources, original, 1)])
+    work = deque([(parent, index, sources, source_alias(sources, original), 1)])
     layers = []
     stats = {"limited": False}
     try:

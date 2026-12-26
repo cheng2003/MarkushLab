@@ -28,6 +28,7 @@ def _extra_combo(group, rows):
     source_combos = list(group["assignments"].values())
     if group.get("combinations") is not None:
         source_combos.extend(group["combinations"])
+    rejected = []
     for parts in source_combos:
         for index, fragment in enumerate(parts):
             for site in sites:
@@ -39,11 +40,28 @@ def _extra_combo(group, rows):
                     combo[index] = replacement
                     try:
                         product = rebuild(core, combo)
-                    except ValueError:
+                    except ValueError as error:
+                        rejected.append((replacement, str(error)))
                         continue
                     if product not in input_products:
                         return combo
-    pytest.skip("DEMO_CSV proposal did not expose a replaceable R site")
+    pytest.fail(f"No distinct product for {core}, tried sites {sites}, failures {rejected}")
+
+
+def test_fixed_extra_combo_and_forbidden_candidate(monkeypatch):
+    group = dict(core="C[*:1]", assignments={"A": ["F[*:1]"]})
+    rows = [{"key": "CF"}]
+    assert _extra_combo(group, rows) == ["N[*:1]"]
+    assert rebuild("C[*:1]", ["N[*:1]"]) == "CN"
+    with pytest.raises(ValueError):
+        rebuild("C[*:1]", ["N[*:2]"])
+
+    def reject(*args):
+        raise ValueError("synthetic rejection")
+
+    monkeypatch.setitem(globals(), "rebuild", reject)
+    with pytest.raises(pytest.fail.Exception, match="synthetic rejection"):
+        _extra_combo(group, rows)
 
 
 def _set_combinations(option, rows, *, expanded):

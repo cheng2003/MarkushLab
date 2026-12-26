@@ -8,6 +8,7 @@ from zipfile import BadZipFile, ZipFile
 from lxml import etree as LET
 
 from .cdx_audit import DrawingIntegrityError
+from .manuscript_audit import require_visible
 from .chemdraw_ole import CHEMDRAW_OLE_PROGID
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -154,6 +155,7 @@ class EmbeddingAudit:
         }
 
         def read(node):
+            require_visible(node)
             if node.tag == w + "t":
                 return node.text or ""
             return markers.get(node, tokens.get(node.tag, ""))

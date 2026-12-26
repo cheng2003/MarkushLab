@@ -230,6 +230,16 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
     {layering&&!selected&&['approval','history'].includes(tool)&&
       <button className="button secondary small" onClick={()=>open('opinions')}>审核意见</button>}
   </div>
+  if(workspace.savedDrawing)return <>
+    <WorkspaceHeader {...{header,user,route}} problem state={null} refresh={workspace.retryDrawing}/>
+    <main className="v2-main">
+      {children}
+      <div role="alert" className="alert error">
+        新版本已提交，无需重复保存。工作区刷新失败：{workspace.savedDrawing.readError}{' '}
+        <button className="text-button" onClick={workspace.retryDrawing}>重新读取</button>
+      </div>
+    </main>
+  </>
   const summary=batch&&<div className="v2-summary"><InputSummary batch={batch}/></div>
   return <>
     <WorkspaceHeader {...{header,user,state,route,open,onDelete,onLogout,manager,refresh,busy,problem}}

@@ -199,6 +199,19 @@ def read_rule_state(db):
         raise ValueError("数据库中的生效概括规则损坏。") from exc
 
 
+def upper_opinion_basis(db, suggestion):
+    """Bind a legacy render to the exact rules read with its opinion.
+
+    A materialized result or local rule set is already part of the body.
+    Only old opinions without either depend on the active publication.
+    """
+    draft = suggestion["upper_draft"]
+    if draft.get("generalization") is None and draft.get("rule_config") is None:
+        config, token = read_rule_state(db)
+        return fingerprint(encode([suggestion, token])), config
+    return fingerprint(encode(suggestion)), draft.get("rule_config")
+
+
 def write_rule_state(db, config, publication):
     raw = encode(config)
     token = fingerprint(raw)

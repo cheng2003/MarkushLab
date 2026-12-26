@@ -97,7 +97,7 @@ export default function Reviews({project,data,version,selectedRefs,run,refresh,o
             onClick={()=>run(async()=>setEvidence(await api(root+'/evidence/'+id)))}>{evidenceLabel(id,index)}</button>)}</div>
           {row.resolution&&<small>{row.resolution} {row.applied_revision&&'· '+(versionName(data.versions.find(v=>v.id===row.applied_revision))||'历史稿')}</small>}
           {row.task==='upper_layering'&&<WordLink className="button secondary small"
-            href={'/api'+root+'/layering/upper/'+row.id+'/word'}>导出 Word</WordLink>}
+            href={'/api'+root+'/layering/upper/'+row.id+'/word?opinion_token='+encodeURIComponent(row.opinion_token)}>导出 Word</WordLink>}
           {(manager||!row.guidance_id)&&row.task!=='upper_layering'&&<div className="form-strip opinion-actions">
             <button className="button secondary small" onClick={()=>setResolve(row)}>记录处理</button>
             {manager&&row.status==='accepted'&&row.task==='layering'&&!row.guidance_id&&

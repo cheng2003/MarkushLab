@@ -16,7 +16,7 @@ from markush.exports.manuscript_audit import save_checked
 from . import fragments as workspace_fragments
 from .joint_values import display_review
 from .proof import verify_columns
-from .status import pending_count
+from .status import is_confirmed, pending_count
 
 
 class ReviewConflict(Exception):
@@ -76,7 +76,33 @@ def _figure_sources(selected, fragments):
     return expected
 
 
-def _document(selected, pending, renderer, figures, *, actual=False, centers=(), skipped=(), fragments=((), ())):
+def _row_notes(rows, selected, lines):
+    pending, directions = [], {}
+    joint = {column["key"] for column in selected if column.get("joint")}
+    for row in rows:
+        if row["line"] not in lines:
+            continue
+        if not is_confirmed(row):
+            reasons = list(row["reasons"])
+            if row.get("stereo_only"):
+                reasons.append("原始构型未指定")
+            pending.append((row["id"], "；".join(reasons) or "请在核对表查看此编号的归属和来源"))
+        for key in joint:
+            for cell in row["cells"].get(key, ()):
+                if not cell.get("orientation"):
+                    continue
+                ring = cell["orientation"]["ring"]
+                labels = {end["slot"]: end["label"] for end in ring["outside"]}
+                ends = "、".join(
+                    f"{labels.get(slot, slot)} → 原子 {cell['attachment_by_slot'][slot] + 1}"
+                    for slot in ring["slots"]
+                )
+                directions.setdefault((key, cell["id"]), []).append((row["id"], ends))
+    return pending_count(rows), pending, directions
+
+
+def _document(selected, notes, renderer, figures, *, actual=False, centers=(), skipped=(), fragments=((), ())):
+    total, pending, directions = notes
     position = 0
 
     def draw(doc, mol, *args, **kwargs):
@@ -93,7 +119,9 @@ def _document(selected, pending, renderer, figures, *, actual=False, centers=(),
     doc = Document()
     doc.sections[0].header.paragraphs[0].add_run("待核对稿 · 变量取值")
     doc.add_heading("具体取代基" if actual else "取代基来源表", 0)
-    doc.add_paragraph(f"共选 {len(selected)} 个变量。整批待核对 {pending} 条。仅列当前稿已分配的实际取值。")
+    doc.add_paragraph(f"共选 {len(selected)} 个变量。整批待核对 {total} 条。仅列所选变量已分配的实际取值及对应待核编号。")
+    for identifier, reason in pending:
+        doc.add_paragraph(f"待核对编号 {identifier} · {reason}")
     if skipped:
         doc.add_paragraph(f"已跳过构型提醒 {len(skipped)} 条（原始构型未指定）" + "，编号 " + "、".join(skipped))
     pattern = word_variable_pattern({column["label"] for column in selected})
@@ -107,6 +135,11 @@ def _document(selected, pending, renderer, figures, *, actual=False, centers=(),
         if not column["values"]:
             doc.add_paragraph("无已分配取值。")
             continue
+        if any((column["key"], item["id"]) in directions for item in column["values"]):
+            doc.add_paragraph("以下原子序号按导入结构从 1 开始。")
+        for i, item in enumerate(column["values"], 1):
+            for identifier, ends in directions.get((column["key"], item["id"]), ()):
+                doc.add_paragraph(f"第 {i} 项 · 编号 {identifier} 相对代表图反向，实际连接 {ends}。")
         if actual:
             paragraph = doc.add_paragraph()
             for i, item in enumerate(column["values"]):
@@ -204,22 +237,22 @@ def variable_word(snapshot, body):
     labels = {g["name"]: f"式（I-{i}）" for i, g in enumerate(formulas, 1)}
     selected = [dict(c, formula_label=labels.get(c["group"])) for c in selected]
     skipped = [r["id"] for r in snapshot["rows"] if r["status"] == "skipped"]
-    pending = pending_count(snapshot["rows"])
     fragments = workspace_fragments.selection(snapshot, selected)
     sources = _figure_sources(selected, fragments)
     figures = len(sources)
     lines = {line for c in selected for v in c["values"] for line in v["lines"]}
+    notes = _row_notes(snapshot["rows"], selected, lines)
     centers = [(r["id"], r["input_centers"]) for r in snapshot["rows"]
                if r["line"] in lines and r.get("input_centers")]
     if body.editable and figures:
         if not word_available():
             raise ReviewConflict("本机不具备可编辑对象导出条件，可改选图片版 Word。")
         objects = EditableFigures()
-        data, _, count = _document(selected, pending, objects.draw, sources, actual=body.actual, centers=centers, skipped=skipped, fragments=fragments)
+        data, _, count = _document(selected, notes, objects.draw, sources, actual=body.actual, centers=centers, skipped=skipped, fragments=fragments)
         if len(objects.files) != count or count != figures:
             raise ValueError("结构对象数目不一致，已停止导出。")
         return objects.checked_embed(data), "chemdraw"
-    data, expected, count = _document(selected, pending, add_structure_image, sources, actual=body.actual, centers=centers, skipped=skipped, fragments=fragments)
+    data, expected, count = _document(selected, notes, add_structure_image, sources, actual=body.actual, centers=centers, skipped=skipped, fragments=fragments)
     with ZipFile(BytesIO(data)) as archive:
         tree = ElementTree.fromstring(archive.read("word/document.xml"))
         descriptions = [node.get("descr") for node in tree.iter() if node.tag.endswith("}docPr")]

@@ -1,12 +1,19 @@
 import React from 'react'
 
-function describe(term) {
+function describe(term, slot) {
   if (!term) return '未定位'
   const name = term.kind === 'hydrogen' ? '氢' : term.value
   if (term.alignment !== 'unique') return name + ' · 来源待核'
   const atoms = term.atom_indices.length ? '原子 ' + term.atom_indices.join('、') : '无重原子'
   const anchors = term.attachment_atoms.length ? ' · 锚点 ' + term.attachment_atoms.join('、') : ''
-  return name + ' · ' + atoms + anchors
+  const anchor = term.attachment_by_slot?.[slot]
+  return (
+    name +
+    ' · ' +
+    atoms +
+    anchors +
+    (term.slots.length > 1 && anchor != null ? ' · ' + slot + ' 连接 ' + anchor : '')
+  )
 }
 
 function bySlot(terms) {
@@ -18,7 +25,7 @@ export default function OwnershipChange({ id, change }) {
     after = bySlot(change.after)
   const slots = [...new Set([...before.keys(), ...after.keys()])]
     .sort()
-    .filter((slot) => describe(before.get(slot)) !== describe(after.get(slot)))
+    .filter((slot) => describe(before.get(slot), slot) !== describe(after.get(slot), slot))
   return (
     <details className="drawing-summary">
       <summary>
@@ -29,9 +36,9 @@ export default function OwnershipChange({ id, change }) {
         <p key={slot}>
           <b>{slot}</b>
           <br />
-          原稿　{describe(before.get(slot))}
+          原稿　{describe(before.get(slot), slot)}
           <br />
-          所选　{describe(after.get(slot))}
+          所选　{describe(after.get(slot), slot)}
         </p>
       ))}
       {!slots.length && <p>未取得可逐位比较的映射，请对照原稿核实。</p>}

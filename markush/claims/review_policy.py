@@ -170,12 +170,16 @@ def validate_patent_guidance(raw_guidance, generalization, usable_case_ids):
     if not isinstance(raw_guidance, dict) or not usable_case_ids:
         return {"style_notes": [], "site_plans": []}
 
+    def entries(item, key):
+        value = item.get(key)
+        return value if isinstance(value, (list, tuple)) else []
+
     style_notes = []
-    for entry in (raw_guidance.get("style_notes") or [])[:4]:
+    for entry in entries(raw_guidance, "style_notes")[:4]:
         if not isinstance(entry, dict):
             continue
-        note = str(entry.get("note") or "").strip()[:320]
-        cids = [str(cid) for cid in (entry.get("case_ids") or ()) if str(cid) in usable_case_ids]
+        note = entry["note"].strip()[:320] if isinstance(entry.get("note"), str) else ""
+        cids = [str(cid) for cid in entries(entry, "case_ids") if str(cid) in usable_case_ids]
         if note and cids:
             style_notes.append({"case_ids": list(dict.fromkeys(cids)), "note": note})
 
@@ -188,7 +192,7 @@ def validate_patent_guidance(raw_guidance, generalization, usable_case_ids):
 
     site_plans = []
     seen_sites = set()
-    for plan in (raw_guidance.get("site_plans") or [])[:12]:
+    for plan in entries(raw_guidance, "site_plans")[:12]:
         if not isinstance(plan, dict):
             continue
         group_name = str(plan.get("group") or "").strip()
@@ -199,20 +203,20 @@ def validate_patent_guidance(raw_guidance, generalization, usable_case_ids):
         key = (group_name, var["variable"])
         if key in seen_sites:
             continue
-        cids = [str(cid) for cid in (plan.get("case_ids") or ()) if str(cid) in usable_case_ids]
+        cids = [str(cid) for cid in entries(plan, "case_ids") if str(cid) in usable_case_ids]
         if not cids:
             continue
         supported_cats = var.get("l3_categories", ())
         supported_by_name = {cat["name"]: cat for cat in supported_cats}
         requested = [
             str(name).strip()
-            for name in (plan.get("preferred_l3") or ())
+            for name in entries(plan, "preferred_l3")
             if str(name).strip() in supported_by_name
         ]
         requested = list(dict.fromkeys(requested))
         # Only emit a preferred narrowing layer when it is a strict non-empty subset of supported L3 categories.
         preferred = requested if 0 < len(requested) < len(supported_cats) else []
-        note = str(plan.get("note") or "").strip()[:320]
+        note = plan["note"].strip()[:320] if isinstance(plan.get("note"), str) else ""
         if not preferred and not note:
             continue
         seen_sites.add(key)

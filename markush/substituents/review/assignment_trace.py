@@ -178,7 +178,8 @@ def _record_position(entry, views, alignment):
 
 def _project_children(nested, terms, raw):
     from markush.substituents.fragments.templates import child_ownership_query
-    parents = {term["term"]: term for term in terms}
+    from markush.revisions.mutations import term_key
+    parents = {term_key(term["term"]): term for term in terms}
     locations = {}
     for definition in nested:
         if definition["status"] != "verified":
@@ -186,7 +187,7 @@ def _project_children(nested, terms, raw):
         if definition["parent_id"]:
             parent = locations.get((definition["parent_id"], definition["parent_index"]))
         else:
-            parent = parents.get(definition["fragment"])
+            parent = parents.get(term_key(definition["fragment"]))
         if not parent or parent.get("alignment") != "unique":
             definition["position_status"] = "parent_unresolved"
             continue

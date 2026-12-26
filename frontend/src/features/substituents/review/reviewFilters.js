@@ -10,9 +10,9 @@ export function reviewKeys(actor, root, batchId) {
 }
 
 function restoredValue(prior, variables, same) {
-  if (same) return prior.valueFilter || ''
-  if (!prior.term) return ''
   const column = variables.find(c => c.group === prior.group && c.slot === prior.slot)
+  if (same) return column?.values.some(v=>String(v.id)===prior.valueFilter) ? prior.valueFilter : ''
+  if (!prior.term) return ''
   const found = column?.values.filter(v => v.term === prior.term)
   return found?.length === 1 ? String(found[0].id) : ''
 }
@@ -35,6 +35,8 @@ export function restoreFilters(context, read = key => sessionStorage.getItem(key
   let prior
   try { prior = JSON.parse(read(prefs)) || {} } catch { prior = {} }
   const same = prior.digest === data.digest
+  const choice = restoredChoice(context, prior, same, read)
+  const target = data.variables.find(c=>c.key===choice?.key)
   const validFilter = isEvent(prior.filter)
     ? data.exceptions?.some(e => e.disposition === prior.filter)
     : data.counts[prior.filter]
@@ -42,8 +44,8 @@ export function restoreFilters(context, read = key => sessionStorage.getItem(key
     prior,
     mode: prior.mode === 'issues' && !data.rows.some(needsAttention) ? 'matrix' : prior.mode || 'matrix',
     filter: validFilter ? prior.filter : '',
-    valueFilter: restoredValue(prior, data.variables, same),
-    choice: restoredChoice(context, prior, same, read),
+    valueFilter: target && !choice?.from ? restoredValue(prior, [target], same) : '',
+    choice,
   }
 }
 

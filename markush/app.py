@@ -310,6 +310,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         convert = draft_formula_molfile_to_smiles if body.formula else molfile_to_mapped_smiles
         return {"smiles": convert(body.molfile)}
 
+    api.state.session_cookie = session_cookie
     install_previews(api, current)
     install_selection(api, current)
 

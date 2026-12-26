@@ -11,6 +11,7 @@ from markush.agents.providers import workbuddy_sdk
 from markush.agents.providers.deepseek_layering import available as deepseek_available
 from markush.linked_r_batch import chain_advice_enabled
 from markush.revisions.validation import RENDER_VERSION, VERSION as VALIDATION_VERSION
+from markush.claims.generalization_rules import upper_opinion_basis
 from markush.storage import audit, decode, now, uid
 from markush.projects.access import (
     missing, access, action_access, scoped, evidence_rows, layering_enabled_for, live_user, stable_read, visible_projects,
@@ -146,6 +147,8 @@ def install_projects(api, store, current, workbuddy_api_available):
                     ref["id"]: ref for ref in evidence_rows(db, project, all_ref_ids, allow_withdrawn=True)
                 } if all_ref_ids else {}
                 for item in layer_opinions:
+                    if item["task"] == "upper_layering":
+                        item["opinion_token"], _ = upper_opinion_basis(db, item["body"])
                     item["references"] = [
                         refs_by_id[ref_id] for ref_id in item["body"].get("evidence_ids", ()) if ref_id in refs_by_id
                     ]

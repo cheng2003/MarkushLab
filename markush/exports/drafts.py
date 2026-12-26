@@ -249,10 +249,13 @@ def upper_draft_docx(project, revision, draft, upper, refs, *, draw=add_structur
     doc.add_page_break()
     doc.add_heading("结构与案例核对", 1)
     doc.add_paragraph(f"基础稿版本 {revision['id']}。逐图回拼核对以此版本的原始片段为准。")
+    guidance_only = upper.get("definitions_source") == "program"
     if upper.get("model"):
-        doc.add_paragraph(f"生成模型 {upper['model']}。")
+        role = "写作指引模型" if guidance_only else "生成模型"
+        doc.add_paragraph(f"{role} {upper['model']}。")
     elif upper.get("source") == "workbuddy_api":
-        doc.add_paragraph("生成方式为 WorkBuddy 企业 Agent。")
+        role = "写作指引由 WorkBuddy 企业 Agent 提供。" if guidance_only else "生成方式为 WorkBuddy 企业 Agent。"
+        doc.add_paragraph(role)
     if upper["notice"]:
         doc.add_paragraph(upper["notice"])
     if gen := upper.get("generalization"):
@@ -328,9 +331,12 @@ def upper_draft_docx(project, revision, draft, upper, refs, *, draw=add_structur
     for item in upper["definitions"]:
         formula = draft["structures"][item["group"]]["label"]
         variables = item.get("variables", [f"R{item['site']}a"])
-        site_label = f"R{item['site']}"
+        internal = f"R{item['site']}"
+        site_label = draft["structures"][item["group"]].get("site_labels", {}).get(str(item["site"]), internal)
         pattern = word_variable_pattern([site_label, *variables])
         add_word_text(doc.add_heading(level=2), f"{formula} {site_label}（{'、'.join(variables)}）", pattern)
+        if site_label != internal:
+            doc.add_paragraph(f"母位内部编号 {internal}，对应显示名 {site_label}。")
         add_word_text(doc.add_paragraph(), item["reason"], pattern)
         doc.add_paragraph(f"列明的子变量可还原 {len(item['options'])} 种原稿片段。")
         if item["category_max"]:
@@ -439,7 +445,14 @@ def add_stage1_document(doc, revision, rules, result, draw):
     else:
         decision = "尚未人工确认。"
     program = "程序核验通过。" if passed else "程序核验尚未通过。" if validation else "尚无完整的程序核验结果。"
-    doc.add_paragraph(program + decision)
+    pending_sources = dict.fromkeys(
+        source["id"] for issue in revision.get("fragment_selection", ((), ()))[1]
+        for source in issue["sources"]
+    )
+    doc.add_paragraph(("成文与覆盖 · " if pending_sources else "") + program + decision)
+    if pending_sources:
+        doc.add_paragraph(f"片段来源待核对 {len(pending_sources)} 条，编号 {'、'.join(pending_sources)}。"
+                          "请对照附录核查完整片段或切口。")
     if bound:
         doc.add_paragraph(_confirmation(revision))
     if not scope or not scope["complete"]:

@@ -36,6 +36,7 @@ export function useWorkspace(id, onLogout, actor) {
   const [state, setState] = useState(null)
   const [cursor, setCursor] = useState(null)
   const [problem, setProblem] = useState('')
+  const [savedDrawing,setSavedDrawing]=useState(null)
   const [busy, setBusy] = useState(false)
   const writes = useRef(Promise.resolve())
   const generation = useRef(0)
@@ -108,7 +109,7 @@ export function useWorkspace(id, onLogout, actor) {
     })
   },[root,positionKey,report,active])
 
-  const refresh = useCallback(async (step=null,onFailure) => {
+  const refresh = useCallback(async (step=null,onFailure,receipt=null) => {
     const serial = ++request.current
     const pendingWrites = writes.current
     const valid=()=>active()&&serial===request.current
@@ -133,8 +134,10 @@ export function useWorkspace(id, onLogout, actor) {
       // Keep that cursor and its generation together, only for the same draft.
       const moved = pendingWrites!==writes.current && current.current &&
         current.current.batch===data.batch?.id && current.current.expected_head===head
-      const recovered=!current.current&&!step&&recoverPosition(positionKey,next,data.batch)
+      const recovered=!receipt&&!current.current&&!step&&recoverPosition(positionKey,next,data.batch)
       if(!moved&&conflicted.current)savePosition(positionKey,null)
+      // On retry only change the local view. Never replay apply or write a cursor for another revision.
+      if(receipt?.retry&&next&&head===receipt.revision)next.step=receipt.step
       if (!moved) {
         generation.current = next?.generation || 0
         current.current = next
@@ -146,14 +149,18 @@ export function useWorkspace(id, onLogout, actor) {
       catch{/* The default stays available without browser storage. */}
       const {design,design_runs,...rest}=data
       setState({...rest,version,readSerial:serial,slot,designs:{balanced:design,...design_runs}})
-      setProblem('')
+      setSavedDrawing(null)
+      setProblem(receipt&&head!==receipt.revision?'新版本已提交，当前稿已再次变更，请核对版本记录。':'')
       if(recovered?.step==='scope'&&version?.revision.stage===1&&!data.layering_enabled)recovered.step='check'
       if (recovered) navigate(recovered)
-      else if (step&&!moved) navigate({step:step==='scope'&&version?.revision.stage===1&&!data.layering_enabled?'check':step})
+      else if (step&&!moved&&(!receipt||head===receipt.revision)) navigate({step:step==='scope'&&version?.revision.stage===1&&!data.layering_enabled?'check':step})
       return true
     } catch(error) {
       if (!valid())return
-      if(error.status!==401&&onFailure)onFailure(error)
+      if(error.status!==401&&receipt){
+        // An older poll can still fail. Its error must not replace this receipt.
+        setSavedDrawing({...receipt,readError:error.message})
+      }else if(error.status!==401&&onFailure)onFailure(error)
       else report(error)
     }
   },[root,id,actor,positionKey,navigate,report,active])
@@ -304,5 +311,12 @@ export function useWorkspace(id, onLogout, actor) {
       await refresh('check')
     })
   }
-  return {root,manuscript,state:state&&{...state,...view},cursor,problem,busy,draftId,navigate,flushNavigation,refresh,noteManuscript,adopt,compute,switchDesign,trackFormula,retryCoverage}
+  function afterDrawing(result,options){
+    const step=options?.openDocument?'document':'check'
+    return refresh(step,null,result?.revision_id?{revision:result.revision_id,step}:null)
+  }
+  function retryDrawing(){
+    return refresh(null,null,{...savedDrawing,retry:true})
+  }
+  return {root,manuscript,savedDrawing,afterDrawing,retryDrawing,state:state&&{...state,...view},cursor,problem,busy,draftId,navigate,flushNavigation,refresh,noteManuscript,adopt,compute,switchDesign,trackFormula,retryCoverage}
 }

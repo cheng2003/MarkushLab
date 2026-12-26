@@ -43,6 +43,10 @@ def test_guidance_requires_a_known_page_and_strict_subset():
     assert not plans(case_ids=["unavailable"])
     assert not plans(preferred_l3=["A", "B"])
     assert not plans(preferred_l3=["unknown"])
+    assert not plans(case_ids=123)
+    assert not plans(preferred_l3="A", note=["invalid"])
+    malformed = {"style_notes": [{"case_ids": ["e1"], "note": {}}], "site_plans": True}
+    assert review.validate_patent_guidance(malformed, observed, {"e1"}) == {"style_notes": [], "site_plans": []}
 
 
 def test_revoked_before_send_rejects_every_provider_without_io(monkeypatch):

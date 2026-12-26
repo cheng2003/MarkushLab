@@ -19,6 +19,7 @@ from markush.chemistry import (
 )
 from markush.claims.review_policy import option_values
 from markush.formulas.names import group_name_issues, occupied_names, variable_locations
+from markush.revisions.mutations import combo_key, term_key
 from markush.storage import uid
 
 from .templates import (
@@ -44,10 +45,47 @@ def sub_variable_name(site, offset):
     return f"R{site}a{offset - 25}"
 
 
+def _value_keys(values):
+    # Position is part of the evidence. combo_key would reorder the child ports.
+    return tuple(term_key(value) if value else None for value in values)
+
+
+def merge_split_sources(options, *, verify_ids=False):
+    """Merge traversal aliases, retaining genuinely different ordered child values."""
+    groups = {}
+    fragments = {}
+    for option in options:
+        key = _value_keys(option_values(option))
+        target = groups.setdefault(key, {**option, "fragments": []})
+        for source in option["fragments"]:
+            identity = key, term_key(source["smiles"])
+            if identity not in fragments:
+                fragment = {**source, "input_ids": []}
+                target["fragments"].append(fragment)
+                fragments[identity] = fragment
+            fragments[identity]["input_ids"].extend(source.get("input_ids", ()))
+    for fragment in fragments.values():
+        ids = fragment["input_ids"]
+        if verify_ids and len(ids) != len(set(ids)):
+            raise ValueError("同一片段的来源编号重复，请核对拆分定义。")
+        fragment["input_ids"] = sorted(set(ids))
+    return list(groups.values())
+
+
+def _unique_values(options):
+    seen = {}
+    for option in options:
+        values = _value_keys(option_values(option))
+        for fragment in option["fragments"]:
+            if seen.setdefault(term_key(fragment["smiles"]), values) != values:
+                raise ValueError("同一个完整片段对应了不同的子 R 位组合，请先核对拆分定义。")
+
+
 def _rewrite_sub_definition(definition, endpoint, transform_values, scaffold_override=None):
     scaffold = scaffold_override if scaffold_override is not None else definition["scaffold"]
     replacements = {}
     options = {}
+    _unique_values(definition["options"])
     for option in definition["options"]:
         before = tuple(option_values(option))
         values = transform_values(before)
@@ -69,30 +107,30 @@ def _rewrite_sub_definition(definition, endpoint, transform_values, scaffold_ove
         for fragment in option["fragments"]:
             old = fragment["smiles"]
             updated = assembled if changed else old
-            if old in replacements and replacements[old] != updated:
-                raise ValueError("同一个完整片段对应了不同的子 R 位组合，请先核对拆分定义。")
-            replacements[old] = updated
+            if changed:
+                replacements[old] = updated
             target.setdefault(updated, set()).update(fragment.get("input_ids", ()))
 
-    definition["scaffold"] = scaffold
-    definition["options"] = [
+    rewritten = merge_split_sources([
         {**({"value": values[0]} if len(values) == 1 else {"values": list(values)}),
          "fragments": [{"smiles": smiles, "input_ids": sorted(ids)} for smiles, ids in fragments.items()]}
         for values, fragments in options.items()
-    ]
+    ])
+    _unique_values(rewritten)
+    definition.update(scaffold=scaffold, options=rewritten)
     return replacements
 
 
 def replace_sub_definition_structure(group, definition, original, replacement):
     """Reconstruct edited values in their ancestor templates up to the complete R fragment."""
     by_id = {item["id"]: item for item in group.get("sub_definitions", ())}
-    visited = set()
+    pending = {}
 
     def propagate(current, transform, scaffold=None):
         identifier = current["id"]
-        if identifier in visited:
+        if identifier in pending:
             raise ValueError("子变量定义存在循环，请核对父子关系。")
-        visited.add(identifier)
+        current = pending[identifier] = dict(current)
         parent_id = current.get("parent_id")
         if not parent_id:
             return _rewrite_sub_definition(current, current["site"], transform, scaffold)
@@ -103,15 +141,25 @@ def replace_sub_definition_structure(group, definition, original, replacement):
             raise ValueError("当前子变量的父定义或连接端点已失效，请刷新后核对。")
         replacements = _rewrite_sub_definition(current, UPPER_PORT + index, transform, scaffold)
 
+        by_key = {term_key(old): new for old, new in replacements.items()}
+
         def update_parent(values):
-            return tuple(replacements.get(value, value) if position == index else value
+            return tuple(by_key.get(term_key(value), value) if position == index and value else value
                          for position, value in enumerate(values))
 
         return propagate(parent, update_parent)
 
     if original == definition["figure"]:
-        return propagate(definition, lambda values: values, replacement)
-    return propagate(definition, lambda values: tuple(replacement if value == original else value for value in values))
+        replacements = propagate(definition, lambda values: values, replacement)
+    else:
+        key = term_key(original)
+        replacements = propagate(definition, lambda values: tuple(
+            replacement if value and term_key(value) == key else value for value in values
+        ))
+    # A conflict in an ancestor must not leave a partially rewritten child behind.
+    for identifier, updated in pending.items():
+        by_id[identifier].update(updated)
+    return replacements
 
 
 def match_fragment_to_template(fragment_smiles, template_scaffold, sub_count, *, _compiled=None, require_unique=False):
@@ -338,47 +386,49 @@ def named_sub_definition(group_name, site, scaffold, options, *, offset=0, defin
     return result
 
 
+def source_alias(sources, smiles):
+    """Keep the first display string without treating another traversal as a second source."""
+    key = term_key(smiles)
+    return next((value for value in sources if term_key(value) == key), None)
+
+
 def site_fragments_in_group(group, site):
     by_smiles = defaultdict(list)
+    aliases = {}
     allowed = group.get("combinations")
-    allowed_set = {tuple(sorted(combo)) for combo in allowed} if allowed is not None else None
+    allowed_set = {combo_key(combo) for combo in allowed} if allowed is not None else None
 
-    for identifier, combo in group["assignments"].items():
-        if allowed_set is not None and tuple(sorted(combo)) not in allowed_set:
-            continue
+    def include(combo, identifier=None):
         for part in combo:
             if is_atom_variable(part) or LINKED_R_VALUE.fullmatch(part):
                 continue
             mol = molecule(part)
             if mol is None:
                 continue
-            ports = [atom.GetAtomMapNum() for atom in mol.GetAtoms() if atom.GetAtomicNum() == 0]
+            ports = [a.GetAtomMapNum() for a in mol.GetAtoms() if a.GetAtomicNum() == 0]
             if ports == [site]:
-                by_smiles[part].append(identifier)
+                ids = by_smiles[aliases.setdefault(term_key(part), part)]
+                if identifier is not None:
+                    ids.append(identifier)
 
-    if allowed is not None:
-        for combo in allowed:
-            for part in combo:
-                if is_atom_variable(part) or LINKED_R_VALUE.fullmatch(part):
-                    continue
-                mol = molecule(part)
-                if mol is None:
-                    continue
-                ports = [atom.GetAtomMapNum() for atom in mol.GetAtoms() if atom.GetAtomicNum() == 0]
-                if ports == [site] and part not in by_smiles:
-                    by_smiles[part] = []
-
+    for identifier, combo in group["assignments"].items():
+        if allowed_set is None or combo_key(combo) in allowed_set:
+            include(combo, identifier)
+    for combo in allowed or ():
+        include(combo)
     return dict(by_smiles)
 
 
 def sub_definition_sources(parent, index):
     """Collect each concrete child value and the original input IDs that use it."""
     sources = defaultdict(set)
+    aliases = {}
     for option in parent["options"]:
         values = option_values(option)
         if index < len(values) and values[index]:
-            sources[values[index]].update(identifier for fragment in option["fragments"]
-                                          for identifier in fragment.get("input_ids", ()))
+            display = aliases.setdefault(term_key(values[index]), values[index])
+            sources[display].update(identifier for fragment in option["fragments"]
+                                    for identifier in fragment.get("input_ids", ()))
     return {value: sorted(ids) for value, ids in sources.items()}
 
 
@@ -431,13 +481,19 @@ def trace_sub_definitions(group, parts):
         else:
             alternatives = set(parts)
             position = names.get(item["site"], f"R{item['site']}")
-        matches = {(fragment["smiles"], tuple(option_values(option))):
-                   sub_definition_status(item, option, fragment["smiles"])
-                   for option in item["options"] for fragment in option["fragments"]
-                   if fragment["smiles"] in alternatives}
+        alternatives = {term_key(value) for value in alternatives}
+        matches = {}
+        for option in item["options"]:
+            for fragment in option["fragments"]:
+                smiles = fragment["smiles"]
+                key = term_key(smiles)
+                if key in alternatives:
+                    values = tuple(option_values(option))
+                    matches.setdefault((key, _value_keys(values)), (smiles, values, option))
         if not matches:
             continue
-        (smiles, values), status = next(iter(matches.items()))
+        smiles, values, option = next(iter(matches.values()))
+        status = sub_definition_status(item, option, smiles)
         if len(matches) != 1:
             status = "ambiguous"
         if status != "verified":
@@ -473,16 +529,17 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
             if not parent:
                 continue
             matches = [(index, sources) for index in range(len(parent["variables"]))
-                       if original_smiles in (sources := sub_definition_sources(parent, index))]
+                       if source_alias((sources := sub_definition_sources(parent, index)), original_smiles)]
             if len(matches) != 1:
                 raise ValueError("请从父定义中的一个明确子变量取值继续拆分。")
             (parent_index, site_frags), = matches
             site = parent["site"]
         else:
             site_frags = site_fragments_in_group(group, site)
-        if original_smiles in site_frags:
+        if alias := source_alias(site_frags, original_smiles):
+            original_smiles = alias
             if not group_name and not parent_id and any(
-                other is not group and original_smiles in site_fragments_in_group(other, site)
+                other is not group and source_alias(site_fragments_in_group(other, site), original_smiles)
                 for other in rules["groups"]
             ):
                 raise ValueError("多个通式使用此片段，请指定要拆分的通式。")
@@ -497,12 +554,12 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
     existing = [item for item in all_at_site if item.get("parent_id") == parent_id
                 and item.get("parent_index") == parent_index]
     already_covered = {
-        frag["smiles"]
+        term_key(frag["smiles"])
         for item in existing
         for opt in item["options"]
         for frag in opt["fragments"]
     }
-    if original_smiles in already_covered:
+    if term_key(original_smiles) in already_covered:
         raise ValueError("该片段已被现有的子 R 位拆分覆盖，请先撤销对应拆分后再重新拆。")
 
     offset = sum(len(item["variables"]) for item in all_at_site)
@@ -542,7 +599,7 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
             checkpoint()
             if monotonic() >= deadline:
                 raise TimeoutError
-        if smiles in already_covered:
+        if term_key(smiles) in already_covered:
             continue
         try:
             branches = match_fragment_to_template(smiles, scaffold, sub_count, _compiled=compiled,
@@ -594,7 +651,8 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
         per_variable_values.append({"name": var_name, "values": seen})
 
     matched_molecules = {identifier for row in matched_fragments for identifier in row["input_ids"]}
-    total_available = len(site_frags) - len(already_covered & set(site_frags))
+    covered_count = len(already_covered & {term_key(s) for s in site_frags})
+    total_available = len(site_frags) - covered_count
     conflicts = []
     if changes:
         existing = dict(variable_locations(target_group))
@@ -616,7 +674,7 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
         "matched_molecule_count": len(matched_molecules),
         "total_site_fragments": len(site_frags),
         "unmatched_count": max(0, total_available - len(matched_fragments)),
-        "already_covered_count": len(already_covered & set(site_frags)),
+        "already_covered_count": covered_count,
     }
 
 
@@ -643,12 +701,13 @@ def prune_group_sub_definitions(group):
             present = sub_definition_sources(parent, parent_index)
         else:
             present = site_fragments_in_group(group, site)
+        present = {term_key(s): ids for s, ids in present.items()}
         updated_options = []
         for option in item["options"]:
             remaining_frags = [
-                {"smiles": frag["smiles"], "input_ids": present[frag["smiles"]]}
+                {"smiles": frag["smiles"], "input_ids": present[term_key(frag["smiles"])]}
                 for frag in option["fragments"]
-                if frag["smiles"] in present
+                if term_key(frag["smiles"]) in present
                 and (not parent_id or sub_definition_option_matches(item, option, frag["smiles"]))
             ]
             if remaining_frags:
@@ -663,7 +722,7 @@ def prune_group_sub_definitions(group):
             for name in item["variables"]
         ]
         rebuilt = named_sub_definition(
-            group["name"], site, item["scaffold"], updated_options,
+            group["name"], site, item["scaffold"], merge_split_sources(updated_options),
             offset=offsets[site], definition_id=item.get("id"),
             display_mode=item.get("display_mode", "independent"),
             custom_variables=custom,

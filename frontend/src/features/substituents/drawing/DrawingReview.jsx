@@ -9,12 +9,13 @@ const status = {automatic:'自动匹配',selected:'按选择采用',undecided:'�
   excluded:'本图排除',held:'暂不采用',undo:'撤回拆分示例',invalid:'导入异常',unmatched:'暂未匹配'}
 
 // Keep exceptions distinct, including their reasons and original identifiers.
-function MatchBreakdown({rows}) {
+function MatchBreakdown({rows,unspecified,preserved}) {
   const groups=new Map()
   for(const row of rows){
     const label=[status[row.status]||row.status,row.retained.length?'沿用 '+row.retained.join('、'):'',
+      unspecified.has(row.id)?'未指定构型':'',preserved.has(row.id)?'保留原构型':'',
       row.review?'核验有疑点':'',row.reason?.split('、').map(k=>issueName[k]||k).join('、')].filter(Boolean).join(' · ')
-    if(!groups.has(label))groups.set(label,{ids:[],normal:['automatic','selected'].includes(row.status)&&!row.review&&!row.reason})
+    if(!groups.has(label))groups.set(label,{ids:[],normal:['automatic','selected'].includes(row.status)&&!row.review&&!row.reason&&!unspecified.has(row.id)})
     groups.get(label).ids.push(row.id||'第 '+row.line+' 行')
   }
   return <div className="drawing-breakdown">
@@ -55,13 +56,34 @@ export function FormulaImpact({view}){
   </div>
 }
 
+const checkNames = {
+  inputs: '输入', variables: '变量', reconstruction: '逐号还原',
+  assignments: '归属', fragments: '片段', scope: '正文范围',
+}
+
+function ScopeCheck({ plan }) {
+  const failed = Object.entries(plan.checks || {}).filter(([, passed]) => !passed)
+  if (plan.scope_complete && plan.checks?.scope) return <span>范围已核完 · 通过</span>
+  return (
+    <details>
+      <summary className="drawing-risk">{plan.scope_complete ? '范围已核完 · 有差异' : '范围未核完'}</summary>
+      <p>未通过项 · {failed.map(([key]) => checkNames[key] || key).join('、') || '正文范围'}</p>
+      {plan.scope_complete ? (
+        <p>{plan.extra_count ? '发现清单外结构 ' + plan.extra_count + ' 个。' : ''}请核对缺失编号、输入异常和组合限定。</p>
+      ) : <p>覆盖数只计算已列输入，不能证明全部组合已核完。</p>}
+    </details>
+  )
+}
+
 export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
   if (!summary) return null
   const {applied,total,verified,retained} = summary
   const held=new Set(heldBack)
   const rows=held.size?summary.rows.map(row=>row.status==='undecided'&&held.has(row.id)
     ? {...row,status:'held'}:row):summary.rows
-  const flagged=rows.filter(r=>r.review).length
+  const unspecified = new Set(summary.unspecified_stereo_ids || [])
+  const preserved = new Set(summary.retained_chirality_ids || [])
+  const flagged=rows.filter(r=>r.review || unspecified.has(r.id)).length
   const counts=new Map()
   const retainedUnmatched=rows.filter(r=>r.status==='unmatched'&&r.retained.length).length
   const otherRetained=retained-retainedUnmatched
@@ -71,7 +93,8 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
   return <>
     {!!summary.fragment_picks?.length&&<p>按完整片段选择 {summary.fragment_picks.length} 种，共采用 {new Set(summary.fragment_picks.flatMap(p=>p.ids)).size} 条。</p>}
     {plan&&<FormulaImpact view={plan.formula_view}/>}
-    {!!summary.retained_chirality&&<p className="ws-scope-note">通式未限定的手性已按原分子保留，共 {summary.retained_chirality} 条。</p>}
+    {!!summary.retained_chirality&&<p className="ws-scope-note">通式未限定的手性已按原分子保留，共 {summary.retained_chirality} 条{summary.retained_chirality_ids&&' · '+summary.retained_chirality_ids.join('、')}</p>}
+    {!!summary.unspecified_stereo_ids?.length&&<p className="drawing-risk">输入未指定构型 {summary.unspecified_stereo_ids.length} 条 · {summary.unspecified_stereo_ids.join('、')}。请核对原表。保存后，只有不含其他问题的编号可单独跳过构型提醒。</p>}
     {!!summary.position_groups?.length&&<details className="drawing-summary">
       <summary>实际连接位置 · 按 {summary.position_groups.length} 张具体图保存</summary>
       {summary.position_groups.map(g=><div key={g.name} className="attachment-summary">
@@ -83,6 +106,7 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
       <span>本图拟采用 <b>{applied} / {total}</b></span>
       <span>整稿还原 <b>{verified} / {total}</b></span>
       <span>系统正文覆盖 <b>{plan.scope_covered??'—'} / {total}</b></span>
+      <ScopeCheck plan={plan}/>
     </div>}
     {plan&&<div className="drawing-disposition" aria-label="本次去向">
       <span>原稿沿用 {retained} 条</span>
@@ -112,7 +136,7 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
         const ids=Object.keys(summary.batch_sources).filter(id=>summary.batch_sources[id]===title)
         return <p key={title}><strong>{title}（{ids.length} 条）</strong> {ids.join('、')}</p>
       })}
-      <MatchBreakdown rows={rows}/>
+      <MatchBreakdown rows={rows} unspecified={unspecified} preserved={preserved}/>
     </details>
   </>
 }
@@ -147,6 +171,7 @@ export function PositionChoices({positions,position,onChange,matching,individual
         {position?<button type="button" className="text-button" onClick={()=>onChange('')}>取消批量选择</button>
           :<span>也可在下方逐类核对</span>}
       </div>
+      {position&&<p>本轮位置批选编号 {menu.find(p=>p.id===position)?.ids.join('、')||'无'}。撤销的片段不会自动补入。</p>}
       <div className="drawing-position-options">
         {menu.map(p=>{
           const parts=/^(.+?)（(.+)）$/.exec(p.title)

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../../services/api'
+import { sameChoices } from './drawingSelection'
 import { prepareAI, previewRequest } from '../../../services/aiPreview'
 import { pending, poll, readJob } from '../../../services/workspaceRequests'
 import { atomChoices, atomText, groupAtoms } from './drawingInput'
@@ -51,6 +52,16 @@ export function useDrawingScratch({path,expectedHead,mode,busy,setBusy,setError,
     try {
       const saved=await api(draftUrl(path,mode),{method:'POST',signal:controller.signal,body:{...draft,previous_token:scratch.token}})
       if (controller.signal.aborted) return
+      const invalid='无法核实暂存回执，当前选择仍在窗口中。请核对暂存后再退出。'
+      if(typeof saved?.token!=='string'||!/^[a-f0-9]{32}$/.test(saved.token)||saved.token===scratch.token){
+        throw new Error(invalid)
+      }
+      const current=await api(draftUrl(path,mode),{signal:controller.signal,cache:'no-store'})
+      if(controller.signal.aborted)return
+      const stored=current?.draft
+      if(current?.token!==saved.token||stored?.expected_head!==draft.expected_head||
+          stored?.job_id!==draft.job_id||stored?.instruction!==draft.instruction||
+          !sameChoices(stored,draft))throw new Error(invalid)
       // Only show counts for this exact scratch. Do not persist structures or choices here.
       try{
         sessionStorage.setItem('drawing-counts:'+draftUrl(path,mode),JSON.stringify({token:saved.token,waiting:state.waiting,count:state.selectedCount}))

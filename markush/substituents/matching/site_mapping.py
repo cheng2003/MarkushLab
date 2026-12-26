@@ -1,7 +1,6 @@
 """Prove full graph and port correspondence before transferring human choices."""
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from copy import deepcopy
 from dataclasses import dataclass
 
 from rdkit import Chem
@@ -11,7 +10,7 @@ from markush.chemistry import (ATOM_VARIABLE, ELEMENT_VALUES, LINKED_R_VALUE, at
                         draft_attachment_atoms, labels, linked_r_layout, molecule, rebuild, validate_core_components)
 from markush.contracts import SubDefinition
 from markush.substituents.fragments.split import (site_fragments_in_group, named_sub_definition, sub_definition_sources,
-                             sub_definition_status, sub_variable_name)
+                             merge_split_sources, sub_definition_status, sub_variable_name)
 from markush.revisions.mutations import combo_key, remap_ports, term_key
 from markush.chem.term_semantics import absent_site
 
@@ -315,14 +314,16 @@ def verified_relabeling(before, after):
 
 def _moved_options(old, new, original, updated, mapping):
     """Only root fragments use external site numbers. Template and nested ports are local."""
-    options = deepcopy(old["options"])
+    options = merge_split_sources(old["options"], verify_ids=True)
+    sources = {term_key(text): sorted(ids) for text, ids in original.items()}
     candidates = defaultdict(list)
     for text in updated:
         candidates[term_key(text)].append(text)
     for option in options:
         for fragment in option["fragments"]:
             text = fragment["smiles"]
-            if text not in original or sorted(fragment.get("input_ids", ())) != sorted(original[text]):
+            ids = sources.get(term_key(text))
+            if ids is None or fragment["input_ids"] != ids:
                 return None
             if sub_definition_status(old, option, text) != "verified":
                 return None
@@ -330,12 +331,12 @@ def _moved_options(old, new, original, updated, mapping):
                 mapped = remap_terms([text], mapping)
                 if not mapped:
                     return None
-                matches = candidates[term_key(mapped[0])]
-                if len(matches) != 1:
-                    return None
-                fragment["smiles"] = matches[0]
-            target = fragment["smiles"]
-            if target not in updated or sorted(updated[target]) != sorted(original[text]):
+                text = mapped[0]
+            matches = candidates[term_key(text)]
+            if len(matches) != 1:
+                return None
+            target = fragment["smiles"] = matches[0]
+            if sorted(updated[target]) != ids:
                 return None
             if sub_definition_status(new, option, target) != "verified":
                 return None

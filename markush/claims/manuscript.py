@@ -17,6 +17,7 @@ from .outline import stage1_draft
 from .definitions import preferred_l3_sentence
 from .body import stage1_claim_body
 from .generalization import generalize_rules, load_rule_config
+from .generalization_rules import read_rule_state
 from markush.workspace_advice import can_advise, request_advice
 from markush.storage import saved_manuscript, audit, decode, encode, fingerprint, now
 from .upper_layering import complete_definitions, upper_candidates
@@ -381,24 +382,32 @@ def install_manuscript(api, edits, current, access, scoped, word_attachment):
     def current_row(db, project, revision, user):
         return current_base(db, project, revision, user, access, scoped, "稿件版本已变化，请重新读取。")
 
-    def read(project, revision, user, body=None):
-        with store.connection() as db:
-            db.execute("BEGIN")
-            row = current_row(db, project, revision, user)
-            batch = row["batch_id"]
-            records, rules, checked, decisions = read_review_basis(db, project, revision, row, edits.assessments, scoped)
-            serial, saved = saved_manuscript(db, project, batch, revision)
-            history = db.execute("""SELECT serial,created FROM workspace_manuscripts
-                WHERE project_id=? AND batch_id=? AND revision_id=? ORDER BY serial DESC LIMIT 25""",
-                                 (project, batch, revision)).fetchall()
+    def snapshot(db, project, revision, user):
+        row = current_row(db, project, revision, user)
+        batch = row["batch_id"]
+        records, rules, checked, decisions = read_review_basis(db, project, revision, row, edits.assessments, scoped)
+        serial, saved = saved_manuscript(db, project, batch, revision)
+        history = db.execute("""SELECT serial,created FROM workspace_manuscripts
+            WHERE project_id=? AND batch_id=? AND revision_id=? ORDER BY serial DESC LIMIT 25""",
+                             (project, batch, revision)).fetchall()
+        return row, batch, records, rules, checked, decisions, serial, saved, history, read_rule_state(db)[0]
+
+    def present(revision, state, body=None):
+        row, batch, records, rules, checked, decisions, serial, saved, history, config = state
         data = bound_review(records, rules, checked, decisions)
-        view = projection(data, rules, checked, load_rule_config(store.root))
+        view = projection(data, rules, checked, config)
         view.update(history=[dict(item) for item in history], batch=batch, reviewed=bool(row["reviewed_at"]))
         compose(view, revision, serial, saved)
         assess_final(view, set(checked.get("draft_scope", {}).get("covered_ids", [])))
         if body is not None and body.digest != view["digest"]:
             raise HTTPException(409, "结构、核验或文字内容已有更新，请重新载入后再操作。")
         return view, saved
+
+    def read(project, revision, user, body=None):
+        with store.connection() as db:
+            db.execute("BEGIN")
+            state = snapshot(db, project, revision, user)
+        return present(revision, state, body)
 
     def verify(db, project, revision, user, view, writing=False):
         current_version = current_row(db, project, revision, user)
@@ -416,7 +425,9 @@ def install_manuscript(api, edits, current, access, scoped, word_attachment):
             db.execute("""INSERT INTO workspace_manuscripts(project_id,batch_id,revision_id,actor,created,edits)
                           VALUES(?,?,?,?,?,?)""", (project, view["batch"], revision, user["id"], now(), encode(updated)))
             audit(db, project, user["id"], action, revision)
-        return read(project, revision, user)[0]
+            # Freeze this write's own serial, history and basis before another writer can move the head.
+            state = snapshot(db, project, revision, user)
+        return present(revision, state)[0]
 
     @api.get(base)
     def manuscript(project: str, revision: str, user=Depends(current)):

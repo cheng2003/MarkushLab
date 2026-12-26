@@ -229,6 +229,7 @@ def _limits(records, deep):
 
 def _limited(trace):
     return bool(trace.get("deadline") or trace.get("scaffold_timeout") or trace.get("truncated")
+                or trace.get("calculation_failed")
                 or trace.get("shortlist_skipped") or trace.get("merge_limited")
                 or any(trace.get("network", {}).get(k) for k in ("timeout", "truncated", "skipped_size"))
                 or any(trace.get("rescue", {}).get(k) for k in (
@@ -437,6 +438,8 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
     top_deadline = min(deadline, start + budget * (.12 if preview else .36))
     for kind, group, alignment in discover_topologies(records, deadline=top_deadline, deep=deep, trace=topology):
         collect(kind, checked_total_candidate(records, group, alignment))
+    if topology.get("calculation_failed"):
+        trace["calculation_failed"] = trace.get("calculation_failed", 0) + topology["calculation_failed"]
     trace["topology_ms"] = round(1000 * (monotonic() - start))
     # Once a large series has a full, position-checked topology, keep a
     # separate comparison window for the original search. Do not spend the
@@ -472,7 +475,7 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
             ordered.sort(key=lambda pair: pair[1]["group"]["core"] != direct["group"]["core"])
         choices = [{"kind": kind, **item} for kind, item in ordered[:4]]
         trace.update(exact_candidates=len(pool), elapsed_ms=round((monotonic()-start)*1000))
-        trace["limited"] = _limited(trace) or bool(trace.get("calculation_failed"))
+        trace["limited"] = _limited(trace)
         best = choices[0] if choices else direct
         others = [dict(kind=c["kind"], groups=[c["group"]], alignment=c["alignment"])
                   for c in choices[1:]]
@@ -618,9 +621,11 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
                 designs.insert(0, fallback)
         except (ValueError, RuntimeError):
             trace["audit_failed"] = trace.get("audit_failed", 0) + 1
+    if failures := trace.get("merge_rejections", {}).get("calculation_failed"):
+        trace["calculation_failed"] = trace.get("calculation_failed", 0) + failures
     if trace.get("audit_failed") or trace.get("merge_failed"):
         trace["calculation_failed"] = trace.get("calculation_failed", 0) + 1
-    trace["limited"] = _limited(trace) or bool(trace.get("calculation_failed"))
+    trace["limited"] = _limited(trace)
     trace["elapsed_ms"] = round((monotonic()-start)*1000)
     if not audited and trace["limited"]:
         best = {"status": "search_limited", "message": "部分搜索尚未完成。可继续深度分析，或从代表分子指定母核。"}

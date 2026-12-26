@@ -15,7 +15,7 @@ from markush.revisions.decisions import check_plan_constraints
 from markush.revisions.mutations import combo_key
 from markush.infrastructure.serialization import decode, digest as digest, encode
 from .ownership import (
-    changed_selections, compare_candidates, eligible as _eligible, excluded_drawings, fold_assignments, for_drawing as _for_drawing,
+    adjacent_redraw_changes, changed_selections, compare_candidates, eligible as _eligible, excluded_drawings, fold_assignments, for_drawing as _for_drawing,
     history_protection as history_protection, matching_assignments as matching_assignments,
     merge_assignments as _merge, same_formula as same_formula,
 )
@@ -486,6 +486,7 @@ def drawing_summary(records, trial, groups, applied, manual, excluded, undo, out
     pending = {p["id"]:p for p in trial["pending"]}
     unresolved = {key: family for family in trial["families"] for key in family["ids"]}
     concerns = {i.get("id") for i in outcome["validation"]["issues"]}
+    unspecified = [r["id"] for r in records if "unspecified_stereo" in r.get("warnings", ()) and not r["problems"]]
     rows = []
     for r in records:
         key = r["id"]
@@ -504,9 +505,11 @@ def drawing_summary(records, trial, groups, applied, manual, excluded, undo, out
         rows.append(dict(line=r["line"], id=key, status=status, retained=retained,
                          review=key in concerns, reason="、".join(r["problems"]) or detail.get("reason", ""),
                          code=detail.get("code"), choices=detail.get("options", 0)))
-    retained_centers = len(set(applied).intersection(outcome.get("input_chirality", {})))
+    retained_centers = [key for key in applied if key in outcome.get("input_chirality", {})]
     return dict(total=len(rows), applied=len(applied), verified=len(outcome["verified_ids"]),
-                **({"retained_chirality": retained_centers} if retained_centers else {}),
+                **({"retained_chirality": len(retained_centers), "retained_chirality_ids": retained_centers}
+                   if retained_centers else {}),
+                **({"unspecified_stereo_ids": unspecified} if unspecified else {}),
                 formula=drawing_key(trial),
                 retained=sum(bool(r["retained"]) for r in rows), rows=rows)
 
@@ -592,7 +595,11 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     summary = summarize_change(previous,draft,prior,outcome,len(records),force=True,records=records)
     summary["drawing_summary"] = outcome["drawing_summary"] = drawing_summary(
         records, trial, groups, applied, manual, excluded, undo, outcome)
-    if differences := changed_selections(trial, body.selections):
+    differences = changed_selections(trial, body.selections)
+    if targets is None:
+        automatic = {k: v for k, v in applied.items() if k not in manual}
+        differences.extend(adjacent_redraw_changes(previous["groups"], formula, rows, automatic))
+    if differences:
         summary["drawing_summary"]["ownership_changes"] = differences
         summary["requires_confirmation"] = True
         summary["risks"].append("已选切口与原稿不同，请逐号核对原子和连接位置。")

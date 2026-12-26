@@ -7,6 +7,7 @@ from rdkit import Chem
 
 from markush.chemistry import LINKED_R_VALUE, core_site_labels, fragment_endpoint_order, molecule
 from markush.substituents.notation import fragment_sites
+from markush.revisions.mutations import combo_key
 from .definitions import FRAGMENT_REFERENCE, claim_display_parts
 from .review_policy import option_values
 
@@ -114,11 +115,13 @@ class FragmentSources:
         for number, reference, group, matches in matched_formulas:
             group_site_names = {str(k): v for k, v in core_site_labels(group["core"]).items()}
             assignments = defaultdict(list)
+            written = defaultdict(list)
+            for combo in matches:
+                written[combo_key(combo)].append(combo)
             for identifier, combo in group["assignments"].items():
-                key = tuple(sorted(combo))
-                if key in matches:
+                for key in written.get(combo_key(combo), ()):
                     assignments[key].append(identifier)
-                    for part in combo:
+                    for part in key:
                         value = match[2] if (match := LINKED_R_VALUE.fullmatch(part)) else part
                         self.fragment_inputs[value][identifier] = None
                         linked_site = int(match[1][1:]) if match else None
@@ -132,7 +135,7 @@ class FragmentSources:
             for combo, clause in matches.items():
                 by_clause[clause].extend(assignments.get(combo, ()))
             inputs.extend(
-                (str(number), reference["label"], clause, "、".join(identifiers))
+                (str(number), reference["label"], clause, "、".join(dict.fromkeys(identifiers)))
                 for clause, identifiers in by_clause.items()
                 if identifiers
             )

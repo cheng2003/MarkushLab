@@ -76,7 +76,7 @@ def missing_fragment(row):
     if is_confirmed(row):
         updated["fragment_review_only"] = row["status"] == "verified"
         updated["status"] = "review"
-        updated.pop("stereo_only", None)
+    updated.pop("stereo_only", None)
     return updated
 
 

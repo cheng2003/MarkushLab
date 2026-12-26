@@ -56,6 +56,11 @@ def test_full_and_hydrogen_cases_keep_all_children_and_rebuild_per_input():
         assert definition["fragment"] == group["assignments"][row["id"]][0]
         assert len(definition["values"]) == VARIABLE_COUNT
         assert {item["name"] for item in definition["values"]} == set(preview["variables"])
+        occupied = set(range(7)) if row["id"] == "A" else {0, 2, 4, 5}
+        assert {v["name"]: (v["kind"], v["value"]) for v in definition["values"]} == {
+            "R9" + letter: (("fragment", f"F[*:{i+2}]") if i in occupied else ("hydrogen", None))
+            for i, letter in enumerate("abcdefg")
+        }
         assert rebuild(CORE, group["assignments"][row["id"]]) == row["key"]
 
     hydrogen = next(row for row in rows if row["id"] == "B")

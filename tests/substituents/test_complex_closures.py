@@ -85,6 +85,9 @@ def test_saved_columns_and_word_match_each_source_after_deduplication(lab):
     column, = snapshot["variables"]
     assert column["joint"] and len(column["values"]) == len(set(keys))
     assert sum(len(item["ids"]) for item in column["values"]) == len(originals)
+    expected = [(i + 1, f"{i:03}") for i in range(1, len(originals) + 1)]
+    assert sorted((row["line"], row["id"]) for row in snapshot["rows"]) == expected
+    assert sorted(pair for item in column["values"] for pair in zip(item["lines"], item["ids"], strict=True)) == expected
     for actual in [False, True]:
         response = client.post(url + "variables/word", json=dict(
             digest=snapshot["digest"], variables=[column["key"]], actual=actual, editable=True))

@@ -86,3 +86,32 @@ def test_disconnected_preview_sets_its_own_signal():
         with pytest.raises(ai_preview.PreviewCancelled):
             ai_preview.checkpoint()
     ai_preview.checkpoint()
+
+
+@pytest.mark.parametrize("name", ["integration", "chemistry", "writing", "delivery"])
+def test_preview_belongs_to_configured_cookie(tmp_path, name):
+    from fastapi.testclient import TestClient
+    from markush.app import create_app
+    from markush.storage import digest
+    from tests.support.workflow import HEADERS, good
+
+    cookie = f"markush_{name}_session"
+    app = create_app(tmp_path, run_worker=False, session_cookie=cookie)
+    with TestClient(app, headers=HEADERS) as client:
+        actor = app.state.store.add_user("writer", PASSWORD)
+        login(client, "writer")
+        token = "a"*32
+        url = "/api/ai/previews/"+token
+        key = (actor, digest(client.cookies[cookie].encode()), token)
+        preview = app.state.ai_previews[key] = ai_preview.Preview(stage="waiting")
+        client.cookies.set(COOKIE, "unrelated")
+        assert good(client.get(url))["stage"] == "waiting"
+        login(client, "writer")
+        assert good(client.get(url))["stage"] == "idle"
+        good(client.post(url+"/cancel"))
+        assert not preview.stopped.is_set()
+        current = ai_preview.Preview(stage="waiting")
+        app.state.ai_previews[actor, digest(client.cookies[cookie].encode()), token] = current
+        client.cookies.set(COOKIE, "changed")
+        good(client.post(url+"/cancel"))
+        assert current.stopped.is_set() and not preview.stopped.is_set()

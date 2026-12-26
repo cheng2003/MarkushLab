@@ -11,8 +11,17 @@ _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _CONTAINERS = {_W+t for t in ("body", "tbl", "tr", "tc", "p")}
 
 
+_HIDDEN = {_W + tag for tag in ("vanish", "webHidden", "specVanish")}
+
+
+def require_visible(node):
+    if node.tag in _HIDDEN and node.get(_W + "val", "1") not in {"0", "false", "off"}:
+        raise ValueError("Word 正文含有隐藏内容。")
+
+
 def _manifest(root, image):
     def visit(node):
+        require_visible(node)
         if node.tag in _CONTAINERS:
             yield (node.tag, "begin")
         if node.tag == _W+"t":

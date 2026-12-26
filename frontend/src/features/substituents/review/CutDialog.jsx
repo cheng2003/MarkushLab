@@ -8,7 +8,7 @@ import ChemicalAdvice,{Description} from '../../formulas/design/ChemicalAdvice'
 
 import {BondLayer,palette} from '../drawing/CutDiagram'
 
-export default function CutDialog({workspace,row,column,onClose}) {
+export default function CutDialog({fragmentSets,workspace,row,column,onClose}) {
   const {root,state:{version}}=workspace
   const revision=version.revision.id
   const path=root+'/revisions/'+revision+'/workspace/cuts'
@@ -33,6 +33,13 @@ export default function CutDialog({workspace,row,column,onClose}) {
     return loadPreview('正在逐条还原并检查影响…',()=>api(path+'/preview',{
       method:'POST',body:{line,group,slot,bond:cut.bond,additional:extra.map(c=>c.bond),scope,basis:catalog.basis},
     }),setPlan)
+  }
+  const origins=new Map()
+  for(const fragment of fragmentSets||[]){
+    if(!fragment.keys.includes(column.key))continue
+    for(const entry of fragment.plans)for(const source of entry.sources){
+      if(source.origin)origins.set(source.id,source.origin)
+    }
   }
   const save=()=>commit(plan.preview_id,'正在创建新版本…',()=>setPlan(null))
   const matches=catalog?.choices.filter(c=>c.goals.includes(goal))||[]
@@ -90,7 +97,7 @@ export default function CutDialog({workspace,row,column,onClose}) {
             ['group','当前通式全部编号'],['all','跨全部通式检查同名变量']].map(([key,label])=>
             <label key={key}><input type="radio" name="ws-scope" checked={scope===key} disabled={!!busy}
               onChange={()=>{setScope(key);setPlan(null);setError('')}}/>{label}</label>)}
-          <p>跳过已锁定分子。{scope==='all'?'逐图核对同名位置、切分与还原。':'仅限当前通式。'}{['all','group'].includes(scope)&&'优先匹配示范近端，其他片段仅在切法唯一时纳入。'}</p>
+          <p>已锁定的分子保持不变。其他已有确认记录的编号（含批选）也会跳过，可单独调整。{scope==='all'?'逐图核对同名位置、切分与还原。':'仅限当前通式。'}{['all','group'].includes(scope)&&'优先匹配示范近端，其他片段仅在切法唯一时纳入。'}</p>
           {!multi&&matches.length>0&&<ChemicalAdvice key={goal} enabled={catalog.agent} path={path} busy={busy} setBusy={setBusy}
             target={{line,group,slot,goal}} basis={catalog.basis}
             options={catalog.choices.map((c,i)=>({id:c.bond,label:'切分位置 '+(i+1)}))}
@@ -101,7 +108,8 @@ export default function CutDialog({workspace,row,column,onClose}) {
               <p>{plan.changes.map(c=>c.id).join('、')}</p></details>:<p>调整编号 {plan.changes.map(c=>c.id).join('、')}</p>}
             {plan.fork&&<p className="v2-warn">为保留其他分子的原有切分位置，所选编号将另建一组通式。</p>}
             {plan.skipped.length>0&&<details open className="ws-skipped"><summary>跳过原因</summary>
-              {plan.skipped.map(s=><p key={(s.group||group)+s.id}>{s.group&&s.group+' · '}{s.id} · {s.reason}</p>)}</details>}
+              {plan.skipped.map(s=><p key={(s.group||group)+s.id}>{s.group&&s.group+' · '}{s.id} · {s.reason}
+                {(!s.group||s.group===group)&&origins.has(s.id)&&' · 原稿来源为'+origins.get(s.id)}</p>)}</details>}
             <details><summary>调整后的通式和逐条取值</summary>
               {plan.applied.map(a=><div key={a.name}><strong>{a.name} · {a.count} 条</strong><Mol smiles={a.core} alt="调整后的通式"/></div>)}
               {plan.changes.map(c=><div key={c.id} className="ws-change"><b>{c.id}</b>

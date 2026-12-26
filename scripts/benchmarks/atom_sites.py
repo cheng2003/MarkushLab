@@ -2,7 +2,6 @@
 import argparse
 import csv
 import hashlib
-import importlib.util
 import io
 import json
 from pathlib import Path
@@ -11,6 +10,7 @@ from time import monotonic
 from rdkit import Chem, rdBase
 
 from markush import chemistry
+from scripts.benchmarks.baseline import engine_for
 
 
 # Each case is a separate input batch. Validation uses different ring systems
@@ -141,12 +141,8 @@ def main():
     if options.freeze:
         freeze(options.directory)
     if options.output:
-        module = chemistry
-        if options.module:
-            spec = importlib.util.spec_from_file_location("baseline_chemistry", options.module)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-        measure(options.directory, options.split, module, options.output)
+        with engine_for(options.module) as module:
+            measure(options.directory, options.split, module, options.output)
 
 
 if __name__ == "__main__":

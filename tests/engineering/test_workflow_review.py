@@ -141,3 +141,50 @@ def test_cannot_drop_extra_blocker_on_check_or_repair(tmp_path):
         cr.inspect(tmp_path)
     with pytest.raises(ValueError, match="Unexpected"):
         cr.request(dict(req, head="d" * 40), req["authors"], cr.inspect(tmp_path))
+
+
+@pytest.mark.parametrize("damage", ["missing", "rewritten", "lost-key", "cycle", "stale-base"])
+def test_repair_replays_original_rounds(tmp_path, monkeypatch, damage):
+    import json
+
+    old, reports = example()
+    reports["business"]["findings"] = [ISSUE]
+    initial = tmp_path / "first"
+    initial.mkdir()
+    for name, data in {"request": old, **reports}.items():
+        (initial / (name + ".json")).write_text(json.dumps(data), encoding="utf8")
+    plan = dict(old, head="c" * 40)
+    monkeypatch.setattr(cr.workflow, "plan", lambda base: plan)
+    monkeypatch.setattr(cr.workflow, "ready", lambda p: None)
+    monkeypatch.setattr(cr.workflow, "git", lambda *args: "scripts/reviews.py" if args[0] == "diff" else "")
+    current = tmp_path / "repair"
+    monkeypatch.setattr("sys.argv", [
+        "reviews", "prepare", str(current), "--base", old["base"], "--authors", "repairer",
+        "--previous", str(initial),
+    ])
+    cr.main()
+    req = cr.read(current / "request.json")
+
+    def write():
+        (current / "request.json").write_text(json.dumps(req), encoding="utf8")
+        for role, report in reports.items():
+            retest = [dict(key="lock", fix="preserve", evidence="012")] if role in req["pending"] else []
+            data = dict(report, head=plan["head"], request=cr.identity(req), findings=[], rechecks=retest)
+            (current / (role + ".json")).write_text(json.dumps(data), encoding="utf8")
+
+    write()
+    assert cr.inspect(current, plan)["passed"]
+    source = initial / "business.json"
+    if damage == "missing":
+        source.unlink()
+    elif damage == "rewritten":
+        source.write_text(json.dumps(dict(reports["business"], evidence="changed")), encoding="utf8")
+    elif damage == "lost-key":
+        req["pending"] = {}
+    elif damage == "cycle":
+        req["previous_folder"] = "."
+    else:
+        req["base"] = "f" * 40
+    write()
+    with pytest.raises(ValueError):
+        cr.inspect(current)

@@ -78,6 +78,10 @@ class LayeringGateway:
             raise ReviewConflict("本次分层授权已失效。")
         guard = {"before_send": before_send} if before_send else {}
         if provider == "workbuddy_api":
+            # Only the managed transport parses text. Injected gateways already
+            # return structured suggestions under the original two-argument API.
+            if self.request_suggestions is request_suggestions:
+                guard["allow_guidance"] = True
             response = self.request_suggestions(prompt, store.root, **guard)
         elif provider == "workbuddy_sdk":
             if deadline is None:

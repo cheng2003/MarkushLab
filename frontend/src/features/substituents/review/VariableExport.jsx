@@ -1,12 +1,24 @@
 import FragmentEvidence from './FragmentEvidence'
 import { downloadWordFile } from '../../../services/wordDownload'
-import React,{useState} from 'react'
+import React,{useEffect,useRef,useState} from 'react'
 import {Busy,Modal} from '../../../components/WorkbenchUi'
 
-export default function VariableExport({data,references,initial,current,path,onClose,skipped=0,actual=false}) {
+export default function VariableExport({choices,data,references,initial,current,path,onClose,skipped=0,actual=false}) {
   const {variables,rows,digest}=data
-  const [keys,setKeys]=useState(initial?[initial]:variables.map(v=>v.key))
-  const [editable,setEditable]=useState(true)
+  const scope=JSON.stringify([path,digest,initial,actual])
+  const prior=choices.get(scope)
+  const [keys,setKeys]=useState(prior?.keys??(initial?[initial]:variables.map(v=>v.key)))
+  const [editable,setEditable]=useState(prior?.editable??true)
+  const active=useRef(null)
+  useEffect(()=>()=>active.current?.abort(),[])
+  function close(){
+    if(active.current){
+      choices.set(scope,{keys,editable})
+      active.current.abort()
+    }else if(error)choices.set(scope,{keys,editable})
+    else choices.delete(scope)
+    onClose()
+  }
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const [notice,setNotice]=useState('')
@@ -16,19 +28,26 @@ export default function VariableExport({data,references,initial,current,path,onC
   const count=selected.reduce((n,col)=>n+col.values.length,0)
   const choose=next=>{setKeys(next);setError('');setNotice('')}
   async function download() {
+    if(active.current)return
+    const controller=new AbortController()
+    active.current=controller
     setError('');setNotice('');setBusy(true)
     try {
       const format=await downloadWordFile('/api'+path+'/word',{
-        body:{digest,variables:keys,editable,actual},
+        signal:controller.signal,body:{digest,variables:keys,editable,actual},
         filename:mode=>(actual?'具体取代基-':'取代基来源表-')+(selected.length===1?
           ((references.get(selected[0].group)||'式（I-1）')+'-'+selected[0].label).replace(/[\\/:*?"<>|]/g,'_'):selected.length+'个变量')+'-'+(mode==='chemdraw'?'ChemDraw':'图文')+'.docx',
         failure:'文件生成失败，请刷新后再试。',missingFormat:'无法确认导出格式。',
       })
+      if(controller.signal.aborted)return
       setNotice(format==='chemdraw'?'已生成含 ChemDraw 对象的 Word，请在桌面端核对可编辑性。':'已生成图文版 Word，结构图为图片。')
-    } catch(e) {setError(e.message)}
-    finally {setBusy(false)}
+    } catch(e) {if(!controller.signal.aborted)setError(e.message)}
+    finally {
+      active.current=null
+      if(!controller.signal.aborted)setBusy(false)
+    }
   }
-  return <Modal title={actual?'导出具体取代基':'导出取代基来源表'} pending={busy} onClose={()=>{if(!busy)onClose()}}>
+  return <Modal title={actual?'导出具体取代基':'导出取代基来源表'} pending={busy} onClose={close}>
     <div className="ws-export">
       {variables.length>1&&<div className="v2-row"><button className="text-button" disabled={busy}
         onClick={()=>choose(keys.length===variables.length?[]:variables.map(v=>v.key))}>
@@ -56,7 +75,8 @@ export default function VariableExport({data,references,initial,current,path,onC
       {error&&<p role="alert" className="field-error">{error}</p>}
       {notice&&<p role="status">{notice}</p>}
       <div className="modal-footer">
-        <button className="button secondary" disabled={busy} onClick={onClose}>返回核对</button>
+        <button className="button secondary" onClick={close}>返回核对</button>
+        {busy&&<small>返回或按 Esc 可停止等待，不接收后续文件。服务器可能仍在生成。</small>}
         <button className="button primary" disabled={!keys.length||busy} onClick={download}>
           {busy?<Busy>正在生成…</Busy>:(actual?'下载具体取代基 Word（':'下载来源表 Word（')+selected.length+' 个变量）'}</button>
       </div>

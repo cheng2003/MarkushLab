@@ -381,7 +381,17 @@ def test_editable_rules_json_regeneralize_and_split_by_mode_api(tmp_path, monkey
         texts = [b["text"] for b in regen["draft"]["body"] if b["kind"] == "text"]
         assert any("当R1经" in text for text in texts)
         assert any("C1-C8烷基" in text and "C1-C6酰氨基" in text for text in texts)
-        docx = Document(io.BytesIO(client.get(f"{upper}/{opinion_id}/word").content))
+        download = f"{upper}/{opinion_id}/word"
+        current_token = regen["upper"]["opinion_token"]
+        for edit in (False, True):
+            for suffix in ("", "&opinion_token=" + stale["opinion_token"],
+                           f"&opinion_token=other&opinion_token={current_token}"):
+                expired = client.get(f"{download}?chemdraw={edit}{suffix}")
+                assert expired.status_code == 409 and "刷新" in expired.json()["detail"]
+                assert "content-disposition" not in expired.headers
+        row = next(row for row in good(client.get(project))["opinions"] if row["id"] == opinion_id)
+        assert row["opinion_token"] == current_token
+        docx = Document(io.BytesIO(client.get(download, params={"opinion_token": current_token}).content))
         assert any("当R1经" in p.text for p in docx.paragraphs)
 
         app.state.store.add_user("outsider", PASSWORD)

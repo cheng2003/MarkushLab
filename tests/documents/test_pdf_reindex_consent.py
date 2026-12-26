@@ -663,3 +663,46 @@ def test_original_download_rechecks_access_and_removes_snapshot(lab, monkeypatch
     assert response.status_code == (404 if revoke else 200)
     assert len(snapshots) == 1 and not snapshots[0].parent.exists()
     assert lab.store.original(doc).read_bytes() == sample()
+
+
+@pytest.mark.parametrize("active", ["queued", "running"])
+def test_ai_read_busy_scope(lab, active):
+    doc = upload(lab, allow=False)
+    rebuild(lab.worker)
+    path = lab.project + f"/documents/{doc}/ai-read"
+
+    def request(page):
+        return lab.client.post(path, json={"pages": [page], "allow_external": True})
+
+    first = good(request(1))["job_id"]
+    if active == "running":
+        assert lab.worker._claim(True, False)
+    assert good(request(1))["job_id"] == first
+    assert request(2).status_code == 409
+    lab.store.add_user("peer", PASSWORD)
+    good(lab.client.put(lab.project + "/members", json={"username": "peer", "role": "editor"}))
+    login(lab.client, "peer")
+    assert request(1).status_code == 409
+    assert decode(job(lab.store, doc, "pdf_ai_ocr")["payload"])["pages"] == [1]
+    assert actions(lab.store, doc).count("document.ai_read") == 1
+    if active == "queued":
+        assert lab.worker.once(ocr=True)
+        assert lab.received == [1]
+
+
+def test_ai_read_requeue_has_no_stale_pages(lab, monkeypatch):
+    doc = upload(lab, allow=False)
+    rebuild(lab.worker)
+    path = lab.project + f"/documents/{doc}/ai-read"
+    for page in (1, 2):
+        good(lab.client.post(path, json={"pages": [page], "allow_external": True}))
+        assert job(lab.store, doc, "pdf_ai_ocr")["result"] is None
+        if page == 2:
+            monkeypatch.setattr(pdf_vision, "transcribe_pages", lambda *_a, **_kw: ({}, [2]))
+        assert lab.worker.once(ocr=True)
+        task = job(lab.store, doc, "pdf_ai_ocr")
+        if page == 1:
+            assert decode(task["result"])["llm_ocr_pages"] == [1]
+        else:
+            assert task["status"] == "failed" and task["result"] is None
+            assert decode(job(lab.store, doc)["result"])["llm_ocr_pages"] == [1]

@@ -205,3 +205,52 @@ def test_review_and_manuscript_keep_identical_sources_after_edit_and_rename(lab,
     updated = root+"/revisions/"+apply(client, base, preview)
     assert client.get(url).status_code == client.get(base+"/workspace/variables").status_code == 409
     assert compare(updated)["variables"][0]["label"] == "Ra"
+
+
+@pytest.mark.parametrize("intervene", ["edit", "head"])
+def test_receipt_identifies_committed_text_after_other_writer(request, monkeypatch, intervene):
+    from contextlib import contextmanager
+    from markush.storage import decode, encode
+
+    client, root, _ = request.getfixturevalue("lab")
+    url, view = manuscript(client, root)
+    store = client.app.state.store
+    original = store.connection
+    later = []
+
+    @contextmanager
+    def competing(write=False):
+        # Only intervene on this manuscript's INSERT. Background jobs also open write transactions.
+        inserted = []
+        with original(write=write) as db:
+            if write:
+                def trace(sql):
+                    if sql.lstrip().startswith("INSERT INTO workspace_manuscripts"):
+                        inserted.append(True)
+                db.set_trace_callback(trace)
+            yield db
+        if not inserted or later:
+            return
+        with original(write=True) as db:
+            row = db.execute("SELECT * FROM workspace_manuscripts ORDER BY serial DESC LIMIT 1").fetchone()
+            if not row:
+                return
+            later.append(row["serial"])
+            if intervene == "head":
+                db.execute("UPDATE projects SET head_id=NULL WHERE head_id=?", (view["revision"],))
+            else:
+                changes = decode(row["edits"])
+                changes[view["blocks"][0]["key"]]["text"] = "乙另一次修改"
+                db.execute("""INSERT INTO workspace_manuscripts(project_id,batch_id,revision_id,actor,created,edits)
+                              VALUES(?,?,?,?,?,?)""", (*[row[k] for k in ("project_id","batch_id","revision_id","actor","created")],encode(changes)))
+
+    monkeypatch.setattr(store, "connection", competing)
+    first = write(client, url, view, view["blocks"][0], text="甲" + view["blocks"][0]["text"])
+    assert later == [first["serial"]]
+    assert first["blocks"][0]["text"].startswith("甲")
+    assert first["history"][0]["serial"] == first["serial"]
+    retry = client.post(url+"/edit", json={"digest": view["digest"], "key": view["blocks"][0]["key"],
+                                           "action":"write","text":"重复"})
+    assert retry.status_code == 409
+    with original() as db:
+        assert db.execute("SELECT COUNT(*) FROM workspace_manuscripts").fetchone()[0] == 1 + int(intervene=="edit")

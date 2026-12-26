@@ -227,7 +227,10 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
   const complete=ready.whole==='ready'&&cut?.segments.every(s=>ready[cut.id+s.site]==='ready')
   const hasError=ready.whole==='failed'||cut?.segments.some(s=>ready[cut.id+s.site]==='failed')
   const ring=row.ring
-  const displayed=current==='available'?cut:prior
+  // A shared preview may belong to only part of this fragment's source list.
+  const participating=chosen?chosen.ids.includes(row.id):canPick&&ids.includes(row.id)
+  const displayed=current==='available'&&participating?cut:prior
+  const originalCut=!!displayed&&(displayed.id===row.saved||displayed.id===row.previous_cut)
   function sourceLabel(r){
     const state=sourceState(r,held)
     if(state!=='available')return reasons[state]
@@ -293,6 +296,7 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
           </button>
         })}
       </div>
+      <small>切口 {cut.id.slice(0,8)} · 代表编号 {ids[0]||row.id}</small>
       {all&&<small>原子编号对应上方完整片段，从 1 开始。可对照原分子核实方向。</small>}
       <small>{cut.preference===true?'符合已填写的偏好。':cut.preference===false?'与填写的偏好不同，请核对。':''}
         {cut.prior>0&&'原稿有 '+cut.prior+' 条相同选择。'}{cut.opens_ring&&'涉及环内切口，请确认方向。'}</small>
@@ -333,8 +337,8 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
       </details>
     </div>
     {compare&&<>
-      <div ref={original}><Source {...{item,row}} record={records.get(row.id)} cut={displayed} original={displayed===prior&&!!prior}/></div>
-      {prior&&prior.id!==cut?.id&&<><strong>{row.id} 原有归属 · 保持不变</strong>
+      <div ref={original}><Source {...{item,row}} record={records.get(row.id)} cut={displayed} original={originalCut}/></div>
+      {originalCut&&prior&&prior.id!==cut?.id&&<><strong>{row.id} 原有归属 · 保持不变</strong>
         <SegmentFigures item={item} cut={prior} layout={model.book.layout}/></>}
       {revisedSource(row,current)
         ? <p>{reasons[current]}。原图仅标出片段范围，请按编号核对本轮选择。</p>

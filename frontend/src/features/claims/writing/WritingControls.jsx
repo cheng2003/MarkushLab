@@ -13,7 +13,8 @@ export function VariableName({value}){
 export function ChangeText({desk,block,initial,onClose}){
   const temporary=JSON.stringify(['paragraph',desk.workspace.actor,desk.path,block.key,block.basis,desk.view.serial])
   const [draft]=useState(()=>stored(temporary,null))
-  const [text,setText]=useState(initial??draft??block.text)
+  const protectDraft=draft!=null&&draft!==block.text&&initial!=null&&draft!==initial
+  const [text,setText]=useState(protectDraft?draft:initial??draft??block.text)
   useEffect(()=>{remember(temporary,text)},[temporary,text])
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
@@ -32,6 +33,11 @@ export function ChangeText({desk,block,initial,onClose}){
       {block.conflict&&<><b>旧版人工文字</b><p className="wd-alert">{block.conflict.text}</p>
         <button className="text-button" onClick={()=>setText(block.conflict.text)}>复制旧文到编辑区</button></>}
       {draft!=null&&draft!==block.text&&initial==null&&<p>已恢复本标签页未提交的文字，仅保存段落后才用于导出。</p>}
+      {protectDraft&&<><b>上位范围草稿示例</b><p>{initial}</p>
+        <p>已保留本标签页未提交的文字。关闭窗口可取消插入。</p>
+        <button type="button" className="text-button" disabled={busy} onClick={()=>setText(initial)}>确认用示例替换编辑区</button>
+        <button type="button" className="text-button" disabled={busy} onClick={()=>setText(draft)}>恢复原未提交文字</button>
+      </>}
       <label>人工正文<textarea aria-label="人工正文" value={text} rows="5" maxLength={20000}
         onChange={e=>setText(e.target.value)} disabled={busy}/></label>
       <small>请保留变量名、实际取值和片段标记。文字编辑不改变结构，语义需人工核对。</small>

@@ -17,6 +17,7 @@ from markush.chemistry import (
     split_linked_r_values,
     validate_linked_r_values,
 )
+from markush.revisions.mutations import term_key
 from markush.claims.outline import allowed_combinations
 from markush.claims.text_audit import (
     APPLICABILITY_INTRO,
@@ -655,8 +656,8 @@ def _site_definition_entries(
             remaining = sort_terms(options)
             partitioned = False
             for definition in definitions[site_num]:
-                mapped = {row["smiles"] for option in definition["options"] for row in option["fragments"]}
-                matched = [term for term in remaining if options[term] <= mapped]
+                mapped = {term_key(row["smiles"]) for option in definition["options"] for row in option["fragments"]}
+                matched = [term for term in remaining if {term_key(part) for part in options[term]} <= mapped]
                 if not matched:
                     continue
                 variables = "和".join(definition.get("variables", [label + "a"]))

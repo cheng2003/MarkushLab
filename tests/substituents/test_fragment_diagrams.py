@@ -89,6 +89,7 @@ def test_reopened_mixed_cuts_follow_saved_ids_and_keep_each_exception(lab):
     item, = gallery
     assert item["id"] == fragment["id"]
     assert len(item["saved"]) == 2
+    assert sorted(row["id"] for row in item["rows"]) == [f"{i:03}" for i in range(1, 13)]
     for row in item["rows"]:
         cut = item["saved"][row["saved"]]
         expected = other if row["id"] == "012" else picked

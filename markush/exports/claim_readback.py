@@ -10,6 +10,7 @@ from rdkit import Chem
 
 from markush.chemistry import molecule
 from .cdx_audit import DrawingIntegrityError
+from .manuscript_audit import require_visible
 
 
 # Preserve each drawing's position in the visible prose without substituting
@@ -127,6 +128,7 @@ class WordCheck:
             before = len(images)
             text = []
             for node in paragraph.iter():
+                require_visible(node)
                 if node.tag == qn("w:t"):
                     value = node.text or ""
                     if value in self.markers:
@@ -142,9 +144,6 @@ class WordCheck:
                     description = label.get("descr", "")
                     images.append((digests[target], description))
                     text.append(_PICTURE)
-                elif node.tag in (qn("w:vanish"), qn("w:webHidden"), qn("w:specVanish")):
-                    if node.get(qn("w:val"), "1") not in {"0", "false", "off"}:
-                        raise ValueError("Word 正文含有隐藏内容。")
                 elif node.tag == qn("w:tab"):
                     text.append("\t")
                 elif node.tag in (qn("w:object"), qn("w:pict")):

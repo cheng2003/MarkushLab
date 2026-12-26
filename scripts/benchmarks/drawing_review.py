@@ -1,4 +1,5 @@
 """Run one artificial workload per fresh Python process, using only disposable projects."""
+from collections import Counter
 import ctypes
 import json
 import os
@@ -53,7 +54,55 @@ def verify_assignments(values, trial, body, view):
     return len(records)
 
 
-def run(client, root, name):
+def selected_request(client, url, initial, trial, selection):
+    if selection == "fragment":
+        from tests.support.fragment_choices_api import choose
+        menu = post(client, url + "/fragment-choices", json=initial)
+        choices = [choose(trial, fragment, 2) for fragment in menu["fragments"]]
+        return {field: [item for choice in choices for item in choice[field]]
+                for field in ("selections", "fragment_picks")}
+    if selection not in ("auto", "position", "manual"):
+        raise ValueError("Unknown selection method")
+    request = batch_request(trial)
+    if selection == "manual":
+        return dict(selections=request["selections"])
+    if not request["batches"]:
+        selected = {k: s["option"] for s in request["selections"] for k in s["ids"]}
+        plan = next(p for p in trial["position_choices"] if p["options_by_id"] == selected)
+        request["position_pick"] = dict(strategy=plan["id"], ids=list(selected))
+    elif selection == "position":
+        raise ValueError("Fixture selected a batch cut instead of a position plan")
+    return request
+
+
+def evidence_counts(view, body, summary):
+    chosen = {key for choice in body["selections"] for key in choice["ids"]}
+    expected = "按位置批选" if body.get("position_pick") else (
+        "批量应用" if body.get("fragment_picks") or body.get("batches") else "人工选择")
+    applied = summary.get("batch_sources", {})
+    assert set(applied) == (set() if expected == "人工选择" else chosen)
+    if expected == "按位置批选":
+        assert set(applied.values()) == {expected}
+    origins = {}
+    pending = {s["id"] for item in view["fragment_pending"] for s in item["sources"]}
+    for part in view["fragment_sets"]:
+        for plan in part["plans"]:
+            for source in plan["sources"]:
+                key = source["id"]
+                if key in chosen:
+                    assert source["origin"] == expected, (key, expected, source["origin"])
+                    origins[key] = source["origin"]
+    ids = {row["id"] for row in view["rows"]}
+    if view["fragment_sets"] or view["fragment_pending"]:
+        pending.update(chosen - origins.keys())
+    pending.update(row["id"] for row in view["rows"] if row["status"] != "verified")
+    return dict(pending_ids=sorted(pending), evidence_complete=len(ids - pending),
+                passed=sum(row["id"] not in pending and row["rebuilt"] for row in view["rows"]),
+                origins=dict(Counter(origins.values())))
+
+
+def run(client, root, name, selection="auto"):
+    started = time.perf_counter()
     core, values = series(name)
     times = {}
     samples = [memory_mib()]
@@ -87,7 +136,9 @@ def run(client, root, name):
         batch = measure("import", lambda: upload(client, root, csv).json()["batch_id"])
         url = root + "/batches/" + batch + "/drawing"
         job_id, trial = measure("match", match)
-        body = dict(job_id=job_id, expected_head=None, **batch_request(trial))
+        initial = dict(job_id=job_id, expected_head=None)
+        picks = measure("selection", lambda: selected_request(client, url, initial, trial, selection))
+        body = dict(initial, **picks)
         selected = sum(len(s["ids"]) for s in body["selections"])
         assert selected + len(trial["auto"]) == len(values)
         preview = measure("verify", lambda: post(client, url + "/preview", json=body))
@@ -101,22 +152,36 @@ def run(client, root, name):
         col = next(c for c in view["variables"] if c["slot"] == slot)
         target = dict(line=2, slot=slot, group=col["group"])
         catalog = measure("cuts", lambda: post(client, base + "/cuts", json=target))
+        attempts = []
+        cut_start = time.perf_counter()
         for bonds in combinations([x["bond"] for x in catalog["choices"]], catalog["minimum"]):
             req = dict(target, scope="one", basis=catalog["basis"], bond=bonds[0], additional=list(bonds[1:]))
-            response = measure("cut_preview", lambda: client.post(base + "/cuts/preview", json=req))
-            if response.is_success and response.json()["changes"]:
+            before = time.perf_counter()
+            response = client.post(base + "/cuts/preview", json=req)
+            seconds = time.perf_counter() - before
+            changes = len(response.json().get("changes", []))
+            attempts.append(dict(bonds=list(bonds), status=response.status_code, seconds=seconds, changes=changes))
+            if response.is_success and changes:
                 assert not response.json()["strict"]["lost"]
                 break
         else:
             raise AssertionError("No alternate verified cut: " + response.text[:180])
+        times["cut_preview"] = time.perf_counter() - cut_start
         export = measure("word", lambda: client.post(base + "/variables/word", json=dict(
             digest=view["digest"], variables=[c["key"] for c in view["variables"]], actual=True, editable=True)))
         assert export.is_success and export.content[:2] == b"PK", export.text[:150]
+        def final_check():
+            verified = verify_assignments(values, trial, body, view)
+            counts = evidence_counts(view, body, preview["strict"]["drawing_summary"])
+            if name in ("12", "400"):
+                assert sum(counts["origins"].values()) + len(counts["pending_ids"]) >= selected
+            return dict(checked_ownership=verified, **counts)
+
+        checks = measure("final_check", final_check)
         peak = max(*samples, memory_mib())
-        done.set()
-        verified = verify_assignments(values, trial, body, view)
         return dict(case=name, rows=len(values), selected=selected, families=len(trial["families"]),
-                    checked_ownership=verified, seconds=times, peak_mib=round(peak, 1), word_bytes=len(export.content))
+                    cut_attempts=attempts, elapsed=time.perf_counter() - started, selection=selection,
+                    **checks, seconds=times, peak_mib=round(peak, 1), word_bytes=len(export.content))
     finally:
         done.set()
         thread.join()
@@ -130,6 +195,9 @@ if __name__ == "__main__":
             for mode in ("cold", "warm"):
                 if mode == "warm":
                     root = "/api/projects/" + post(client, "/api/projects", json={"name": "Repeat"})["id"]
-                print(json.dumps(dict(mode=mode, **run(client, root, sys.argv[1]))), flush=True)
+                result = run(client, root, sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "auto")
+                print(json.dumps(dict(mode=mode, **result), ensure_ascii=False), flush=True)
+                if result["passed"] != result["rows"]:
+                    raise SystemExit("Incomplete drawing evidence")
         finally:
             fixture.close()

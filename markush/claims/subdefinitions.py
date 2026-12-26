@@ -3,6 +3,7 @@ import re
 from collections import defaultdict
 
 from markush.chemistry import core_site_labels, molecule
+from markush.revisions.mutations import term_key
 from .upper_layering import canonical, option_values
 
 
@@ -85,7 +86,7 @@ def read_manual_definitions(paragraphs, definitions, core, figures, short_name):
             label = _sentence(paragraph["text"]).split("具体选自", 1)[0]
             if label in concrete:
                 raise ValueError("同一子变量重复列出了母片段。")
-            concrete[label] = set(paragraph["scope_terms"])
+            concrete[label] = {term_key(t) for t in paragraph["scope_terms"]}
 
     checked = []
     for key, item in manual.items():
@@ -109,7 +110,7 @@ def read_manual_definitions(paragraphs, definitions, core, figures, short_name):
                 raise ValueError(f"{position} 的嵌套子变量与模板图引用不一致。")
         else:
             title = f"上述含{'和'.join(variables)}的{position}基团"
-            fragments = {frag["smiles"] for opt in item["options"] for frag in opt["fragments"]}
+            fragments = {term_key(frag["smiles"]) for opt in item["options"] for frag in opt["fragments"]}
             if concrete.pop(title, None) != fragments:
                 raise ValueError(f"{position} 的子变量与正文列举的母片段不一致。")
             stem = f"{position}选自{template}"

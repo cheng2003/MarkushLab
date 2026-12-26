@@ -102,7 +102,7 @@ def _definition_issues(group, lines):
     parents = defaultdict(lambda: defaultdict(set))
     for identifier, parts in group["assignments"].items():
         for term in parts:
-            parents[None][term].add(identifier)
+            parents[None][term_key(term)].add(identifier)
     for definition in definitions:
         parent = definition.get("parent_id")
         sources = parents[(parent, definition["parent_index"]) if parent else None]
@@ -110,7 +110,7 @@ def _definition_issues(group, lines):
             owners = set()
             for fragment in option["fragments"]:
                 smiles = fragment["smiles"]
-                ids = sources.get(smiles, set())
+                ids = sources.get(term_key(smiles), set())
                 status = sub_definition_status(definition, option, smiles)
                 if not ids or status == "unresolved":
                     code, reason = "invalid_sub_definition", "子变量无法还原当前父片段或来源已变更。"
@@ -124,7 +124,7 @@ def _definition_issues(group, lines):
                            "id": identifier, "line": lines.get(identifier), "reason": reason}
             for index, value in enumerate(option_values(option)):
                 if value:
-                    parents[definition["id"], index][value].update(owners)
+                    parents[definition["id"], index][term_key(value)].update(owners)
 
 
 def validate_stage1(records, rules, result, independent_products):

@@ -20,6 +20,7 @@ from markush.substituents.fragments.tree import propose_tree
 from markush.revisions.changes import edit_alignment, normalize_evidence, summarize_change
 from markush.revisions.commit import Source, completed_coverage, fingerprint
 from markush.revisions.lineage import trace_sources
+from markush.revisions.mutations import term_key
 from markush.storage import audit, decode, encode
 from markush.claims.upper_layering import option_values
 from markush.revisions.validation import clean_stage1, stage1_preview, limit_paragraphs
@@ -63,12 +64,22 @@ def check_fragment_names(group, body):
 
 
 def update_group_fragment_references(group, claims, replacements):
+    by_key = {}
+    for original, replacement in replacements.items():
+        if term_key(by_key.setdefault(term_key(original), replacement)) != term_key(replacement):
+            raise ValueError("同一片段存在多种修改结果，请核对后再保存。")
     found = False
 
     def replace(combo):
         nonlocal found
-        found = found or any(part in replacements for part in combo)
-        return [replacements.get(part, part) for part in combo]
+        result = []
+        for part in combo:
+            key = term_key(part)
+            if key in by_key:
+                found = True
+                part = by_key[key]
+            result.append(part)
+        return result
 
     group["assignments"] = {identifier: replace(combo) for identifier, combo in group["assignments"].items()}
     if group["combinations"] is not None:
@@ -232,12 +243,13 @@ def edit_router(edits, current):
         for block in claim_body["body"]:
             for entry in (block.get("text_fragments") or {}).values():
                 known_smiles.add(entry["smiles"])
-        if body.original not in known_smiles:
+        original_key = term_key(body.original)
+        if not any(original_key == term_key(s) for s in known_smiles):
             raise HTTPException(404, "当前基础草稿未引用该片段。")
         groups = [group for group in rules["groups"] if not body.group or group["name"] == body.group]
         if not body.group:
             groups = [g for g in groups if any(
-                body.original in combo for combo in (
+                any(term_key(part) == original_key for part in combo) for combo in (
                     *g["assignments"].values(), *(g.get("combinations") or ()),
                     *(parts for c in rules["claims"] for parts in c["combinations"].get(g["name"], ()))
                 )
@@ -261,7 +273,8 @@ def edit_router(edits, current):
                 definition = next((item for item in group.get("sub_definitions", [])
                                    if item.get("id") == body.split_id and item.get("source") == "manual"), None)
                 if not definition or (body.original != definition["figure"] and
-                                      not any(body.original in option_values(option) for option in definition["options"])):
+                                      not any(value and term_key(value) == original_key
+                                              for option in definition["options"] for value in option_values(option))):
                     raise HTTPException(404, "当前通式的子 R 位定义未引用该片段。")
                 replacements = replace_sub_definition_structure(group, definition, body.original, replacement)
             elif body.linked_site is not None:

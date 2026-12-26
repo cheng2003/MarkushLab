@@ -248,7 +248,14 @@ export function drawingReducer(state, action) {
     case 'applyFragment': {
       const next = [...picks, action.pick]
       if (!resolveFragments(action.book, next)) return state
-      return { ...state, fragments: { picks: next, redo: [] } }
+      // While a position is active, unrelated redo rows keep its scope from
+      // growing. A scratch cannot contain two cuts for the same fragment.
+      const remaining = state.position
+        ? detach(fragments, action.pick.ids, true).redo.filter(
+            (pick) => pick.fragment !== action.pick.fragment,
+          )
+        : []
+      return { ...state, fragments: { picks: next, redo: remaining } }
     }
     case 'reviseFragment':
     case 'undoFragment': {

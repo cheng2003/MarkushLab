@@ -43,13 +43,29 @@ function choiceSummary(draft) {
   const batch = (draft.batches||[]).flatMap(b=>b.ids).filter(id=>!excluded.has(id)&&!undo.has(id)&&!overrides.has(id))
   return ['逐条选择 '+count+' 条','排除 '+excluded.size+' 条',undo.size?'撤回 '+undo.size+' 条':null,
     batch.length?'整批选择 '+batch.length+' 条':null,
+    draft.fragment_picks?.length?'片段选择 '+draft.fragment_picks.length+' 种':null,
+    draft.fragment_redo?.length?'重做记录 '+draft.fragment_redo.length+' 种':null,
     active.length>count?'暂不采用 '+(active.length-count)+' 条':null,
     draft.position?'另有跨类位置选择':null].filter(Boolean).join('，')
+}
+
+function FragmentSummary({draft,book}) {
+  return [['片段选择',draft.fragment_picks],['重做记录',draft.fragment_redo]].map(([label,entries])=>
+    entries?.map(({fragment,cut,ids})=>{
+      const item=book?.fragments.find(f=>f.id===fragment)
+      const plan=item?.cuts.find(c=>c.id===cut)
+      return <p key={label+fragment} style={{overflowWrap:'anywhere'}}>
+        <strong>{label} · {ids.length} 条{plan&&' · '+item.labels.join('、')+
+          (plan.bonds.length?' · 片段键 '+plan.bonds.map(b=>b.bond+1).join('、'):' · 端点归属')}</strong>
+        <br/>编号 {ids.join('、')}<br/><small>切口 {cut} · 片段 {fragment}</small>
+      </p>
+    }))
 }
 
 export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEditor,onSaved,onClose,disabled,autoAdvice,initialFormula,selectedFormula,saveIdea,structureLocks,canvas,actor,resumeActor,mode}) {
   const panel = useRef(null)
   const [editing,setEditing] = useState(false)
+  const [confirmRedo,setConfirmRedo] = useState(null)
   const [selecting,setSelecting] = useState(!!selectedFormula?.pickPositions)
   const [inCanvas,setInCanvas] = useState(false)
   const [needsMatch,setNeedsMatch] = useState(false)
@@ -102,6 +118,23 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
     setClosing(current)
   }
 
+  // Ask before changing the preview, so cancelling also keeps the pending
+  // canvas or attachment form intact. A canvas save awaits this same decision.
+  async function rematch(action) {
+    const source=trial?progress.current:previous
+    if(source?.draft.fragment_redo?.length){
+      const accepted=await new Promise(resolve=>setConfirmRedo({resolve}))
+      if(!accepted)return false
+    }
+    await action()
+    return true
+  }
+
+  function answer(accepted) {
+    setConfirmRedo(null)
+    confirmRedo.resolve(accepted)
+  }
+
   function draw(sample,direct=false) {
     try {
       const choices = sample ? {} : atomChoices(atoms)||{}
@@ -126,7 +159,14 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
           checkCanvas?.()
           change(setCore,smiles)
           setSelecting(true)
-        }else await run(smiles,false,nextAtoms,nextPins,true)
+        }else{
+          const submitted=await rematch(()=>{
+            checkCanvas?.()
+            return run(smiles,false,nextAtoms,nextPins,true)
+          })
+          // The editor leaves the drawing open on cancellation.
+          if(!submitted)throw new DOMException('已取消重新匹配','AbortError')
+        }
         setOriginal(null)
         setCore(smiles)
         setAtoms(nextAtoms)
@@ -171,6 +211,10 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
   }
 
   function retryCore(value,probe=false,choices=null) {
+    return rematch(()=>retryWithCore(value,probe,choices))
+  }
+
+  function retryWithCore(value,probe,choices) {
     change(setCore,value)
     const nextAtoms = choices ? atomText(choices) : atoms
     if (probe) {
@@ -178,20 +222,27 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
       setAtoms(nextAtoms)
       setAllowAdvice(false)
     }
-    run(value,probe,nextAtoms)
+    return run(value,probe,nextAtoms)
   }
 
   // A direct canvas has no underlay. During a re-edit keep the unsubmitted
   // selections mounted, but relinquish the dialog and its keyboard handlers.
-  if (inCanvas&&!trial) return null
-  return <Modal wide suspended={inCanvas} title={actor&&trial?"匹配结果预览":"自定义通式并批量提取取代基"} onClose={requestClose} pending={!closing&&!overwrite&&busy}>
+  const prompt = confirmRedo&&<DecisionDialog title="重新匹配并放弃旧重做记录？" onBack={()=>answer(false)}>
+      <p>新预览不能沿用原片段重做记录时，将清除这些记录。可先返回并暂存原选择。</p>
+      <div className="modal-footer">
+        <button type="button" className="button secondary" data-initial-focus onClick={()=>answer(false)}>返回设置</button>
+        <button type="button" className="button primary" onClick={()=>answer(true)}>确认重新匹配</button>
+      </div>
+    </DecisionDialog>
+  if (inCanvas&&!trial) return prompt
+  return <><Modal wide suspended={inCanvas} title={actor&&trial?"匹配结果预览":"自定义通式并批量提取取代基"} onClose={requestClose} pending={!closing&&!overwrite&&busy}>
     {actor&&jobId&&core&&<button type="button" className="text-button" onClick={requestClose}>停止等待并保留通式</button>}
     <fieldset ref={panel} className="batch-drawing" disabled={!!busy||disabled}>
       {selecting&&<AttachmentEditor {...{core,atoms,path,expectedHead}} rule={positions}
-        cancel={()=>setSelecting(false)} apply={(value,rule)=>{
+        cancel={()=>setSelecting(false)} apply={(value,rule)=>rematch(()=>{
           setCore(value);setPositions(rule);setSelecting(false);setOriginal(null)
-          run(value,false,atoms,pins,false,rule)
-        }}/>}
+          return run(value,false,atoms,pins,false,rule)
+        })}/>}
       <div hidden={selecting} style={selecting?undefined:{display:'contents'}}>
       {trial&&<div className="drawing-edit-bar">
         <span>{expectedHead?'基于当前稿 · ':''}{records.length} 条输入 · 匹配预览，尚未保存</span>
@@ -234,11 +285,11 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
       </select></Field>}
       {scratch?.unavailable&&<p role="status">暂存服务不可用，可以继续预览和保存前检查。</p>}
       {scratch?.draft&&!trial&&!core&&!busy&&<div>
-        <button type="button" className="button secondary small" onClick={()=>recover(scratch.draft)}>恢复暂存的选择</button>
+        <button type="button" className="button secondary small" onClick={()=>rematch(()=>recover(scratch.draft))}>恢复暂存的选择</button>
         <p>暂存{choiceSummary(scratch.draft)}。仅恢复当前账号在本稿暂存的偏好和选择，不会发送模型请求。</p>
       </div>}
       {resumeId&&!trial&&!core&&!busy&&<div>
-        <button type="button" className="button secondary small" onClick={resume}>恢复上次通式和候选</button>
+        <button type="button" className="button secondary small" onClick={()=>rematch(resume)}>恢复上次通式和候选</button>
         <p>恢复本标签页上次提交的图和本机候选。未保存的偏好、勾选和模型请求不会重放。</p>
       </div>}
       <div className="drawing-input">
@@ -250,9 +301,12 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
         {(!actor||!trial)&&<button type="button" className="button secondary" onClick={()=>draw()}><Pencil size={15}/>绘制通式</button>}
         {!trial&&core.trim()&&<button type="button" className="button secondary" onClick={()=>setSelecting(true)}>
           {positions?'修改可变连接位点':'设置可变连接位点'}</button>}
-        <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或在画布中绘制':undefined} onClick={()=>run(core,!!original)}>预览匹配结果</button>
+        <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或在画布中绘制':undefined} onClick={()=>rematch(()=>run(core,!!original))}>预览匹配结果</button>
       </div>
       <RepresentativeInput records={records} onDraw={draw} replacing={!!(core||atoms)}/>
+      {trial&&!!progress.current?.draft.fragment_redo?.length&&<p role="status">
+        修改设置后，可撤销修改并恢复选择。重新匹配前请先暂存，放弃原预览将清除片段重做记录。
+      </p>}
       <Field label="拆分要求（选填）">
         <input value={instruction} maxLength={300} placeholder="例如 R1 为亚甲基，R2 为单键直连"
           onChange={e=>change(setInstruction,e.target.value)}/>
@@ -276,15 +330,15 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
         <button type="button" className="text-button" onClick={()=>recover(localSelection(previous))}>撤销修改并恢复选择</button>
       </div>}
       {original&&<div>
-        <button type="button" className="button secondary small" onClick={()=>{
+        <button type="button" className="button secondary small" onClick={()=>rematch(()=>{
           change(setCore,original.core)
           setAtoms(original.atoms)
           setTrial(original.trial)
-        }}>返回原通式</button> 补位仅在本机预览，返回将放弃本次补位选择。
+        })}>返回原通式</button> 补位仅在本机预览，返回将放弃本次补位选择。
       </div>}
       {!trial&&error&&<div role="alert" className="alert error">{error}</div>}
       {trial&&<DrawingResults key={trial.jobId} root={root} previous={previous} onEdit={actor?()=>draw():undefined} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore}
-        retryNetwork={!needsMatch ? strategy=>run(core,true,atoms,pins,false,null,strategy) : null}
+        retryNetwork={!needsMatch ? strategy=>rematch(()=>run(core,true,atoms,pins,false,null,strategy)) : null}
         {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError,actor,formulas}}/>}
       </div>
     </fieldset>
@@ -316,7 +370,9 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
     </DecisionDialog>}
     {overwrite&&<DecisionDialog title="覆盖已有暂存？" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setOverwrite(null)}>
       <p>原暂存包含{choiceSummary(scratch.draft)}。</p>
+      <FragmentSummary draft={scratch.draft} book={scratch.draft.job_id===overwrite.draft.job_id?overwrite.book:null}/>
       <p>本次将暂存{choiceSummary(overwrite.draft)}。</p>
+      <FragmentSummary draft={overwrite.draft} book={overwrite.book}/>
       {scratch.draft.job_id!==overwrite.draft.job_id&&<p>两次预览的任务不同。</p>}
       {scratch.draft.instruction!==overwrite.draft.instruction&&<p>拆分偏好已改变。</p>}
       <p>每份基础稿只保留你的一份暂存。覆盖后无法恢复原暂存，草稿版本不变。</p>
@@ -325,5 +381,5 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
         <button type="button" className="button primary" onClick={()=>saveProgress(overwrite,true)}>确认覆盖并关闭</button>
       </div>
     </DecisionDialog>}
-  </Modal>
+  </Modal>{prompt}</>
 }

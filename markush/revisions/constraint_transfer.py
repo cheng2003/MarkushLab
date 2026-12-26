@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 from markush.substituents.fragments.split import prune_group_sub_definitions
 from markush.substituents.matching.site_mapping import migrate_definitions
-from .mutations import unresolved_limits
+from .mutations import term_key, unresolved_limits
 
 
 @dataclass
@@ -74,5 +74,5 @@ class Migration:
 
 
 def _sources(item):
-    return {(fragment["smiles"], key) for option in item["options"] for fragment in option["fragments"]
+    return {(term_key(fragment["smiles"]), key) for option in item["options"] for fragment in option["fragments"]
             for key in fragment.get("input_ids") or [None]}

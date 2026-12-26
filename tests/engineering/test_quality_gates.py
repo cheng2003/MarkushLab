@@ -81,6 +81,46 @@ def test_only_declared_rule_state_addition_is_accepted():
     assert check(original, unexpected) == ["Database schema changed"]
 
 
+def test_manual_confirmation_is_one_exact_optional_extension():
+    models = ("DrawingPreview", "DrawingScratch", "DrawingComparison", "DrawingLesson")
+    schemas = {
+        name: {"properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}
+        for name in (*models, "DrawingApply")
+    }
+    original = {"api": {"components": {"schemas": schemas}, "paths": {}}}
+    saved = copy.deepcopy(original)
+    upgraded = copy.deepcopy(original)
+    field = {"type": "array", "items": {"type": "string"}, "maxItems": 1000, "title": "Manual Ids"}
+    for name in models:
+        upgraded["api"]["components"]["schemas"][name]["properties"]["manual_ids"] = field.copy()
+    assert not check(original, upgraded)
+    assert original == saved
+    assert not check(upgraded, upgraded)
+    assert check(upgraded, original) == ["API contract changed"]
+    for name in models:
+        for action in ("missing", "required", "too_many", "item_type", "prior_field"):
+            other = copy.deepcopy(upgraded)
+            model = other["api"]["components"]["schemas"][name]
+            props = model["properties"]
+            if action == "missing":
+                del props["manual_ids"]
+            elif action == "required":
+                model["required"].append("manual_ids")
+            elif action == "too_many":
+                props["manual_ids"]["maxItems"] = 1001
+            elif action == "item_type":
+                props["manual_ids"]["items"] = {"type": "integer"}
+            else:
+                props["job_id"]["type"] = "integer"
+            assert check(original, other) == ["API contract changed"]
+            assert check(upgraded, other) == ["API contract changed"]
+    other = copy.deepcopy(upgraded)
+    other["api"]["components"]["schemas"]["DrawingApply"]["properties"]["manual_ids"] = field
+    assert check(original, other) == ["API contract changed"]
+    upgraded["api"]["paths"]["/extra"] = {}
+    assert check(original, upgraded) == ["API contract changed"]
+
+
 def test_browser_inventory_identifies_suites_and_skips():
     from scripts.check_contracts import _browser_cases
 

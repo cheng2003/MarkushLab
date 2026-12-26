@@ -37,8 +37,10 @@ export function useCanvasDraft({
             return
           }
           if(!molfile)throw new Error('empty')
-          await api(canvasDraft.path,{method:'PUT',body:{editor:canvasDraft.editor,sequence,
+          const receipt=await api(canvasDraft.path,{method:'PUT',body:{editor:canvasDraft.editor,sequence,
             expected_head:canvasDraft.head,mode:canvasDraft.mode,molfile,choices,pins}})
+          if(receipt?.saved!==true||receipt.editor!==canvasDraft.editor||receipt.sequence!==sequence||
+              receipt.expected_head!==canvasDraft.head||receipt.mode!==canvasDraft.mode)throw new Error('暂存回执不符')
           if(fresh()){
             savedDraftVersion.current=sequence
             setDraftStatus('已暂存到个人备选 · 尚未试算')

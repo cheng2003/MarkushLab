@@ -188,9 +188,17 @@ def install_materials(api, store, worker, current):
             if material["status"] != "ready" or not parsed:
                 raise HTTPException(409, "请先等待 PDF 解析完成。")
             payload = {"pages": body.pages, "allow_external": True, "actor": user["id"]}
-            job = enqueue(db, project, "pdf_ai_ocr", document, payload, "pdf-ai-ocr:" + document)
-            db.execute("""UPDATE jobs SET status='queued',payload=?,error=NULL,progress='AI 精读排队中'
-                          WHERE id=? AND status IN ('done','failed')""", (encode(payload), job))
+            key = "pdf-ai-ocr:" + document
+            previous = db.execute("SELECT id,status,payload FROM jobs WHERE project_id=? AND request_key=?",
+                                  (project, key)).fetchone()
+            if previous and previous["status"] in ("queued", "running"):
+                if decode(previous["payload"]) != payload:
+                    raise HTTPException(409, "该材料正在精读其他请求。本次未排队，请等当前任务结束后重试。")
+                return {"job_id": previous["id"]}
+            job = enqueue(db, project, "pdf_ai_ocr", document, payload, key)
+            db.execute("""UPDATE jobs SET status='queued',payload=?,result=NULL,error=NULL,timing=NULL,
+                          progress='AI 精读排队中' WHERE id=? AND status IN ('done','failed','cancelled')""",
+                       (encode(payload), job))
             audit(db, project, user["id"], "document.ai_read", document)
         worker.ocr_wake.set()
         return {"job_id": job}

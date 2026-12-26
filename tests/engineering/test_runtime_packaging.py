@@ -228,3 +228,39 @@ def test_five_guides_and_legacy_paths_work_offline(tmp_path, runtime):
                 expected = "BUSINESS_RULES.md" if name == "app/SPEC.md" else "DEPLOYMENT.md"
                 assert path == "app/docs/" + expected
                 assert bundle.read(path) == (runtime / "docs" / expected).read_bytes()
+
+
+@pytest.mark.parametrize("mode", ["update", "setup"])
+def test_double_omission_of_ketcher_file_and_inventory(runtime, tmp_path, mode):
+    dist = runtime / "frontend/dist"
+    index = dist / ".vite/markush.json"
+    data = json.loads(index.read_text(encoding="utf8"))
+    data["files"].pop("ketcher/indigo.wasm")
+    (dist / "ketcher/indigo.wasm").unlink()
+    index.write_text(json.dumps(data), encoding="utf8")
+    target = tmp_path / "incomplete.zip"
+    with pytest.raises(ValueError, match="Missing"):
+        if mode == "update":
+            package_update.build(target, runtime / "wheels")
+        else:
+            package_offline.build(tmp_path / "seed.zip", target, runtime / "wheels")
+    assert not target.exists()
+
+
+def test_development_companions_only_in_full_offline_bundle(runtime, tmp_path, monkeypatch):
+    helpers = {
+        ".github/pull_request_template.md", ".githooks/commit-msg", ".githooks/pre-commit",
+        ".githooks/pre-push", ".githooks/reference-transaction", "frontend/quality/package.json",
+        "frontend/quality/package-lock.json", "frontend/quality/eslint.config.mjs",
+        "frontend/quality/tsconfig.json", "frontend/src/features/substituents/drawing/drawingTypes.d.ts",
+    }
+    for name in helpers:
+        path = runtime / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("companion")
+    monkeypatch.setattr("scripts.package_sources.tracked_paths", lambda _: helpers | {".githooks/local-notes"})
+    package_update.build(tmp_path / "update.zip", runtime / "wheels")
+    package_offline.build(tmp_path / "seed.zip", tmp_path / "setup.zip", runtime / "wheels")
+    with ZipFile(tmp_path / "update.zip") as update, ZipFile(tmp_path / "setup.zip") as full:
+        assert all("app/" + name in full.namelist() and "app/" + name not in update.namelist() for name in helpers)
+        assert "app/.githooks/local-notes" not in full.namelist()

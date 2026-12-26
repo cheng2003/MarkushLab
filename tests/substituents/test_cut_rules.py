@@ -171,4 +171,19 @@ def test_preference_reviewed_recuts_keep_exact_lesson_on_reopen(project_client):
     assert set(t["undoable_ids"])=={"T0","T1"} and not t["auto_ids"]
     restored=good(client.post(path+"/assist",json=body))
     assert {k for p in restored["selections"] for k in p["ids"]}=={"T0","T1"}
+    assert restored["selections"] == report["selections"]
+    options = {(f["key"], o["key"]): o["assignments"] for f in t["families"] for o in f["options"]}
+    for selection in restored["selections"]:
+        values = options[selection["family"], selection["option"]]
+        for key in selection["ids"]:
+            assert "R8=[*:8]-[*:1]" in values[key]
+            assert "R13=" + ("Br" if key == "T0" else "F") + "C[*:1]" in values[key]
+    # Input COc1nc(CBr)... or COc1nc(CF)... has the same 4-5 scaffold edge in both rows.
+    packet = good(client.get(root + "/revisions/" + head + "/workspace/variables"))
+    assert [row["id"] for row in packet["rows"]] == ["T0", "T1"]
+    for row in packet["rows"]:
+        bond, = row["cells"]["0/R8"]
+        tail, = row["cells"]["0/R13"]
+        assert (bond["atoms"], bond["attachments"], bond["bond_indices"]) == ([], [4, 5], [4])
+        assert (tail["atoms"], tail["attachments"], tail["bond_indices"]) == ([5, 6], [4], [4, 5])
 

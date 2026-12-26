@@ -2,7 +2,6 @@
 import argparse
 import csv
 import hashlib
-import importlib.util
 import io
 import json
 from pathlib import Path
@@ -11,6 +10,7 @@ from time import monotonic
 from rdkit import Chem, rdBase
 
 from markush import chemistry
+from scripts.benchmarks.baseline import engine_for
 
 
 PANELS = {
@@ -132,12 +132,8 @@ def main():
     if args.freeze:
         freeze(args.directory)
     if args.output:
-        engine = chemistry
-        if args.module:
-            spec = importlib.util.spec_from_file_location("baseline_chemistry", args.module)
-            engine = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(engine)
-        evaluate(args.directory, args.split, engine, args.output)
+        with engine_for(args.module) as engine:
+            evaluate(args.directory, args.split, engine, args.output)
 
 
 if __name__ == "__main__":

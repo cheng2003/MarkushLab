@@ -266,6 +266,7 @@ def compact_verified_layouts(rows, candidates, frameworks):
     checked = set()
     alignments = {}
     consumed, replacements = set(), {}
+    bridge_reviews = {}
     for _, _, kind, template, indexes in sorted(ranked):
         if time.monotonic() >= deadline or len(checked) >= 10:
             break
@@ -319,6 +320,16 @@ def compact_verified_layouts(rows, candidates, frameworks):
                         continue
                     draft, positions = fitted
                     if kind == "bridge":
+                        if positions.get("status") != "consistent" or positions.get("unassessed_ids") or positions.get("review_ids"):
+                            # Keep verified assignments intact. A failed merge is not an unassigned input.
+                            affected = set(positions.get("unassessed_ids", ())) | set(positions.get("review_ids", ()))
+                            for index in indexes:
+                                ids = sorted(existing[index] & affected) if affected else sorted(existing[index])
+                                if ids:
+                                    status = "review" if positions.get("status") == "review" else "incomplete"
+                                    review = bridge_reviews.setdefault(index, dict(status=status, ids=[]))
+                                    review["ids"] = sorted(set(review["ids"]).union(ids))
+                            continue
                         # The same numbered ports must describe a genuine
                         # family of different paths, with broad cohort support.
                         if not any(len(parts) >= len(selected) and len(set(parts)) >= 3 for parts in
@@ -350,5 +361,8 @@ def compact_verified_layouts(rows, candidates, frameworks):
                                "input_ids": list(group["assignments"]), "groups": [group],
                                "method": METHODS[kind], "search_limited": False, "alternatives": [], "pending": []}
         consumed.update(indexes)
+    for index, review in bridge_reviews.items():
+        if index not in consumed:
+            replacements[index] = dict(candidates[index], alignment_review=review)
     return [replacements.get(i, item) for i, item in enumerate(candidates)
             if i not in consumed or i in replacements]

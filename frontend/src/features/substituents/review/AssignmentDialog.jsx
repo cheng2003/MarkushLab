@@ -22,6 +22,7 @@ export default function AssignmentDialog({workspace,row,group,scope,onClose}) {
   const [example,mark]=useState(null)
   const position=example?.term===highlight?example.position:null
   const formula=version.revision.data.groups.find(g=>g.name===group)
+  const assigned=batch.records.find(record=>!record.problems.length&&Object.hasOwn(formula.assignments,record.id))
   const prefix=version.revision.data.groups.indexOf(formula)+'/'
   const [lock,setLock]=useState(false)
   const [plan,setPlan]=useState(null)
@@ -92,6 +93,11 @@ export default function AssignmentDialog({workspace,row,group,scope,onClose}) {
         <section>
           <h3>应用范围</h3>
           <p>{scope?'已选 '+lines.length+' 条，共 '+members.length+' 条可按同一方式处理。可取消勾选，单独调整。':'点编号查看，勾选后一起调整。'}</p>
+          {scope&&<>
+            <p>这里只合并整组候选拆分方式相同的编号，已锁定的编号保持原样。若要按完整片段批选，请在通式设计中{assigned?'从已分配的 '+assigned.id+' 编辑当前通式':'导入或绘制通式'}并预览。</p>
+            <button type="button" className="text-button" disabled={!!busy}
+              onClick={()=>{cancel();workspace.navigate({step:'design',line:assigned?.line})}}>返回通式设计按完整片段批选</button>
+          </>}
           {members.length>2&&<div className="input-find">
             {members.length>8&&<input aria-label="查找可同时处理的编号" type="search" value={query}
               onChange={e=>setQuery(e.target.value)} placeholder="精确查编号"/>}

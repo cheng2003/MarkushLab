@@ -7,7 +7,7 @@ import {Gallery,groupName,portList,SegmentFigures,Source} from '../drawing/Fragm
 
 // The revision is immutable. Keep different cuts of a single whole fragment
 // together, and switch the ownership overlay when its source changes.
-function SavedEvidence({workspace,column,identifier,variables,onLocate}){
+function SavedEvidence({workspace,column,identifier,variables,onLocate,fragmentSets}){
   const {root,state:{version,batch}}=workspace
   const path=root+'/revisions/'+version.revision.id+'/drawing-fragments?diagrams=true'
   const [data,setData]=useState(null)
@@ -25,7 +25,7 @@ function SavedEvidence({workspace,column,identifier,variables,onLocate}){
     return ()=>controller.abort()
   },[path,attempt])
   const items=useMemo(()=>data?.formulas.flatMap((group,n)=>group.gallery.map(f=>({
-    ...f,id:n+'-'+f.id,formula:group.name,layout:group.layout,
+    ...f,fragmentId:f.id,id:n+'-'+f.id,formula:group.name,layout:group.layout,
     state:f.saved?Object.keys(f.saved).length+' 种切法':f.ring?'共同成环':f.kind==='not_applicable'?'不适用':'已提取',
   }))).sort((a,b)=>b.sites.length-a.sites.length||b.rows.length-a.rows.length)||[],[data])
   const covers=(f,c)=>f.formula===c?.group&&(c.joint?c.slots.every(slot=>f.sites.includes(slot)):f.sites.includes(c.slot))
@@ -35,6 +35,9 @@ function SavedEvidence({workspace,column,identifier,variables,onLocate}){
   const row=item?.rows.find(r=>r.id===source)||item?.rows[0]
   const target=onLocate&&item&&(matches(item)?column:variables.find(c=>covers(item,c)))
   const cut=item?.saved?.[row?.saved]
+  // The matrix and Word use verified plans in the same revision, not gallery insertion order.
+  const plans=fragmentSets?.find(f=>f.group===item?.formula&&f.id===item?.fragmentId)?.plans||[]
+  const selectSource=id=>{setFocus(item.id);setSource(id)}
   const record=batch.id===data?.batch&&batch.records.find(r=>r.line===row?.line&&r.id===row?.id&&!r.problems?.length)
   const issues=data?.formulas.flatMap(g=>g.issues)||[]
   if(error)return <p role="alert">{error} <button type="button" onClick={()=>retry(attempt+1)}>重试读取</button></p>
@@ -53,7 +56,7 @@ function SavedEvidence({workspace,column,identifier,variables,onLocate}){
           <div className="fc-title"><strong>{item.formula} · {groupName(item)} · {item.rows.length} 条来源</strong>
             {record&&target&&<button className="text-button" onClick={()=>onLocate(row,target.key)}>
               定位 {row.id} · {target.label}</button>}
-            <label>核对编号　<select value={row.id} onChange={e=>setSource(e.target.value)}>
+            <label>核对编号　<select value={row.id} onChange={e=>selectSource(e.target.value)}>
               {item.rows.map(r=><option key={r.id} value={r.id}>{r.id}{r.state==='protected'?' · 锁定':''}</option>)}
             </select></label>
           </div>
@@ -68,10 +71,19 @@ function SavedEvidence({workspace,column,identifier,variables,onLocate}){
             {cut&&<SegmentFigures {...{item,cut}} layout={item.layout}/>}
           </div>
           {item.sites.length>1&&!row.ring&&!cut&&item.topology!=='joint'&&<p>未能唯一定位本条切口，请对照原分子核对。</p>}
-          {item.saved&&<div className="fc-options">{Object.values(item.saved).map((c,i)=>{
-            const rows=item.rows.filter(r=>r.saved===c.id)
-            return <button className="fc-plan" type="button" key={c.id} aria-pressed={row.saved===c.id}
-              onClick={()=>setSource(rows[0].id)}>切法 {i+1} · {rows.length} 条 · {rows.slice(0,3).map(r=>r.id).join('、')}{rows.length>3?' 等':''}</button>
+          {item.saved&&<div className="fc-options">{Object.values(item.saved).map(c=>{
+            const index=plans.findIndex(plan=>plan.id===c.id)
+            return {cut:c,index,rows:item.rows.filter(r=>r.saved===c.id)}
+          }).sort((a,b)=>(a.index<0?Infinity:a.index)-(b.index<0?Infinity:b.index)).map(({cut:c,index,rows})=>{
+            const verified=plans[index]?.sources
+            const sorted=verified?.map(s=>s.id)
+            const same=sorted?.length===rows.length&&rows.every(r=>sorted.includes(r.id))
+            const ids=same?sorted:rows.map(r=>r.id)
+            if(!ids.length)return null
+            return <button className="fc-plan" type="button" key={c.id} data-cut={c.id} aria-pressed={row.saved===c.id}
+              onClick={()=>selectSource(ids[0])}>{same?'切法 '+(index+1):'切口待核对'} · {ids.length} 条 · {ids.slice(0,3).join('、')}{ids.length>3?' 等':''}
+              <small>{c.bonds.length?'片段键 '+c.bonds.map(b=>b.bond+1).join('、'):'端点归属'} · 切口 {c.id.slice(0,8)}</small>
+            </button>
           })}</div>}
           {record?<Source {...{item,row,record,cut}} original/>:<p role="alert">本批次中无法核实原分子，请打开对应输入清单。</p>}
         </div>
@@ -82,12 +94,12 @@ function SavedEvidence({workspace,column,identifier,variables,onLocate}){
   </MapCache.Provider>
 }
 
-export function SavedFragments({workspace,column,identifier,variables,onLocate}){
+export function SavedFragments({workspace,column,identifier,variables,onLocate,fragmentSets}){
   const [open,setOpen]=useState(false)
   return <>
     <button type="button" className="text-button" onClick={()=>setOpen(true)}>查看完整片段与切口</button>
     {open&&createPortal(<Modal wide title="已保存的完整片段与切口" onClose={()=>setOpen(false)}>
-      <SavedEvidence key={workspace.state.version.revision.id} {...{workspace,column,identifier,variables}}
+      <SavedEvidence key={workspace.state.version.revision.id} {...{workspace,column,identifier,variables,fragmentSets}}
         onLocate={onLocate&&((row,key)=>{onLocate(row,key);setOpen(false)})}/>
     </Modal>,document.body)}
   </>

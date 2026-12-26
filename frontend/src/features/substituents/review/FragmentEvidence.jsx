@@ -26,6 +26,7 @@ function Plan({plan,index,line,onChoose}) {
   }
   return <div data-cut={plan.id} data-sources={JSON.stringify(ids)} className="fe-plan">
     <b>切法 {index+1} · {ids.length} 次{sharedOrigin&&' · '+sharedOrigin}</b>
+    <small>切口 {plan.id.slice(0,8)} · 代表编号 {ids[0]}</small>
     <div className="fe-ids">编号 {sources.map(s=>{
       const note=[s.locked?'锁定':'',!sharedOrigin&&s.origin,s.centers].filter(Boolean).join(' · ')
       const label=s.id+(note?'（'+note+'）':'')

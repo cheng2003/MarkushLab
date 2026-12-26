@@ -11,7 +11,7 @@ import {CandidatePositions,ExceptionNote} from './ReviewOptions'
 import {VariableMap} from './VariableMap'
 import {atomList,reviewGuide} from './reviewReason'
 
-export default function Inspector({onShowIssue,workspace,events,openRecovery,current,row,column,cell,item,onCut,onAssign,onRename,edit,highlight,setHighlight,choose,columns,nextIssue,peers}) {
+export default function Inspector({fragmentSets,onShowIssue,workspace,events,openRecovery,current,row,column,cell,item,onCut,onAssign,onRename,edit,highlight,setHighlight,choose,columns,nextIssue,peers}) {
   const {root,state:{version},navigate,refresh}=workspace
   const revision=version.revision.id
   const path=root+'/revisions/'+revision
@@ -31,6 +31,11 @@ export default function Inspector({onShowIssue,workspace,events,openRecovery,cur
   const readOnly=!!version.revision.reviewed_at
   const editable=!column?.joint&&item?.kind==='fragment'&&item.order.length>0&&!readOnly&&!current.locked&&!busy
   const canCut=editable&&(current.status==='verified'||current.fragment_review_only)&&(isLinked(item)||ports(item).length===1)
+  // Other linked variables outside this verified network mean the
+  // single-chain editor cannot safely revise the whole formula.
+  const network=canCut&&fragmentSets?.find(f=>f.keys.includes(column.key)&&f.plans.some(plan=>
+    plan.sources.some(s=>s.line===row.line)))
+  const independent=network&&columns.some(c=>c.group===column.group&&!network.keys.includes(c.key)&&c.values.some(isLinked))
   const onDecide=async (action,lines)=>{
     setBusy(true)
     try {
@@ -120,7 +125,11 @@ export default function Inspector({onShowIssue,workspace,events,openRecovery,cur
         {current.candidates?' · '+current.candidates+' 种':''}{current.candidate_groups.length>1?' · '+group:''}</button>)}
     {current.locked&&<strong>当前分子的切分位置与取值已锁定</strong>}
     {editable&&<div className="ws-buttons ws-fragment-actions">
-      {canCut&&<button className="button secondary small" onClick={onCut}><Scissors size={14}/>
+      {independent&&<>
+        <p>本图另有独立连接基，无法直接调整此链。请编辑当前通式，预览匹配后查找 {row.id} 并单独调整。</p>
+        <button className="button secondary small" onClick={()=>navigate({step:'design',line:row.line})}>返回通式设计重选切口</button>
+      </>}
+      {canCut&&!independent&&<button className="button secondary small" onClick={onCut}><Scissors size={14}/>
         {isLinked(item)?'调整切分位置':'拆分为多个变量'}</button>}
       <button className="button secondary small" onClick={()=>edit(false)}><PenLine size={14}/>编辑取代基</button>
       {(column.slot.startsWith('R')||!isLinked(item)&&ports(item).length===1)&&

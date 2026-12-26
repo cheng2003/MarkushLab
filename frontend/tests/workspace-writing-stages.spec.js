@@ -235,3 +235,43 @@ test('多份对照材料筛选不隐藏待核查总数，原件页码与结构�
   await button(page,'清除筛选').click()
   await expect(items).toHaveCount(9)
 })
+
+
+test('上位稿下载分别携带预览和意见列表的版本，过期时提示刷新',async({page},info)=>{
+  const {root,base,problems}=await baseDraft(page,info,'case')
+  const id='synthetic'
+  const path=root+'/layering/upper/'+id
+  const calls=[]
+  await page.route('**'+root,async route=>{
+    const response=await route.fetch()
+    const opinion={id,status:'open',task:'upper_layering',revision_id:base,opinion_token:'list-version',
+      source:'program',body:{severity:'info',text:'本地合成上位意见',evidence_ids:[]}}
+    await route.fulfill({response,json:{...await response.json(),opinions:[opinion]}})
+  })
+  await page.route('**'+path,route=>route.fulfill({json:{
+    draft:{structures:{醚:{label:'式（I-1）',site_labels:{1:'Ra'}}}},references:[],revision_id:base,
+    upper:{opinion_token:'preview-version',definitions:[
+      {id:'one',group:'醚',site:1,case_ids:[],reason:'合成',options:[]},
+    ]},
+  }}))
+  await page.route('**'+path+'/word**',route=>{
+    calls.push(new URL(route.request().url()).searchParams.getAll('opinion_token'))
+    return route.fulfill({status:409,json:{detail:'上位意见已更新，请刷新预览后重新下载。'}})
+  })
+  await page.reload()
+  await button(page,'分层撰写').click()
+  await page.locator('.evidence-item').first().getByRole('checkbox').check()
+  await button(page,'前往分层撰写').click()
+  await page.getByText('骨架拆分与原件核对',{exact:true}).click()
+  await expect(page.locator('.layer-claim summary')).toContainText('式（I-1） Ra')
+  const download=async()=>{
+    await page.getByRole('link',{name:'导出 Word',exact:true}).click()
+    await expect(page.getByRole('alert')).toContainText('刷新预览')
+  }
+  await download()
+  await button(page,'版本记录').click()
+  await button(page,'审核意见').click()
+  await download()
+  expect(calls).toEqual([['preview-version'],['list-version']])
+  expect(problems).toEqual([])
+})

@@ -50,7 +50,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
   const {rows,variables,counts,stereo_preference:preference}=data
   const mute=preference.skip
   const locked=useMemo(()=>new Set(rows.filter(r=>r.locked).map(r=>r.line)),[rows])
-  const events=data.exceptions||[]
+  const events=useMemo(()=>data.exceptions||[],[data.exceptions])
   const [recovery,setRecovery]=useState(null)
   const showOptions=!!events.length
   const filteredEvents=kind=>events.filter(e=>e.disposition===kind)
@@ -80,6 +80,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
   const [highlight,setHighlight]=useState()
   const [scale,setScale]=useState(prior.scale||'normal')
   const [assignment,setAssignment]=useState(null)
+  const exportChoices=React.useRef(new Map())
   const [dialog,setDialog]=useState('')
   const byId=useMemo(()=>new Map(variables.flatMap(c=>c.values.map(v=>[v.id,v]))),[variables])
   const origin=choice?.from===version.revision.id&&choice?.line===cursor.line&&
@@ -172,6 +173,13 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
     return {count,sources}
   },[mode,column,visible])
   const summary=checkSummary({rows,counts:data.counts,outcome:version.job.result})
+  const skippedByGroup = new Map()
+  for (const row of rows) {
+    if (row.status !== 'skipped') continue
+    for (const name of new Set(row.groups)) {
+      skippedByGroup.set(name, (skippedByGroup.get(name) || 0) + 1)
+    }
+  }
   return <>
     <div className="ws-checkbar" data-version={version.revision.id}>
       {origin&&<button className="button secondary small" onClick={()=>navigate({step:origin})}>
@@ -253,7 +261,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
         <div className="ws-table-foot">
           {gallery?<span>{column.label} 共 {gallery.count} 种取值，来自 {gallery.sources.size} / {visible.length} 条{visible.length===rows.length?'输入':'筛选结果'}</span>:
             <span>显示 {visible.length} / {rows.length} 条输入</span>}
-          <SavedFragments workspace={workspace} column={column} identifier={visible.includes(current)?current.id:null}
+          <SavedFragments fragmentSets={data.fragment_sets} workspace={workspace} column={column} identifier={visible.includes(current)?current.id:null}
             onLocate={(source,key)=>{
               const row=rows.find(r=>r.line===source.line&&r.id===source.id)
               if(!row)return
@@ -266,7 +274,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
             onClick={()=>setFocusOnly(!focusOnly)}>{focusOnly?'显示全部通式':'只看当前式的变量'}</button>}
           {mode!=='gallery'&&references.size>1&&<span>灰色横线表示属于其他通式</span>}</div>
       </section>
-      {visible.includes(current)?<Inspector key={current.line} {...{workspace,current,column,cell,item,edit,highlight,setHighlight,choose}}
+      {visible.includes(current)?<Inspector fragmentSets={data.fragment_sets} key={current.line} {...{workspace,current,column,cell,item,edit,highlight,setHighlight,choose}}
         columns={variables} events={events.filter(e=>e.line===current.line)} openRecovery={setRecovery} row={byLine.get(current.line)} onShowIssue={mode==='gallery'?()=>switchMode('issues'):null}
         onAssign={group=>setAssignment({group})} onCut={()=>setDialog('cut')}
         peers={peers.length<=8?peers:[]} nextIssue={nextIssue} onRename={()=>setDialog('rename')}/>:
@@ -286,14 +294,18 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
           {!optional&&!mute&&!version.revision.reviewed_at&&<button className="text-button" onClick={()=>setDialog('stereo')}>构型提醒范围</button>}
           <div><p>共 {data.diagrams.filter(d=>!d.fixed).length} 张通式、{data.diagrams.filter(d=>d.fixed).length} 个固定结构，
             有效去重结构 {batch.unique} 个。
-            按输入行统计，{summary.confirmed} 条还原且无待核事项，{summary.pending} 条待核对。</p>
-            {data.diagrams.map(d=><p key={d.name}>{references.has(d.name)&&references.get(d.name)+' · '}{d.name} · 已分配 {d.assigned} · 还原且无待核事项 {d.confirmed}</p>)}
+            按输入行统计，已跳过构型单列，仍保留原始提醒。</p>
+            <p>整批 · 还原且无待核事项 {summary.confirmed} · 已跳过构型 {counts.skipped} · 待核对 {summary.pending}</p>
+            {data.diagrams.map(d=>{
+              const skipped = skippedByGroup.get(d.name) || 0
+              return <p key={d.name}>{references.has(d.name)&&references.get(d.name)+' · '}{d.name} · 已分配 {d.assigned} · 还原且无待核事项 {d.confirmed-skipped} · 已跳过构型 {skipped} · 待核对 {d.assigned-d.confirmed}</p>
+            })}
           </div>
       </div>
     </Modal>}
     {dialog==='merge'&&<MergeDialog workspace={workspace} onClose={()=>setDialog('')}/>}
-    {dialog==='cut'&&<CutDialog workspace={editing} row={current} column={column} onClose={()=>setDialog('')}/>}
-    {['actual','word'].includes(dialog)&&<VariableExport skipped={counts.skipped} actual={dialog==='actual'} references={references} {...{data,path}} initial={active} current={column} onClose={()=>setDialog('')}/>}
+    {dialog==='cut'&&<CutDialog fragmentSets={data.fragment_sets} workspace={editing} row={current} column={column} onClose={()=>setDialog('')}/>}
+    {['actual','word'].includes(dialog)&&<VariableExport choices={exportChoices.current} skipped={counts.skipped} actual={dialog==='actual'} references={references} {...{data,path}} initial={active} current={column} onClose={()=>setDialog('')}/>}
     {dialog==='rename'&&<RenameVariable workspace={editing} {...{column,path}} onClose={()=>setDialog('')}/>}
     {confirmation}
   </>

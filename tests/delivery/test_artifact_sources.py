@@ -157,6 +157,8 @@ def test_renamed_parent_never_aliases_its_upper_child(workspace, monkeypatch):
         response = client.get(url + "/word", params={"chemdraw": edit})
         text = paragraphs(response)
         assert any(f"上述含{child}的R3a基团" in line for line in text)
+        assert f"式（I-1） R3a（{child}）" in text
+        assert "母位内部编号 R3，对应显示名 R3a。" in text
         if edit:
             labels = {
                 a.GetProp("atomLabel")
@@ -515,3 +517,78 @@ def test_variable_figure_cannot_trade_places(workspace, monkeypatch, edit, actua
     monkeypatch.setattr(word, "figure_value", lambda item: swapped[original(item)])
     result = client.post(url + "/word", json=body)
     assert result.status_code == 400
+
+
+@pytest.mark.parametrize("core,smiles", [("F[*:1][*:2]Cl", "FCl"), ("N[*:1][*:2]C#N", "NC#N")])
+def test_reviewed_system_word_names_pending_fragment_sources(workspace, core, smiles):
+    client, project = workspace
+    group = dict(name="甲", core=core, assignments={"012": ["R1=[*:1][*:3]", "R2=[*:3][*:2]"]})
+    path = revision(client, project, {"012": smiles}, [group])
+    good(client.post(path + "/review", json={}))
+    for edit in (False, True):
+        text = paragraphs(client.get(path + "/word", params={"chemdraw": edit, "system_only": True}))
+        assert any("程序核验通过" in p and "人工已确认" in p for p in text[:4])
+        assert "片段来源待核对 1 条，编号 012。请对照附录核查完整片段或切口。" in text[:4]
+        assert any("完整片段或切口待核对" in p for p in text[-3:])
+
+
+@pytest.mark.parametrize("symmetric", [True, False])
+def test_variable_words_keep_orientation_and_pending_ids_after_skip(workspace, symmetric):
+    from tests.support.review_examples import series, table
+    from tests.support.workspace_review import save_first
+
+    client, project = workspace
+    core, values = series("adjacent")
+    if symmetric:
+        core = "NC([*:6])C([*:7])N"
+        values = ["NC1C(N)CCO1", "NC1C(N)OCC1", "NC1C(N)CCC1"]
+    path = save_first(client, project, table(values[:3]), core)
+    if symmetric:
+        row = good(client.get(path + "/workspace/variables"))["rows"][0]
+        plan = good(client.post(path + "/workspace/assignments/row-preview",
+                                json=dict(group=row["groups"][0], line=row["line"], operation="swap", pair=[6, 7])))
+        path = project + "/revisions/" + apply(client, path, plan)
+    url = path + "/workspace/variables"
+    data = good(client.get(url))
+    (column,) = data["variables"]
+    assert len(column["values"]) == (2 if symmetric else 3)
+    row = data["rows"][0]
+    good(client.put(url + "/stereo", json=dict(scope="records", generation=0, skip=True, lines=[row["line"]])))
+    current = good(client.get(url))
+    assert [r["status"] for r in current["rows"]] == ["skipped", "review", "review"]
+    for edit, actual in product((False, True), repeat=2):
+        options = dict(digest=current["digest"], variables=[column["key"]], actual=actual, editable=edit)
+        text = paragraphs(client.post(url + "/word", json=options))
+        assert any("已跳过构型提醒" in p and "001" in p for p in text)
+        observed = [p for p in text if p.startswith("待核对编号 ") or "相对代表图反向" in p]
+        expected = ["待核对编号 002 · 原始构型未指定", "待核对编号 003 · 原始构型未指定"]
+        if symmetric:
+            expected.append("第 1 项 · 编号 002 相对代表图反向，实际连接 R6 → 原子 2、R7 → 原子 3。")
+        assert observed == expected
+
+
+@pytest.mark.parametrize("tag", ["vanish", "webHidden", "specVanish"])
+def test_word_hidden_runs_rejected_on_save_and_embedding(monkeypatch, tag):
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from markush.exports.manuscript_audit import save_checked
+    from markush.exports.word_objects import EmbeddingAudit
+
+    doc = Document()
+    cell = doc.add_table(rows=1, cols=1).cell(0, 0)
+    run = cell.paragraphs[0].add_run("编号 012")
+    flag = OxmlElement("w:" + tag)
+    flag.set(qn("w:val"), "off")
+    run._r.get_or_add_rPr().append(flag)
+    assert save_checked(doc)
+    save = DocumentClass.save
+
+    def conceal(document, target):
+        del flag.attrib[qn("w:val")]
+        save(document, target)
+
+    monkeypatch.setattr(DocumentClass, "save", conceal)
+    with pytest.raises(ValueError, match="隐藏"):
+        save_checked(doc)
+    with pytest.raises(ValueError, match="隐藏"):
+        EmbeddingAudit._paragraphs(doc._element, {})

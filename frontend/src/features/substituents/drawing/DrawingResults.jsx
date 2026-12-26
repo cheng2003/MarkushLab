@@ -19,7 +19,7 @@ import { AutomaticMatches, DrawingFamily, FamilyReview } from './DrawingFamilies
 import { AttachmentResults } from '../../structure-editor/AttachmentEditor'
 import { NetworkCheck, PendingList } from './NetworkCheck'
 
-function Destinations({rows,origins,counts}) {
+function Destinations({rows,origins,counts,reselected}) {
   const [filter,setFilter]=useState('')
   const [open,setOpen]=useState(false)
   const groups=new Map()
@@ -37,6 +37,7 @@ function Destinations({rows,origins,counts}) {
       {rows.map((r,i)=>!chosen||chosen===r.code?<p key={i}>
         第 {r.line??'未知'} 行 · {r.id||'编号为空'} · {r.state}
         {r.code==='selected'&&origins.has(r.id)&&' · '+origins.get(r.id)}
+        {reselected.has(r.id)&&' · 同值重选，保存后仍可能沿用原批选来源'}
         {r.protected&&r.code!=='protected'&&' · 受保护'}
         {!!r.previous.length&&' · 沿用 '+r.previous.join('、')}
         {r.review&&' · 需复核'}{r.reason&&' · '+(issueName[r.reason]||r.reason)}
@@ -256,9 +257,9 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   }
   const dirty = (lock && manual>0) || !sameChoices(draft,baseline)
   useLayoutEffect(()=>{
-    progress.current = {draft,fromScratch,dirty,changed:!unchanged,waiting:remaining.size,selectedCount:count,
+    progress.current = {draft,book:fragments.book,fromScratch,dirty,changed:!unchanged||!!draft.fragment_redo?.length,waiting:remaining.size,selectedCount:count,
       waitingIds:[...remaining],chosenIds:[...choices.keys()]}
-  },[progress,draft,fromScratch,dirty,unchanged,remaining.size,count,jobId])
+  },[progress,draft,fragments.book,fromScratch,dirty,unchanged,remaining.size,count,jobId])
 
   function applyCompared(plan, lessonIds) {
     const action = comparisonAction(plan, {positions, families, matching, untouched}, lessonIds)
@@ -313,12 +314,12 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     summary.applied===summary.total&&summary.verified===summary.total&&
     !summary.retained&&chosenPlan.scope_covered===summary.total
   function selectPosition(value) {
-    if(busy||fragments.invalid)return
+    if(busy||fragments.invalid||value===position)return
     const applying=positions.find(p=>p.id===value)
     dispatch({type: 'position', value, ids: applying ? matching(applying) : []})
     setError('')
     if(!positionPanel||!value)return
-    const next=resolvePosition(applying)
+    const next=resolvePosition(applying,true)
     if(next.affected.length&&next.count===records.length)check(null,next.selection)
   }
   const saveLabel=openDocument
@@ -380,7 +381,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   </>
   const positionChoices=positions.length>0&&<div ref={positionAnchor} tabIndex={-1} className={positionPanel?'drawing-position-panel':'drawing-family'}>
         {returnLink('position')}
-        <PositionChoices {...{positions,position,matching,individual,available}} preselected={individual===initial}
+        <PositionChoices {...{positions,position,individual,available}} matching={plan=>plan.id===position?affected:matching(plan)} preselected={individual===initial}
           prominent={positionPanel} onChange={selectPosition}/>
         {!positionPanel&&affected.length>0&&<strong>按此位置选择 {affected.length} 条</strong>}
         {individual!==taught&&(individual.size>0||taught.size>0)&&<button className="text-button" type="button"
@@ -424,7 +425,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           </div>
           {focused&&compact&&<button type="button" className="text-button" aria-expanded={formulaOpen}
             onClick={()=>setFormulaOpen(!formulaOpen)}>{formulaOpen?'收起通式':'查看通式'}</button>}
-          <Destinations {...{rows,origins,counts}}/>
+          <Destinations {...{rows,origins,counts}} reselected={new Set(result.previous_batch_ids?.filter(id=>
+            originCodes.get(id)==='manual'&&taught.get(id)===choices.get(id)))}/>
           {unchanged&&trial.report?.drawing_summary&&<DrawingSummary summary={trial.report.drawing_summary} combined={retainedOnly}/>}
           {compact&&review&&focused&&!advice&&!trial.report?.preflight?.preference_review&&!trial.report?.preflight?.blocked_reasons?.length?
             <details className="preview-check"><summary>自动检查与覆盖范围
@@ -521,7 +523,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         onBack={backToPreview} onEdit={onEdit} onNetwork={network?()=>reveal(networkSection):null} records={byId} summary={trial.report?.drawing_summary} items={unmatched} retained={retainedOnly} blocked={network?.blocked}/></MapCache.Provider>}
       {invalid.length>0&&<details className="drawing-list" ref={invalidSection}>
         <summary>导入异常（{invalid.length}）</summary>
-        <p>请在原表修正后，从输入清单重新导入。替换清单会使当前预览失效，请先保留已有决定。</p>
+        <p>当前项目不能替换清单。请先保留已有决定，在原表修正后，关闭预览，选择“切换项目”中的“新建项目”重新导入。原项目和已保存稿件会保留。</p>
         {invalid.map(({id,line,problems,raw},i)=><p key={i}>第 {line} 行{id&&' · '+id} · {problems.map(k=>issueName[k]||k).join('、')}
           {raw&&<> · 原值 <code>{raw}</code></>}</p>)}
         <button type="button" className="text-button" onClick={backToPreview}>返回匹配预览</button>
@@ -534,7 +536,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         </label>)}</div>
       </details>}
       {!!heldBack.length&&<div className="drawing-family">
-        <p>已明确暂不采用 {heldBack.length} 条，统一选择会跳过这些编号。</p>
+        <p>已明确暂不采用 {heldBack.length} 条，统一选择会跳过这些编号。暂缓仅本轮有效，不会自动锁定。保存时可能沿用旧稿的拆分，重开后请重新核对。</p>
         <button type="button" className="text-button" onClick={()=>{
           dispatch({type: 'releaseHeld', ids: heldBack, taught})
           setError('')
@@ -599,6 +601,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         {!!chosenPlan.pinned_count&&<strong>同时固定选中骨架 {chosenPlan.pinned_count} 处，后续改稿将核对其原子与连接。</strong>}
         {preview.strict.scope_label&&<strong>整批将改为{preview.strict.scope_label}</strong>}
         {!!preview.strict.released_ids?.length&&<p>取消排除 {preview.strict.released_ids.join('、')}</p>}
+        {!!affected.length&&<p>按位置批选 {affected.length} 条 · {affected.join('、')}</p>}
+        {!!heldBack.length&&<p>暂缓仅本轮有效 · {heldBack.join('、')}。本次不提交这些选择，不新增锁定。</p>}
         <DrawingSummary summary={chosenPlan.drawing_summary||preview.strict.drawing_summary} plan={chosenPlan} heldBack={heldBack}/>
         <SaveImpact item={chosenPlan} drawing={!!preview.strict.drawing_summary} firstDraft={firstDraft}/>
         {preview.limited&&<div className="drawing-limits">

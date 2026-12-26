@@ -22,10 +22,10 @@ const trial = {result: {excluded_ids: [], undoable_ids: ['a','b'], previous_batc
   jobId: 'J', instruction: 'local'}
 const start = (restored, taught = new Map()) => initialDecisions({trial: {...trial, restored}, taught})
 const draft = state => decisionDraft(state, 'H', trial.jobId, trial.instruction)
-function selected(state) {
-  const {picks} = state.fragments
-  const fragments = {picks, reserved: new Set(picks.flatMap(item => item.ids)), active: !!picks.length,
-    ...resolveFragments(book, picks)}
+function selected(state, catalog = book) {
+  const {picks, redo} = state.fragments
+  const fragments = {picks, redo, reserved: new Set(picks.flatMap(item => item.ids)), active: !!picks.length,
+    ...resolveFragments(catalog, picks)}
   return drawingSelection({...state, fragments, plans, families: [family], auto: [],
     instruction: trial.instruction}).resolvePosition(plans.get(state.position)).selection
 }
@@ -124,4 +124,27 @@ test('batch redo narrows after edits and never overwrites a new position or a ma
   assert.deepEqual(selected(position).position_pick, {strategy: 'near', ids: ['c']})
   assert.deepEqual(selected(position).selections.map(x => x.ids), [['b','c'],['a']])
   assert.deepEqual(adjusted.redo, [batch])
+})
+
+test('changing one undone fragment never gives another undone fragment to a position rule', () => {
+  const catalog = {fragments: ['a', 'b'].map(id => ({
+    id, rows: [{id, state: 'available'}],
+    cuts: ['O1', 'O2'].map(option => ({id: option, options_by_id: {[id]: [option]}})),
+  }))}
+  const apply = (state, id, cut) => drawingReducer(state, {
+    type: 'applyFragment', book: catalog, pick: {fragment: id, cut, ids: [id]},
+  })
+  const both = apply(apply(start(null), 'a', 'O1'), 'b', 'O2')
+  const undoBoth = state => ['b', 'a'].reduce(current =>
+    drawingReducer(current, {type: 'undoFragment'}), state)
+  const scoped = drawingReducer(both, {type: 'position', value: 'near', ids: ['c']})
+  const undone = undoBoth(scoped)
+  const changed = apply(undone, 'a', 'O2')
+  for (const state of [undone, changed, start(draft(changed))]) {
+    assert.deepEqual(selected(state, catalog).position_pick, {strategy: 'near', ids: ['c']})
+  }
+  assert.deepEqual(draft(changed).fragment_redo, [{fragment: 'b', cut: 'O2', ids: ['b']}])
+  const replayed = drawingReducer(changed, {type: 'replayFragment', book: catalog, held: () => ''})
+  assert.deepEqual(selected(replayed, catalog).selections.map(x => x.ids), [['c'], ['a', 'b']])
+  assert.equal(draft(apply(undoBoth(both), 'a', 'O2')).fragment_redo, undefined)
 })

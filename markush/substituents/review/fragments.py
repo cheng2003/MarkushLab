@@ -1,12 +1,13 @@
 """Bind a saved connected region to its exact reviewed terms, never to a menu of alternatives."""
 from collections import Counter
+from threading import Lock
 
 from markush.chemistry import core_site_labels, fragment_endpoint_order, linked_r_layout, molecule
 from markush.substituents.notation import _linked_figure_order
 from markush.substituents.fragments.choices import _mapped_source, _partition
-from markush.substituents.fragments.index import saved_index
+from markush.substituents.fragments.index import SCHEMA, saved_index
 from markush.substituents.fragments.projection import regions
-from markush.storage import encode, fingerprint
+from markush.storage import decode, encode, fingerprint
 from markush.revisions.mutations import term_key
 from .status import missing_fragment, summarize
 
@@ -70,7 +71,29 @@ def verify_fragments(data):
                     cells[key][token] -= 1
 
 
-def bind_fragments(data, records, rules, checked):
+class SavedProjection:
+    """Keep only one serialized structural projection per app, never a review or an access result."""
+
+    def __init__(self):
+        self.guard = Lock()
+        self.entry = None
+
+    def read(self, scope, formula, records):
+        # Include the complete ordered inputs, not just the drawing key or the revision id.
+        key = fingerprint(encode([SCHEMA, scope, formula, records]))
+        with self.guard:
+            entry = self.entry
+        if entry is not None and entry[0] == key:
+            return decode(entry[1])
+        projection = saved_index(formula, records)
+        data = encode(projection)
+        if len(data.encode("utf8")) <= 4 * 1024 * 1024:
+            with self.guard:
+                self.entry = (key, data)
+        return projection
+
+
+def bind_fragments(data, records, rules, checked, *, projection_cache=None, scope=None):
     """Only project linked variables. Joint closures stay in display_columns, once per ring."""
     items, pending = [], []
     data.update(fragment_sets=items, fragment_pending=pending)
@@ -97,7 +120,8 @@ def bind_fragments(data, records, rules, checked):
             continue
         labels = core_site_labels(core)
         names = {f"R{i}": label for i, label in labels.items()}
-        projection = saved_index(formula, records)
+        projection = (projection_cache.read(scope, formula, records)
+                      if projection_cache is not None and scope else saved_index(formula, records))
         formula_label = f"式（I-{number}）"
         for sites in networks:
             keys = [f"{index}/{s}" for s in sites]
