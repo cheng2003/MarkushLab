@@ -167,11 +167,17 @@ class Worker:
             return job_documents.read_vision(self.store, self.stop, row, payload, progress, authorized)
         return job_structures.local_job(kind, payload, progress, calculate)
 
+    def _still_running(self, db, row):
+        return db.execute(
+            """SELECT 1 FROM jobs WHERE id=? AND status='running' AND (kind<>? OR payload=?)""",
+            (row["id"], UPPER_LAYERING_JOB, row["payload"]),
+        ).fetchone() is not None
+
     def _complete(self, row, payload, timing, output):
         job_id = row["id"]
         result = output.result if isinstance(output, (DocumentResult, DrawingResult)) else output
         with self.store.connection(write=True) as db:
-            if not db.execute("SELECT 1 FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone():
+            if not self._still_running(db, row):
                 return
             if row["kind"] == CHAIN_AI_JOB and result["status"] == "ready" and not active_chain_draft(db, row):
                 result = {"status": "stale", "assigned": 0}
@@ -185,6 +191,8 @@ class Worker:
                                   (job_id, row["project_id"], row["target"], row["request_key"], row["payload"])).fetchone():
                     return
                 drafts.publish(db, row, payload, result)
+            elif row["kind"] == UPPER_LAYERING_JOB:
+                result = job_models.publish_upper_layering(db, output)
             else:
                 job_structures.follow_up(db, row, payload, result)
             if isinstance(output, DrawingResult):
@@ -204,7 +212,7 @@ class Worker:
         message = str(exc) if isinstance(exc, ValueError) else "任务处理失败，可复核输入后重试。"
         log.warning("任务 %s 失败 (%s)", job_id, type(exc).__name__)
         with self.store.connection(write=True) as db:
-            if not db.execute("SELECT 1 FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone():
+            if not self._still_running(db, row):
                 return
             if row["kind"] == "pdf":
                 db.execute("""UPDATE documents SET status=CASE WHEN status='ready' THEN status ELSE 'failed' END,
@@ -226,8 +234,11 @@ class Worker:
         def progress(text, *, completed=None, total=None):
             update_timing(timing, text, completed, total)
             with self.store.connection(write=True) as db:
-                db.execute("UPDATE jobs SET progress=?,timing=? WHERE id=? AND status='running'",
-                           (text, encode(timing) if timing else None, job_id))
+                db.execute(
+                    """UPDATE jobs SET progress=?,timing=? WHERE id=? AND status='running'
+                       AND (kind<>? OR payload=?)""",
+                    (text, encode(timing) if timing else None, job_id, UPPER_LAYERING_JOB, row["payload"]),
+                )
 
         try:
             output = self._execute(row, payload, progress, authorized)

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from time import monotonic
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -28,6 +29,7 @@ from .providers.managed_agents import (
 # at the provider boundary; the service has a narrower retry policy for vision.
 UPPER_FAILURES = (WorkBuddyAPIError, workbuddy_sdk.WorkBuddySDKError, HTTPException, ReviewConflict)
 SDK_FAILURE = workbuddy_sdk.WorkBuddySDKError
+UPPER_SDK_TIMEOUT = workbuddy_sdk.DEFAULT_TIMEOUT
 
 
 def resolve_layering_model(provider, requested):
@@ -71,13 +73,15 @@ class LayeringGateway:
             raise workbuddy_sdk.WorkBuddySDKError("WorkBuddy 未返回有效的 suggestions 数组。")
         return suggestions
 
-    def upper_model_response(self, provider, prompt, store, model, images, *, on_wait=None, before_send=None):
+    def upper_model_response(self, provider, prompt, store, model, images, *, on_wait=None, before_send=None, deadline=None):
         if before_send and not before_send():
             raise ReviewConflict("本次分层授权已失效。")
         guard = {"before_send": before_send} if before_send else {}
         if provider == "workbuddy_api":
             response = self.request_suggestions(prompt, store.root, **guard)
         elif provider == "workbuddy_sdk":
+            if deadline is None:
+                deadline = monotonic() + UPPER_SDK_TIMEOUT
             arguments = {"images": images} if images else {}
             candidates = layering_models.fallback_chain(model, vision=bool(images))
             response = None
@@ -88,7 +92,7 @@ class LayeringGateway:
                     output, _ = workbuddy_sdk.complete(
                         prompt,
                         model=candidate,
-                        timeout=None,
+                        deadline=deadline,
                         priority=workbuddy_sdk.PRIORITY_INTERACTIVE,
                         on_wait=on_wait,
                         **guard,

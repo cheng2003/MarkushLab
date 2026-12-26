@@ -1,14 +1,29 @@
 """Read, validate and compile versioned upper-generalization rule tables."""
 
 from collections import defaultdict
+from contextlib import closing
 import copy
 import json
 from pathlib import Path
+import sqlite3
 
 from rdkit import Chem
 
+from markush.infrastructure.serialization import decode, encode, fingerprint
+
 
 DEFAULT_RULES_PATH = Path(__file__).resolve().parents[1] / "assets" / "generalization_rules.json"
+LEGACY_OVERRIDE = "generalization-rules.json"
+RULE_PUBLICATION = "generalization.rules.update"
+RULE_MIGRATION = "generalization.rules.migrate"
+RULE_STORE_VERSION = 1
+RULE_STORE_SCHEMA = """CREATE TABLE generalization_rule_state(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    config TEXT NOT NULL, token TEXT NOT NULL,
+    publication_id INTEGER REFERENCES audit(id)
+)"""
+RULE_AUDIT_ACTIONS = f"action IN ('{RULE_PUBLICATION}','{RULE_MIGRATION}')"
+RULE_AUDIT_INDEX = f"CREATE INDEX generalization_rule_audit ON audit(id DESC) WHERE {RULE_AUDIT_ACTIONS}"
 
 
 def default_rule_config():
@@ -137,20 +152,105 @@ def validate_rule_config(config):
     return _compile_rule_set(config)["raw"]
 
 
+def _legacy_rule_config(data_root, db=None):
+    if data_root is not None:
+        override = Path(data_root) / LEGACY_OVERRIDE
+        try:
+            raw = override.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            pass
+        else:
+            try:
+                return validate_rule_config(decode(raw)), True
+            except (ValueError, TypeError, KeyError, OverflowError) as exc:
+                raise ValueError("旧版概括规则文件损坏，请核对配套文件。") from exc
+    if db is not None and db.execute("SELECT 1 FROM audit WHERE action=? LIMIT 1", (RULE_PUBLICATION,)).fetchone():
+        raise ValueError("旧版数据有规则发布记录，但缺少配套概括规则文件。")
+    return default_rule_config(), False
+
+
+def _rule_store_version(db):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, RULE_STORE_VERSION):
+        raise ValueError("无法读取此数据版本的概括规则。")
+    if not version and db.execute("SELECT 1 FROM sqlite_master WHERE name='generalization_rule_state'").fetchone():
+        raise ValueError("数据库中的概括规则缺少版本标记。")
+    return version
+
+
+def read_rule_state(db):
+    try:
+        row = db.execute(f"""SELECT s.config,s.token,s.publication_id,a.id,a.action,a.target
+            FROM generalization_rule_state s LEFT JOIN audit a ON a.id=(
+                SELECT id FROM audit WHERE {RULE_AUDIT_ACTIONS} ORDER BY id DESC LIMIT 1)
+            WHERE s.singleton=1""").fetchone()
+    except sqlite3.OperationalError as exc:
+        raise ValueError("无法读取数据库中的生效概括规则。") from exc
+    if row is None:
+        raise ValueError("数据库缺少生效概括规则。")
+    raw, token, publication, latest, action, target = row
+    if publication != latest or (action == RULE_MIGRATION and target != token):
+        raise ValueError("生效概括规则缺少对应发布审计，或审计关联与生效版本不一致。")
+    if not isinstance(raw, str) or fingerprint(raw) != token:
+        raise ValueError("生效概括规则摘要不匹配。")
+    try:
+        return validate_rule_config(decode(raw)), token
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:
+        raise ValueError("数据库中的生效概括规则损坏。") from exc
+
+
+def write_rule_state(db, config, publication):
+    raw = encode(config)
+    token = fingerprint(raw)
+    db.execute("""INSERT INTO generalization_rule_state(singleton,config,token,publication_id)
+        VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE
+        SET config=excluded.config,token=excluded.token,publication_id=excluded.publication_id""",
+        (raw, token, publication))
+    return token
+
+
+def initialize_rule_state(db, legacy_root=None):
+    """Validate the managed state or migrate the legacy data in the caller's transaction."""
+    if _rule_store_version(db):
+        read_rule_state(db)
+        return
+    config, imported = _legacy_rule_config(legacy_root, db)
+    db.execute(RULE_STORE_SCHEMA)
+    db.execute(RULE_AUDIT_INDEX)
+    publication = None
+    if imported:
+        publication = db.execute("INSERT INTO audit(action,target,created) VALUES(?,?,unixepoch())",
+                                 (RULE_MIGRATION, fingerprint(encode(config)))).lastrowid
+    write_rule_state(db, config, publication)
+    db.execute(f"PRAGMA user_version={RULE_STORE_VERSION}")
+
+
+def prepare_rule_snapshot(db, root):
+    if not _rule_store_version(db) and (root / LEGACY_OVERRIDE).exists():
+        raise ValueError("旧版数据含有独立规则文件，请先停写并在新版数据副本中迁入规则，再备份。")
+    initialize_rule_state(db)
+
+
 def load_rule_config(data_root=None):
     if data_root is not None:
-        override = Path(data_root) / "generalization-rules.json"
-        if override.exists():
-            try:
-                return validate_rule_config(json.loads(override.read_text(encoding="utf-8")))
-            except (ValueError, OSError, json.JSONDecodeError):
-                pass
-    return default_rule_config()
+        database = Path(data_root) / "lab.sqlite3"
+        if database.is_file():
+            with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                if _rule_store_version(db):
+                    return read_rule_state(db)[0]
+                return _legacy_rule_config(data_root, db)[0]
+    return _legacy_rule_config(data_root)[0]
 
 
 def save_rule_config(data_root, config):
+    """Write the standalone legacy file. Managed rule publication requires a database transaction."""
     validated = validate_rule_config(config)
-    target = Path(data_root) / "generalization-rules.json"
+    database = Path(data_root) / "lab.sqlite3"
+    if database.is_file():
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if _rule_store_version(db):
+                raise ValueError("生效概括规则由数据库管理，请通过工作台发布。")
+    target = Path(data_root) / LEGACY_OVERRIDE
     from tempfile import NamedTemporaryFile
 
     with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:

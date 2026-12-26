@@ -6,7 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from markush.app import create_app
-from tests.support.workspace_v2 import HEADERS, TABLE, lab, post, upload, wait
+from tests.support import workspace_v2
+from tests.support.workspace_v2 import HEADERS, TABLE, post, upload, wait
+
+
+lab = workspace_v2.lab
 
 
 def test_validate_preserves_input_without_queue_or_overwriting(lab):
@@ -251,3 +255,34 @@ def test_drawing_advice_availability_agrees_across_workspaces(lab, monkeypatch):
     check(True)
     flag.unlink()
     check(False)
+
+
+@pytest.mark.parametrize(
+    ("text", "column"),
+    [
+        ("id,SMILES,SMILES\n020,CC,CO\n", "SMILES"),
+        ("id,SMILES,SMILES\n020,CO,CC\n", "SMILES"),
+        ('id,SMILES," sMiLes "\n020,CC,CO\n', "SMILES"),
+        ("id,SMILES,SMILES\n020,CC,\n", "SMILES"),
+        ("id,id,SMILES\n020,021,CC\n", "编号"),
+        ("编号,id,SMILES\n020,021,CC\n", "编号"),
+        ("id,编号,SMILES\n020,021,CC\n", "编号"),
+    ],
+)
+def test_ambiguous_csv_columns_reject_without_replacing_input_or_queuing(lab, text, column):
+    client, root, _ = lab
+    original = upload(client, root, '\ufeff" Id "," sMiLes ",备注,备注\n001,CC,示例,\n')
+    assert original.status_code == 202, original.text
+    workspace = client.get(root + "/workspace").json()
+    assert workspace["batch"]["records"] == [
+        {"id": "001", "line": 2, "raw": "CC", "key": "CC", "problems": []}
+    ]
+    project = client.get(root).json()
+    for query in ("?start=validate_only", ""):
+        response = upload(client, root, text, query=query)
+        assert response.status_code == 400, response.text
+        assert column in response.json()["detail"]
+    after = client.get(root + "/workspace").json()
+    assert after["batch"] == workspace["batch"]
+    assert after["project"]["head_id"] == workspace["project"]["head_id"]
+    assert client.get(root).json() == project

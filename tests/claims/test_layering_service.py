@@ -67,7 +67,7 @@ def test_upper_job_reports_access_errors_without_http_status(monkeypatch):
         raise HTTPException(403, "unavailable page")
 
     monkeypatch.setattr(models, "authorized_user", lambda *_: {"id": "actor"})
-    monkeypatch.setattr(upper_service, "execute_upper_layering", lose_access)
+    monkeypatch.setattr(upper_service, "prepare_upper_layering", lose_access)
     with pytest.raises(ValueError, match="^unavailable page$"):
         models.upper_layering(None, {"project_id": "p", "target": "r"}, {}, None, lambda: True)
 

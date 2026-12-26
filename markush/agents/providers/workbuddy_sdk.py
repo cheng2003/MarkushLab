@@ -25,6 +25,7 @@ PRIORITY_INTERACTIVE = 0
 PRIORITY_USER_JOB = 1
 PRIORITY_BACKGROUND = 2
 DEFAULT_MAX_CONCURRENCY = 4
+DEFAULT_TIMEOUT = 240
 _KEY_LOCK = threading.Lock()
 _KEY_INDEX = 0
 
@@ -354,7 +355,7 @@ def _run_once(node, key, requested, prompt, system_prompt, timeout, images, thin
 def complete(
     prompt,
     system_prompt=SYSTEM,
-    timeout=240,
+    timeout=DEFAULT_TIMEOUT,
     model=None,
     *,
     images=None,
@@ -368,6 +369,10 @@ def complete(
 ):
     if local_only():
         raise WorkBuddySDKError("纯本地模式已关闭外部模型。")
+    if timeout is None:
+        timeout = DEFAULT_TIMEOUT
+    if type(timeout) not in (int, float) or not 0 < timeout < float("inf"):
+        raise WorkBuddySDKError("模型调用超时必须是有限的正数。")
     node = shutil.which("node")
     keys = api_keys()
     requested = model or MODEL
@@ -404,7 +409,11 @@ def complete(
             return result[0], {**result[1], "queue_ms":round(1000*queue_seconds)}
         last_error = error or last_error
         if attempt + 1 < attempts:
-            time.sleep(1.5 + random.uniform(0.2, 1.0))
+            delay = 1.5 + random.uniform(0.2, 1.0)
+            if deadline is not None:
+                delay = min(delay, deadline - time.monotonic())
+            if delay > 0:
+                time.sleep(delay)
     raise WorkBuddySDKError(last_error)
 
 

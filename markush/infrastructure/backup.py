@@ -7,6 +7,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from markush.claims.generalization_rules import initialize_rule_state, prepare_rule_snapshot
 from markush.jobs.consent import revoke_pending
 
 
@@ -37,6 +38,9 @@ def backup(store, target):
         snapshot = temp / "lab.sqlite3"
         with store.connection() as source, closing(sqlite3.connect(snapshot)) as destination:
             source.backup(destination)
+            with destination:
+                destination.execute("BEGIN IMMEDIATE")
+                prepare_rule_snapshot(destination, store.root)
         temp_zip = temp / "backup.zip"
         with zipfile.ZipFile(temp_zip, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.write(snapshot, "lab.sqlite3")
@@ -60,6 +64,8 @@ def restore(target, archive_path):
         (temp / "originals").mkdir()
         with zipfile.ZipFile(archive_path) as archive:
             names = archive.namelist()
+            if "lab.sqlite3" not in names:
+                raise ValueError("备份包缺少数据库。")
             if len(set(names)) != len(names) or any(
                     name != "lab.sqlite3" and not re.fullmatch(r"originals/[0-9a-f]{32}\.pdf", name) for name in names):
                 raise ValueError("备份包包含非法文件。")
@@ -71,6 +77,8 @@ def restore(target, archive_path):
                 raise ValueError(f"恢复原件校验失败 {identifier}")
         # Avoid restoring previously authenticated browser sessions.
         with closing(sqlite3.connect(temp / "lab.sqlite3")) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            initialize_rule_state(db)
             db.execute("DELETE FROM sessions")
             revoke_pending(db, "恢复备份后请重新确认模型请求。")
             # This applies to failed jobs too, and to any later attempt to

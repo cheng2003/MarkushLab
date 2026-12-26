@@ -9,7 +9,10 @@ from .outline import stage1_draft
 from markush.exports.drafts import upper_draft_docx
 from .body import stage1_claim_body
 from markush.substituents.notation import fragment_sites
-from .generalization import default_rule_config, generalize_rules, load_rule_config, save_rule_config, validate_rule_config
+from .generalization import generalize_rules, load_rule_config
+from .generalization_rules import (
+    RULE_PUBLICATION, default_rule_config, read_rule_state, validate_rule_config, write_rule_state,
+)
 from markush.projects.access import action_access, evidence_rows, scoped, stable_read, word_access
 from markush.exports.delivery import render_word, word_attachment
 from markush.storage import audit, decode, encode, fingerprint, now, save_revision
@@ -332,24 +335,26 @@ def install_layering(api, store, current):
     def get_generalization_rules(project: str, user=Depends(current)):
         with store.connection() as db:
             action_access(db, project, user, "layer_preview")
-        config = authorized_rules(project, user)
-        return {"rules": config, "default_rules": default_rule_config(), "rules_token": fingerprint(encode(config))}
+            config, token = read_rule_state(db)
+            action_access(db, project, user, "layer_preview")
+        return {"rules": config, "default_rules": default_rule_config(), "rules_token": token}
 
     @api.put("/api/projects/{project}/layering/rules")
     def update_generalization_rules(project: str, payload: dict = Body(...), user=Depends(current)):
-        # Serialize compare-and-replace across projects, including concurrent resets.
+        # The version check, publication and audit share this write transaction.
         with store.connection(write=True) as db:
             action_access(db, project, user, "layer_rules")
-            if payload.get("rules_token") != fingerprint(encode(load_rule_config(store.root))):
+            _, token = read_rule_state(db)
+            if payload.get("rules_token") != token:
                 raise HTTPException(409, "请重新读取当前全局规则，再确认发布。")
             reset = payload.get("reset") is True
             try:
                 config = default_rule_config() if reset else validate_rule_config(payload.get("rules"))
-                audit(db, project, user["id"], "generalization.rules.update", "default" if reset else "custom")
-                saved = save_rule_config(store.root, config)
-            except ValueError as exc:
+            except (ValueError, TypeError, KeyError, OverflowError) as exc:
                 raise HTTPException(400, str(exc)) from exc
-        return {"rules": saved, "rules_token": fingerprint(encode(saved))}
+            publication = audit(db, project, user["id"], RULE_PUBLICATION, "default" if reset else "custom")
+            token = write_rule_state(db, config, publication)
+        return {"rules": config, "rules_token": token}
 
     def current_upper(db, project, opinion, user, apply):
         head = action_access(db, project, user, "layer_apply" if apply else "layer_preview")

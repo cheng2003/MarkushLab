@@ -60,6 +60,16 @@ sequenceDiagram
 
 [归属计算](../markush/substituents/drawing/ownership.py) 按编号定位原稿取值，与目标组的命名分开。候选和保存影响使用同一份原子投影，原子索引来自该行原始输入。位置匹配和整理共用[竞争项分类](../markush/substituents/matching/uncertainty.py)。未决原因随绘图摘要或整理预案的待分配记录进入当前版本，核对表分别读取有旧归属和无归属的情况。[待核记录](../markush/substituents/review/deferred.py) 在同批原始行上比较通式与逐号取值。恢复按所选历史版本取证，不用当前稿替代恢复来源。
 
+## 任务发布与材料切换
+
+后台上位分层在事务外准备建议，发布时由任务执行器在一次写事务内检查任务执行标识、批次、稿件和证据，再提交证据包、意见、审计和成功结果。重新确认可沿用任务编号，每次入队保存独立的执行标识，防止迟到执行写入新任务。
+
+材料页按请求地址、解析状态和本轮选择关联条款读取结果。补录表单按项目、文档和打开实例关联保存状态。旧响应只刷新它自己的文档，不能替换后来打开的表单。
+
+## 画布暂存顺序
+
+[个人画布暂存](../markush/projects/navigation.py) 在写事务内为每个项目、批次和操作者分配修改顺序，列表与按模式淘汰共用这个顺序。旧画布首次修改前仍按原时间和插入次序排序。显示时间与会话内的序号保留各自含义，归档与恢复归档继续核对这两个值。
+
 ## 从已保存稿到 Word
 
 [正文组装](../markush/claims/body.py)按当前条款取得继承后的组合，使用同一套限定句生成和独立回读规则。[上位定义](../markush/claims/upper_layering.py)在生成附图前预留母位及手动子变量的显示名。[现有技术试算](../markush/claims/prior_art.py)在回拼后另查整体结构、各项范围、命中和原始编号，保存时重做试算。
@@ -115,8 +125,9 @@ flowchart TD
   扫描页与行内图交付前，在同一查询中检查任务、项目、成员及原件状态。[复核期间有并发提交](../markush/projects/access.py)时重新读取，权限失效或连续读取仍不稳定时停止交付。
 - [claims](../markush/claims/__init__.py) 负责正文、分层、组合限制与指定原件对照。
   [分层服务](../markush/claims/upper_service.py) 让立即执行和后台任务共享基础稿、权限与保存检查。[输入与意见](../markush/claims/review_opinions.py) 和 [分层规则](../markush/claims/review_policy.py) 独立于 [模型调用](../markush/agents/layering.py)。[材料与授权](../markush/claims/dispatch.py)按本次读取的批次、稿件、引用和对应原件建立摘要。后台上位任务在排队时记录服务商、选定的模型和材料摘要，含出图页清单、概括规则及核算依据。执行时复核，保存意见时在写事务内再次校验。历史引用仍走原有读取规则。HTTP 冲突响应保留在 [请求入口](../markush/claims/layer_review.py)。
-  [概括规则](../markush/claims/generalization_rules.py)、[片段分类](../markush/claims/fragment_classification.py) 和 [用语生成](../markush/claims/generalization.py) 分开检查。分层和嵌套剥离共用 [支链操作](../markush/chem/branches.py)，不通过文案模块取得化学函数。
+  [概括规则](../markush/claims/generalization_rules.py)、[片段分类](../markush/claims/fragment_classification.py) 和 [用语生成](../markush/claims/generalization.py) 分开检查。SQLite 的 `generalization_rule_state` 保存生效规则、内容令牌及对应审计编号。全局发布在同一写事务里检查令牌、写审计和切换规则，备份从同一数据库快照取得两项记录。分层和嵌套剥离共用 [支链操作](../markush/chem/branches.py)，不通过文案模块取得化学函数。
 - [agents](../markush/agents/__init__.py) 负责模型策略、受限建议和服务商适配。
+  [DeepSeek 分层许可](../markush/agents/providers/deepseek_layering.py)在读取前后核对文件标识、大小和修改时间，只返回当前批次有效的文件摘要。上位服务在选页前比较许可与能力检查所读的范围，缺失或不一致就停止。普通分层的[自动选页与手选校验](../markush/claims/review_packets.py)也受首次许可限制。已选材料在交付和保存时仍逐件复核，文件变化不会触发更换材料。
   分层、自动证据包和交互拆分用[请求作用域](../markush/agents/model_policy.py)绑定复核函数。SDK 出队、每轮写入管道或交给子进程、托管会话发送提示、直接请求与重试均重新读取当前授权。写管道的线程继承本次上下文，预热进程不保存权限。[复核读取](../markush/projects/access.py)在同一连接上比较只读事务前后的 SQLite 数据版本。并发提交时重读原对象，连续三次仍不稳定时提示重试。文件和进程开关的变化不会推进数据库版本，完整读取材料后再核对许可、概括规则、所用原件和功能开关。检查结束后释放连接，模型调用期间不持有数据库写锁。
   [代表分子试算](../markush/formulas/designs/trials.py) 接收本地核验与可选的建议函数。手绘与代表分子共用[归属规则](../markush/substituents/drawing/ownership.py)。[模型适配](../markush/agents/representative_advice.py) 只接受候选编号和允许的下一步，试算层继续检查覆盖与锁定；本地试算不初始化供应商。
 - [exports](../markush/exports/__init__.py) 负责 Word 排版、CDX 与成品回读。正文、范围审计和版本校验可在未加载 Word 库的进程运行。
@@ -142,4 +153,4 @@ flowchart TD
 
 `scripts.workflow` 从 Git 读取变更并在临时目录导出受审提交和基线，排除 datasets、instance 与旧构建。测试不借用运行中的服务。开发依赖目录由工作树提供，浏览器使用本地测试服务。检查器和证据只服务于[开发验收](DEVELOPMENT.md)，应用启动、业务计算和数据写入不依赖它们。
 
-验收读取 Git 计划、独立评审和原始日志的摘要。交付工具在仓库外用同一基线和候选分别构建，用现有更新器替换临时安装中的受管文件。程序回退逐文件对照，项目数据恢复另测。只有开发工具调用这条链路。
+验收对照 Git 计划、独立评审、原始日志、测试执行报告和冻结件。交付工具在仓库外用同一基线和候选分别构建，从候选归档启动只读 PowerShell 预检和包内 Python 更新器，并独立核对临时安装的文件内容。程序回退逐文件对照，项目数据恢复另测。

@@ -80,8 +80,10 @@ def opinions(store, project, body, user, *, dispatch=None):
             action_access(db, project, user, "layer_draft")
         if source["task"] == "upper_layering":
             raise ReviewConflict("上位分层记录由工作台自动生成。")
+        batch_scaffold = dispatch is not None and source["task"] == "scaffold" and source["revision_id"] is None
         if (
             body.source in {"deepseek", "workbuddy_api", "workbuddy_sdk"}
+            and not batch_scaffold
             and source["revision_id"] != current_project["head_id"]
         ):
             raise ReviewConflict("草稿已更新，请对当前版本重新生成建议。")

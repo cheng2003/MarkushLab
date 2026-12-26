@@ -1,5 +1,6 @@
 import json
 import re
+import stat
 from collections import Counter
 
 import httpx
@@ -20,29 +21,82 @@ SYNTHETIC_DOCUMENTS = {
 }
 
 
+def _is_sha256(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _unique_values(pairs):
+    # Duplicate fields never grant access, even when the last value looks valid.
+    fields = {}
+    for key, value in pairs:
+        fields[key] = None if key in fields else value
+    return fields
+
+
+def _approval_version(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Expected a regular approval file")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def approved_documents(batch, data_root):
-    if not batch:
+    if not batch or not _is_sha256(batch["sha256"]):
         return None
     if batch["sha256"] == digest(DEMO_CSV):
-        return SYNTHETIC_DOCUMENTS
+        return SYNTHETIC_DOCUMENTS.copy()
     if data_root is None:
         return None
+    path = data_root / "deepseek-layering.json"
     try:
-        approval = json.loads((data_root / "deepseek-layering.json").read_text(encoding="utf-8"))
-        documents = approval["documents"]
-        if (approval["batch_sha256"] == batch["sha256"] and isinstance(documents, dict)
-                and "case" in documents and set(documents) <= {"case", "support"}):
-            return documents
-    except (OSError, ValueError, TypeError, KeyError):
+        version = _approval_version(path)
+        approval = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_values,
+            # Numbers cannot be digests. Ignore even non-finite and oversized
+            # numbers locally so a bad optional field cannot disable the case.
+            parse_constant=lambda _: None,
+            parse_int=lambda _: None,
+            parse_float=lambda _: None,
+        )
+        if version is None or version != _approval_version(path):
+            return None
+    except (OSError, ValueError, RecursionError):
         return None
-    return None
+    if (
+        not isinstance(approval, dict)
+        or set(approval) != {"batch_sha256", "documents"}
+        or approval["batch_sha256"] != batch["sha256"]
+    ):
+        return None
+    documents = approval["documents"]
+    if (
+        not isinstance(documents, dict)
+        or not documents.keys() <= {"case", "support"}
+        or not _is_sha256(documents.get("case"))
+    ):
+        return None
+    # Never pass an invalid value to SQL, where NULL can mean unrestricted.
+    grants = {"case": documents["case"]}
+    if _is_sha256(documents.get("support")):
+        grants["support"] = documents["support"]
+    return grants
 
 
-def available(batch, data_root=None):
-    return bool(deepseek_key() and approved_documents(batch, data_root))
+_UNSPECIFIED = object()
 
 
-def select_case_excerpt(db, project, rules, approved_hash=None, limit=1):
+def available(batch, data_root=None, *, expected=_UNSPECIFIED):
+    if not deepseek_key():
+        return False
+    current = approved_documents(batch, data_root)
+    return bool(current) and (expected is _UNSPECIFIED or current == expected)
+
+
+def select_case_excerpt(db, project, rules, approved_hash=None, limit=1, *, allow_empty=False):
     clause = "d.sha256=?" if approved_hash else "1=1"
     arguments = (approved_hash, project, project) if approved_hash else (project, project)
     rows = db.execute(f"""SELECT e.id,e.section,e.excerpt FROM evidence e JOIN documents d ON d.id=e.document_id
@@ -54,7 +108,7 @@ def select_case_excerpt(db, project, rules, approved_hash=None, limit=1):
                        LIMIT 2000""",
                       arguments).fetchall()
     if not rows:
-        if approved_hash:
+        if approved_hash and not allow_empty:
             raise HTTPException(400, "请上传已获准用于 DeepSeek 的参考专利，等解析完成后再生成。")
         return []
     variants = Counter(part for group in rules["groups"] for combo in group["assignments"].values()

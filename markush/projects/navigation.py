@@ -14,6 +14,10 @@ from markush.projects.access import action_access, live_user
 from markush.formulas.designs.runs import DesignRequest, identities, identify, read_runs, slot_for
 
 
+SAVE_ORDER = "json_extract(snapshot,'$._save_order')"
+RECENT_CANVAS_ORDER = f"{SAVE_ORDER} DESC, updated DESC, rowid DESC"
+
+
 class Cursor(Strict):
     step: Literal["import", "design", "check", "scope", "document"]
     mode: DesignMode
@@ -184,11 +188,16 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
         with store.connection() as db:
             db.execute("BEGIN")
             state = active(db, project, batch, user)
-            items = db.execute("""SELECT * FROM workspace_canvases WHERE project_id=? AND batch_id=? AND actor=?
-                                  AND (? IS NULL OR (coalesce(json_extract(snapshot,'$.mode'),'provided')=? AND json_extract(snapshot,'$.archived') IS NOT 1))
-                                  ORDER BY updated DESC, rowid DESC LIMIT 15""", (project, batch, user["id"], mode, mode))
-            return [dict(editor=row["editor"], updated=row["updated"], sequence=row["sequence"], stale=state["head_id"] != row["basis"],
-                         **decode(row["snapshot"])) for row in items]
+            items = db.execute(f"""SELECT * FROM workspace_canvases WHERE project_id=? AND batch_id=? AND actor=?
+                                   AND (? IS NULL OR (coalesce(json_extract(snapshot,'$.mode'),'provided')=? AND json_extract(snapshot,'$.archived') IS NOT 1))
+                                   ORDER BY {RECENT_CANVAS_ORDER} LIMIT 15""", (project, batch, user["id"], mode, mode))
+            results = []
+            for row in items:
+                snapshot = decode(row["snapshot"])
+                snapshot.pop("_save_order", None)
+                results.append(dict(editor=row["editor"], updated=row["updated"], sequence=row["sequence"],
+                                    stale=state["head_id"] != row["basis"], **snapshot))
+            return results
 
     @api.put(canvases)
     def save_canvas(project: str, batch: str, body: CanvasDraft, user=Depends(current)):
@@ -209,20 +218,24 @@ def install_workspace(api, store, worker, current, access, scoped, job_view, lay
         with store.connection(write=True) as db:
             if active(db, project, batch, user)["head_id"] != body.expected_head:
                 raise HTTPException(409, "基础稿已更新，本次未暂存。")
+            # Assign the order under the write lock. A legacy row has no order until edited.
+            order = db.execute(f"""SELECT coalesce(max({SAVE_ORDER}),0)+1 FROM workspace_canvases
+                                  WHERE project_id=? AND batch_id=? AND actor=?""", owner).fetchone()[0]
+            snapshot = encode(dict(group=group, pins=pins, mode=body.mode, _save_order=order))
             changed = db.execute("""INSERT INTO workspace_canvases
                 (project_id,batch_id,actor,editor,sequence,basis,updated,snapshot)
                 VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(project_id,batch_id,actor,editor) DO UPDATE
                 SET sequence=excluded.sequence,updated=excluded.updated,snapshot=excluded.snapshot
                 WHERE workspace_canvases.sequence<excluded.sequence AND workspace_canvases.basis IS excluded.basis
                 AND coalesce(json_extract(workspace_canvases.snapshot,'$.mode'),'provided')=json_extract(excluded.snapshot,'$.mode')""",
-                (*owner, body.editor, body.sequence, body.expected_head, now(), encode(dict(group=group, pins=pins, mode=body.mode))))
+                (*owner, body.editor, body.sequence, body.expected_head, now(), snapshot))
             if not changed.rowcount:
                 raise HTTPException(409, "暂存已有更新，已忽略较早的请求。")
             # Keep five distinct editing sessions per mode, including legacy manual canvases. Explicitly named ideas and revisions are never rotated.
-            db.execute("""DELETE FROM workspace_canvases WHERE rowid IN (
-                          SELECT rowid FROM workspace_canvases WHERE project_id=? AND batch_id=? AND actor=?
-                          AND coalesce(json_extract(snapshot,'$.mode'),'provided')=?
-                          ORDER BY updated DESC, rowid DESC LIMIT -1 OFFSET 5)""", (*owner,body.mode))
+            db.execute(f"""DELETE FROM workspace_canvases WHERE rowid IN (
+                           SELECT rowid FROM workspace_canvases WHERE project_id=? AND batch_id=? AND actor=?
+                           AND coalesce(json_extract(snapshot,'$.mode'),'provided')=?
+                           ORDER BY {RECENT_CANVAS_ORDER} LIMIT -1 OFFSET 5)""", (*owner, body.mode))
         return {"sequence": body.sequence}
 
     ideas = "/api/projects/{project}/batches/{batch}/workspace/ideas"

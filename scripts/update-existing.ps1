@@ -1,11 +1,25 @@
+[CmdletBinding(DefaultParameterSetName='Apply')]
 param(
     [string] $Target = 'D:\MarkushLab',
-    [Parameter(Mandatory=$true)][string] $DataDirectory,
-    [string] $BackupDirectory = 'D:\MarkushLabBackup',
-    [ValidateRange(1,65535)][int] $Port = 8765
+    [Parameter(ParameterSetName='Apply',Mandatory=$true)][string] $DataDirectory,
+    [Parameter(ParameterSetName='Apply')][string] $BackupDirectory = 'D:\MarkushLabBackup',
+    [Parameter(ParameterSetName='Apply')][ValidateRange(1,65535)][int] $Port = 8765,
+    [Parameter(ParameterSetName='Check',Mandatory=$true)][switch] $CheckOnly,
+    [Parameter(ParameterSetName='Check',Mandatory=$true)][string] $CheckPython
 )
 
 $ErrorActionPreference = 'Stop'
+$updater = Join-Path $PSScriptRoot 'update_program.py'
+if (!(Test-Path -LiteralPath $updater -PathType Leaf)) { throw "Required file not found: $updater" }
+if ($CheckOnly) {
+    if (!$PSBoundParameters.ContainsKey('Target')) { throw 'CheckOnly requires an explicit target directory.' }
+    $installed = (Resolve-Path -LiteralPath $Target).Path
+    $python = (Resolve-Path -LiteralPath $CheckPython).Path
+    & $python -I -B $updater check-bundle $installed
+    if ($LASTEXITCODE -ne 0) { throw 'Bundle preflight failed.' }
+    return
+}
+
 $payload = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'app')).Path
 $installed = (Resolve-Path -LiteralPath $Target).Path
 $data = (Resolve-Path -LiteralPath $DataDirectory).Path
@@ -22,8 +36,7 @@ foreach ($path in @($python, $database, (Join-Path $installed 'markush\app.py'),
         (Join-Path $ocrRuntime 'tessdata\chi_sim.traineddata'), (Join-Path $ocrRuntime 'tessdata\configs\tsv'))) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required file not found: $path" }
 }
-$updater = Join-Path $PSScriptRoot 'update_program.py'
-& $python -I -B $updater check $payload $installed
+& $python -I -B $updater check-bundle $installed | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Program preflight failed. Nothing has been changed.' }
 # Tesseract's CLI may fail to decode an absolute extraction path with non-ASCII characters.
 Push-Location -LiteralPath $ocrRuntime

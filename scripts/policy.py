@@ -98,17 +98,7 @@ def history(info, branch, body=None):
 def verified_run(folder, plan):
     report = reviews.read(folder / "run.json")
     require(report["status"] == "passed" and report["plan"] == plan, "Unsuccessful or stale run")
-    require([item["name"] for item in report["results"]] == plan["steps"], "Missing mandatory step")
-    for item in report["results"]:
-        name = item["name"] + ".log"
-        require(
-            item["status"] == "passed"
-            and type(item["exit"]) is int
-            and item["exit"] == 0
-            and item["log"] == name
-            and workflow.digest(folder / name) == item["sha256"],
-            "Invalid evidence for " + name,
-        )
+    workflow.verify_evidence(folder.resolve(), plan, report)
     return workflow.digest(folder / "run.json")
 
 

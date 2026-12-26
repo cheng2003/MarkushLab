@@ -28,15 +28,21 @@ def identity(mol):
 def import_csv(data, *, retain_unspecified=False):
     try:
         reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")), strict=True)
-        headers = {key.strip().casefold(): key for key in (reader.fieldnames or [])}
-        id_key = next((headers[x] for x in MOLECULE_ID_HEADERS if x in headers), None)
-        if id_key is None or "smiles" not in headers:
+        headers = [(key, key.strip().casefold()) for key in (reader.fieldnames or [])]
+        id_columns = [key for key, normalized in headers if normalized in MOLECULE_ID_HEADERS]
+        smiles_columns = [key for key, normalized in headers if normalized == "smiles"]
+        for name, columns in (("编号", id_columns), ("SMILES", smiles_columns)):
+            if len(columns) > 1:
+                raise ValueError(f"CSV 表头有重复的{name}列，请保留一列。")
+        if not id_columns or not smiles_columns:
             raise ValueError("CSV 表头需包含 no.（或 id / 编号）和 SMILES。")
+        id_key, = id_columns
+        smiles_key, = smiles_columns
         def rows():
             for row in reader:
                 if None in row:
                     raise ValueError(f"第 {reader.line_num} 行存在多余列，请检查引号和分隔符。")
-                yield reader.line_num, row.get(id_key) or "", row.get(headers["smiles"]) or ""
+                yield reader.line_num, row.get(id_key) or "", row.get(smiles_key) or ""
 
         return validate_molecule_rows(rows(), source="CSV", retain_unspecified=retain_unspecified)
     except (UnicodeDecodeError, csv.Error) as exc:

@@ -14,6 +14,17 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# The global rule snapshot and its audit lookup are additive. Existing objects still match exactly.
+RULE_STATE_ADDITION = {
+    "generalization_rule_state": """CREATE TABLE generalization_rule_state(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    config TEXT NOT NULL, token TEXT NOT NULL,
+    publication_id INTEGER REFERENCES audit(id)
+)""",
+    "generalization_rule_audit": "CREATE INDEX generalization_rule_audit ON audit(id DESC) "
+    "WHERE action IN ('generalization.rules.update','generalization.rules.migrate')",
+}
+
 
 def _browser_cases(suites: list[dict]) -> list[str]:
     cases = []
@@ -87,7 +98,9 @@ def check(baseline: dict, current: dict) -> list[str]:
     if current["api"] != baseline["api"]:
         errors.append("API contract changed")
     if "schema" in baseline and current.get("schema") != baseline["schema"]:
-        errors.append("Database schema changed")
+        previous = baseline["schema"]
+        if previous.keys() & RULE_STATE_ADDITION.keys() or current.get("schema") != previous | RULE_STATE_ADDITION:
+            errors.append("Database schema changed")
     for name, target in baseline.get("legacy_targets", {}).items():
         if current.get("legacy_targets", {}).get(name) != target:
             errors.append(f"Changed compatibility target: {name} (expected {target})")

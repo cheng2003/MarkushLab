@@ -69,13 +69,56 @@ def check_payload(payload):
     return files
 
 
-def verified_legacy_modules(installed, new):
+def offline_wheels(directory, requirements):
+    pins = requirements.read_text(encoding="utf-8").splitlines()
+    if not pins or len(set(pins)) != len(pins):
+        raise ValueError("Invalid offline dependency requirements")
+    for line in pins:
+        name, version = line.split("==", 1)
+        files = sorted(directory.glob(f"{name.replace('-', '_')}-{version}-*.whl"))
+        if len(files) != 1 or not files[0].is_file() or files[0].is_symlink():
+            raise ValueError(f"Expected one offline wheel for {line} in {directory}.")
+        yield files[0]
+
+
+def check_bundle(bundle, installed=None):
+    """Validate the extracted update before touching the installed program."""
+    payload = bundle / "app"
+    requirements = payload / "requirements-xlsx.txt"
+    required = [
+        bundle / name for name in ("update.ps1", "update_program.py", "legacy_modules.json")
+    ]
+    required += [
+        payload / name for name in (
+            "requirements-xlsx.txt", "markush/case_retrieval.py",
+            "dist/ocr-runtime/tesseract.exe", "dist/ocr-runtime/tessdata/eng.traineddata",
+            "dist/ocr-runtime/tessdata/chi_sim.traineddata", "dist/ocr-runtime/tessdata/configs/tsv",
+        )
+    ]
+    for file in required:
+        if not file.is_file() or file.is_symlink():
+            raise ValueError(f"Missing bundle file: {file.relative_to(bundle)}")
+    registry = json.loads((bundle / "legacy_modules.json").read_text(encoding="utf-8"))
+    if not isinstance(registry, dict) or not registry:
+        raise ValueError("Invalid legacy module registry")
+    wheels = bundle / "wheels"
+    if wheels.is_symlink() or wheels.is_junction():
+        raise ValueError("Unexpected wheel directory link")
+    required += list(offline_wheels(wheels, requirements))
+    if installed is None:
+        check_payload(payload)
+    else:
+        check_upgrade(payload, installed, legacy_registry=bundle / "legacy_modules.json")
+    return {file.relative_to(bundle).as_posix(): digest(file) for file in required}
+
+
+def verified_legacy_modules(installed, new, registry=None):
     """Identify relocated files from the last two pre-manifest builds only.
 
     Git and the Windows installer may differ in line endings. The copy kept for
     rollback always preserves the original bytes. Other code must fail closed.
     """
-    registry = Path(__file__).with_name("legacy_modules.json")
+    registry = registry or Path(__file__).with_name("legacy_modules.json")
     if not registry.is_file():
         return set()
     known = json.loads(registry.read_text(encoding="utf8"))
@@ -94,10 +137,10 @@ def verified_legacy_modules(installed, new):
     return retired
 
 
-def check_upgrade(payload, installed):
+def check_upgrade(payload, installed, *, legacy_registry=None):
     new = check_payload(payload)
     old = verify(installed) if checked(installed, MANIFEST).exists() else {}
-    legacy = set() if old else verified_legacy_modules(installed, new)
+    legacy = set() if old else verified_legacy_modules(installed, new, legacy_registry)
     check_modules(installed, old.keys() | new.keys() | legacy)
     for name in new:
         dest = checked(installed, name)
@@ -202,8 +245,13 @@ def rollback(installed, backup):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("verify", "check", "upgrade", "rollback"))
+    parser.add_argument("action", choices=("verify", "check", "check-bundle", "upgrade", "rollback"))
     parser.add_argument("paths", type=Path, nargs="+")
     args = parser.parse_args()
-    actions = {"verify": check_payload, "check": check_upgrade, "upgrade": upgrade, "rollback": rollback}
-    actions[args.action](*args.paths)
+    if args.action == "check-bundle":
+        print(json.dumps(check_bundle(Path(__file__).resolve().parent, *args.paths), sort_keys=True))
+    else:
+        actions = {"verify": check_payload, "check": check_upgrade, "upgrade": upgrade, "rollback": rollback}
+        actions[args.action](*args.paths)
+        if args.action in ("upgrade", "rollback"):
+            print(f"Program {args.action} completed")

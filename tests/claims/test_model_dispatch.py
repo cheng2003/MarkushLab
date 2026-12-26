@@ -3,6 +3,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
+import math
+from time import monotonic
 from queue import Queue
 from threading import Event
 from types import SimpleNamespace
@@ -317,6 +319,174 @@ def sdk_only(monkeypatch):
     monkeypatch.setattr(sdk, "GATE", sdk.PriorityGate())
 
 
+@pytest.mark.parametrize("route", ["upper", "job"])
+def test_upper_sdk_uses_real_timeout_argument(materials, monkeypatch, route):
+    x = materials
+    sdk_only(monkeypatch)
+
+    def accept(node, key, model, prompt, system, timeout, images, thinking, guard, deadline):
+        assert math.isfinite(timeout) and timeout > 0
+        assert deadline is not None
+        x.sent.append(prompt)
+        return (json.dumps(reply(x)), {"model": model}), None
+
+    monkeypatch.setattr(sdk, "_run_once", accept)
+    assert request(x, route) == (201 if route == "upper" else "done")
+    assert len(x.sent) == 1 and MARK in x.sent[0]
+    assert len(x.query("SELECT id FROM opinions")) == 1
+
+
+@pytest.mark.parametrize("timeout", [None, 7.5, 0, -1, float("inf"), float("nan"), True, "10"])
+def test_sdk_accepts_only_finite_positive_timeout_or_default(monkeypatch, timeout):
+    sdk_only(monkeypatch)
+    sent = []
+
+    def accept(*args):
+        sent.append(args[5])
+        return (json.dumps({"ok": True}), {}), None
+
+    monkeypatch.setattr(sdk, "_run_once", accept)
+    if timeout is None or timeout == 7.5:
+        sdk.complete("synthetic", timeout=timeout)
+        assert sent == [240 if timeout is None else timeout]
+    else:
+        with pytest.raises(sdk.WorkBuddySDKError):
+            sdk.complete("synthetic", timeout=timeout)
+        assert sent == []
+
+
+@pytest.mark.parametrize("event", ["timeout", "unshare"])
+def test_upper_sdk_wait_stops_before_runner(materials, monkeypatch, event):
+    x = materials
+    sdk_only(monkeypatch)
+    gate = sdk.GATE
+    waiting = Event()
+    wait = gate._cond.wait
+    offset = 0
+    monkeypatch.setattr(sdk, "time", SimpleNamespace(monotonic=lambda: monotonic() + offset, sleep=sdk.time.sleep))
+
+    def observe(*args, **kwargs):
+        waiting.set()
+        return wait(*args, **kwargs)
+
+    monkeypatch.setattr(gate._cond, "wait", observe)
+    # The lab's default runner substitute fails as soon as any delivery is attempted.
+    with ThreadPoolExecutor(1) as pool:
+        with gate.slot():
+            answer = pool.submit(request, x, "job")
+            assert waiting.wait(10)
+            assert gate.status()["waiting"] == 1
+            if event == "timeout":
+                offset = 300
+                with gate._cond:
+                    gate._cond.notify_all()
+            else:
+                change(x, "unshare")
+        assert answer.result(timeout=15) == ("done" if event == "timeout" else "failed")
+    assert gate.status()["active"] == gate.status()["waiting"] == 0
+    if event == "timeout":
+        opinion = x.query("SELECT source,body FROM opinions")[0]
+        assert opinion["source"] == "program"
+        assert "调用失败" in json.loads(opinion["body"])["upper_draft"]["notice"]
+    else:
+        assert not x.query("SELECT id FROM opinions")
+
+
+@pytest.mark.parametrize("fault", ["audit", "finish"])
+def test_upper_job_terminal_write_is_atomic(materials, monkeypatch, fault):
+    x = materials
+    managed_client(x, monkeypatch, lambda: None)
+    when = {
+        "audit": "BEFORE INSERT ON audit WHEN NEW.action='upper_layering.generate'",
+        "finish": "BEFORE UPDATE OF status ON jobs WHEN OLD.status='running' AND NEW.status='done'",
+    }[fault]
+    x.query(f"CREATE TRIGGER synthetic_failure {when} BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
+    url = x.root + ROUTES["job"]
+    body = {"revision_id": x.head}
+    job = good(x.client.post(url, json=body))["job_id"]
+    assert good(x.client.post(url, json=body)) == {"job_id": job, "status": "queued"}
+    assert x.worker.once(assisted=True)
+    failed = good(x.client.get(f"{x.root}/jobs/{job}"))
+    assert failed["status"] == "failed"
+    assert not failed["result"]
+    assert not x.query("SELECT id FROM packets")
+    assert not x.query("SELECT id FROM opinions")
+    assert not x.query("SELECT target FROM audit WHERE action='upper_layering.generate'")
+    assert x.client.post(f"{x.root}/jobs/{job}/retry").status_code == 409
+    x.query("DROP TRIGGER synthetic_failure")
+    assert good(x.client.post(url, json=body))["job_id"] == job
+    assert x.worker.once(assisted=True)
+    done = good(x.client.get(f"{x.root}/jobs/{job}"))
+    assert done["status"] == "done"
+    assert len(x.sent) == 2
+    assert len(x.query("SELECT id FROM packets")) == 1
+    assert [tuple(row) for row in x.query("SELECT id FROM opinions")] == [(done["result"]["ids"][0],)]
+    assert [row[0] for row in x.query("SELECT target FROM audit WHERE action='upper_layering.generate'")] == done["result"]["ids"]
+    assert len(x.query("SELECT id FROM revisions")) == 1
+
+
+@pytest.mark.parametrize("event", ["replay", "batch", "unshare"])
+def test_upper_job_publication_fences_are_checked_at_completion(materials, monkeypatch, event):
+    x = materials
+    managed_client(x, monkeypatch, lambda: None)
+    complete = x.worker._complete
+    executions = []
+
+    def at_completion(row, payload, timing, output):
+        executions.append((row, payload, timing, output))
+        assert x.query("SELECT status FROM jobs WHERE id=?", row["id"])[0][0] == "running"
+        assert not x.query("SELECT id FROM opinions")
+        if event != "replay":
+            change(x, event)
+        complete(row, payload, timing, output)
+        if event == "replay":
+            raise RuntimeError("synthetic interruption after commit")
+
+    monkeypatch.setattr(x.worker, "_complete", at_completion)
+    status = request(x, "job")
+    assert len(x.sent) == 1
+    assert status == ("done" if event == "replay" else "failed")
+    if event == "replay":
+        complete(*executions[0])
+    assert len(x.query("SELECT id FROM packets")) == int(event == "replay")
+    assert len(x.query("SELECT id FROM opinions")) == int(event == "replay")
+    assert len(x.query("SELECT id FROM revisions")) == 1
+
+
+def test_upper_job_old_execution_cannot_finish_or_fail_reconfirmed_task(materials, monkeypatch):
+    x = materials
+    managed_client(x, monkeypatch, lambda: None)
+    complete = x.worker._complete
+    url = x.root + ROUTES["job"]
+    body = {"revision_id": x.head}
+    job = good(x.client.post(url, json=body))["job_id"]
+
+    def at_completion(row, payload, timing, output):
+        assert good(x.client.post(url, json=body)) == {"job_id": job, "status": "running"}
+        x.worker._fail(row, timing, ValueError("synthetic failure before commit"))
+        assert good(x.client.post(url, json=body))["job_id"] == job
+        newer, _, _ = x.worker._claim(False, True)
+        assert newer["id"] == job and newer["payload"] != row["payload"]
+        complete(row, payload, timing, output)
+        x.worker._fail(row, timing, ValueError("late failure from the old execution"))
+        assert good(x.client.get(f"{x.root}/jobs/{job}"))["status"] == "running"
+        assert not x.query("SELECT id FROM opinions")
+        x.query("UPDATE jobs SET status='queued' WHERE id=?", job)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(x.worker, "_complete", at_completion)
+        assert x.worker.once(assisted=True)
+    assert x.worker.once(assisted=True)
+    assert good(x.client.get(f"{x.root}/jobs/{job}"))["status"] == "done"
+    assert len(x.query("SELECT id FROM opinions")) == 1
+    assert good(x.client.post(url, json=body)) == {"job_id": job, "status": "queued"}
+    assert x.worker.once(assisted=True)
+    assert len(x.query("SELECT id FROM opinions")) == 2
+    assert len(x.query("SELECT id FROM packets")) == 2
+    assert len(x.query("SELECT target FROM audit WHERE action='upper_layering.generate'")) == 2
+    assert len(x.sent) == 3
+
+
 @pytest.mark.parametrize("action", ["ok", "unshare", "delete"])
 def test_real_sdk_wait_revalidates_all_pages(materials, monkeypatch, action):
     x = materials
@@ -607,7 +777,7 @@ def test_upper_linked_pages_and_image_fallback(lab, monkeypatch, action):
         x.doc,
     )
     sdk_only(monkeypatch)
-    rendered = []
+    rendered, deadlines = [], []
 
     def render(path, pages):
         rendered.append(pages)
@@ -621,6 +791,7 @@ def test_upper_linked_pages_and_image_fallback(lab, monkeypatch, action):
     # retry policy. The separate SDK queue tests use the actual complete().
     def complete(prompt, **options):
         x.sent.append((prompt, options.get("images")))
+        deadlines.append(options["deadline"])
         if action in ("revoke-after-image", "provider"):
             change(x, "unshare")
         if action == "provider":
@@ -646,6 +817,7 @@ def test_upper_linked_pages_and_image_fallback(lab, monkeypatch, action):
         assert x.sent[0][1][0]["data"] == "offline-image"
         if action == "ok":
             assert not x.sent[1][1]
+            assert deadlines[0] == deadlines[1]
     assert status in ((201,) if action == "ok" else (404, 409))
 
 
@@ -718,7 +890,10 @@ def test_local_only_has_no_material_delivery(materials):
     assert not x.query("SELECT id FROM opinions")
 
 
-@pytest.mark.parametrize("action", ["ok", "batch", "candidate", "existing-head", "first-head"])
+@pytest.mark.parametrize(
+    "action",
+    ["ok", "batch", "candidate", "existing-head", "first-head", "late-batch", "late-candidate", "late-head"],
+)
 def test_scaffold_packet_without_revision_uses_batch_and_candidate(lab, monkeypatch, action):
     x = lab
     data = b"id,SMILES\n1,Fc1nccc(C)c1\n2,Fc1nccc(CC)c1\n3,Clc1nccc(C)c1\n"
@@ -755,15 +930,34 @@ def test_scaffold_packet_without_revision_uses_batch_and_candidate(lab, monkeypa
         else:
             change(x, action)
 
-    managed_client(x, monkeypatch, mutate)
+    def received():
+        if action == "late-head":
+            change(x, "head")
+        elif action == "late-batch":
+            next_batch = good(
+                x.client.post(
+                    x.root + "/imports",
+                    files={"file": ("next.csv", b"id,SMILES\n4,CC\n5,CCC\n")},
+                )
+            )
+            assert next_batch["batch_id"] != imported["batch_id"]
+            assert x.query("SELECT head_id FROM projects WHERE id=?", x.a)[0][0] is None
+        elif action == "late-candidate":
+            x.query("UPDATE jobs SET result='{}' WHERE id=?", job)
+
+    if action == "late-head":
+        create_head()
+    managed_client(x, monkeypatch, lambda: None if action.startswith("late-") else mutate(), received)
     result = x.client.post(
         x.root + "/packets/auto",
         json={"task": "scaffold", "question": MARK, "revision_id": None},
     )
-    assert len(x.sent) == int(action == "ok")
+    success = action in ("ok", "existing-head")
+    assert len(x.sent) == int(success or action.startswith("late-"))
     assert not x.sent or x.candidate in x.sent[0]
-    assert result.status_code == (201 if action == "ok" else 409)
-    assert len(x.query("SELECT id FROM opinions")) == int(action == "ok")
+    assert result.status_code == (201 if success else 409)
+    assert len(x.query("SELECT id FROM opinions")) == int(success)
+    assert not x.query("SELECT id FROM opinions WHERE revision_id IS NOT NULL")
 
 
 @pytest.mark.parametrize("action", ["ok", "source", "replace"])
@@ -1053,3 +1247,291 @@ def test_managed_upper_keeps_explicit_titles(lab, monkeypatch):
     assert request(x, "upper") == 201
     assert len(x.sent) == 1
     assert "TITLE-ONLY-928-case" in x.sent[0] and "TITLE-ONLY-928-support" in x.sent[0]
+
+
+@pytest.fixture
+def approval_lab(materials, monkeypatch):
+    x = materials
+    x.approval = x.store.root / "deepseek-layering.json"
+    batch = x.query("SELECT sha256 FROM batches")[0][0]
+    x.grants = {row["kind"]: row["sha256"] for row in x.query("SELECT kind,sha256 FROM documents")}
+
+    def configure(**changes):
+        raw = json.dumps({"batch_sha256": batch, "documents": {**x.grants, **changes}})
+        x.approval.write_text(raw, encoding="utf8")
+
+    x.configure = configure
+    configure()
+    x.withdraw = None
+
+    class Offline:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            if x.withdraw == "before-send":
+                configure(support=None)
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, *, json, timeout):
+            x.sent.append(json["messages"][1]["content"])
+            if x.withdraw == "after-send":
+                configure(support=None)
+            result = '{"layers":[], "expansion_gap":"synthetic"}'
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", "https://test.invalid"),
+                json={"choices": [{"finish_reason": "stop", "message": {"content": result}}]},
+            )
+
+    monkeypatch.setattr(ds, "httpx", SimpleNamespace(Client=Offline, HTTPError=httpx.HTTPError))
+    monkeypatch.setattr(ds, "deepseek_key", lambda: "synthetic")
+    return x
+
+
+def assert_approval_result(x, *, saved=False, delivered=False, support=False):
+    assert len(x.sent) == int(delivered)
+    if delivered:
+        assert MARK in x.sent[0]
+        assert ("ONLYSUPPORT908" in x.sent[0]) == support
+    assert x.query("SELECT head_id FROM projects WHERE id=?", x.a)[0][0] == x.head
+    packets = x.query("SELECT body FROM packets")
+    opinions = x.query("SELECT id FROM opinions")
+    audits = x.query("SELECT target FROM audit WHERE action IN ('upper_layering.generate','opinion.submit')")
+    assert len(packets) == len(opinions) == len(audits) == int(saved)
+    if saved:
+        assert audits[0][0] == opinions[0][0]
+        assert {r["id"] for r in json.loads(packets[0][0])["evidence"]} == (
+            {x.case, x.support} if support else {x.case}
+        )
+
+
+@pytest.mark.parametrize("route", ["upper", "job"])
+@pytest.mark.parametrize("value", [[], {}, None, float("nan")])
+def test_approval_bad_case_is_a_controlled_conflict(approval_lab, route, value):
+    x = approval_lab
+    x.configure(case=value)
+    response = x.client.post(x.root + ROUTES[route], json={"revision_id": x.head})
+    assert response.status_code == 409
+    assert not good(x.client.get(x.root))["deepseek_layering"]
+    assert not x.query("SELECT id FROM jobs WHERE kind='upper_layering'")
+    assert_approval_result(x)
+
+
+@pytest.mark.parametrize("route", ["upper", "job"])
+@pytest.mark.parametrize("value", [float("nan"), ["invalid"], {"bad": True}, None, "0" * 64, "valid"])
+def test_approval_auto_selects_only_granted_pages(approval_lab, route, value):
+    x = approval_lab
+    if value != "valid":
+        x.configure(support=value)
+    assert good(x.client.get(x.root))["deepseek_layering"]
+    assert request(x, route) == ("done" if route == "job" else 201)
+    assert_approval_result(x, saved=True, delivered=True, support=value == "valid")
+
+
+@pytest.mark.parametrize("route", ["upper", "job"])
+@pytest.mark.parametrize("phase", ["before-send", "after-send"])
+def test_approval_support_revoked_after_selection(approval_lab, route, phase):
+    x = approval_lab
+    x.withdraw = phase
+    assert request(x, route) == ("failed" if route == "job" else 409)
+    assert_approval_result(x, delivered=phase == "after-send", support=True)
+
+
+@pytest.mark.parametrize("route", ["upper", "job"])
+@pytest.mark.parametrize("initial", ["missing", "case-only"])
+def test_approval_never_combines_different_reads(approval_lab, monkeypatch, initial, route):
+    from pathlib import Path
+
+    from markush.claims import upper_service
+
+    x = approval_lab
+    body = {"revision_id": x.head}
+    if route == "job":
+        job = good(x.client.post(x.root + ROUTES[route], json=body))["job_id"]
+    if initial == "missing":
+        x.approval.unlink()
+    else:
+        x.configure(support=None)
+
+    changed = []
+    original_read = Path.read_text
+
+    def replace_after_read(path, *args, **kwargs):
+        try:
+            return original_read(path, *args, **kwargs)
+        finally:
+            if path == x.approval and not changed:
+                x.configure()
+                changed.append(True)
+
+    selected = []
+    original_select = upper_service.upper_case_ids
+
+    def select(*args, **kwargs):
+        selected.append(args[2])
+        return original_select(*args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", replace_after_read)
+    monkeypatch.setattr(upper_service, "upper_case_ids", select)
+    if route == "job":
+        assert x.worker.once(assisted=True)
+        assert x.query("SELECT status FROM jobs WHERE id=?", job)[0][0] == "failed"
+    else:
+        assert x.client.post(x.root + ROUTES[route], json=body).status_code == 409
+    assert changed
+    assert not selected
+    assert_approval_result(x)
+
+
+@pytest.mark.parametrize("route", ["auto", "generate"])
+def test_approval_explicit_unapproved_support_rejects_entire_request(approval_lab, route):
+    x = approval_lab
+    x.configure(support=float("nan"))
+    assert request(x, route) == 409
+    assert_approval_result(x)
+
+
+@pytest.mark.parametrize("route", ["auto", "generate"])
+def test_approval_automatic_case_survives_invalid_support(approval_lab, route):
+    x = approval_lab
+    x.configure(support=float("nan"))
+    response = x.client.post(x.root + ROUTES[route], json={"task": "layering", "revision_id": x.head})
+    assert response.status_code == 201
+    assert_approval_result(x, saved=True, delivered=True)
+
+
+def test_approval_later_grant_cannot_expand_explicit_selection(approval_lab, monkeypatch):
+    from markush.claims import layer_review
+
+    x = approval_lab
+    x.configure(support=None)
+    original = layer_review.approved_documents
+    changed = []
+
+    def approve_later(*args):
+        documents = original(*args)
+        if not changed:
+            x.configure()
+            changed.append(True)
+        return documents
+
+    monkeypatch.setattr(layer_review, "approved_documents", approve_later)
+    assert request(x, "generate") == 409
+    assert changed
+    assert_approval_result(x)
+
+
+@pytest.mark.parametrize("change", ["bad-case", "lost-support", "other-case"])
+def test_approval_changes_while_queued_invalidate_bound_material(approval_lab, change):
+    x = approval_lab
+    response = x.client.post(x.root + ROUTES["job"], json={"revision_id": x.head})
+    assert response.status_code == 202
+    job = good(response)["job_id"]
+    if change == "lost-support":
+        x.configure(support=[])
+    else:
+        x.configure(case={} if change == "bad-case" else "0" * 64)
+    assert x.worker.once(assisted=True)
+    assert x.query("SELECT status FROM jobs WHERE id=?", job)[0][0] == "failed"
+    assert_approval_result(x)
+
+
+@pytest.mark.parametrize("route", ["upper", "job"])
+def test_approval_checks_scope_between_separate_reads(approval_lab, monkeypatch, route):
+    from markush.claims import layer_review
+
+    x = approval_lab
+    original = layer_review.approved_documents
+    changed = []
+
+    def narrow_after_snapshot(*args):
+        documents = original(*args)
+        if not changed:
+            x.configure(support=None)
+            changed.append(True)
+        return documents
+
+    monkeypatch.setattr(layer_review, "approved_documents", narrow_after_snapshot)
+    response = x.client.post(x.root + ROUTES[route], json={"revision_id": x.head})
+    assert changed
+    assert response.status_code == 409
+    assert "分层模型" in response.json()["detail"]
+    assert_approval_result(x)
+
+
+@pytest.mark.parametrize("support", [True, False])
+def test_approval_ordinary_auto_preserves_granted_pages(approval_lab, support):
+    x = approval_lab
+    if not support:
+        x.configure(support=None)
+    response = x.client.post(x.root + ROUTES["auto"], json={"task": "layering", "revision_id": x.head})
+    assert response.status_code == 201
+    assert_approval_result(x, saved=True, delivered=True, support=support)
+
+
+@pytest.mark.parametrize("route,status", [("auto", 409), ("generate", 400)])
+def test_approval_no_matching_case_preserves_route_error(approval_lab, route, status):
+    x = approval_lab
+    x.configure(case="0" * 64)
+    response = x.client.post(x.root + ROUTES[route], json={"task": "layering", "revision_id": x.head})
+    assert response.status_code == status
+    assert_approval_result(x)
+
+
+@pytest.mark.parametrize("route", ["auto", "upper", "job"])
+def test_approval_excludes_other_visible_case(approval_lab, route):
+    x = approval_lab
+    extra = good(
+        x.client.post(
+            x.root + "/documents",
+            data={"kind": "case", "title": "other"},
+            files={"file": ("other.pdf", pdf("Claim 1. R1 is alkoxy. OTHERCASE935"), "application/pdf")},
+        )
+    )["document_id"]
+    assert x.worker.once()
+    evidence = good(x.client.get(x.root + "/documents/" + extra + "/evidence"))
+    assert any("OTHERCASE935" in row["excerpt"] for row in evidence)
+    if route == "auto":
+        result = x.client.post(x.root + ROUTES[route], json={"task": "layering", "revision_id": x.head})
+        assert result.status_code == 201
+    else:
+        assert request(x, route) == ("done" if route == "job" else 201)
+    assert_approval_result(x, saved=True, delivered=True, support=True)
+    assert "OTHERCASE935" not in x.sent[0]
+
+
+def test_approval_restore_requires_new_job_and_current_file(approval_lab, tmp_path):
+    from markush.infrastructure.backup import backup, restore
+
+    x = approval_lab
+    body = {"revision_id": x.head}
+    job = good(x.client.post(x.root + ROUTES["job"], json=body))["job_id"]
+    archive = backup(x.store, tmp_path / "snapshot.zip")
+    restored = restore(tmp_path / "restored", archive)
+    path = restored / x.approval.name
+    assert not path.exists()
+    app = create_app(restored, run_worker=False)
+    with TestClient(app, headers=HEADERS) as client:
+        store = app.state.store
+        with store.connection() as db:
+            task = db.execute("SELECT status,payload FROM jobs WHERE id=?", (job,)).fetchone()
+            assert task["status"] == "failed"
+            assert not {"actor", "allow_external"}.intersection(json.loads(task["payload"]))
+            assert not db.execute("SELECT 1 FROM sessions").fetchone()
+        login(client, "operator")
+        assert client.post(x.root + ROUTES["upper"], json=body).status_code == 409
+        path.write_bytes(x.approval.read_bytes())
+        assert not app.state.worker.once(assisted=True)
+        assert not x.sent
+        assert client.post(x.root + ROUTES["upper"], json=body).status_code == 201
+        assert len(x.sent) == 1 and MARK in x.sent[0] and "ONLYSUPPORT908" in x.sent[0]
+        with store.connection() as db:
+            assert db.execute("SELECT count(*) FROM opinions").fetchone()[0] == 1
+            assert (
+                db.execute("SELECT count(*) FROM audit WHERE action='upper_layering.generate'").fetchone()[0]
+                == 1
+            )

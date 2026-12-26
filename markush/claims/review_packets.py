@@ -41,8 +41,16 @@ def site_values(group, limit=60):
     return {site: values[:limit] for site, values in sorted(seen.items())}
 
 
-def auto_evidence_ids(db, project, rules, case_limit=2, support_limit=2, *, models):
+def auto_evidence_ids(db, project, rules, case_limit=2, support_limit=2, *, models, approval=None):
     """Pick reference clauses and project support pages without user selection."""
+    if approval is not None:
+        case_ids = models.select_case_excerpt(
+            db, project, rules, approval["case"], limit=case_limit, allow_empty=True
+        )
+        if not case_ids:
+            return []
+        support = approval.get("support")
+        return list(case_ids) + (auto_support_ids(db, project, support_limit, support) if support else [])
     return list(models.select_case_excerpt(db, project, rules, limit=case_limit)) + auto_support_ids(
         db, project, support_limit
     )
@@ -180,9 +188,16 @@ def _prepare_packet(store, project, body, user, *, models, automatic=False, deli
             (identifier, project, body.task, body.revision_id, encode(payload), now()),
         )
         audit(db, project, user["id"], "packet.prepare", identifier)
-        dispatch = Dispatch.capture(
-            db, store, project, user, body.task, version, batch, evidence, packet=identifier
-        ) if automatic else None
+        dispatch = None
+        if automatic:
+            # Unversioned scaffold prompts remain batch-only. Bind the actual
+            # head for delivery and publication without sending draft contents.
+            snapshot = version
+            if body.task == "scaffold" and version is None and p["head_id"]:
+                snapshot = scoped(db, "revisions", project, p["head_id"])
+            dispatch = Dispatch.capture(
+                db, store, project, user, body.task, snapshot, batch, evidence, packet=identifier
+            )
     prompt = packet_prompt(body.task, evidence, payload)
     return {"packet_id": identifier, "prompt": prompt, "payload": payload, "auto_evidence_ids": auto_selected}, dispatch
 
@@ -205,6 +220,19 @@ def automatic_packet(store, project, body, user, *, models):
         raise ReviewUnavailable("WorkBuddy 返回的建议字段不符合工作台要求。") from None
     saved = opinions(store, project, feedback, user, dispatch=dispatch)
     return {"packet_id": prepared["packet_id"], **saved}
+
+
+def _approved_hashes(db, evidence, approval):
+    """Check the original selection before any later read can grant more pages."""
+    hashes = {}
+    for ref in evidence:
+        document = ref["document_id"]
+        expected = approval.get(ref["kind"])
+        row = db.execute("SELECT sha256 FROM documents WHERE id=?", (document,)).fetchone()
+        if not expected or not row or row[0] != expected:
+            raise ReviewConflict("证据与本次获准的资料不符，请重新确认。")
+        hashes[document] = row[0]
+    return hashes
 
 
 def generate_layering(store, project, body, user, *, models):
@@ -231,12 +259,7 @@ def generate_layering(store, project, body, user, *, models):
                 raise InvalidReview("自动选择参考专利时，最多可附加 11 条本案依据。")
             body = body.model_copy(update={"evidence_ids": [case_id, *(ref["id"] for ref in evidence)]})
             evidence = evidence_rows(db, project, body.evidence_ids)
-        hashes = {
-            ref["document_id"]: db.execute(
-                "SELECT sha256 FROM documents WHERE id=?", (ref["document_id"],)
-            ).fetchone()[0]
-            for ref in evidence
-        }
+        hashes = _approved_hashes(db, evidence, approved)
         dispatch = Dispatch.capture(
             db, store, project, user, body.task, base, batch, evidence, approval=models.approved_documents
         )
@@ -262,30 +285,26 @@ def auto_layering(store, project, body, user, *, models):
         if base["stage"] != 1 or not base["reviewed_at"]:
             raise ReviewConflict("请先确认基础稿。")
         rules = decode(base["data"])
-        evidence_ids = list(body.evidence_ids) or auto_evidence_ids(db, project, rules, models=models)
-        if not evidence_ids:
-            raise ReviewConflict("没有可用的参考案例条款。请先上传参考专利并等解析完成。")
-        if "case" not in {ref["kind"] for ref in evidence_rows(db, project, evidence_ids)}:
-            raise InvalidReview("自动分层需要至少一条参考案例条款。")
-    if provider == "deepseek":
-        with store.connection() as db:
-            db.execute("BEGIN")
-            action_access(db, project, user, "layer_draft")
-            base = scoped(db, "revisions", project, body.revision_id)
+        approval = None
+        if provider == "deepseek":
             batch = scoped(db, "batches", project, base["batch_id"])
             approval = models.approved_documents(batch, store.root)
-            rows = evidence_rows(db, project, evidence_ids)
-            hashes = {
-                row["document_id"]: db.execute(
-                    "SELECT sha256 FROM documents WHERE id=?", (row["document_id"],)
-                ).fetchone()[0]
-                for row in rows
-            }
-        if approval and all(hashes.get(row["document_id"]) == approval.get(row["kind"]) for row in rows):
-            return generate_layering(
-                store, project, body.model_copy(update={"evidence_ids": evidence_ids}), user, models=models
-            )
-        raise ReviewConflict("一键生成需要 WorkBuddy 访问密钥；也可用「生成证据包」手动回填。")
+            if not approval:
+                raise ReviewConflict("当前分子批次尚未配置 DeepSeek 分层。")
+        evidence_ids = list(body.evidence_ids) or auto_evidence_ids(
+            db, project, rules, models=models, approval=approval
+        )
+        if not evidence_ids:
+            raise ReviewConflict("没有可用的参考案例条款。请先上传参考专利并等解析完成。")
+        rows = evidence_rows(db, project, evidence_ids)
+        if "case" not in {ref["kind"] for ref in rows}:
+            raise InvalidReview("自动分层需要至少一条参考案例条款。")
+        if provider == "deepseek":
+            _approved_hashes(db, rows, approval)
+    if provider == "deepseek":
+        return generate_layering(
+            store, project, body.model_copy(update={"evidence_ids": evidence_ids}), user, models=models
+        )
     prepared, dispatch = _prepare_packet(
         store, project, body.model_copy(update={"evidence_ids": evidence_ids}), user, models=models, automatic=True, expected=base
     )

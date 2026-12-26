@@ -23,6 +23,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python-only", action="store_true", help="skip Node tests and the UI build")
     parser.add_argument("--quality", action="store_true", help="also run the developer-only static checks")
+    parser.add_argument("--junitxml", type=Path, help="retain executed Python case results")
     args = parser.parse_args()
     for key in list(os.environ):
         if key.startswith(("WORKBUDDY_", "DEEPSEEK_", "MARKUSH_")):
@@ -34,13 +35,14 @@ def main() -> None:
     for name in QUICK:
         path, = (ROOT / "tests").rglob(name + ".py")
         cases.append(str(path.relative_to(ROOT)))
-    run(sys.executable, "-m", "pytest", "-q", "-ra", *cases)
+    report = ["-p", "scripts.pytest_evidence", "--junitxml", str(args.junitxml)] if args.junitxml else []
+    run(sys.executable, "-m", "pytest", "-q", "-ra", *cases, *report)
     if not args.python_only:
         frontend = ROOT / "frontend"
         files = sorted(p.as_posix() for p in (frontend / "unit").glob("*.test.*"))
         if not files:
             raise SystemExit("Missing frontend unit tests")
-        run("node", "--test", *files, directory=frontend)
+        run("node", "--test", "--test-reporter=tap", *files, directory=frontend)
         run(shutil.which("npm") or "npm", "run", "build", directory=frontend)
 
 

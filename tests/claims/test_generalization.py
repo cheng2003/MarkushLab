@@ -417,7 +417,9 @@ def test_only_admin_can_publish_current_rules(tmp_path, monkeypatch):
         shared = tmp_path / "generalization-rules.json"
         assert not shared.exists()
         saved = good(client.put(path, json=body))
-        before = shared.read_bytes()
+        before = good(client.get(path))
         assert client.put(path, json={**body, "reset": True}).status_code == 409
-        assert shared.read_bytes() == before
-        assert good(client.get(path))["rules_token"] == saved["rules_token"]
+        assert good(client.get(path)) == before
+        assert before["rules"] == saved["rules"] == config
+        assert before["rules_token"] == saved["rules_token"]
+        assert not shared.exists()

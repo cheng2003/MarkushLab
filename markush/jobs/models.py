@@ -58,14 +58,21 @@ def assisted_formula(payload, progress, authorized):
 
 
 def upper_layering(store, row, payload, progress, authorized, *, gateway=None):
-    from markush.claims.upper_service import execute_upper_layering
+    from markush.claims.upper_service import prepare_upper_layering
     from markush.projects.access import task_access_errors
 
     actor = authorized_user(store, row)
     if not actor:
         raise ValueError("分层授权已失效，请重新确认。")
     with task_access_errors():
-        return execute_upper_layering(
+        return prepare_upper_layering(
             store, row["project_id"], row["target"], actor, before_send=authorized,
             model=payload.get("model"), progress=progress, queued=payload, models=gateway() if gateway else None,
         )
+
+
+def publish_upper_layering(db, draft):
+    from markush.projects.access import task_access_errors
+
+    with task_access_errors():
+        return draft.persist(db)

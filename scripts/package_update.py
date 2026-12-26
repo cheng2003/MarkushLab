@@ -16,9 +16,11 @@ from zipfile import ZIP_DEFLATED, ZipFile
 if __package__:
     from .package_frontend import frontend_files
     from .package_sources import checked_path, package_sources, source_file, tracked_paths
+    from .update_program import offline_wheels
 else:
     from package_frontend import frontend_files
     from package_sources import checked_path, package_sources, source_file, tracked_paths
+    from update_program import offline_wheels
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = ("README.md", "requirements.txt", "requirements-dev.txt", "requirements-xlsx.txt")
@@ -51,12 +53,8 @@ def ocr_runtime_files():
 
 
 def xlsx_wheels(directory: Path):
-    for line in (ROOT / "requirements-xlsx.txt").read_text(encoding="utf-8").splitlines():
-        name, version = line.split("==", 1)
-        files = sorted(directory.glob(f"{name.replace('-', '_')}-{version}-*.whl"))
-        if len(files) != 1:
-            raise ValueError(f"Expected one offline wheel for {line} in {directory}.")
-        yield source_file(directory, files[0].name)
+    for file in offline_wheels(directory, ROOT / "requirements-xlsx.txt"):
+        yield source_file(directory, file.name)
 
 
 def runtime_files(frontend=None):

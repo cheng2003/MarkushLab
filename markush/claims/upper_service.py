@@ -1,11 +1,13 @@
 """Upper draft use case. Model work runs between read and final write transactions."""
 
 from dataclasses import dataclass
+from time import monotonic
 
 from markush.agents.layering import (
     FLASH,
     SDK_FAILURE,
     UPPER_FAILURES,
+    UPPER_SDK_TIMEOUT,
     LayeringGateway,
     layering_models,
     resolve_layering_model,
@@ -59,7 +61,9 @@ def validate_upper_request(models, store, project, revision_id, user, requested_
 
         partial_base = not clean_stage1(coverage)
         approved = models.approved_documents(batch, store.root) if provider == "deepseek" else None
-        if provider == "deepseek" and not models.deepseek_available(batch, store.root):
+        if provider == "deepseek" and (
+            not models.deepseek_available(batch, store.root, expected=approved) or not approved
+        ):
             raise ReviewConflict("分层模型尚未配置，或当前批次未获准使用 DeepSeek。")
         approved_hash = approved["case"] if approved else None
         if requested_model:
@@ -94,6 +98,7 @@ def queue_upper_layering(store, project, body, user, *, models, job_kind):
         ).fetchone()
         if existing and existing["status"] in ("queued", "running"):
             return {"job_id": existing["id"], "status": existing["status"]}, False
+        payload["execution_id"] = uid()
         job_id = enqueue(db, project, job_kind, base["id"], payload, key)
         db.execute(
             """UPDATE jobs SET status='queued',payload=?,result=NULL,error=NULL,timing=NULL,progress='排队中'
@@ -182,6 +187,7 @@ def _upper_summary(
     pre_generalization = generalize_rules(rules, (), rule_config=rule_config)
     has_variables = any(grp.get("variables") for grp in pre_generalization.get("groups", ()))
     if candidates or has_variables:
+        sdk_budget = {"deadline": monotonic() + UPPER_SDK_TIMEOUT} if provider == "workbuddy_sdk" else {}
         report("正在准备参考案例页图与提示词", completed=2, total=4)
         if chosen_model in layering_models.VISION_MODELS:
             images = case_images(store, image_refs, expected=evidence.image_sources)
@@ -209,6 +215,7 @@ def _upper_summary(
                     images,
                     on_wait=on_wait,
                     before_send=before_send,
+                    **sdk_budget,
                 )
                 if candidates:
                     definitions = select_definitions(
@@ -246,6 +253,7 @@ def _upper_summary(
                         images,
                         on_wait=on_wait,
                         before_send=before_send,
+                        **sdk_budget,
                     )
                     if candidates:
                         definitions = select_definitions(
@@ -313,27 +321,31 @@ def _upper_summary(
     return summary, source
 
 
-def _save_upper(store, project, user, base, summary, source, packet, *, report, dispatch):
-    evidence_ids = summary["evidence_ids"]
-    identifier, packet_id = uid(), uid()
-    report("正在保存上位分层草稿", completed=4, total=4)
-    dispatch.check()
-    with store.connection(write=True) as db:
-        dispatch.validate(db)
+@dataclass(frozen=True)
+class _UpperDraft:
+    dispatch: Dispatch
+    summary: dict
+    source: str
+    packet: dict
+
+    def persist(self, db):
+        self.dispatch.validate(db)
+        project, base = self.dispatch.project, self.dispatch.revision
+        identifier, packet_id = uid(), uid()
         db.execute(
             "INSERT INTO packets VALUES(?,?,?,?,?,?)",
-            (packet_id, project, "upper_layering", base["id"], encode(packet), now()),
+            (packet_id, project, "upper_layering", base, encode(self.packet), now()),
         )
         db.execute(
             """INSERT INTO opinions(id,project_id,packet_id,revision_id,body,source,status,created)
                       VALUES(?,?,?,?,?,?,'open',?)""",
-            (identifier, project, packet_id, base["id"], encode(summary), source, now()),
+            (identifier, project, packet_id, base, encode(self.summary), self.source, now()),
         )
-        audit(db, project, user["id"], "upper_layering.generate", identifier)
-    return {"ids": [identifier], "evidence_ids": evidence_ids}
+        audit(db, project, self.dispatch.actor, "upper_layering.generate", identifier)
+        return {"ids": [identifier], "evidence_ids": self.summary["evidence_ids"]}
 
 
-def execute_upper_layering(
+def prepare_upper_layering(
     store, project, revision_id, user, *, model=None, progress=None, before_send=None, models=None, queued=None
 ):
     models = models or LayeringGateway()
@@ -374,6 +386,14 @@ def execute_upper_layering(
         "case_claim_links": evidence.claim_links,
         "candidate_ids": [item["id"] for item in candidates],
     }
-    return _save_upper(
-        store, project, user, base, summary, source, packet, report=report, dispatch=dispatch
+    report("正在保存上位分层草稿", completed=4, total=4)
+    dispatch.check()
+    return _UpperDraft(dispatch, summary, source, packet)
+
+
+def execute_upper_layering(store, project, revision_id, user, *, model=None, progress=None, before_send=None, models=None):
+    draft = prepare_upper_layering(
+        store, project, revision_id, user, model=model, progress=progress, before_send=before_send, models=models
     )
+    with store.connection(write=True) as db:
+        return draft.persist(db)

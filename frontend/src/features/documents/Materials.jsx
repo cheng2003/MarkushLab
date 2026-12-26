@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { BookOpen, ExternalLink, FilePlus2, FileText, Pencil, Search, Upload } from 'lucide-react'
 import { api, fileUrl, kindName, sectionName } from '../../services/api'
 import { Badge, Busy, Empty, Field, Modal, Mol } from '../../components/WorkbenchUi'
@@ -129,27 +129,26 @@ export function MaterialUpload({project,categories,onUploaded,label='上传 PDF'
 export default function Materials({ project,data,selectedRefs,setSelectedRefs,run,refresh,openEditor,layering=false,automaticCase=false,priorOnly=false,showUpload=true,focusedDoc=null,selection=null,onEvidenceSaved }) {
   const root='/projects/'+project
   const [dialog,setDialog]=useState(null)
-  const [rows,setRows]=useState([])
+  const [reading,setReading]=useState(null)
   const [docId,setDocId]=useState(focusedDoc?.id||null)
   const [sectionFilter,setSectionFilter]=useState('all')
   const [q,setQ]=useState('')
-  const [smiles,setSmiles]=useState('')
-  const [error,setError]=useState('')
-  const [formError,setFormError]=useState('')
-  const [saving,setSaving]=useState(false)
-  const [evidencePage,setEvidencePage]=useState(1)
-  const [structureRequired,setStructureRequired]=useState(false)
-  const request=useRef(0)
+  const [query,setQuery]=useState('')
+  const [reload,setReload]=useState(0)
+  const [edits,setEdits]=useState({})
 
   useEffect(()=>{
     if (focusedDoc?.id) {
       setDocId(focusedDoc.id)
       setSectionFilter('all')
+      setDialog(null)
+      setReload(value=>value+1)
     }
   },[focusedDoc?.id,focusedDoc?.seq])
 
   const current=data.documents.find(item=>item.id===docId)
   const canSupplement=current?.project_id===project&&(!current.shared||data.project.can_manage===true)
+  const evidenceForm=canSupplement&&dialog?.project===project&&dialog?.document===current?.id?dialog:null
   const currentStatus=documentStatus(current)
   const ocrPending=current?.ocr_status==='queued'||current?.ocr_status==='running'
   const aiOcrPending=current?.ai_ocr_status==='queued'||current?.ai_ocr_status==='running'
@@ -167,7 +166,14 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
   const documents=data.documents.filter(doc=>visible(doc.kind))
   const ready=(current?[current]:documents).filter(item=>item.status==='ready')
     .map(item=>item.id+':'+item.indexing+':'+item.parser_version+':'+item.ocr_page_count+':'+(item.llm_ocr_page_count||0)+':'+(item.ocr_status||'')+':'+(item.ai_ocr_status||'')).join('|')
-  const displayedRows=rows.filter(row=>!row.kind||visible(row.kind))
+  const evidenceUrl=docId?root+'/documents/'+docId+'/evidence':
+    root+'/evidence?'+new URLSearchParams({q:query,kind:priorOnly?'prior':''})
+  const readKey=JSON.stringify([evidenceUrl,ready,reload,edits[evidenceUrl]||0])
+  const activeRead=reading?.key===readKey?reading:null
+  const error=activeRead?.error
+  const loading=!activeRead
+  const displayedRows=(activeRead?.rows||[]).filter(row=>
+    (!docId||row.document_id===docId)&&(!row.kind||visible(row.kind)))
   const contentRows=displayedRows.filter(row=>row.text_source!=='page_image')
   const sectionCounts={
     claim: contentRows.filter(row=>row.section==='claim').length,
@@ -180,25 +186,37 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
     : contentRows
   const showProcessingPlaceholder=Boolean(current&&isDocProcessing&&contentRows.length===0)
 
-  async function submit(action) {
-    setFormError('');setSaving(true)
-    try {await action()}
-    catch(error) {setFormError(error.message)}
-    finally {setSaving(false)}
-  }
   function addEvidence(page=1, structure=false) {
-    setFormError('');setEvidencePage(page);setStructureRequired(structure);setSmiles('');setDialog('evidence')
+    setDialog({token:Symbol(),project,document:docId,page,structure,smiles:'',saving:false,error:''})
   }
-  async function getRows(document,query=q) {
-    const id=++request.current
-    setError('')
+  function updateEvidence(token, changes) {
+    setDialog(form=>form?.token===token?{...form,...changes}:form)
+  }
+  async function saveEvidence(event) {
+    event.preventDefault()
+    const {token,document,smiles}=evidenceForm
+    const values=Object.fromEntries(new FormData(event.currentTarget))
+    const body={...values,page:Number(values.page),smiles:smiles.trim()||null}
+    const url=root+'/documents/'+document+'/evidence'
+    updateEvidence(token,{saving:true,error:''})
     try {
-      const found=await api(document?root+'/documents/'+document+'/evidence':
-        root+'/evidence?'+new URLSearchParams({q:query,kind:priorOnly?'prior':''}))
-      if (id===request.current) setRows(found)
-    } catch(error){if(id===request.current) setError(error.message)}
+      await api(url,{method:'POST',body})
+      onEvidenceSaved?.(document)
+      setEdits(previous=>({...previous,[url]:(previous[url]||0)+1}))
+      setDialog(form=>form?.token===token?null:form)
+    } catch(error) {
+      updateEvidence(token,{saving:false,error:error.message})
+    }
   }
-  useEffect(()=>{getRows(docId)},[root,docId,ready])
+  useEffect(()=>{
+    let active=true
+    api(evidenceUrl).then(rows=>{
+      if(active) setReading({key:readKey,rows})
+    }).catch(error=>{
+      if(active) setReading({key:readKey,error:error.message})
+    })
+    return ()=>{active=false}
+  },[evidenceUrl,readKey])
   const select = row => {
     if (selectedRefs.some(ref=>ref.id===row.id)) setSelectedRefs(selectedRefs.filter(ref=>ref.id!==row.id))
     else {
@@ -207,8 +225,13 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
     }
   }
   const switchDocument = id => {
+    if(id!==docId) {
+      setDialog(null)
+      setReload(value=>value+1)
+    }
     setDocId(id)
     setSectionFilter('all')
+    if(!id) setQuery(q)
   }
   return <div className="materials-grid">
     <section className="panel"><div className="panel-head"><div><h2>{priorOnly?'现有技术材料':layering?'专利案例':'申请材料'}</h2>
@@ -242,6 +265,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
     <section className="panel"><div className="panel-head"><div><h2>{current?.title||'条款与实施例'}</h2>
       <p>{current?(isDocProcessing?currentStatus.detail:
         current.status==='failed'?'该文件解析失败，请检查 PDF 原件。':
+        loading?'正在读取条款…':error?'条款读取失败。':
         `共提取 ${contentRows.length} 条可读内容${sectionCounts.claim?`（含 ${sectionCounts.claim} 条权利要求）`:''}`):
         priorOnly?'请对照原件页录入已核实的具体结构。':automaticCase?'选择专利或搜索条款。':
         '选中证据后，可关联到草稿或准备 AI 审核资料。'}</p></div>
@@ -295,11 +319,15 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
               </div>
             </div>}
         </>}
-      </> : <form className="search-form panel-padding" onSubmit={e=>{e.preventDefault();getRows(null)}}>
+      </> : <form className="search-form panel-padding" onSubmit={e=>{
+        e.preventDefault();setQuery(q);setReload(value=>value+1)
+      }}>
         <div className="search-input"><Search size={17}/><input aria-label="检索条款" value={q} onChange={e=>setQ(e.target.value)} placeholder="搜索条款、实施例或关键词"/></div>
         <button className="button secondary small">检索</button>
       </form>}
-      {error&&<div className="alert error">{error}</div>}
+      {error&&<div className="alert error" role="alert">{error}
+        <button className="button secondary small" onClick={()=>setReload(value=>value+1)}>重试读取</button>
+      </div>}
       {!priorOnly&&selectedRefs.length>0&&<div className="panel-padding chips selection-strip">{selectedRefs.map(row=><button key={row.id} className="chip selected" title={row.title} onClick={()=>select(row)}>{row.title||kindName[row.kind]} · {row.label} ×</button>)}</div>}
       {!showProcessingPlaceholder&&current&&contentRows.length>0&&<div className="material-section-tabs" role="tablist" aria-label="按章节筛选">
         <button type="button" className={'chip '+(sectionFilter==='all'?'selected':'')} onClick={()=>setSectionFilter('all')}>全部 ({contentRows.length})</button>
@@ -308,7 +336,7 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
         {sectionCounts.example>0&&<button type="button" className={'chip '+(sectionFilter==='example'?'selected':'')} onClick={()=>setSectionFilter('example')}>实施例 ({sectionCounts.example})</button>}
         {sectionCounts.figure>0&&<button type="button" className={'chip '+(sectionFilter==='figure'?'selected':'')} onClick={()=>setSectionFilter('figure')}>附图 ({sectionCounts.figure})</button>}
       </div>}
-      {documents.length>0&&!showProcessingPlaceholder&&(filteredRows.length===0?<Empty title={current?'暂未提取到可读文字':'暂无可展示的条款'} Icon={FileText}><p>{current?'可点击上方「打开原件」查看原件页面。':'请调整搜索条件，或检查材料解析状态。'}</p></Empty>:
+      {documents.length>0&&!loading&&!error&&!showProcessingPlaceholder&&(filteredRows.length===0?<Empty title={current?'暂未提取到可读文字':'暂无可展示的条款'} Icon={FileText}><p>{current?'可点击上方「打开原件」查看原件页面。':'请调整搜索条件，或检查材料解析状态。'}</p></Empty>:
         <div className="evidence-list">{filteredRows.map(row=><article key={row.id} className="evidence-item">
           <div className="form-strip">{priorOnly?<strong>{row.label}</strong>:<label className="check-inline"><input type="checkbox" checked={selectedRefs.some(ref=>ref.id===row.id)}
             onChange={()=>select(row)}/><strong>{row.label}</strong></label>}
@@ -324,23 +352,18 @@ export default function Materials({ project,data,selectedRefs,setSelectedRefs,ru
           </div>}{row.smiles&&<div className="evidence-mol"><Mol compact smiles={row.smiles}/><code>{row.smiles}</code></div>}
         </article>)}</div>)}
     </section>
-    {dialog==='evidence'&&canSupplement&&<Modal title="录入原件证据" onClose={()=>setDialog(null)}><form className="dialog-form" onSubmit={event=>{
-      event.preventDefault();const values=Object.fromEntries(new FormData(event.currentTarget))
-      const body={...values,page:Number(values.page),smiles:smiles.trim()||null}
-      submit(async()=>{await api(root+'/documents/'+docId+'/evidence',{method:'POST',body})
-        onEvidenceSaved?.(docId)
-        setDialog(null);await getRows(docId)})
-    }}>
-      <div className="two-col"><Field label="原件页码"><input type="number" name="page" min="1" max={current.pages} defaultValue={evidencePage} required/></Field>
-      <Field label="类型"><select name="section" defaultValue={structureRequired||evidencePage>1?'figure':'claim'}>
+    {evidenceForm&&<Modal title="录入原件证据" onClose={()=>setDialog(null)}><form className="dialog-form" onSubmit={saveEvidence}>
+      <div className="two-col"><Field label="原件页码"><input type="number" name="page" min="1" max={current.pages} defaultValue={evidenceForm.page} required/></Field>
+      <Field label="类型"><select name="section" defaultValue={evidenceForm.structure||evidenceForm.page>1?'figure':'claim'}>
         {Object.entries(sectionName).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></Field></div>
       <Field label="条款、实施例或图号"><input name="label" required/></Field>
       <Field label="摘录或图式说明"><textarea name="excerpt" rows={4} required/></Field>
-      <Field label="已确认的具体结构 SMILES"><div className="input-action"><input aria-label="已确认的具体结构 SMILES" required={structureRequired}
-        value={smiles} onChange={e=>setSmiles(e.target.value)} placeholder={structureRequired?'填写或绘制具体结构':'可选'}/>
-        <button className="button secondary small" type="button" onClick={()=>openEditor(smiles,setSmiles)}><Pencil size={15}/>绘制</button></div></Field>
-      {formError&&<div className="alert error" role="alert">{formError}</div>}
-      <button className="button primary" disabled={saving}>保存证据</button>
+      <Field label="已确认的具体结构 SMILES"><div className="input-action"><input aria-label="已确认的具体结构 SMILES" required={evidenceForm.structure}
+        value={evidenceForm.smiles} onChange={e=>updateEvidence(evidenceForm.token,{smiles:e.target.value})} placeholder={evidenceForm.structure?'填写或绘制具体结构':'可选'}/>
+        <button className="button secondary small" type="button" onClick={()=>
+          openEditor(evidenceForm.smiles,smiles=>updateEvidence(evidenceForm.token,{smiles}))}><Pencil size={15}/>绘制</button></div></Field>
+      {evidenceForm.error&&<div className="alert error" role="alert">{evidenceForm.error}</div>}
+      <button className="button primary" disabled={evidenceForm.saving}>保存证据</button>
     </form></Modal>}
   </div>
 }

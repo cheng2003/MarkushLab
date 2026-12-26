@@ -21,6 +21,8 @@ Set-Location D:\LabDemo\App
 - `scripts/start.ps1` 使用本机安装目录和 `frontend/dist`。`-LocalOnly` 或 `MARKUSH_LOCAL_ONLY=1` 禁止应用调用外部模型。开发工具的网络行为需另外控制。
 - `scripts/workspace-runtime.ps1` 处理工作台配置。代表分子、分配、合并和示例四项分别由 `MARKUSH_WORKSPACE_AGENT_REPRESENTATIVES`、`MARKUSH_WORKSPACE_AGENT_ASSIGNMENTS`、`MARKUSH_WORKSPACE_AGENT_MERGE`、`MARKUSH_WORKSPACE_AGENT_EXAMPLES` 控制。脚本默认前两项开、后两项关，实际可用性仍受本地模式、凭据、依赖和授权限制。`MARKUSH_ENABLE_LAYERING` 默认由启动入口限制到管理员，测试环境可显式开启。
 - WorkBuddy 使用运行 Windows 账号的 `%LOCALAPPDATA%\MarkushLab\workbuddy-api.clixml` 或受控进程环境 `WORKBUDDY_API_KEY`。离线模式不加载保存的凭据。企业代理配置在数据目录的 `workbuddy-managed-agent.json`。SDK 依赖位于 `integrations/codebuddy-stage1`，按获准环境单独安装。不要把密钥、租户配置或证据包放进仓库。启用 `auto-linked-chain-ai` 前核对自动任务的外发范围与授权。
+- 经 WorkBuddy SDK 生成上位分层时，参考页图准备、SDK 排队、重试和图文降级共用 240 秒的模型调用预算。预算耗尽时停止后续交付，仍按分层规则处理可用的本地结果。
+- 非内置演示批次使用 DeepSeek 分层时，从数据目录读取 UTF-8 普通文件 `deepseek-layering.json`。根对象只含当前批次的 `batch_sha256` 和对象 `documents`。后者只含必需的 `case` 和可选的 `support`，分别填对应 PDF 的 SHA-256。三个摘要均用 64 位小写十六进制字符串，键名不得重复。缺文件、文件不可读、结构或案例许可无效时停用本次许可。仅支持摘要无效或重复时排除该支持文件。更新时先核实授权及摘要，在同目录准备完整文件后原子替换。更新后重新核对选页和[撤回规则](BUSINESS_RULES.md#模型和人工判断)。内置演示批次仍使用固定合成文件映射。
 - PDF 原件保存在数据目录。文本不足时检查 Windows OCR 语言包、`dist/ocr-runtime`、`MARKUSH_TESSERACT` 和语言数据 eng、chi_sim。优先验证可执行程序在目标路径能枚举语言，再用合成扫描页核实正文和来源页。中文路径兼容性应在目标机器复核。
 - 已准备版本化目录时，`$ReleaseRoot` 下的 active 和 rollback 各自包含 markush_local_app.py、markush 和 ui。用相同的服务账号依次执行 `.\scripts\start-release.ps1 -ReleaseRoot $ReleaseRoot -CheckOnly`、去掉检查开关启动、另一个终端加 `-VerifyRunning` 确认。切换版本给每条命令加 `-Version rollback`。先验证数据兼容并停止旧进程。健康检查不能证明租户权限、额度或真实模型可用。
 
@@ -78,6 +80,12 @@ npm.cmd run build --prefix frontend
 
 旧恢复记录缺少可核实的结构化来源时，界面会提醒核实。旧修订没有证据签名时，以当时保存的核算输入检查材料。无法核实时，先重新对照再保存新版本。更新后让已有标签页刷新，以启用当前账号一致性检查。旧客户端或单独打开下载地址时没有页面账号信息，服务器按当前登录会话核对访问资格，无法比较原页面显示的账号。
 
+### 全局规则迁移
+
+备份保留当时生效的全局概括规则。恢复会校验规则内容、摘要和关联审计，再生成目标目录。管理员重置后才采用当前程序自带的默认规则。
+
+升级旧数据前停写并保留完整目录副本，包括可能存在的 `generalization-rules.json`。新版首次打开副本时校验并迁入旧文件，写入独立的迁移审计，后续发布使用数据库。旧包留有规则发布审计却没有配套规则时，需从可信的同一快照取得旧规则文件，在旧数据的完整副本上迁入并重做备份。仅使用默认规则且没有发布记录的旧包可以使用当前内置规则恢复。程序回退配用升级前备份的数据副本。
+
 ## 开发与发布权限
 
 本机 [Git 检查](DEVELOPMENT.md) 仅保护已接入的工作树。PR 通过、CI 成功和本地合并都不自动触发部署。远端运行、材料传输、目标机器发布与数据恢复分别确认授权范围，升级前核对实际运行提交与制品。
@@ -94,6 +102,6 @@ $evidence = @('--run', "$proof\run", '--review', "$proof\review", '--rehearsal',
 & $python -m scripts.delivery check @evidence
 ```
 
-rehearse 使用当前开发依赖和同一份离线资源，分别从本地 main 与候选导出的临时源码构建增量包。交付构建要求实体 node_modules 目录，临时复制依赖以保留 Ketcher 模块归属。只复制更新器认可的 OCR 资源，拒绝资源目录联接。它检查两个程序清单，演练升版、原样回退及本地附加文件保留。三次在包内用临时数据通过应用内测试客户端核对健康、匿名访问拒绝和首页，另跑合成数据备份恢复。基线包是重建对照，不代表实际机器上正在使用的文件。
+rehearse 使用当前开发依赖和同一份离线资源，分别从本地 main 与候选导出的临时源码构建增量包。交付构建要求实体 node_modules 目录，临时复制依赖以保留 Ketcher 模块归属。只复制更新器认可的 OCR 资源，拒绝资源目录联接。演练从候选 ZIP 解出的 `update.ps1 -CheckOnly` 启动只读预检，需显式指定临时目标和测试 Python。预检核对更新器、依赖轮子、历史兼容清单及程序文件。随后用包内 Python 更新器对带清单与无清单的临时程序分别升版和回退，逐文件对照并保留升级前、升级后、回退后的清单，核对本地文件保留。三次用应用内测试客户端核对健康、匿名访问拒绝和首页，另跑合成数据备份恢复。实际依赖安装、OCR 命令和实际机器上的历史安装需各自验证。
 
-只有 accept 对比提交、评审、必跑步骤、制品、包旁摘要和演练日志后才生成 acceptance.json。check 在交付前重验，任一项不匹配立即停止。记录只反映技术演练，不能授权合并、外发、上线或数据恢复。实际发布另存负责人决定、目标、旧版备份、数据快照、制品摘要、操作时间和线上验证。若切回旧版，另记对应数据版本及新增内容去向。出现旧版与新数据不兼容时先停写保全，不自动恢复旧快照。
+只有 accept 对比提交、评审、必跑步骤、制品、包旁摘要、演练日志及恢复测试的执行报告后才生成 acceptance.json。check 在交付前重验，任一项不匹配立即停止。记录只反映技术演练，不能授权合并、外发、上线或数据恢复。实际发布另存负责人决定、目标、旧版备份、数据快照、制品摘要、操作时间和线上验证。若切回旧版，另记对应数据版本及新增内容去向。出现旧版与新数据不兼容时先停写保全，不自动恢复旧快照。

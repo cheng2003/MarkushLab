@@ -67,6 +67,20 @@ def test_extended_inventory_rejects_redirecting_a_retained_alias():
     assert not check(original, original)
 
 
+def test_only_declared_rule_state_addition_is_accepted():
+    from scripts.check_contracts import RULE_STATE_ADDITION
+
+    original = dict(api={}, schema={"projects": "CREATE TABLE projects(id)"})
+    migrated = dict(api={}, schema=original["schema"] | RULE_STATE_ADDITION)
+    assert not check(original, migrated)
+    for name in migrated["schema"]:
+        changed = dict(api={}, schema={**migrated["schema"], name: "changed"})
+        assert check(original, changed) == ["Database schema changed"]
+    assert check(migrated, original) == ["Database schema changed"]
+    unexpected = dict(api={}, schema={**migrated["schema"], "unexpected": "CREATE TABLE unexpected(id)"})
+    assert check(original, unexpected) == ["Database schema changed"]
+
+
 def test_browser_inventory_identifies_suites_and_skips():
     from scripts.check_contracts import _browser_cases
 

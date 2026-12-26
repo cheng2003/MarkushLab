@@ -246,6 +246,10 @@ class Store:
                 db.execute("ALTER TABLE evidence ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0")
             if "timing" not in {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}:
                 db.execute("ALTER TABLE jobs ADD COLUMN timing TEXT")
+        from .claims.generalization_rules import initialize_rule_state
+
+        with self.connection(write=True) as db:
+            initialize_rule_state(db, self.root)
 
     @contextlib.contextmanager
     def connection(self, write=False):
@@ -283,8 +287,8 @@ class Store:
 
 
 def audit(db, project, actor, action, target):
-    db.execute("INSERT INTO audit(project_id,user_id,action,target,created) VALUES(?,?,?,?,?)",
-               (project, actor, action, target, now()))
+    return db.execute("INSERT INTO audit(project_id,user_id,action,target,created) VALUES(?,?,?,?,?)",
+                      (project, actor, action, target, now())).lastrowid
 
 
 def enqueue(db, project, kind, target, payload, key):

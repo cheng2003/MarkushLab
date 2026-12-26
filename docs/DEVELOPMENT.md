@@ -33,6 +33,8 @@ $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 改动 Word 下载权限时，在隔离环境运行 `python -m pytest -q -ra tests/delivery/test_word_access.py`。在真实渲染结束后用另一连接提交权限变化，同时检查响应、附件头和成功审计。正常路径回读图片版与可编辑版，对照历史稿、审核标记和审计目标。
 
+上位分层回归分开注入审计写入失败、任务完成写入失败和提交后中断，逐项核对任务结果与数据库记录。SDK 回归保留真实参数处理和排队，替换运行器以观察交付次数。材料切换在 Edge 分开验证读取失败、快速回访和旧补录请求的成功、失败响应。见 [分层任务测试](../tests/claims/test_model_dispatch.py) 和 [材料交互测试](../frontend/tests/workspace-material-switch.spec.js)。
+
 在专用测试终端运行，先移除真实服务、模型凭据和在线测试开关。切勿指定既有项目目录。每次使用新证据目录。
 
 ```powershell
@@ -76,6 +78,14 @@ try {
 ### 切口与归属
 
 修改切口归并或旧稿重画时，运行[归属竞争用例](../tests/substituents/test_assignment_competition.py)及[重画和整理浏览器用例](../frontend/tests/workspace-assignment-competition.spec.js)。分别交换组序和输入写法，检查未确认时的稿头、原子与锚点、重切后的撤销依据、锁定行和重开后的待核原因。
+
+### 分层许可
+
+涉及 DeepSeek 分层许可时，另跑 `python -m pytest -q -ra tests/agents/test_layering_approval.py`。用临时许可文件分别验证字段异常、读取时替换和合法摘要。对照交付测试中的同步和后台结果，核实批准的案例仍可用、未获准的支持材料没有进入提示或证据包，核对意见、生成审计和项目头。
+
+### 规则与画布
+
+修改规则发布、备份恢复或个人画布暂存时，执行 [合成恢复回归](../tests/projects/test_rule_canvas_recovery.py)。用延迟外键验证实际提交失败，用独立备份读取确认未提交规则不可见，用重开检查规则版本、审计及同秒画布淘汰。扩展契约对规则迁移新增的 `generalization_rule_state` 表、`generalization_rule_audit` 索引及所有旧对象核对完整定义。
 
 ## 结构重放和性能
 
@@ -162,7 +172,7 @@ try {
 & $python -m scripts.workflow run --base main --out "$proof\run-1"
 ```
 
-计划合并共同祖先至 HEAD、暂存、未暂存、非忽略的新文件。改名按删加处理。验收拒绝空差异和未提交内容。不要隐藏本应跟踪的文件。失败、超时或跳过均停下。Node 的 TODO 和 SKIP 即使退出码为零也须阻断，查原始日志。修复后换新目录复跑，保留历次 run.json 与逐步日志。
+计划合并共同祖先至 HEAD、暂存、未暂存、非忽略的新文件。改名按删加处理。验收拒绝空差异和未提交内容。不要隐藏本应跟踪的文件。失败、超时、零执行或跳过均停下。复核按当前计划还原命令，将 pytest 的 JUnit 和 Playwright 的 JSON 逐项对照同一候选在执行前列出的用例，再与 Node 的 TAP 日志核对前端单测。清点命令只记录应执行的用例。普通及核心验收还核对原始 quality.json 和 contracts.json 的摘要。修复后换新目录复跑，保留历次 run.json、逐步日志、执行报告和冻结件。旧记录缺少这些原件时重跑。
 
 | 等级 | 适用范围与自动检查 |
 | --- | --- |

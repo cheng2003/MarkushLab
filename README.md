@@ -34,7 +34,7 @@ npm.cmd run build --prefix frontend
 .\.venv\Scripts\python.exe -m markush --data .\instance\demo serve --port 8766 --local-preview --local-only
 ```
 
-打开 [本机工作台](http://127.0.0.1:8766/)。新建演示项目，以下内容保存为 UTF-8 的 `demo.csv` 并导入。
+打开 [本机工作台](http://127.0.0.1:8766/)。新建演示项目，以下内容保存为 UTF-8 的 `demo.csv` 并导入。表头只保留一个编号列和一个 SMILES 列。
 
 ```csv
 no.,SMILES
@@ -75,6 +75,8 @@ no.,SMILES
 应用使用 React、Ketcher、FastAPI、RDKit、SQLite 和 python-docx。项目代码负责工作流、候选约束、核验、版本与交付集成。分子计算、结构编辑器、框架和可选模型各有上游实现。启发式搜索有预算，未搜索完的范围不能宣称已完整覆盖。专业人员仍须核实取代基归属、权利要求范围和新颖性。
 
 使用外部建议时，项目、授权或依据变化可能中止请求。请重新核对当前稿件和材料后再发起。已交付的内容无法撤回，详见[模型与人工判断](docs/BUSINESS_RULES.md#模型和人工判断)。
+
+在项目资料中切换 PDF 后，可以先打开新材料的原件，再等条款读取。读取失败时可在当前材料上重试。
 
 本地演示只使用上面的合成样本。仓库历史、其他数据、第三方资源和截图能否再分发需分别核实。
 
