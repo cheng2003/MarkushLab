@@ -1,3 +1,4 @@
+import DraftFindings from '../DraftFindings'
 import { downloadWordFile } from '../../../services/wordDownload'
 import {SavedFragments} from '../../substituents/review/SavedFragments'
 import React, { useEffect, useRef, useState } from 'react'
@@ -160,6 +161,8 @@ function WorkspaceContent({actions,workspace,path,view,setView,scopeView,inspect
             <Download size={15}/>{busy?'正在生成 Word…':oneValue?'导出 '+variableName(selected[0])+' 定义 Word':hasEdits?'导出编辑稿 Word':sections.length===1&&sections[0]==='audit'?'导出正文核对表 Word':'导出待核对稿 Word'}</a></>}
       </div>
     </div>
+    {!scopeView&&workspace.state.version?.revision?.id===view.revision&&
+      <DraftFindings report={workspace.state.version.stage1_draft?.local_review}/>}
     {scopeView&&<ScopeSummary view={view} batch={workspace.state.batch} running={running} openScope={()=>inspect.current?.showScope()}/>}
     {!scopeView&&<div className="v2-meta wd-selection" aria-label="本次导出范围">
       <strong>本次导出 {sections.some(s=>scoped.has(s)||s==='audit')&&view.variables.length>0&&

@@ -103,11 +103,10 @@ def shared_questions(batch, previous, records, prior, history, decisions, trial,
                      questions, initial, deadline):
     """An independent preview per side; no editing, no majority vote and no implicit acceptance."""
     pending = {k for q in questions for k in q["ids"]}
-    from .ownership import reusable_example
-    lessons = {k:p["option"] for p in initial for k in p["ids"]
-               if k in trial["undoable_ids"] and reusable_example(history.get(k, {}))}
     if not pending:
         return []
+    from .ownership import confirmed_lessons
+    lessons = confirmed_lessons(trial, initial, history, deadline=deadline)
     instruction = request.instruction.strip()
     shared, consumed = [], set()
     for name,sites,items,active,taught in _members(trial,pending,lessons,deadline,instruction):

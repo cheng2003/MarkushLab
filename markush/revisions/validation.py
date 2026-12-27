@@ -30,6 +30,9 @@ def stage1_preview(rules, *, inherit=False):
             "inputs": content["inputs"],
             "mappings": content["mappings"],
         }
+        from markush.claims.draft_review import audit_draft
+
+        draft["local_review"] = audit_draft(rules, draft)
     return draft
 
 

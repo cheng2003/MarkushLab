@@ -263,3 +263,11 @@ Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分�
 [候选对照测试](../tests/formulas/test_candidate_review.py)覆盖无逐位依据、多解、保护、停止信号和模型迟到。对比历史项目时另固定同一输入和同一张图复算，搜索限时可能影响首选图，不能把两次搜索的命中差异计作算法收益。
 
 [原会话复核](../tests/formulas/test_representative_session.py)在隔离环境中关闭模型，以替身覆盖发送前、排队、纠正、迟到和本机计算期间撤销会话。
+
+[旧选择来源](../tests/substituents/test_review_origins.py)、[逐位示范](../tests/substituents/test_confirmed_rules.py) 和 [基础稿反例](../tests/claims/test_draft_review.py)覆盖恢复事件未闭合、位点重排、缺失定义、图号和取值冲突。实际项目回放与合成测试分开，曾经回放过的批次不得标成全新项目。
+
+[恢复与重存反例](../tests/substituents/test_trace_reuse.py)覆盖指向同批错误版本、原始版本范围过期、错误所属组、来源缺失、重复保存和固定位置。
+
+跨范围反例同时核对单号与整图恢复，保持两侧摘要各自有效，再分别改变批次、范围、权利要求或撤销时的中间版本。保留旧格式与连续恢复的正常例。历史输入在仓库外离线复测，按项目及同源系列隔离留出数据，重合部分单列。
+
+[长历史回归](../tests/substituents/test_long_history.py)用合成的连续版本核对查询次数、不同编号及异常记录的隔离。查询次数只评价读库开销，同事耗时另行测量。

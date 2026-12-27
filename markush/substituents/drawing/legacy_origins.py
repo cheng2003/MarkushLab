@@ -6,18 +6,24 @@ from graphlib import CycleError, TopologicalSorter
 from markush.infrastructure.serialization import decode, encode
 from markush.revisions.mutations import combo_key
 
+from .identity import canonical_formula, drawing_key, value_digest
+
 
 def _actions(db, revision, sources):
     return {
         row[0]: row[1]
         for row in db.execute(
             """
-        SELECT a.target, a.action FROM audit a JOIN revisions origin ON origin.id=a.target
+        SELECT origin.id, CASE WHEN count(a.action)>1 THEN 'ambiguous' ELSE max(a.action) END
+        FROM revisions origin
         JOIN revisions current ON current.id=? AND current.project_id=origin.project_id
                                 AND current.batch_id=origin.batch_id
-        WHERE a.project_id=current.project_id AND a.target IN (SELECT value FROM json_each(?))
-        AND a.action IN ('revision.workspace_cut','revision.workspace_assignment',
-                         'revision.workspace_recover','revision.workspace_restore_formula')
+        LEFT JOIN audit a ON a.target=origin.id AND a.project_id=current.project_id
+          AND a.action IN ('revision.workspace_cut','revision.workspace_assignment',
+                           'revision.workspace_recover','revision.workspace_restore_formula',
+                           'revision.batch_drawing')
+        WHERE origin.stage=1 AND origin.id IN (SELECT value FROM json_each(?))
+        GROUP BY origin.id
     """,
             (revision, encode(sorted(sources))),
         )
@@ -108,22 +114,40 @@ def mark_review_origins(db, revision, history, inherited_cut):
         key: item
         for key, item in history.items()
         if item.get("chosen")
-        and item.get("source")
         and not any(item.get(k) for k in ("batch_source", "manual_confirmation", "review_only"))
     }
-    if (
-        not candidates
-        or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit'").fetchone()
-    ):
+    if not candidates:
+        return
+    for item in candidates.values():
+        if not isinstance(item.get("source"), str) or not item["source"]:
+            item["origin_unverified"] = True
+    candidates = {k: v for k, v in candidates.items() if not v.get("origin_unverified")}
+    if not candidates:
+        return
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit'").fetchone():
+        for item in candidates.values():
+            item["origin_unverified"] = True
         return
     actions = _actions(db, revision, {item["source"] for item in candidates.values()})
+    # Accept the same two scope digests as inherit_teaching, against this
+    # revision's real claims. A stale lesson can still be a protected choice.
+    data = decode(db.execute("SELECT data FROM revisions WHERE id=?", (revision,)).fetchone()[0])
+    basis = [data["batch_id"], data["scope"], data["claims"]]
+    contexts = (value_digest(basis), value_digest([*basis, data.get("write_combination_limits")]))
+
+    @lru_cache(maxsize=256)
+    def normalized(raw):
+        return drawing_key(decode(raw))
+
+    def formula_key(formula):
+        return normalized(encode(canonical_formula(formula)))
 
     @lru_cache(maxsize=32)
     def snapshot(source):
         # A missing coverage job is not evidence that the exception was closed.
         row = db.execute(
             """
-          SELECT r.parent_id, json_extract(j.payload,'$.recovery'),h.decisions
+          SELECT r.parent_id, json_extract(j.payload,'$.recovery'),h.decisions,r.data
           FROM revisions r JOIN revisions current ON current.id=? AND r.project_id=current.project_id
                                                    AND r.batch_id=current.batch_id
           JOIN jobs j ON j.target=r.id AND j.project_id=r.project_id AND j.kind='coverage'
@@ -133,51 +157,149 @@ def mark_review_origins(db, revision, history, inherited_cut):
             (revision, source),
         ).fetchone()
         if row:
-            return row[0], decode(row[1]) if row[1] else {}, decode(row[2]) if row[2] else {}
+            # Every link, including the undo itself, must belong to the current
+            # scope. A locally valid digest can still describe a different claim.
+            rules = decode(row[3])
+            if value_digest([rules["batch_id"], rules["scope"], rules["claims"]]) != contexts[0]:
+                return None
+            return row[0], decode(row[1]) if row[1] else {}, decode(row[2]) if row[2] else {}, rules
+
+    @lru_cache(maxsize=32)
+    def owners(source):
+        snap = snapshot(source)
+        if not snap:
+            return None
+        rules = snap[3]
+        valid = (contexts[0], value_digest([*basis, rules.get("write_combination_limits")]))
+        rows = {}
+        for group in rules["groups"]:
+            for key in group["assignments"]:
+                rows[key] = None if key in rows else group
+        return valid, rows
+
+    def proven(key, cursor, item):
+        evidence = owners(cursor)
+        if (
+            not evidence
+            or not item.get("source")
+            or any(
+                item.get(k)
+                for k in ("review_only", "manual_confirmation", "batch_source", "origin_unverified")
+            )
+        ):
+            return False
+        allowed, rows = evidence
+        group = rows.get(key)
+        if (
+            not group
+            or ("context" in item and item["context"] not in allowed)
+            or key in group.get("partial_evidence", {})
+        ):
+            return False
+        chosen = list(combo_key(group["assignments"][key]))
+        if item.get("chosen") != chosen or item.get("drawing") != formula_key(group):
+            return False
+        if "state" not in item:
+            # Pre-owner drawings must still match the rule saved in their own revision.
+            return True
+        state = item["state"]
+        return bool(
+            state
+            and not state.get("conflict")
+            and state.get("name") == group["name"]
+            and formula_key(state["formula"]) == item["drawing"]
+            and list(combo_key(state["parts"])) == chosen
+        )
 
     @lru_cache(maxsize=64)
     def prior(cursor):
         current = snapshot(cursor)
         return _prior_revision(db, cursor, current[0]) if current else None
 
-    def connects(key, cursor, item, restored):
-        # A renumbering followed by a terminal expansion cannot in general
-        # be verified as a single edit. Reuse the original one-step rules.
-        source = item["source"]
+    # A shared history is a graph of revisions. Traverse that graph once per
+    # source, but prove each row independently across every possible edge.
+    by_source = {}
+    for key, item in candidates.items():
+        by_source.setdefault(item["source"], {})[key] = item
+    traced = {}
 
-        def same(left, right):
-            return all(left.get(k) and left[k] == right.get(k) for k in ("chosen", "drawing"))
-
-        if same(restored, item) or inherited_cut(key, restored, item):
-            return True
-        # A user can change a port and change it back. Several complete
-        # snapshots may then be identical. Require every possible path to
-        # establish the same origin, with no missing steps or cycles.
-        pending = [(cursor, item)]
-        edges = {}
-        while pending:
-            cursor, item = pending.pop()
-            if cursor == source or cursor in edges:
-                continue
-            parents = prior(cursor)
-            if not parents:
+    def matches(key, current, previous, source, parent, *, terminal=False):
+        try:
+            old = previous.get(key, {})
+            if old.get("source") != source or not proven(key, parent, old):
                 return False
-            edges[cursor] = parents
+            if all(old.get(k) and old[k] == current.get(k) for k in ("chosen", "drawing")):
+                return True
+            return not terminal and inherited_cut(key, old, current)
+        except (KeyError, ValueError, TypeError, RuntimeError, AttributeError, IndexError):
+            # Never use one malformed row to invalidate an unrelated example.
+            return False
+
+    def trace(cursor, source, items):
+        valid = set()
+        for key, item in items.items():
+            try:
+                if proven(key, cursor, item):
+                    valid.add(key)
+            except (KeyError, ValueError, TypeError, RuntimeError, AttributeError, IndexError):
+                continue
+        if cursor == source:
+            saved = snapshot(source)[2] if valid else {}
+            return {k for k in valid if matches(k, items[k], saved, source, cursor, terminal=True)}
+
+        # Identical copies can follow different edits. Require every possible
+        # path to establish the same origin, with no missing steps or cycles.
+        pending = [cursor]
+        edges = {}
+        while pending and valid:
+            node = pending.pop()
+            if node == source or node in edges:
+                continue
+            parents = prior(node)
+            if not parents:
+                return set()
+            edges[node] = parents
+            current = items if node == cursor else snapshot(node)[2]
             for parent in parents:
                 prev = snapshot(parent)
-                old = prev[2].get(key, {}) if prev else {}
-                if old.get("source") != source or old.get("batch_source") or old.get("manual_confirmation"):
-                    return False
-                if not same(old, item) and not inherited_cut(key, old, item):
-                    return False
-                pending.append((parent, old))
+                if not prev:
+                    return set()
+                valid = {k for k in valid if matches(k, current[k], prev[2], source, parent)}
+                pending.append(parent)
         try:
             TopologicalSorter(edges).prepare()
         except CycleError:
+            return set()
+        return valid
+
+    def connects(key, cursor, item):
+        source = item["source"]
+        if cursor != revision or item is not candidates.get(key):
+            return key in trace(cursor, source, {key: item})
+        if source not in traced:
+            traced[source] = trace(cursor, source, by_source[source])
+        return key in traced[source]
+
+    def possible_recovery(key, source):
+        # A missing action must not make a recovery look like a direct drawing.
+        # A matching exception on the parent is a reason to abstain, never to
+        # assert the type of the original choice.
+        after = snapshot(source)
+        if not after:
+            return True
+        if not after[0]:
             return False
-        return True
+        before = snapshot(after[0])
+        if not before:
+            return True
+        decision = after[2].get(key, {})
+        formula = (decision.get("state") or {}).get("formula") or {}
+        return any(
+            e.get("disposition") == "undo" and e.get("id") == key for e in before[1].get("events", ())
+        ) or any(e.get("core") == formula.get("core") for e in before[1].get("removed", ()))
 
     def reviewed(key, item):
+        """True is review-only, False is a traced drawing, None means the origin is unproven."""
         cursor = revision
         # A recovery can itself be withdrawn and recovered. Follow closed
         # records back to the actual choice, without recursing or guessing.
@@ -186,11 +308,17 @@ def mark_review_origins(db, revision, history, inherited_cut):
         while source and source not in seen:
             seen.add(source)
             if source not in actions:
-                actions[source] = _actions(db, revision, {source}).get(source)
+                actions[source] = _actions(db, revision, {source}).get(source, "missing")
             action = actions[source]
             if action in ("revision.workspace_cut", "revision.workspace_assignment"):
                 return True
-            if not action:
+            if action == "revision.batch_drawing":
+                direct = snapshot(source)
+                decision = direct[2].get(key, {}) if direct else {}
+                if decision.get("source") == source and connects(key, cursor, item):
+                    return False
+                break
+            if action not in ("revision.workspace_recover", "revision.workspace_restore_formula"):
                 break
             after = snapshot(source)
             if not after or not (before := snapshot(after[0])):
@@ -200,7 +328,7 @@ def mark_review_origins(db, revision, history, inherited_cut):
             restored = after[2].get(key, {})
             if restored.get("source") != source:
                 break
-            if not connects(key, cursor, item, restored):
+            if not connects(key, cursor, item):
                 break
             undo = action == "revision.workspace_recover"
             field = "events" if undo else "removed"
@@ -223,11 +351,31 @@ def mark_review_origins(db, revision, history, inherited_cut):
             cursor, item = matches[0]
             if item.get("review_only"):
                 return True
-            if item.get("manual_confirmation") or item.get("batch_source"):
+            if any(item.get(k) for k in ("manual_confirmation", "batch_source", "origin_unverified")):
                 break
             source = item.get("source")
-        return False
+        return None
 
     for key, item in candidates.items():
-        if actions.get(item["source"]) and reviewed(key, item):
+        source = item["source"]
+        if "context" in item and item["context"] not in contexts:
+            item["origin_unverified"] = True
+            continue
+        # Pre-audit direct drawings in this same project and batch keep their
+        # original semantics. A recovery must prove every step, including the
+        # terminal drawing audit. Missing and foreign revisions cannot vote.
+        try:
+            if source in actions and actions[source] is None and not possible_recovery(key, source):
+                original = snapshot(source)
+                decision = original[2].get(key, {}) if original else {}
+                if decision.get("source") == source and connects(key, revision, item):
+                    continue
+            origin = reviewed(key, item)
+        except (KeyError, ValueError, TypeError, RuntimeError, AttributeError, IndexError):
+            # A malformed historical event must not turn into a teaching example
+            # or prevent the user from viewing the original decision.
+            origin = None
+        if origin is True:
             item["review_only"] = True
+        elif origin is None:
+            item["origin_unverified"] = True

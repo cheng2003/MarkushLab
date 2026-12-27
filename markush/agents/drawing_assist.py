@@ -7,7 +7,7 @@ from .chain_advisor import MAX_TRIALS
 from markush.substituents.matching.cut_preferences import check_preference, needs_separate_choices, site_instruction
 from markush.contracts import DrawingComparison, DrawingPreview
 from markush.substituents.drawing.catalog import trial_plan
-from markush.substituents.drawing.ownership import reusable_example
+from markush.substituents.drawing.ownership import confirmed_lessons
 from markush.substituents.drawing.rules import MAX_OPTION_CHECKS, shared_questions
 from markush.revisions.validation import clean_stage1
 
@@ -90,6 +90,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     """Use a bounded local pass first. Offer at most one asynchronous model call chain."""
     started = monotonic()
     selections = _lessons(trial)
+    confirmed = confirmed_lessons(trial, selections, history, deadline=started + 12)
     # Reused choices keep their own provenance. Only newly filled rows are
     # marked, including the fast path that can issue a direct save ticket.
     learned = []
@@ -157,7 +158,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         # Unknown natural language or a relevant prior lesson can benefit from
         # reasoning. Never upload complete structures or resolve a proven conflict.
         undecided = any("preference_match" not in t for t in passed)
-        taught = any(reusable_example(history.get(key, {})) for o in options for key in o["suggested_ids"])
+        taught = any(key in confirmed for o in options for key in o["suggested_ids"])
         if (not scoped and resolved is not None and not follow_up and len(passed)>1
                 and ((instruction and undecided) or (not instruction and taught and not report["skipped"]))):
             follow_up = focus

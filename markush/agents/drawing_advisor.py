@@ -12,7 +12,8 @@ from markush.substituents.matching.cut_rules import lesson_boundary
 from markush.substituents.drawing.rules import (fact_vocabulary, match_options, measure_options, repairable_conditions,
                             teaching_conditions, teaching_picks)
 from markush.substituents.matching.candidates import MAX_ROW_CHOICES
-from markush.substituents.drawing.catalog import resolve_choices, history_protection, trial_plan
+from markush.substituents.drawing.catalog import resolve_choices, trial_plan
+from markush.substituents.drawing.ownership import confirmed_lessons
 from markush.revisions.validation import trial_summary, verified_cut_plan
 
 
@@ -58,7 +59,8 @@ class DrawingTools(CutEvidence):
                    for f in trial["families"] for k in f["ids"] if k in rows}
         self.target = dict(assignments=options)
         # A changed but unsaved selection is protected, not a new positive lesson.
-        _,taught = history_protection({**trial,"assignments":manual},history)
+        active = [pick.model_dump() for pick in body.selections]
+        taught = set(confirmed_lessons(trial, active, history))
         previous_ids = set(trial["undoable_ids"]) | set(trial["excluded_ids"])
         self._unconfirmed = (previous_ids & self.selected.keys()) - taught - set(body.manual_ids)
         self._examples = [split_linked_r_values(manual[k])[0] for k in taught.difference(body.manual_ids)]

@@ -209,6 +209,57 @@ def test_undo_and_recovery_follow_the_audited_origin_of_the_old_choice(lab, lega
             )
             original = encode(payload)
             undo = next(e for e in payload["recovery"]["events"] if e["id"] == "B")
+
+            def assert_unverified():
+                records = catalog.history_for(db, restored)
+                assert records["B"]["origin_unverified"]
+                protected, taught = history_protection(old_rules["groups"][0], records)
+                assert "B" in protected and "B" not in taught
+                assert records["B"]["chosen"] == old_history["B"]["chosen"]
+                # The diagnosis is a read-time projection only.
+                original_history = decode(
+                    db.execute(
+                        "SELECT decisions FROM stage1_drawing_history WHERE revision_id=?", (restored,)
+                    ).fetchone()[0]
+                )
+                assert "origin_unverified" not in original_history["B"]
+
+            raw_history = db.execute(
+                "SELECT decisions FROM stage1_drawing_history WHERE revision_id=?", (restored,)
+            ).fetchone()[0]
+            for field, value in (
+                ("context", "another-scope"),
+                ("source", "missing-version"),
+                ("source", None),
+            ):
+                inconsistent = decode(raw_history)
+                inconsistent["B"][field] = value
+                db.execute(
+                    "UPDATE stage1_drawing_history SET decisions=? WHERE revision_id=?",
+                    (encode(inconsistent), restored),
+                )
+                assert_unverified()
+            db.execute(
+                "UPDATE stage1_drawing_history SET decisions=? WHERE revision_id=?", (raw_history, restored)
+            )
+            db.execute(
+                "UPDATE audit SET action='lost-source' WHERE target=? AND action='revision.workspace_cut'",
+                (first,),
+            )
+            assert_unverified()
+            db.execute(
+                "UPDATE audit SET action='revision.workspace_cut' WHERE target=? AND action='lost-source'",
+                (first,),
+            )
+            db.execute(
+                "UPDATE audit SET action='lost-recovery' WHERE target=? AND action='revision.workspace_recover'",
+                (restored,),
+            )
+            assert_unverified()
+            db.execute(
+                "UPDATE audit SET action='revision.workspace_recover' WHERE target=? AND action='lost-recovery'",
+                (restored,),
+            )
             saved = db.execute(
                 "SELECT payload FROM jobs WHERE target=? AND kind='coverage'", (restored,)
             ).fetchone()[0]
@@ -217,6 +268,7 @@ def test_undo_and_recovery_follow_the_audited_origin_of_the_old_choice(lab, lega
                 "UPDATE jobs SET payload=? WHERE target=? AND kind='coverage'", (encode(opened), restored)
             )
             assert not catalog.history_for(db, restored)["B"].get("review_only")
+            assert_unverified()
             db.execute("UPDATE jobs SET payload=? WHERE target=? AND kind='coverage'", (saved, restored))
             for field, value in (
                 ("source", restored),
@@ -231,12 +283,14 @@ def test_undo_and_recovery_follow_the_audited_origin_of_the_old_choice(lab, lega
                     "UPDATE jobs SET payload=? WHERE target=? AND kind='coverage'", (encode(changed), second)
                 )
                 assert not catalog.history_for(db, restored)["B"].get("review_only")
-            for wrong in ([undo, undo], []):
+                assert_unverified()
+            for wrong in ([undo, undo], [], [dict(undo, previous=[{}])], [dict(undo, token=None)]):
                 changed = {**payload, "recovery": {"events": wrong}}
                 db.execute(
                     "UPDATE jobs SET payload=? WHERE target=? AND kind='coverage'", (encode(changed), second)
                 )
                 assert not catalog.history_for(db, restored)["B"].get("review_only")
+                assert_unverified()
             db.execute("UPDATE jobs SET payload=? WHERE target=? AND kind='coverage'", (original, second))
     rules = good(client.get(root + "/revisions/" + restored))["revision"]["data"]
     with client.app.state.store.connection() as db:
@@ -366,6 +420,25 @@ def test_formula_restored_and_renamed_before_upgrade_traces_only_its_own_cut(lab
             remapped["001"]["drawing"] != raw["001"]["drawing"]
             and remapped["001"]["chosen"] != raw["001"]["chosen"]
         )
+        # Both snapshots can be internally consistent while the restored
+        # example still belongs to a different scope.
+        from markush.substituents.drawing.identity import value_digest
+
+        assert not raw["001"].get("origin_unverified")
+        db.execute("SAVEPOINT other_scope")
+        other = decode(db.execute("SELECT data FROM revisions WHERE id=?", (saved,)).fetchone()[0])
+        other["scope"] = "open" if other["scope"] != "open" else "finite"
+        before["001"]["context"] = value_digest([other["batch_id"], other["scope"], other["claims"]])
+        db.execute("UPDATE revisions SET data=? WHERE id=?", (encode(other), saved))
+        db.execute(
+            "UPDATE stage1_drawing_history SET decisions=? WHERE revision_id=?", (encode(before), saved)
+        )
+        for rev in (restored, renamed, second_copy["revision_id"]):
+            unverified = catalog.history_for(db, rev)["001"]
+            assert unverified.get("origin_unverified") and unverified["chosen"]
+        db.execute("ROLLBACK TO other_scope")
+        db.execute("RELEASE other_scope")
+        assert catalog.history_for(db, restored) == raw
         db.execute(
             "UPDATE audit SET action='revision.workspace_cut' WHERE target=? AND action='revision.batch_drawing'",
             (saved,),
@@ -382,12 +455,15 @@ def test_formula_restored_and_renamed_before_upgrade_traces_only_its_own_cut(lab
             (renamed, history_copy),
         )
         assert not catalog.history_for(db, history_copy)["001"].get("review_only")
+        assert catalog.history_for(db, history_copy)["001"]["origin_unverified"]
         db.execute("DELETE FROM audit WHERE action='revision.restore_source'")
         assert catalog.history_for(db, history_copy)["001"].get("review_only")
         assert catalog.history_for(db, second_copy["revision_id"])["001"].get("review_only")
         db.execute("UPDATE revisions SET parent_id=id WHERE id=?", (expanded,))
         assert not catalog.history_for(db, expanded)["001"].get("review_only")
+        assert catalog.history_for(db, expanded)["001"]["origin_unverified"]
         assert not catalog.history_for(db, history_copy)["001"].get("review_only")
+        assert catalog.history_for(db, history_copy)["001"]["origin_unverified"]
         db.execute("UPDATE revisions SET parent_id=? WHERE id=?", (relabeled, expanded))
         for mismatch in (
             dict(state={**remapped["001"]["state"], "formula": {"x_sites": 1}}),

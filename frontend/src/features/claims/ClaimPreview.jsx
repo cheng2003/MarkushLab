@@ -1,3 +1,4 @@
+import DraftFindings from './DraftFindings'
 import { downloadWordFile } from '../../services/wordDownload'
 import { checkSummary } from '../../app/workspaceStatus'
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react'
@@ -47,7 +48,9 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
   const pendingLinked = [...new Map(draft.body.filter(block=>block.kind==='formula' && block.linked_r_pending &&
     !(reviewingChain&&block.group===chainReport.group))
     .map(block=>[block.group,block])).values()]
-  const auditIssues = draft.text_audit?.issues || []
+  const local = draft.local_review
+  const auditIssues = [...(draft.text_audit?.issues || [])]
+  if (local?.count) auditIssues.push(`有 ${local.count} 处图文对照需要核对。`)
   const [panel,setPanel] = useState(initialPanel)
   function showInspector(key) {
     setPanel(key)
@@ -291,6 +294,8 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
       {positionReview&&<p className="muted">取代基连接位置待确认，请核对上方通式与原图的连接位点。</p>}
       {chainAiJob?.status==='failed'&&<p className="field-error">本次自动分配未完成，请查看待处理分组。</p>}
       {auditIssues.length>0&&<AuditDetails issues={auditIssues}/>}
+      <DraftFindings report={local} expanded/>
+      {local?.skipped>0&&<p>有 {local.skipped} 项涉及特殊变量或连接方式，取值需结合原有专项核对结果确认。</p>}
       {!foldPaper&&<p className="muted">{onEditFigure?'点击片段图可修改结构，悬停可拆子位点。':'点击片段图可查看结构及对应编号。'}</p>}
     </section>}
     {panel==='trace'&&validation&&<section className="draft-inspector" aria-label="取代基来源">

@@ -205,18 +205,18 @@ def inherit_teaching(db, revision, rules, updates, *, parent):
         moves, signatures = _drawing_transfers(data["groups"], rules["groups"])
         for key, item in previous.items():
             state = assignment_owner(owners[key], key)
-            entry = dict(source=item["source"], state=state, context=context)
+            entry = dict(source=item.get("source") or parent["id"], state=state, context=context)
             entry.update(_exceptions(item, moves=signatures))
-            if (same_scope and item.get("chosen") and item["context"] in (context, legacy)
-                    and _same_cut(state, _move_owner(item["state"], moves))
+            if (same_scope and item.get("chosen") and (item.get("context") in (context, legacy) or item.get("origin_unverified"))
+                    and _same_cut(state, _move_owner(item.get("state"), moves))
                     and all(_eligible(g) and key not in g.get("partial_evidence", {}) for g in owners[key])
                     and item["chosen"] == list(combo_key(item["state"]["parts"]))):
                 drawing = item["drawing"]
                 if drawing in signatures:
                     drawing = drawing_key(state["formula"])
                 entry.update(drawing=drawing,
-                             chosen=list(combo_key(state["parts"])), before=_move_owner(item["before"], moves))
-                for field in ("batch_source", "manual_confirmation", "review_only"):
+                             chosen=list(combo_key(state["parts"])), before=_move_owner(item.get("before"), moves))
+                for field in ("batch_source", "manual_confirmation", "review_only", "origin_unverified"):
                     if item.get(field):
                         entry[field] = item[field]
             if entry.get("excluded_drawings") or entry.get("chosen"):
@@ -238,6 +238,11 @@ def inherit_teaching(db, revision, rules, updates, *, parent):
                 entry["manual_confirmation"] = old["manual_confirmation"]
             elif same_lesson and old.get("review_only"):
                 entry["review_only"] = True
+            # Re-saving an unchanged, ambiguous origin is not a fresh teaching gesture.
+            stale = previous.get(key, {})
+            if (stale.get("origin_unverified") and item.get("chosen")
+                    and (same_lesson or all(stale.get(k) == item.get(k) for k in ("drawing", "chosen")))):
+                entry["origin_unverified"] = True
             decisions[key] = entry
     if decisions:
         db.execute("INSERT INTO stage1_drawing_history VALUES (?,?)",(revision, encode(decisions)))

@@ -1,6 +1,7 @@
 """Apply the same teaching history and exact assignment rules in drawings and design trials."""
 
 from copy import deepcopy
+from time import monotonic
 
 from markush.contracts import Group
 from markush.revisions.conflicts import Stage1Conflict
@@ -33,8 +34,18 @@ def for_drawing(history, signature):
 
 def reusable_example(item):
     """Keep legacy explicit lessons, never promote a batch or an ordinary confirmation."""
-    return bool(item.get("chosen") and not item.get("batch_source")
-                and not item.get("manual_confirmation") and not item.get("review_only"))
+    if not item.get("chosen") or any(item.get(k) for k in (
+            "batch_source", "manual_confirmation", "review_only", "origin_unverified")):
+        return False
+    if "state" not in item:
+        return True  # Early explicit drawings predate owner snapshots.
+    owner = item["state"]
+    try:
+        return bool(owner and not owner.get("conflict") and owner.get("name")
+                    and item.get("drawing") == drawing_key(owner["formula"])
+                    and item["chosen"] == list(combo_key(owner["parts"])))
+    except (KeyError, ValueError, TypeError, RuntimeError, AttributeError, IndexError):
+        return False
 
 
 def history_protection(group, history):
@@ -52,6 +63,42 @@ def history_protection(group, history):
         and scoped[key]["chosen"] == list(combo_key(group["assignments"][key]))
     }
     return protected, taught
+
+
+def confirmed_lessons(trial, initial, history, *, deadline=None):
+    """Reprove each historical vote against one complete, current option. Never make a pick."""
+    if not initial or not history or trial.get("pins") or trial.get("positions"):
+        return {}
+    eligible = set(trial["undoable_ids"]) - set(trial["excluded_ids"]) - set(trial["protected_ids"])
+    requested = {}
+    for pick in initial:
+        for key in pick["ids"]:
+            if key in eligible:
+                requested[key] = (pick["family"], pick["option"]) if key not in requested else None
+    if not requested:
+        return {}
+    signature = drawing_key(trial)
+    scoped = for_drawing(history, signature)
+    evidence = {}
+    for key, row in scoped.items():
+        if deadline is not None and monotonic() >= deadline:
+            return {}
+        if requested.get(key) and row["chosen"] and not row["excluded"] and reusable_example(history[key]):
+            evidence[key] = row["chosen"]
+    if not evidence:
+        return {}
+    matches = {}
+    for family in trial["families"]:
+        for option in family["options"]:
+            for key, parts in option["assignments"].items():
+                if deadline is not None and monotonic() >= deadline:
+                    return {}
+                if key not in evidence or list(combo_key(parts)) != evidence[key]:
+                    continue
+                pair = (family["key"], option["key"])
+                # Two equivalent matches still leave no unique rule for this row.
+                matches[key] = pair if key not in matches else None
+    return {k: pair[1] for k, pair in matches.items() if pair and pair == requested[k]}
 
 
 def same_formula(left, right):

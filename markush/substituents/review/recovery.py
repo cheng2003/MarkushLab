@@ -116,7 +116,8 @@ def carry(db, project, revision, rules, outcome, source, action, change):
                 earlier = previous_history.get(key, {})
                 origin = ("匹配预览" if kind == "excluded" else
                           "核对页调整" if earlier.get("review_only") else
-                          "批量拆分示例" if earlier.get("batch_source") else "已选拆分示例")
+                          "批量拆分示例" if earlier.get("batch_source") else
+                          "旧选择（来源待核对）" if earlier.get("origin_unverified") else "已选拆分示例")
                 events.append(dict(token=_token(revision, r["line"], signature, kind), revision=revision,
                                    origin=origin, edited_group=name, source=parent,
                                    batch_source=earlier.get("batch_source") if kind == "undo" else None,

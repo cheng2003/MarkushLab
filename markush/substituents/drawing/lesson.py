@@ -13,7 +13,7 @@ from .rules import measure_options
 from .lesson_evidence import local_report, mismatch
 from markush.revisions.changes import Stage1Conflict
 from .catalog import batch_sources, resolve_choices, trial_plan
-from .ownership import history_protection
+from .ownership import confirmed_lessons
 from markush.revisions.validation import verified_cut_plan
 from markush.storage import encode
 from markush.workspace_advice import request_advice
@@ -131,8 +131,8 @@ def lesson_inputs(trial, body, history):
         raise Stage1Conflict("暂缓项不能用作示范。请刷新页面并重新勾选要推广的示范。")
     unconfirmed = (examples & history_ids) - set(body.manual_ids)
     if unconfirmed and "manual_ids" not in body.model_fields_set:
-        _, taught = history_protection({**trial, "assignments": manual}, history)
-        unconfirmed -= taught
+        initial = [pick.model_dump() for pick in body.selections]
+        unconfirmed -= confirmed_lessons(trial, initial, history).keys()
     if (len(held) != len(body.held_ids) or not held <= all_ids
             or len(examples) != len(body.example_ids) or not examples <= manual.keys()
             or examples & held or examples.intersection(batch_sources(trial,body))
