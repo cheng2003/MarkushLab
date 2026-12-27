@@ -158,7 +158,7 @@ export function FormulaIntake({drawing,locked,open,setOpen}) {
               <input disabled={busy} value={instruction} maxLength={300} onChange={e=>setInstruction(e.target.value)}/>
             </label>
           </details>
-          <button className="button secondary" disabled={busy||(!text.trim()&&!source)} onClick={inspect}>识别并预览</button>
+          {!preview&&<button className="button secondary" disabled={busy||(!text.trim()&&!source)} onClick={inspect}>识别并预览</button>}
         </section>
         <section className="ws-proof">
           <h3>核对结构和连接端</h3>
@@ -169,8 +169,9 @@ export function FormulaIntake({drawing,locked,open,setOpen}) {
               {preview.atom_choices&&<b>已指定 {atomText(preview.atom_choices)}</b>}
               <div className="ws-buttons">{preview.sites.map(site=><button key={site.port} className="ws-pill"
                 aria-pressed={focus===site.index} onClick={()=>setFocus(focus===site.index?null:site.index)}>
-                {site.label} · {kinds[site.kind]} · {site.bonds} 个连接端{site.linked&&!site.configurable?' · 变量相连':''}</button>)}</div>
+                {site.label}</button>)}</div>
               {active&&<div className="ws-config">
+                <strong>{active.label} · {kinds[active.kind]} · {active.bonds} 个连接端</strong>
                 {!!active.neighbors.length&&<small>直接相连的变量 · {active.neighbors.join('、')}</small>}
                 <label>{active.label} 的含义
                   <select aria-label="变量含义" value={settings.mode} onChange={e=>changeSite({mode:e.target.value})}>

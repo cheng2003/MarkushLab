@@ -18,7 +18,7 @@ export default function AssignmentFragment({term, labels, rings, ring:variant}) 
   const short = /^\[\*:\d+\]$/.test(value) ? '不存在'
     : /^(?:\[H\]\[\*:\d+\]|\[\*:\d+\]\[H\])$/.test(value) ? '氢'
     : bond ? ({'=':'双键','#':'三键'}[bond[1]] || '单键')+'直连' : null
-  return <div className="drawing-term" title={linked?label+"="+value:term}>
+  return <div className="drawing-term">
     <strong>{label}</strong>
     {short&&<span>{short}</span>}
     {short!=='不存在'&&<Mol compact monochrome substituent smiles={value} alt={label+' 取值图'}/>}

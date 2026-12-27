@@ -252,9 +252,12 @@ test('多端点母核更换在追溯面板分开展示原始片段、已识别�
   await trace.locator('> summary').click()
   await expect(trace).toContainText('拆分待核对')
   await expect(trace).toContainText('原始完整片段')
-  await expect(trace).toContainText('[*:9]OCCc1ccc(F)cc1')
+  const fragments=await trace.locator('.drawing-term img').evaluateAll(images=>
+    images.map(img=>new URL(img.src).searchParams.get('smiles')))
+  expect(fragments).toContain('[*:9]OCCc1ccc(F)cc1')
+  await expect(trace).not.toContainText('[*:9]OCCc1ccc(F)cc1')
   await expect(trace).toContainText('已识别片段')
-  await expect(trace).toContainText('F[*:2]')
+  expect(fragments).toContain('F[*:2]')
   await expect(trace).toContainText('候选拆分（尚未采用） · 2 组')
 
   // Check DISJOINT has no identified fragments ("无") but 2 candidates

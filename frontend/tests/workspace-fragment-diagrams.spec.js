@@ -355,6 +355,46 @@ test('长列表随滚动显示新图，已落选项不占用决策',async({page}
 })
 
 
+for(const redo of [false,true])test('覆盖暂存可看清同键的不同归属 · '+(redo?'重做':'选择'),async({page},info)=>{
+  const {panel,book,head}=await open(page,info,'F[*:8]([*:23])[*:25]',['FC(O)N','FC(N)O','FC(N)S'])
+  const [a,b]=book.fragments[0].cuts
+  expect(pairs(a)).toEqual(pairs(b))
+  async function keep(cut){
+    await panel.locator('.fc-plan[data-plan="'+cut.id+'"]').click()
+    await apply(panel).click()
+    await expect(panel).toContainText('已填入 2 条')
+    if(redo)await btn(panel,'撤销上次片段选择').click()
+    await btn(page,'暂存并退出').click()
+  }
+  const saved=page.waitForResponse(r=>r.url().endsWith('/drawing/draft')&&r.request().method()==='POST')
+  await keep(a)
+  expect((await saved).ok()).toBeTruthy()
+  await expect(panel).toHaveCount(0)
+  await page.locator('.ws-continue summary').click()
+  await btn(page,'恢复上次通式和候选').click()
+  await expect(panel.locator('.fc-whole img')).toBeVisible()
+  await keep(b)
+  const dialog=page.getByRole('dialog',{name:'覆盖已有暂存？'})
+  await expect(dialog).toBeVisible()
+  const rows=dialog.locator('p[data-cut]')
+  await expect(rows).toHaveCount(2)
+  const [old,next]=await rows.allInnerTexts()
+  expect(next).not.toEqual(old)
+  for(const [i,cut] of [a,b].entries()){
+    const line=[old,next][i]
+    expect(line).toContain('方案 '+(i+1))
+    expect(line).toContain(redo?'重做记录':'片段选择')
+    expect(line).not.toContain(cut.id)
+    for(const part of cut.segments.slice(1)){
+      expect(line).toContain(part.site+' '+(part.value.startsWith('O')?'羟基':'氨基'))
+    }
+  }
+  await btn(dialog,'返回选择').click()
+  const draft=await (await page.request.get((await saved).url())).json()
+  expect(draft.draft[redo?'fragment_redo':'fragment_picks'][0].cut).toBe(a.id)
+  expect(await head()).toBeNull()
+})
+
 test('同样两根键仍有两种支链归属，换原子顺序不换变量',async({page},info)=>{
   const context=await open(page,info,'F[*:8]([*:23])[*:25]',['FC(O)N','FC(N)O','FC(N)S'])
   const {panel,book,head}=context

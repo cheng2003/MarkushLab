@@ -28,6 +28,11 @@ const modes = [
 function InputList({batch,row,navigate,review,search,summary,switcher}){
   const {query,setQuery,filter,setFilter}=search
   const statuses=new Map(review?.rows.map(r=>[r.line,inputStatus(r)]))
+  const choices=[
+    ['issue','输入异常',batch.records.some(item=>item.problems.length)],
+    ['pending','待核对',review&&review.rows.some(row=>inReviewFilter(statuses.get(row.line),'pending'))],
+    ['out','未匹配',review&&review.rows.some(row=>inReviewFilter(statuses.get(row.line),'out'))],
+  ].filter(([key,,available])=>available||key===filter)
   const items=batch.records.filter(item=>{
     if(query.trim()&&query.trim()!==item.id)return false
     const status=statuses.get(item.line)
@@ -43,13 +48,13 @@ function InputList({batch,row,navigate,review,search,summary,switcher}){
     {switcher}
     <div className="v2-row"><h3>原始化合物</h3>{(query||filter!=='all')&&<span className="v2-meta">找到 {items.length} / {batch.records.length} 条</span>}</div>
     {summary}
-    <label className="v2-search"><Search size={16}/><input type="search" aria-label="精确搜索编号" value={query}
+    {(batch.records.length>1||query)&&<label className="v2-search"><Search size={16}/><input type="search" aria-label="精确搜索编号" value={query}
       onChange={e=>setQuery(e.target.value)} placeholder="按原编号精确查找"
-      onKeyDown={e=>{if(e.key==='Enter'&&items.length===1) navigate({line:items[0].line})}}/></label>
-    <select aria-label="筛选输入" value={review||filter==='issue'?filter:'all'} onChange={e=>setFilter(e.target.value)}>
-      <option value="all">所有输入</option><option value="issue">输入异常</option>
-      {review&&<><option value="pending">待核对</option><option value="out">未匹配</option></>}
-    </select>
+      onKeyDown={e=>{if(e.key==='Enter'&&items.length===1) navigate({line:items[0].line})}}/></label>}
+    {choices.length>0&&<select aria-label="筛选输入" value={review||filter==='issue'?filter:'all'} onChange={e=>setFilter(e.target.value)}>
+      <option value="all">所有输入</option>
+      {choices.map(([key,label])=><option key={key} value={key}>{label}</option>)}
+    </select>}
     <div ref={list} className="v2-list-body">
       {!items.length&&<p>没有符合条件的编号。</p>}
       {items.map(item=><button type="button" key={item.line} className="v2-sample"

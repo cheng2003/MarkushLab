@@ -84,7 +84,7 @@ function SavedEvidence({workspace,column,identifier,variables,onLocate,fragmentS
             if(!ids.length)return null
             return <button className="fc-plan" type="button" key={c.id} data-cut={c.id} aria-pressed={row.saved===c.id}
               onClick={()=>selectSource(ids[0])}>{same?'切法 '+(index+1):'切口待核对'} · {ids.length} 条 · {ids.slice(0,3).join('、')}{ids.length>3?' 等':''}
-              <small>{c.bonds.length?'片段键 '+c.bonds.map(b=>b.bond+1).join('、'):'端点归属'} · 切口 {c.id.slice(0,8)}</small>
+              <small>{c.bonds.length?'片段键 '+c.bonds.map(b=>b.bond+1).join('、'):'端点归属'}</small>
             </button>
           })}</div>}
           {record?<Source {...{item,row,record,cut}} original/>:<p role="alert">本批次中无法核实原分子，请打开对应输入清单。</p>}

@@ -137,24 +137,24 @@ export function Gallery({items,item,show}){
   </div>
 }
 
-function ImpactRows({item,cut,groups,choices,inspect,canReview,onSingle,busy,descriptions}){
+function ImpactRows({item,cut,groups,choices,inspect,canReview,onSingle,busy,descriptions,sourceLabel}){
   const rows=new Map(item.rows.map(row=>[row.id,row]))
   const describe=c=>c?.bonds.length?'键 '+c.bonds.map(b=>b.bond+1).join(' + '):'端点归属'
   return <div className="fc-impact-rows">
     {[...groups].map(([state,values])=><section key={state}>
-      <b>{reasons[state]} {values.length} 条</b>　{values.join('、')}
+      <b>{reasons[state]} {values.length} 条</b>
       {values.map(id=>{
         const row=rows.get(id)
         const prior=sourceCut(item,row,choices,state)
         const before=prior?describe(prior):['protected','previous','manual','adopted'].includes(state)?'原切口未唯一定位':'未确定'
         const after=state==='available'?'拟用 '+describe(cut):state==='waiting'?'暂选 '+describe(cut)+'，需联选':'跳过，保持原状'
         return <div className="fc-impact-row" key={id} data-id={id} data-state={state}>
-          <button type="button" className="text-button" onClick={()=>inspect(id)}>{id} · 第 {row.line} 行</button>
+          <button type="button" className="text-button" onClick={()=>inspect(id)} aria-label={id+' 对照原图'}>{id} · 第 {row.line} 行</button>
           {revisedSource(row,state)
             ? <><span>{reasons[state]}</span><span>跳过本次批选</span></>
-            : <><span>原有 {before}</span><span title={state==='available'?descriptions.get(cut.id):undefined}>{after}</span></>}
+            : <><span>{state!=='available'&&sourceLabel(row)+' · '}原有 {before}</span><span title={state==='available'?descriptions.get(cut.id):undefined}>{after}</span></>}
           {canReview(id)&&row.state!=='protected'&&<button type="button" disabled={busy} className="text-button"
-            onClick={()=>onSingle(id)}>只调整 {id}</button>}
+            onClick={()=>onSingle(id)}>单独调整 {id}</button>}
         </div>
       })}
     </section>)}
@@ -308,15 +308,13 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
           </button>
         })}
       </div>
-      <small>切口 {cut.id.slice(0,8)} · 代表编号 {ids[0]||row.id}</small>
       {all&&<small>原子编号对应上方完整片段，从 1 开始。可对照原分子核实方向。</small>}
       <small>{cut.preference===true?'符合已填写的偏好。':cut.preference===false?'与填写的偏好不同，请核对。':''}
         {cut.prior>0&&'原稿有 '+cut.prior+' 条相同选择。'}{cut.opens_ring&&'涉及环内切口，请确认方向。'}</small>
       <div className="fc-impact">
-        {focused&&<span>仅更新预览，可撤销</span>}
-        <details onToggle={e=>setShowImpact(e.currentTarget.open)}>
-          <summary>可用 {ids.length-waiting} 条{waiting>0&&' · 需联选 '+waiting+' 条'} · 跳过 {item.rows.length-ids.length} 条</summary>
-          {showImpact&&<ImpactRows {...{item,cut,groups,choices,inspect,canReview,onSingle,busy,descriptions}}/>}
+        <details className="fc-source" onToggle={e=>setShowImpact(e.currentTarget.open)}>
+          <summary>可用 {ids.length-waiting} 条{waiting>0&&' · 需联选 '+waiting+' 条'}{item.rows.length>ids.length&&' · 跳过 '+(item.rows.length-ids.length)+' 条'} · 查看编号或单独调整</summary>
+          {showImpact&&<ImpactRows {...{item,cut,groups,choices,inspect,canReview,onSingle,busy,descriptions,sourceLabel}}/>}
         </details>
         {skipped.length>0&&<strong className="fc-kept">保留 {skipped.flatMap(([,values])=>values).slice(0,3).join('、')}{item.rows.length-ids.length>3?' 等':''}</strong>}
         <button type="button" className="button primary small fc-apply" disabled={busy||!!replace||!complete||!ids.length}
@@ -338,7 +336,7 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
     {!!deferred.length&&<details><summary>{deferred.length} 条另有对称切法，无法唯一定位的切口未列入批选</summary>
       {deferred.map(r=>r.id).join('、')}。如需采用这些切法，请按编号单独核对。
     </details>}
-    <div className="fc-source">
+    {(!canPick||!cut)&&<div className="fc-source">
       <details><summary>按编号核对或单独调整 · {item.rows.slice(0,4).map(r=>r.id).join('、')}{item.rows.length>4?' 等':''}</summary>
         <div>{item.rows.map(r=><div key={r.id}>
           <button type="button" className="text-button" onClick={()=>inspect(r.id)}>{r.id} 对照原图</button>
@@ -347,7 +345,7 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
             <button type="button" className="text-button" disabled={busy} onClick={()=>onSingle(r.id)}>单独调整 {r.id}</button>}
         </div>)}</div>
       </details>
-    </div>
+    </div>}
     {compare&&<>
       <div ref={original}><Source {...{item,row}} record={records.get(row.id)} cut={displayed} original={originalCut}/></div>
       {originalCut&&prior&&prior.id!==cut?.id&&<><strong>{row.id} 原有归属 · 保持不变</strong>
@@ -369,6 +367,7 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
   const returnFocus=useRef(null)
   const replay=redo.length?replayable(book,picks,redo.at(-1),held):null
   const [search,setSearch]=useState('')
+  const [filterOpen,setFilterOpen]=useState(false)
   const [notice,setNotice]=useState('')
   const [done,setDone]=useState(false)
   const [inspect,setInspect]=useState(false)
@@ -443,6 +442,8 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
   const queue=all.filter(f=>f.openIds.size)
   const activeGroups=new Set(queue.map(f=>f.sites.join(',')))
   const groupKey=groups.find(matches)?.sites.join(',')||''
+  const compactFilters=focused&&groups.length>3
+  const showFilters=!compactFilters||filterOpen
   const hits=query.trim()?issues.filter(r=>r.id.includes(query.trim())):issues
   const activeIssue=hits.find(entry=>entry===issue)
   const issueRow=activeIssue?.source
@@ -473,14 +474,17 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
           <button type="button" onClick={()=>update(model.reset)}>清除失效的片段选择</button></p>
         :<>
           <div className="fc-filters">
-            {focused&&<div className="fc-search">
+            {compactFilters&&<button type="button" aria-expanded={filterOpen} onClick={()=>setFilterOpen(!filterOpen)}>
+              {filterOpen?'收起查找':'查编号或选变量'}{!filterOpen&&site?' · '+(groups.find(matches)?groupName(groups.find(matches)):site):''}
+            </button>}
+            {showFilters&&focused&&records.size>1&&<div className="fc-search">
               <input type="search" aria-label="查找完整分子编号" placeholder="输入完整编号" value={search}
                 onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();locate()}}}
                 onChange={e=>{setNotice('');setSearch(e.target.value)}}/>
               <button type="button" disabled={!search.trim()} onClick={locate}>查找</button>
             </div>}
-            <button type="button" aria-pressed={!site&&!done} onClick={()=>{onSite('');setNotice('');setDone(false);show({id:''})}}>全部待处理</button>
-            {focused&&groups.length>3?<select value={groupKey} aria-label="查看变量组"
+            {!!(site||done||search||notice||inspect)&&<button type="button" aria-pressed={!site&&!done} onClick={()=>{onSite('');setSearch('');setNotice('');setDone(false);show({id:''})}}>全部待处理</button>}
+            {compactFilters?filterOpen&&<select value={groupKey} aria-label="查看变量组"
               onChange={e=>{onSite(e.target.value);setNotice('')}}>
               <option value="">{activeGroups.size>1?activeGroups.size+' 组待选 · ':''}全部变量组（{groups.length}）</option>
               {groups.map(f=>{
@@ -488,10 +492,10 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
                 const n=queue.filter(q=>q.sites.join(',')===key).length
                 return <option key={key} value={key}>{groupName(f)}{n?' · 待选 '+n+' 种':''}</option>
               })}
-            </select>:groups.map(f=><button type="button" key={f.sites.join(',')} aria-pressed={matches(f)}
+            </select>:groups.length>1&&groups.map(f=><button type="button" key={f.sites.join(',')} aria-pressed={matches(f)}
               onClick={()=>{onSite(f.sites.join(','));setInspect(true)}}>{groupName(f)}</button>)}
             {completed.length>0&&<button type="button" className="fc-done" aria-pressed={done}
-              onClick={()=>{if(done&&!pending.length&&!check.length)onSite('');setDone(!done);setFocus('');setNotice('');setInspect(false)}}>{done?'返回待处理':'查看已完成'}（{done?(pending.length+check.length||pendingCount+reviewCount):completed.length} 种）</button>}
+              onClick={()=>{if(done&&!pending.length&&!check.length)onSite('');setDone(!done);setFocus('');setNotice('');setInspect(false)}}>{done?'返回待处理':'查看已完成'}（{done?(pending.length+check.length||pendingCount+reviewCount):completed.length} 种片段）</button>}
             {tools}
           </div>
           {focused&&notice&&<p role="status">{notice}</p>}

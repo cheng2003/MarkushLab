@@ -122,7 +122,8 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
 test('在现稿上只锁定骨架时保留所有已核对取值',async({page})=>{
   const {root,modal,canvas,editor,head,before}=await workspace(page,'骨架锁 · 不改图',examples.slice(0,3),{current:true})
   await button(editor,'关闭').click()
-  await modal.getByLabel('选择已有通式').selectOption({index:1})
+  await expect(modal.getByLabel('选择已有通式')).toHaveCount(0)
+  await modal.getByRole('button',{name:/^载入 /}).click()
   await button(modal,'绘制通式').click()
   await expect(button(editor,'预览匹配结果')).toBeEnabled({timeout:30000})
   const points=await positions(canvas.getByTestId('atom'))

@@ -45,8 +45,7 @@
 .preview-tasks .fc-impact>button {margin-left:auto;font-size:15px;min-height:38px}
 .preview-tasks .fc-impact>span {color:#53696e;font-size:13px}
 .preview-tasks .fc-impact summary {font-weight:700;font-size:14px}
-.preview-tasks .fc-impact summary::after {content:' · 查看编号';font-weight:400}
-.preview-tasks .fc-detail .fc-source summary {font-size:13px;font-weight:500}
+.preview-tasks .fc-detail div.fc-source summary {font-size:13px;font-weight:500}
 .preview-tasks .fc-detail .fc-source details {margin:4px 0 0}
 .preview-tasks+.drawing-footer {padding:7px 0}
 @media(max-height:740px) {
@@ -130,3 +129,5 @@
 .preview-position-list {font-size:13px;max-height:172px;overflow:auto;overflow-wrap:anywhere}
 .preview-position-list summary {cursor:pointer;color:#155e56}
 .preview-position-list p {margin:5px 0;line-height:1.5}
+
+.preview-tool-menu > :is(.network-check,.drawing-lesson,.drawing-batch-tools):not([open]) {display:none}

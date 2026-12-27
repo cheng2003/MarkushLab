@@ -29,6 +29,7 @@ test('已有通式直接匹配、核对、导出并恢复个人位置', async({p
   const check=button(page,'检查保存影响')
   await expect(save.or(check).first()).toBeVisible()
   expect(await head()).toBeNull()
+  const traceReady=page.waitForResponse('**/input-traces/2')
   if (await save.isVisible()) await save.click()
   else {
     await check.click()
@@ -44,8 +45,11 @@ test('已有通式直接匹配、核对、导出并恢复个人位置', async({p
   await expect(source).not.toHaveAttribute('src',fragment)
   await button(page,'显示片段').click()
   await expect(source).toHaveAttribute('src',fragment)
-  await page.getByText('查看该分子的取代基明细',{exact:true}).click()
-  await expect(page.locator('.input-assignment-trace')).toContainText('还原一致')
+  const inspected=page.locator('.ws-inspector')
+  expect((await (await traceReady).json()).status).toBe('rebuilt')
+  await expect(inspected.locator('.input-assignment-trace')).toHaveCount(0)
+  await expect(inspected).not.toContainText(/查看该分子的取代基明细|命中已列组合|命中成文取值|还原一致|\[\*:/)
+  await expect(button(inspected,'锁定当前拆分结果')).toBeVisible()
   const saved=await head()
   expect(saved).toBeTruthy()
   const reads=[]
@@ -97,6 +101,45 @@ test('已有通式直接匹配、核对、导出并恢复个人位置', async({p
   expect(issues).toEqual([])
 })
 
+test('正常分子不列技术明细，正文或位置有疑问仍能核对，换行后清除旧提示', async({page},info)=>{
+  const {issues,head}=await start(page,info)
+  await page.route('**/input-traces/2',async route=>{
+    const response=await route.fetch()
+    const trace=await response.json()
+    await route.fulfill({response,json:{...trace,listed_coverage:'not_listed',draft_coverage:'missing',
+      issues:[{sites:['R1'],reason:'请核实这个连接位置'}]}})
+  })
+  await matchExisting(page,formulas.single)
+  const create=button(page,'批量提取取代基并建稿')
+  const check=button(page,'检查保存影响')
+  await expect(create.or(check).first()).toBeVisible()
+  if(!await create.isVisible())await check.click()
+  await create.click()
+  const inspect=page.locator('.ws-inspector')
+  await expect(inspect).toContainText('已列组合中没有这个分子')
+  await expect(inspect).toContainText('正文里没找到这个分子的取值')
+  await expect(inspect.getByText(/请核实这个连接位置/)).toBeVisible()
+  await expect(inspect).not.toContainText(/查看该分子的取代基明细|\[\*:/)
+  const saved=await head()
+  await page.route('**/input-traces/3',route=>route.fulfill({status:503,json:{detail:'核对暂时中断'}}),{times:1})
+  await button(page,/^核对 002 R1 /).click()
+  await expect(inspect.getByRole('alert')).toContainText('核对暂时中断')
+  await expect(inspect).not.toContainText('已列组合中没有这个分子')
+  let release
+  const gate=new Promise(resolve=>{release=resolve})
+  await page.route('**/input-traces/3',async route=>{await gate;await route.continue()},{times:1})
+  const retry=page.waitForResponse('**/input-traces/3')
+  await button(inspect,'重新加载明细').click()
+  try{await expect(inspect.getByText('正在核对取代基…')).toBeVisible()}
+  finally{release()}
+  expect((await (await retry).json()).status).toBe('rebuilt')
+  await expect(inspect.getByRole('alert')).toHaveCount(0)
+  await expect(inspect.getByText('正在核对取代基…')).toHaveCount(0)
+  await expect(inspect.locator('.input-assignment-trace')).toHaveCount(0)
+  expect(await head()).toBe(saved)
+  expect(issues).toEqual([])
+})
+
 test('双变量示例的示例通式与批次对应',async({page},info)=>{
   const {issues,head}=await start(page,info,{rows:compounds.twoVariable})
   await page.reload()
@@ -144,6 +187,7 @@ for(const [example,rows,count] of [['环内变化',compounds.ring,8],['变长链
 test('代表分子精确查找与真实画布',async({page},info)=>{
   const {issues,head}=await start(page,info)
   await button(page,'从代表分子开始').click()
+  await expect(page.getByLabel('筛选输入')).toHaveCount(0)
   const search=page.getByLabel('精确搜索编号')
   await search.fill('1')
   await expect(page.locator('.v2-sample')).toHaveCount(0)

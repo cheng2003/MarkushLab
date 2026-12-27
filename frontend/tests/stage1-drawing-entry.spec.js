@@ -133,7 +133,10 @@ test('X 位范围随手绘通式恢复，未匹配编号与例外分开统计',a
   await expect(report).toContainText('排除例外 2 条 · 暂未匹配 1 条')
   await entry.click()
   await expect(modal.getByRole('button',{name:/^继续核对 /})).toHaveCount(0)
-  await expect(modal.getByLabel('选择已有通式')).toBeVisible()
+  const choices=modal.getByLabel('选择已有通式')
+  await expect(choices).toBeVisible()
+  await choices.selectOption({label:'手绘通式 1'})
+  await expect(modal.getByLabel('X 位取值')).toHaveValue('X1=C/N')
 })
 
 test('排除或撤回当前代表后不能操作其他分子，整类只剩一条仍须确认替换',async({page},info)=>{

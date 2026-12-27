@@ -5,6 +5,7 @@ import { api } from '../../../services/api'
 import { Field, Modal, Mol } from '../../../components/WorkbenchUi'
 import { DecisionDialog } from '../../revisions/RevisionSave'
 import { atomChoices, atomText, groupAtoms } from './drawingInput'
+import { simpleFragmentName } from '../../formulas/FormulaSubstituents'
 import { DrawingResults } from './DrawingResults'
 import { AttachmentEditor } from '../../structure-editor/AttachmentEditor'
 
@@ -49,15 +50,33 @@ function choiceSummary(draft) {
     draft.position?'另有跨类位置选择':null].filter(Boolean).join('，')
 }
 
+// A physical cut need not determine which branch (or implicit H) belongs to a site.
+// Use the same plan order and one-based fragment atom numbers as the comparison view.
+function splitDetail(item,plan) {
+  const key=c=>c.bonds.map(b=>b.bond).sort((a,b)=>a-b).join(',')
+  const bonds=key(plan)
+  const peers=item.cuts.filter(c=>key(c)===bonds)
+  if(peers.length===1)return null
+  const assigned=plan.segments.map((part,i)=>{
+    const label=item.labels[i]
+    const name={hydrogen:'氢',single_bond:'单键直连',double_bond:'双键直连',triple_bond:'三键直连'}[part.kind]||
+      (part.value&&simpleFragmentName(part.value))||(/^N\[\*:\d+\]$/.test(part.value)?'氨基':'')
+    const atoms=part.atoms.length?'片段原子 '+part.atoms.map(n=>n+1).join('、'):''
+    return label+' '+(name&&atoms?name+'（'+atoms+'）':name||atoms||'需核对')
+  })
+  return <><br/>方案 {item.cuts.indexOf(plan)+1} · {assigned.join('，')}</>
+}
+
 function FragmentSummary({draft,book}) {
   return [['片段选择',draft.fragment_picks],['重做记录',draft.fragment_redo]].map(([label,entries])=>
     entries?.map(({fragment,cut,ids})=>{
       const item=book?.fragments.find(f=>f.id===fragment)
       const plan=item?.cuts.find(c=>c.id===cut)
-      return <p key={label+fragment} style={{overflowWrap:'anywhere'}}>
+      return <p key={label+fragment} data-cut={cut} data-fragment={fragment} style={{overflowWrap:'anywhere'}}>
         <strong>{label} · {ids.length} 条{plan&&' · '+item.labels.join('、')+
           (plan.bonds.length?' · 片段键 '+plan.bonds.map(b=>b.bond+1).join('、'):' · 端点归属')}</strong>
-        <br/>编号 {ids.join('、')}<br/><small>切口 {cut} · 片段 {fragment}</small>
+        <br/>编号 {ids.join('、')}
+        {plan?splitDetail(item,plan):<span className="v2-warn"><br/>当前预览无法核实这份选择的归属。请先点“返回选择”，保留原暂存并核对后再覆盖。</span>}
       </p>
     }))
 }
@@ -235,9 +254,15 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
       </div>
     </DecisionDialog>
   if (inCanvas&&!trial) return prompt
-  return <><Modal wide suspended={inCanvas} title={actor&&trial?"匹配结果预览":"自定义通式并批量提取取代基"} onClose={requestClose} pending={!closing&&!overwrite&&busy}>
-    {actor&&jobId&&core&&<button type="button" className="text-button" onClick={requestClose}>停止等待并保留通式</button>}
-    <fieldset ref={panel} className="batch-drawing" disabled={!!busy||disabled}>
+  const waiting=!!busy&&!trial&&!closing&&!overwrite&&!release
+  const canContinue=initialFormula&&!core&&!trial
+  const title=waiting?'匹配通式':actor&&trial?'匹配结果预览':'自定义通式并批量提取取代基'
+  return <><Modal wide={!waiting} suspended={inCanvas} title={title} onClose={requestClose} pending={!closing&&!overwrite&&busy}>
+    {waiting&&<div className="drawing-wait">
+      <span>预览期间，当前稿不会改变。</span>
+      {actor&&jobId&&core&&<button type="button" className="button secondary small" onClick={requestClose}>停止等待并保留通式</button>}
+    </div>}
+    <fieldset ref={panel} className="batch-drawing" hidden={waiting} disabled={!!busy||disabled}>
       {selecting&&<AttachmentEditor {...{core,atoms,path,expectedHead}} rule={positions}
         cancel={()=>setSelecting(false)} apply={(value,rule)=>rematch(()=>{
           setCore(value);setPositions(rule);setSelecting(false);setOriginal(null)
@@ -254,8 +279,8 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
         </button>
       </div>}
       <div className="drawing-inputs" hidden={!!trial&&!editing} onChange={()=>setNeedsMatch(true)}>
-      {actor&&needsMatch&&!busy&&!trial&&<p role="status">本次修改尚未重新匹配。项目稿保持不变。</p>}
-      <p>{resumeActor&&!actor&&<strong>{mode==='auto'?'全自动生成':mode==='representative'?'从代表分子开始':'我已有通式'} · </strong>}绘制、输入或选择通式，预览 {records.length} 个分子的拆分结果。确认保存前，当前草稿保持不变。</p>
+      {actor&&needsMatch&&!busy&&!trial&&<p role="status">请重新预览，当前稿未改变。</p>}
+      {resumeActor&&!actor&&<strong>{mode==='auto'?'全自动生成':mode==='representative'?'从代表分子开始':'我已有通式'}</strong>}
       {!!structureLocks?.length&&<details className="drawing-pins">
         <summary>已锁定 {structureLocks.length} 处骨架</summary>
         <p>修改时须保留高亮选区。解除后可在新版本中调整，不会修改原稿。</p>
@@ -277,10 +302,12 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
           </button>
         </div>)}
       </details>}
-      {initialFormula&&!core&&!trial&&<button type="button" className="button secondary small"
+      {canContinue&&<button type="button" className="button secondary small"
         onClick={()=>reuse(initialFormula)}>继续核对 {initialFormula.name}</button>}
-      {formulas?.length>0&&<Field label="选择已有通式"><select value="" onChange={e=>reuse(formulas[Number(e.target.value)])}>
-        <option disabled value="">选择本稿中的通式</option>
+      {formulas?.length===1&&(!canContinue||initialFormula.name!==formulas[0].name)&&
+        <button type="button" className="button secondary small" onClick={()=>reuse(formulas[0])}>载入 {formulas[0].name}</button>}
+      {formulas?.length>1&&<Field label="选择已有通式"><select value="" onChange={e=>reuse(formulas[Number(e.target.value)])}>
+        <option disabled value="">从当前稿载入</option>
         {formulas.map((group,i)=><option key={group.name} value={i}>{group.name}</option>)}
       </select></Field>}
       {scratch?.unavailable&&<p role="status">暂存服务不可用，可以继续预览和保存前检查。</p>}
@@ -307,15 +334,20 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
       {trial&&!!progress.current?.draft.fragment_redo?.length&&<p role="status">
         修改设置后，可撤销修改并恢复选择。重新匹配前请先暂存，放弃原预览将清除片段重做记录。
       </p>}
-      <Field label="拆分要求（选填）">
-        <input value={instruction} maxLength={300} placeholder="例如 R1 为亚甲基，R2 为单键直连"
-          onChange={e=>change(setInstruction,e.target.value)}/>
-      </Field>
-      {positions&&<small>可变连接位点只在本机按具体图匹配。请逐项核对拆分偏好及多个候选。</small>}
-      {autoAdvice&&!positions&&<label className="check-inline">
-        <input type="checkbox" checked={allowAdvice} onChange={e=>change(setAllowAdvice,e.target.checked)}/>
-        仅本次预览，本机无法判定时允许向 WorkBuddy 发送偏好原文、匿名切口特征与拆分示例统计。不会自动附上结构式，请勿填写机密信息。
-      </label>}
+      <details className="drawing-preference" open={editing||!!instruction||allowAdvice}>
+        <summary>设置拆分要求{instruction.trim()?' · 已填写':''}{allowAdvice&&!positions&&autoAdvice?' · 本次已允许发送给 WorkBuddy':''}</summary>
+        <Field label="拆分要求（选填）">
+          <input value={instruction} maxLength={300} placeholder="例如 R1 为亚甲基，R2 为单键直连"
+            onChange={e=>change(setInstruction,e.target.value)}/>
+        </Field>
+        {positions&&<small>可变连接位点只在本机匹配，请核对各个候选位置。</small>}
+        {autoAdvice&&!positions&&<label className="check-inline">
+          <input type="checkbox" checked={allowAdvice} onChange={e=>change(setAllowAdvice,e.target.checked)}/>
+          <span>本机无法判定时允许 WorkBuddy 协助，仅限本次预览。
+            <small>会发送你填写的要求原文、匿名切口特征和拆分示例统计，不自动发送结构式。请勿填写机密信息。</small>
+          </span>
+        </label>}
+      </details>
       <details className="drawing-atoms">
         <summary>原子变量 X（选填）</summary>
           <p>在画布选中原子即可设置 X 位。也可在通式中用 [cH:1] 标记 X1，手动填写取值。多位用分号分隔，如 X1=CH/N；X2=O/S。</p>

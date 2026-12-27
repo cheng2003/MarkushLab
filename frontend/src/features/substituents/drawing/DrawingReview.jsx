@@ -92,7 +92,7 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
     if(!['automatic','selected'].includes(row.status))counts.set(row.status,(counts.get(row.status)||0)+1)
   }
   return <>
-    {!!summary.fragment_picks?.length&&<p>按完整片段选择 {summary.fragment_picks.length} 种，共采用 {new Set(summary.fragment_picks.flatMap(p=>p.ids)).size} 条。</p>}
+    {!!summary.fragment_picks?.length&&<p>按完整片段选择 {summary.fragment_picks.length} 种，涉及 {new Set(summary.fragment_picks.flatMap(p=>p.ids)).size} 条分子。</p>}
     {plan&&<FormulaImpact view={plan.formula_view}/>}
     {!!summary.retained_chirality&&<p className="ws-scope-note">通式未限定的手性已按原分子保留，共 {summary.retained_chirality} 条{summary.retained_chirality_ids&&' · '+summary.retained_chirality_ids.join('、')}</p>}
     {!!summary.unspecified_stereo_ids?.length&&<p className="drawing-risk">输入未指定构型 {summary.unspecified_stereo_ids.length} 条 · {summary.unspecified_stereo_ids.join('、')}。请核对原表。保存后，只有不含其他问题的编号可单独跳过构型提醒。</p>}
@@ -109,11 +109,11 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
       <span>系统正文覆盖 <b>{plan.scope_covered??'—'} / {total}</b></span>
       <ScopeCheck plan={plan}/>
     </div>}
-    {plan&&<div className="drawing-disposition" aria-label="本次去向">
-      <span>原稿沿用 {retained} 条</span>
-      <span>未采用 {total-applied-retained} 条</span>
-      <span>待选 {counts.get('undecided')||0} 条</span>
-      <span>有疑点待核 {flagged} 条</span>
+    {plan&&(retained>0||total-applied-retained>0||counts.get('undecided')>0||flagged>0)&&<div className="drawing-disposition"  aria-label="本次去向">
+      {retained>0&&<span>原稿沿用 {retained} 条</span>}
+      {total-applied-retained>0&&<span>未采用 {total-applied-retained} 条</span>}
+      {counts.get('undecided')>0&&<span>待选 {counts.get('undecided')} 条</span>}
+      {flagged>0&&<span>有疑点待核 {flagged} 条</span>}
       {!!(counts.get('undecided')||flagged)&&<small>待选、待核对可能与前面的编号重合，详见匹配明细。</small>}
     </div>}
     {plan&&plan.scope_covered>verified&&<span className="v2-warn">正文覆盖数多出 {plan.scope_covered-verified} 条，仍需验证还原。</span>}
@@ -465,7 +465,6 @@ export function SharedDecisions({items,families=[],labels,untouched,choices,avai
           {bridge&&<div className="drawing-terms">
             {examples[index].map((term,i)=><div key={i}>
               <Fragment labels={labels} term={term}/>
-              <code>{term}</code>
             </div>)}
           </div>}
           <button type="button" className="button secondary small" aria-description={swap?'代表编号 '+sample:undefined} onClick={()=>onPick(c)}>

@@ -27,6 +27,8 @@ $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 ### 接口、数据和行为
 
+精简第一步界面时，用 [常规核对与异常提示](../frontend/tests/workspace-v2.spec.js) 核对正常行、正文缺漏、位置待核、加载失败和重试。用 [105 条合成输入](../frontend/tests/workspace-fragment-routes.spec.js) 核查查找、拆分工具、单条例外、保存重开和跨页定位。另查 [切换变量和覆盖暂存](../frontend/tests/workspace-fragment-continuity.spec.js)，确保隐藏无效筛选后，切换分子会正确清除旧条件。
+
 画布交互要验证实际点中的原子与键。折叠侧栏、缩放或切换工具会改变屏幕坐标。先完成布局操作，再从画布重新取点，等相邻帧中的位置稳定后点击。替换原子时同时核对原子总数、连接关系和保存后的实际结构，见 [正文编辑与成品导出](../frontend/tests/workbench.spec.js)。失败时先保留截图、请求和输入，在相同提交复现并解释原因，不能靠延长超时或重跑一次放行。
 
 改动组合限定、分层变量、结构排除或 Word 校验时，运行 `python -m pytest -q -ra tests/delivery/test_artifact_sources.py`。从两种成品的可见子项独立还原搭配，检查可编辑对象和原始编号。分别在绘图、写表和保存时注入错误，并核对排除失败后的版本与任务。

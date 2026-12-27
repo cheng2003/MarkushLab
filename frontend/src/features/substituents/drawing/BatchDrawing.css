@@ -1,4 +1,8 @@
 .modal.wide:has(.batch-drawing) { width: min(100%,clamp(1120px,87vw,1460px)); }
+.batch-drawing[hidden] { display: none; }
+.drawing-wait { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:20px; color:var(--muted); font-size:14px; }
+.drawing-preference .check-inline { display:flex; align-items:flex-start; margin-top:10px; }
+.drawing-preference small { display:block; color:var(--muted); margin-top:4px; }
 .batch-drawing {
   display: grid;
   gap: 12px;

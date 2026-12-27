@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react'
 import {api, issueName, structureUrl} from '../../../services/api'
 import {Busy, Mol} from '../../../components/WorkbenchUi'
+import AssignmentFragment from './AssignmentFragment'
 import {TraceDecision} from './AssignmentDecisions'
 import {simpleFragmentName} from '../../formulas/FormulaSubstituents'
 import './InputAssignmentTrace.css'
@@ -17,15 +18,13 @@ const statusLabels = {
 const valueLabels = {hydrogen:'H', single_bond:'单键', double_bond:'双键', triple_bond:'三键',
   repeat_zero:'重复次数为 0', absent:'无该取代基'}
 const coverageLabels = {
-  covered:'命中已列组合',
-  not_listed:'未命中已列组合',
-  partial:'已列组合部分核算',
-  pending:'覆盖待核算',
+  not_listed:'已列组合中没有这个分子，请核对搭配。',
+  partial:'还有组合没检查完，请稍后核对。',
+  pending:'尚未核对已列组合是否包含这个分子。',
 }
 const draftCoverageLabels = {
-  covered:'命中成文取值',
-  missing:'未命中成文取值',
-  unverified:'草稿覆盖分子待核对',
+  missing:'正文里没找到这个分子的取值，请核对通式定义。',
+  unverified:'还不能确认正文是否包含这个分子，请核对通式定义。',
 }
 
 function FragmentDetail({term, label}) {
@@ -37,18 +36,26 @@ function FragmentDetail({term, label}) {
   </details>
 }
 
-function Assignment({item, onHighlight}) {
+function valueText(term) {
+  if (term.kind==='fragment') return term.value && simpleFragmentName(term.value)
+  return valueLabels[term.kind] || (term.kind==='atom' && term.value) || '待核对'
+}
+
+function Assignment({item, onHighlight, exceptionsOnly=false}) {
+  const terms = exceptionsOnly ? item.terms.filter(term =>
+    ['ambiguous','limit','unavailable'].includes(term.alignment) || term.kind==='unresolved') : item.terms
+  if (exceptionsOnly && !terms.length && !item.reason && !item.missing_sites.length && !item.sub_definitions?.length) return null
   return <div>
-    <strong>{item.group} · {statusLabels[item.status]}</strong>
+    <strong>{item.group}{item.status!=='rebuilt'&&' · '+statusLabels[item.status]}</strong>
     {item.reason&&<p>{item.reason}</p>}
     {!!item.missing_sites.length&&<p>待定义变量 {item.missing_sites.join('、')}</p>}
-    {item.terms.length>0&&<ul>{item.terms.map((term,index)=>{
+    {terms.length>0&&<ul>{terms.map((term,index)=>{
       const position = (term.atom_indices?.length ? term.atom_indices : term.attachment_atoms) || []
       return <li key={index}>
-        <span>{term.sites.join('、')||'片段'}　{valueLabels[term.kind]||(term.kind==='fragment' && term.term)||term.value}</span>
+        <span>{term.sites.join('、')||'片段'}　{valueText(term)}</span>
         {term.alignment==='unique'&&position.length>0&&
           <button className="text-button" type="button" onClick={()=>onHighlight(position)}>高亮原分子位置</button>}
-        {term.alignment==='ambiguous'&&<small> · 存在多个原子映射</small>}
+        {term.alignment==='ambiguous'&&<small> · 有多个可能的位置，请对照原图</small>}
         {term.alignment==='equivalent'&&<small> · {term.equivalence_reason==='adjacent_ring' ? '同一环有两种等价定位'
           : term.equivalence_reason==='local_branch'
           ? '对称等价，交换相同支链不改变取值' : '相同取值可对称互换'}</small>}
@@ -56,8 +63,8 @@ function Assignment({item, onHighlight}) {
           <button type="button" className="text-button" key={i}
             onClick={()=>onHighlight(view.atom_indices.length?view.atom_indices:view.attachment_atoms)}>位置 {i+1}</button>)}
         <FragmentDetail term={term} label={term.sites.join('、')}/>
-        {term.alignment==='limit'&&<small> · 原子映射超出搜索上限</small>}
-        {term.alignment==='unavailable'&&<small> · 原子映射待核对</small>}
+        {term.alignment==='limit'&&<small> · 可能的位置太多，尚未核完</small>}
+        {term.alignment==='unavailable'&&<small> · 请对照原图核实位置</small>}
       </li>
     })}</ul>}
     {!!item.sub_definitions?.length&&<details>
@@ -66,13 +73,16 @@ function Assignment({item, onHighlight}) {
         <strong>{definition.variable}</strong>
         {definition.status==='ambiguous'&&' · 子变量位置有歧义'}
         {definition.status==='unresolved'&&' · 子变量无法还原父片段'}
-        <div>父片段 <code>{definition.fragment}</code>　模板 <code>{definition.scaffold}</code></div>
+        <details><summary>对照原片段与拆分模板</summary>
+          <Mol compact smiles={definition.fragment} substituent alt="原片段"/>
+          <Mol compact smiles={definition.scaffold} substituent alt="拆分模板"/>
+        </details>
         {definition.position_status==='parent_unresolved'&&<small>父片段位置待核对，暂不指定子变量的原子位置。</small>}
         <ul>{definition.values.map((value,index)=>{
           const position=definition.positions?.[index]
           const atoms=position?.atom_indices?.length?position.atom_indices:position?.attachment_atoms
           return <li key={value.name}>
-            {value.name}　{value.kind==='hydrogen'?'H':value.value||'待核对'}
+            {value.name}　{valueText(value)}
             {position?.alignment==='unique'&&!!atoms?.length&&<button type="button" className="text-button"
               onClick={()=>onHighlight(atoms)}>{value.kind==='hydrogen'?'高亮氢连接位置':'高亮原分子位置'}</button>}
             {position?.alignment==='ambiguous'&&<small> · 原子位置有歧义</small>}
@@ -91,7 +101,7 @@ function EvidenceTerms({terms = []}) {
   const [expanded,setExpanded] = useState(false)
   if (!terms.length) return <small className="muted">无</small>
   return <div>
-    <ul>{(expanded ? terms : terms.slice(0, 4)).map((term,index)=><li key={index}><code>{term}</code></li>)}</ul>
+    <ul>{(expanded ? terms : terms.slice(0, 4)).map((term,index)=><li key={index}><AssignmentFragment term={term}/></li>)}</ul>
     {terms.length > 4 && <button type="button" className="text-button" onClick={()=>setExpanded(!expanded)}>
       {expanded ? '收起' : `展开全部 ${terms.length} 个片段`}
     </button>}
@@ -126,15 +136,14 @@ function sameAtoms(left, right) {
 }
 
 function quickValue(term, verified) {
-  const raw = term.term || term.value
   const name = term.kind==='fragment' && term.value && simpleFragmentName(term.value)
   // The backend splits "R1=..." into the original term and a drawable value.
   // Use that exact value without inferring which end is left or right.
-  return {raw, value:valueLabels[term.kind] || name || term.value || '待核对',
+  return {value:valueText(term) || '待核对',
     fragment:verified && term.kind==='fragment' && !name && term.value}
 }
 
-export default function InputAssignmentTrace({path, line, refreshKey, onHighlight, activeAtoms, onDecide, busy, locate}) {
+export default function InputAssignmentTrace({path, line, refreshKey, onHighlight, activeAtoms, onDecide, busy, locate, inspector=false}) {
   const trace = useRef(null)
   const [opened,setOpened] = useState(false)
   const [result,setResult] = useState(null)
@@ -194,11 +203,25 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
     }
   }
 
-  const quickItems=locate?items.filter(item=>item.sub||item.warn||item.examples.length):items
+  const quickItems=inspector ? items.filter(item=>item.sub) : locate ? items.filter(item=>item.sub||item.warn||item.examples.length) : items
+  const notes = result && <>
+    {coverageLabels[result.listed_coverage]&&<p className="v2-warn">{coverageLabels[result.listed_coverage]}</p>}
+    {draftCoverageLabels[result.draft_coverage]&&<p className="v2-warn">{draftCoverageLabels[result.draft_coverage]}</p>}
+    {result.issues?.map((issue,index)=><p className="field-error" key={index}>{issue.sites.join('、')} {issue.reason}</p>)}
+    {!inspector&&result.problems.map(reason=><p key={reason}>{issueName[reason]||reason}</p>)}
+    {(!inspector||result.decision?.kind!=='lock')&&<TraceDecision trace={result} {...{line, onDecide, busy}}/>}
+    <PartialEvidence entries={result.partial_evidence}/>
+    {result.assignments.map(item=><Assignment key={item.group} item={item} onHighlight={onHighlight}
+      exceptionsOnly={inspector&&result.status==='rebuilt'}/>)}
+    {result.previous_assignment&&<details>
+      <summary>{result.previous_assignment.version_distance===1?'上一版本':'更早版本'}可还原的完整取值</summary>
+      <Assignment item={result.previous_assignment} onHighlight={onHighlight}/>
+    </details>}
+  </>
   return <>
     {result && (quickItems.length > 0 || result.status !== 'rebuilt') && <div className="trace-quick-bar" aria-label="当前分子变量映射">
       <div className="trace-quick-head">
-        {(!locate||result.status!=='rebuilt'||result.issues?.length>0)&&<span className={'trace-status-dot ' + (result.status === 'rebuilt' && !result.issues?.length ? 'ok' : 'warn')}>
+        {((!locate&&!inspector)||result.status!=='rebuilt')&&<span className={'trace-status-dot ' + (result.status === 'rebuilt' && !result.issues?.length ? 'ok' : 'warn')}>
           {statusLabels[result.status] || result.status}
         </span>}
         {onHighlight && quickItems.some(item => item.atoms.length > 0) &&
@@ -214,7 +237,7 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
           return <span key={item.key} className={'trace-chip-group' + (item.sub ? ' sub' : '')}>
             <button type="button" disabled={!clickable} aria-pressed={active}
               className={'trace-chip' + (item.fragment ? ' with-fragment' : '') + (active ? ' active' : '') + (item.warn ? ' warn' : '')}
-              title={item.raw||item.value}
+              title={clickable?'在原分子中查看 '+item.label:undefined}
               onClick={()=>toggleHighlight(item.atoms)}>
               <strong>{item.label}</strong>
               {item.fragment
@@ -232,28 +255,19 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         })}
       </div>}
     </div>}
-    {error&&<p role="alert" className="field-error">取代基明细加载失败。{error}
+    {error&&<p role="alert" className="field-error">暂时无法核对取代基。{error}
       <button type="button" className="text-button" onClick={()=>setRetry(n=>n+1)}>重新加载明细</button>
     </p>}
-    <details ref={trace} className="inline-details input-assignment-trace" onToggle={event=>setOpened(event.currentTarget.open)}>
-      <summary>查看该分子的取代基明细</summary>
+    {inspector&&!result&&!error&&<small role="status">正在核对取代基…</small>}
+    {inspector ? notes : <details ref={trace} className="inline-details input-assignment-trace" onToggle={event=>setOpened(event.currentTarget.open)}>
+      <summary>核对拆分与位置</summary>
       {opened&&!result&&!error&&<Busy>正在核对原始结构与取值…</Busy>}
       {result&&<>
         <p>输入第 {line} 行 · {statusLabels[result.status]}</p>
-        {coverageLabels[result.listed_coverage]&&<p>{coverageLabels[result.listed_coverage]}</p>}
-        {draftCoverageLabels[result.draft_coverage]&&<p>{draftCoverageLabels[result.draft_coverage]}</p>}
-        {result.issues?.map((issue,index)=><p className="field-error" key={index}>{issue.sites.join('、')} {issue.reason}</p>)}
-        {result.problems.map(reason=><p key={reason}>{issueName[reason]||reason}</p>)}
-        <TraceDecision trace={result} {...{line, onDecide, busy}}/>
-        <PartialEvidence entries={result.partial_evidence}/>
-        {result.assignments.map(item=><Assignment key={item.group} item={item} onHighlight={onHighlight}/>)}
-        {result.previous_assignment&&<details>
-          <summary>{result.previous_assignment.version_distance===1?'上一版本':'更早版本'}可还原的完整取值</summary>
-          <Assignment item={result.previous_assignment} onHighlight={onHighlight}/>
-        </details>}
+        {notes}
         {activeAtoms?.length>0&&<Mol compact monochrome smiles={result.source.raw||result.source.key}
           atoms={activeAtoms} alt="原分子中的片段位置"/>}
       </>}
-    </details>
+    </details>}
   </>
 }

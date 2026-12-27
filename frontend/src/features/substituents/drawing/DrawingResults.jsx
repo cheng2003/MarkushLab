@@ -13,6 +13,7 @@ import {previewRows,evidenceTasks,selectionOrigins,fragmentHolds} from './previe
 import {originLabels, pendingCode, rowLabels} from './drawingStatus'
 import { issueName } from '../../../services/api'
 import { Field, Mol } from '../../../components/WorkbenchUi'
+import { MoreActions } from '../../revisions/DraftAccess'
 import { DecisionDialog, planBlocked, SaveImpact } from '../../revisions/RevisionSave'
 import DrawingReview, { ComparedFragments, DrawingSummary, PositionChoices, SharedDecisions, TeachingAdvice, suggestedCut, useTeaching } from './DrawingReview'
 import ComparisonControls, { useCutComparison } from './CutComparison'
@@ -29,10 +30,10 @@ function Destinations({rows,origins,counts,reselected}) {
   return <details className="preview-destinations" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>查看全部去向（{rows.length} 条）</summary>
     {open&&<div>
-      <label>筛选去向 <select value={rowLabels[chosen]||''} onChange={e=>setFilter(e.target.selectedOptions[0]?.dataset.code||'')}>
+      {groups.size>1&&<label>筛选去向 <select value={rowLabels[chosen]||''} onChange={e=>setFilter(e.target.selectedOptions[0]?.dataset.code||'')}>
         <option value="">全部 {rows.length} 条</option>
         {[...groups].map(([code,n])=><option key={code} data-code={code} value={rowLabels[code]}>{rowLabels[code]} {n} 条</option>)}
-      </select></label>
+      </select></label>}
       {!!counts.size&&<div className="preview-origins" aria-label="选择来源">{[...counts].map(([code,n])=>
         <span key={code}>{originLabels[code]} {n} 条</span>)}</div>}
       {rows.map((r,i)=>!chosen||chosen===r.code?<p key={i}>
@@ -206,6 +207,12 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const reportSummary=unchanged&&trial.report?.drawing_summary
   const rows=previewRows(records,{auto,protectedIds,excluded,undo,individual,choices,remaining,pending,
     summary:reportSummary||null,linked:fragments.reserved})
+  const reviewGroups=trial.report?.review
+  // A basic matched / awaiting-choice partition repeats the counts and ID list.
+  const repeatedGroups=focused&&reviewGroups?.next==='choose'&&!reviewGroups.limited&&
+    !reviewGroups.focus&&!reviewGroups.comparison&&!reviewGroups.options?.length&&
+    !reviewGroups.frameworks?.length&&!reviewGroups.skipped&&
+    reviewGroups.groups.every(g=>['matched','ambiguous'].includes(g.kind))
   const retainedOnly=reportSummary&&unmatched.length>0&&reportSummary.retained===unmatched.length&&
     reportSummary.applied+reportSummary.retained===records.length&&
     reportSummary.rows.filter(r=>r.status==='unmatched'&&r.retained.length).length===unmatched.length
@@ -263,6 +270,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     })
   }
   function continueChoices(){
+    setTool('family')
     setSingleId('')
     closePreview()
     setResumeAt({id:remaining.values().next().value})
@@ -380,21 +388,28 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     return focused&&tool===key&&<button type="button" className="text-button preview-return"
       onClick={()=>{
         if(key==='lesson'&&lessonAnchor.current)lessonAnchor.current.open=false
+        if(key==='extra'&&extraAnchor.current)extraAnchor.current.open=false
         setTool('')
         backToPreview()
       }}>返回片段确认</button>
   }
+  // Keep warnings, existing examples and applied choices visible. Closed, duplicate
+  // tool panels can be opened from the fragment menu while it is available.
+  const useToolMenu=focused&&compact&&!fragments.error&&!fragments.invalid&&!unmatched.length&&
+    !invalid.length&&!network?.blocked&&!network?.strategy&&!trial.instruction&&!lessonIds.length&&
+    !sharedCount&&!positionCount&&!affected.length&&!error
+  const showFamilies=complete?showCompleted:!useToolMenu||singleFamily||tool==='family'
   const tools=focused&&<>
     {positionCount>0&&<button type="button" className="preview-position" onClick={()=>visitTool('position')}>
       {affected.length?'查看位置批选 · 已选 '+affected.length+' 条':'按位置统一选择 · 预览 '+positionCount+' 条'}</button>}
-    {(canLearn||canBatch||families.length>0||compact&&batchActions)&&
-      <select aria-label="其他批量方式和逐类核对" className="preview-tool" value="" onChange={e=>visitTool(e.target.value)}>
-        <option value="" disabled>{canLearn?'示范与逐类核对':canBatch?'整批与逐类核对':'逐类核对与比较'}</option>
-        {canLearn&&<option value="lesson">用示范或要求批量拆分</option>}
-        {canBatch&&<option value="batch">比较整批切法</option>}
-        {!!families.length&&<option value="family">逐类比较整套取值</option>}
-        {compact&&batchActions&&<option value="extra">{batchActions}</option>}
-      </select>}
+    <MoreActions label="更多拆分工具">
+      {useToolMenu&&network&&<button type="button" onClick={()=>reveal(networkSection)}>检查通式连接</button>}
+      {canLearn&&<button type="button" onClick={()=>visitTool('lesson')}>用示范或要求批量拆分</button>}
+      {canBatch&&<button type="button" onClick={()=>visitTool('batch')}>比较整批切法</button>}
+      {!!families.length&&<button type="button" onClick={()=>visitTool('family')}>逐类比较整套取值</button>}
+      {compact&&batchActions&&<button type="button" onClick={()=>visitTool('extra')}>{batchActions}</button>}
+      <button type="button" onClick={()=>setClassic(true)}>切换原布局</button>
+    </MoreActions>
   </>
   const positionChoices=positions.length>0&&<div ref={positionAnchor} tabIndex={-1} className={positionPanel?'drawing-position-panel':'drawing-family'}>
         {returnLink('position')}
@@ -414,7 +429,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const review=unchanged&&<DrawingReview compact={compact} context={context} report={trial.report} advice={busy&&advice?.pending?null:advice} single={single} anchor={adviceAnchor}
         onPick={applyCompared} onScope={check}/>
   return <>
-    <section className={'drawing-results'+(compact?' drawing-many':'')+(focused?' preview-tasks':'')} aria-label="匹配结果">
+    <section className={'drawing-results'+(compact?' drawing-many':'')+(focused?' preview-tasks':'')+(useToolMenu?' preview-tool-menu':'')} aria-label="匹配结果">
       {!!result.pins?.length&&<p role="status">确认保存时，将为本次采用的分子锁定 {result.pins.length} 处骨架。</p>}
       <div ref={overview} tabIndex={-1} className={'drawing-sample drawing-overview'+(expanded?' expanded':'')}>
         <div className="drawing-core" hidden={focused&&compact&&!formulaOpen}>
@@ -434,9 +449,9 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
             {invalid.length>0&&<button type="button" className="text-button preview-risk" onClick={()=>reveal(invalidSection)}>导入异常 {invalid.length} 条</button>}
             {count>0&&!(unchanged&&trial.report?.drawing_summary)&&<strong>本图已选 {count} / {records.length} 条{complete&&!ready&&'，待核验'}</strong>}
             {batchCount>0&&<span>批选 {batchCount} 条{reused>0&&' · 沿用 '+reused+' 条'}{adjusted>0&&' · 单独调整 '+adjusted+' 条'}</span>}
-            {!retainedOnly&&count>manual&&<span>自动匹配 {count-manual} 条</span>}
+            {!retainedOnly&&count>manual&&(!focused||!auto.length)&&<span>自动匹配 {count-manual} 条</span>}
             {auto.length>0&&<button type="button" className="text-button" aria-expanded={lookup}
-              onClick={()=>setLookup(!lookup)}>{lookup?'收起编号查询':'按编号查看'}</button>}
+              onClick={()=>setLookup(!lookup)}>{lookup?'收起编号查询':focused&&!retainedOnly&&count>manual?'自动匹配 '+(count-manual)+' 条':'按编号查看'}</button>}
             {!!protectedIds.length&&<span>受保护 {protectedIds.length} 条</span>}
             {!!heldBack.length&&<span>暂不采用 {heldBack.length} 条</span>}
             <span className="lesson-guide" ref={guideAnchor}/>
@@ -457,7 +472,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
         </div>
       </div>
-      {unchanged&&!lock&&<BatchReview review={trial.report?.review}/>}
+      {unchanged&&!lock&&!repeatedGroups&&<BatchReview review={reviewGroups}/>}
       {lookup&&auto.length>0&&<AutomaticMatches rings={result.rings} variants={result.stereo_rings} previous={owners} labels={result.site_labels} assignments={result.auto} records={byId} ids={auto}
         excluded={excluded} undo={undo} onExclude={exclude}/>}
       {positionPanel&&expectedHead&&positionChoices}
@@ -579,11 +594,11 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       </details>:batch}
       {complete&&<button className="button secondary small" type="button" aria-expanded={showCompleted}
         onClick={()=>setShowCompleted(!showCompleted)}>{showCompleted?'收起已处理类别':'查看或调整例外'}</button>}
-      {(!complete||showCompleted)&&!!families.length&&!singleFamily&&focused&&
+      {showFamilies&&!!families.length&&!singleFamily&&focused&&
         <div className="preview-family-heading" ref={familyAnchor} tabIndex={-1}>
           <strong>逐类比较整套取值</strong>　核对同一分子的不同拆分方式和差异位点。{returnLink('family')}
         </div>}
-      {(!complete||showCompleted)&&(singleFamily?<section className="preview-single" aria-label="单独调整分子">
+      {showFamilies&&(singleFamily?<section className="preview-single" aria-label="单独调整分子">
         <div><strong>只调整 {singleId}</strong>　其他编号保持原选择。
           {tool==='guide'&&canLearn?
             <button type="button" className="text-button" onClick={()=>{setSingleId('');visitTool('lesson')}}>返回示范核对</button>:
@@ -611,7 +626,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         </label>}
       </div>
       <div className="chips">
-        {switchable&&<button type="button" className="text-button" title="只切换布局，保留本轮选择"
+        {switchable&&!focused&&<button type="button" className="text-button" title="只切换布局，保留本轮选择"
           onClick={()=>setClassic(!classic)}>{classic?'使用紧凑布局':'切换原布局'}</button>}
         {scratch&&<button type="button" className="button secondary" onClick={()=>saveProgress(progress.current)}
           title="只暂存到当前账号和基础稿，不提交版本，不锁定分配结果或保存模型授权">暂存并退出</button>}

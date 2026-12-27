@@ -104,6 +104,8 @@ test('首稿 · 反序 X 标签在导入、返回画布和匹配后保持对应'
   const formula='[X2]=Cc1[X1]c([R2])ncc1[R1]'
   await input(page,'粘贴通式文本').fill(formula)
   await button(page,'识别并预览').click()
+  await expect(button(page,'识别并预览')).toHaveCount(0)
+  await expect(page.locator('.ws-intake .ws-pill')).toHaveText(['R1','R2','X1','X2'])
   for(const [site,mode] of [['X2','terminal'],['X1','aromatic']]){
     const marker=button(page,'定位变量 '+site)
     await expect(marker).toBeVisible()
@@ -225,7 +227,17 @@ test('首稿 · 画布暂存失败要确认，停止等待保留通式，核算�
   await page.route('**/jobs/*',route=>route.fulfill({json:{id:route.request().url().split('/').pop(),
     target:batch.id,status:'running',kind:'stage1_draw'}}))
   await button(editor,'预览匹配结果').click()
-  await button(page,'停止等待并保留通式').click()
+  const waiting=dialog(page,'匹配通式')
+  await expect(waiting.getByRole('status')).toContainText('正在匹配 2 个分子')
+  await expect(waiting).toContainText('当前稿不会改变')
+  await expect(waiting.locator('.drawing-inputs')).toBeHidden()
+  await expect(waiting).not.toContainText('绘制、输入或选择通式')
+  await waiting.screenshot({path:info.outputPath('waiting.png')})
+  await button(waiting,'停止等待并保留通式').click()
+  await expect(input(page,'拆分要求（选填）')).toBeHidden()
+  await expect(input(page,'X 位取值')).toBeHidden()
+  await page.getByText('设置拆分要求',{exact:true}).click()
+  await expect(input(page,'拆分要求（选填）')).toBeVisible()
   await expect(input(page,'整批通式 SMILES')).not.toHaveValue('')
   expect(await head()).toBeNull()
   await page.unroute('**/jobs/*')

@@ -1,3 +1,4 @@
+import AssignmentFragment from './AssignmentFragment'
 import Value from './VariableValue'
 import {needsAttention,ports,isLinked,reviewReason} from './reviewRows'
 import React, {useEffect,useState} from 'react'
@@ -81,14 +82,14 @@ export default function Inspector({fragmentSets,onShowIssue,workspace,events,ope
       </div>
       <button aria-label={zoom===1?'放大原图':'还原原图'} onClick={()=>setZoom(zoom===1?1.65:1)}>{zoom===1?'放大':'还原'}</button>
     </div>
-    {ownership&&(ownership.atoms?.length>0||ownership.attachments?.length>0)&&<small className="ws-locations">
+    {ownership&&(ownership.atoms?.length>0||ownership.attachments?.length>0)&&<small className={example?"ws-locations":"ws-locations sr-only"}>
       <b>{example?'候选位置 · ':''}片段原子 {atomList(ownership.atoms)}</b>
       <b>连接端 {atomList(ownership.attachments)}</b>
     </small>}
     <CandidatePositions term={cell} position={example} onChoose={position=>{setHighlight(undefined);setCandidate({cell,position})}}/>
     {!cell&&guide&&<small>当前无已核实的原子位置，图中仅标出通式变量。{current.candidates>0&&'可在候选拆分中对照实际位置。'}</small>}
-    {cell&&!cell.mapping_examples&&['limit','unavailable'].includes(cell.alignment)&&<small className="v2-warn">
-      {cell.alignment==='limit'?'映射搜索达到上限':'未能定位原子'}，请展开明细核对。</small>}
+    {cell&&!cell.mapping_examples?.length&&['limit','unavailable'].includes(cell.alignment)&&<small className="v2-warn">
+      {cell.alignment==='limit'?'可能的位置太多，尚未核完':'没找到对应位置'}，请对照原分子核对。</small>}
     <div className="ws-buttons">
       {columns.length>1&&columns.filter(c=>current.cells[c.key]).map(c=><button className="ws-pill" key={c.key} aria-pressed={column===c}
         onClick={()=>choose(current,c.key)}>{c.label}</button>)}
@@ -110,7 +111,7 @@ export default function Inspector({fragmentSets,onShowIssue,workspace,events,ope
       {groups.length>1&&<small>{column.group}</small>}<small>本批 {new Set(item.lines).size} 条输入使用此值</small>
       {!column.joint&&column.slot.startsWith('R')&&!readOnly&&!editable&&<button className="text-button" disabled={busy}
         onClick={onRename}>变量改名</button>}
-      {cell?.alignment==='ambiguous'&&<small className="v2-warn">映射不唯一，请展开明细确认。</small>}</div></div>}
+      {cell?.alignment==='ambiguous'&&<small className="v2-warn">有多个可能的位置，请对照原分子。</small>}</div></div>}
     {item?.direction&&<small>{item.direction}</small>}
     {item&&sourceGroup?.attachment&&<details>
       <summary>查看实际连接图 · 主图位置 {sourceGroup.attachment.landing.join('、')}</summary>
@@ -119,14 +120,14 @@ export default function Inspector({fragmentSets,onShowIssue,workspace,events,ope
     {current.code!=='drawing_blocked'&&current.reasons.map(t=><p className="v2-warn" key={t}>{reviewReason(t,current,sourceGroup)}</p>)}
     {current.status==='skipped'&&<small>此编号已跳过构型提醒，原始记录仍保留。</small>}
     {[...row.problems,...(row.warnings||[])].filter(t=>current.status!=='skipped'||t!=='unspecified_stereo').map(t=><p className="v2-warn" key={t}>{issueName[t]||t}</p>)}
-    {current.unplaced.map((t,i)=><p className="v2-warn" key={i}>{t.group} · 未定位片段 {t.term}</p>)}
+    {current.unplaced.map((t,i)=><div className="v2-warn" key={i}>{t.group} · 请核对片段位置<AssignmentFragment term={t.term}/></div>)}
     {!readOnly&&!current.locked&&['ambiguous','unconfirmed'].includes(current.status)&&current.candidate_groups.map(group=>
       <button className="button primary" key={group} onClick={()=>onAssign(group)}>选择拆分方式
         {current.candidates?' · '+current.candidates+' 种':''}{current.candidate_groups.length>1?' · '+group:''}</button>)}
     {current.locked&&<strong>当前分子的切分位置与取值已锁定</strong>}
     {editable&&<div className="ws-buttons ws-fragment-actions">
       {independent&&<>
-        <p>本图另有独立连接基，无法直接调整此链。请编辑当前通式，预览匹配后查找 {row.id} 并单独调整。</p>
+        <p>当前通式还有独立连接基。要改切口，请编辑通式并重新预览，再查找 {row.id}。</p>
         <button className="button secondary small" onClick={()=>navigate({step:'design',line:row.line})}>返回通式设计重选切口</button>
       </>}
       {canCut&&!independent&&<button className="button secondary small" onClick={onCut}><Scissors size={14}/>
@@ -151,6 +152,6 @@ export default function Inspector({fragmentSets,onShowIssue,workspace,events,ope
       </div>
     </>}
     <InputAssignmentTrace line={row.line} path={path+'/input-traces/'+row.line} busy={busy}
-      onHighlight={setHighlight} activeAtoms={highlight} onDecide={!readOnly&&!canLock?onDecide:undefined} locate/>
+      onHighlight={setHighlight} activeAtoms={highlight} onDecide={!readOnly&&!canLock?onDecide:undefined} inspector/>
   </aside>
 }

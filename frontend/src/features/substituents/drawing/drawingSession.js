@@ -146,7 +146,7 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
       if (canSuggest&&!task.instruction&&job.result.families.some(f=>f.options.some(o=>o.suggested_ids?.length))) {
         prepareAI('chain')
       }
-      setBusy('本机正在核对分配结果和权利要求覆盖范围…')
+      setBusy('正在核对取代基和覆盖范围…')
       try {
         task.report = await api(path+'/assist',{method:'POST',signal,body:{...base,instruction:instruction.trim()}})
       } catch (e) {
@@ -238,7 +238,7 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
     setError('')
     // Keep the previous selections if the canvas submission is rejected.
     if (!fromEditor) setTrial(null)
-    setBusy(`本机正在拆分并还原 ${records.length} 条分子…`)
+    setBusy(`正在匹配 ${records.length} 个分子…`)
     try {
       const job = await api(path,{method:'POST',body:{
         core:value.trim(), expected_head:expectedHead, atom_choices:atomChoices(atomText),

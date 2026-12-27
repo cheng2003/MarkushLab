@@ -78,6 +78,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
   const [valueFilter,setValueFilter]=useState(initial.valueFilter)
   const [choice,setChoice]=useState(initial.choice)
   const [highlight,setHighlight]=useState()
+  const [filterOpen,setFilterOpen]=useState(false)
   const [scale,setScale]=useState(prior.scale||'normal')
   const [assignment,setAssignment]=useState(null)
   const exportChoices=React.useRef(new Map())
@@ -190,7 +191,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
     <div className="ws-checkbar" data-version={version.revision.id}>
       {origin&&<button className="button secondary small" onClick={()=>navigate({step:origin})}>
         {origin==='design'?'返回通式原位置':origin==='scope'?'返回范围概括原位置':'返回正文原位置'}</button>}
-      <div className="v2-modebar">{modes.map(([key,label])=><button key={key} aria-pressed={mode===key}
+      <div className="v2-modebar">{modes.filter(([key])=>key!=='issues'||issues.length||mode==='issues').map(([key,label])=><button key={key} aria-pressed={mode===key}
         disabled={key==='issues'&&!issues.length} onClick={()=>switchMode(key)}>
           {key==='issues'?(issues.length?label+' '+issues.length:'无异常'):label}</button>)}</div>
       <div className="v2-stats">整稿还原 <b>{summary.restored??'—'} / {summary.inputs}</b></div>
@@ -242,22 +243,26 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
     <div className={'ws-layout'+(!issues.length&&!optional&&!mute&&!showOptions&&!priority.enabled?' ws-clear':'')}>
       <section className="v2-panel ws-main">
         <div className="ws-filters">
-          <label className="v2-search"><Search size={15}/><input type="search" placeholder="精确查编号" aria-label="核对编号"
+          {(rows.length>1||keyword)&&<label className="v2-search"><Search size={15}/><input type="search" placeholder="精确查编号" aria-label="核对编号"
             value={keyword} onChange={e=>{if(focused)setFilter('');setKeyword(e.target.value)}} onBlur={e=>{
               if(keyword.trim()&&visible.length===1&&!e.relatedTarget&&current!==visible[0])choose(visible[0])
             }} onKeyDown={e=>{
               if(e.key==='Enter'&&visible.length===1)choose(visible[0])
-            }}/></label>
+            }}/></label>}
+          {mode!=='gallery'&&<button type="button" className="ws-pill" aria-expanded={filterOpen}
+            onClick={()=>setFilterOpen(!filterOpen)}>{filterOpen?'收起筛选':'筛选与显示'}{!filterOpen&&column&&valueFilter?' · '+column.label+' 已筛选':''}</button>}
           {variables.length===1&&<strong>{column.label}</strong>}
+          <div style={{display:filterOpen||mode==='gallery'?'contents':'none'}}>
           {variables.length>1&&<select aria-label="核对变量" value={column?.key} onChange={e=>switchColumn(e.target.value)}>
             {variables.map(c=><option key={c.key} value={c.key}>{references.has(c.group)?references.get(c.group)+' · ':''}{c.label}{references.size>0&&' · '+c.group}</option>)}
           </select>}
-          {column&&<select aria-label="筛选变量取值" value={valueFilter} onChange={e=>{if(focused)setFilter('');setValueFilter(e.target.value)}}>
+          {column&&(valueFilter||column.values.length>1||(column.values.length===1&&new Set(column.values[0].lines).size<rows.length))&&<select aria-label="筛选变量取值"  value={valueFilter} onChange={e=>{if(focused)setFilter('');setValueFilter(e.target.value)}}>
             <option value="">全部取值 ({column.values.length})</option>
-            {column.values.map((v,i)=><option key={v.id} value={String(v.id)}>{i+1} · {valueName(v)||v.value} · 本批 {new Set(v.lines).size} 条</option>)}
+            {column.values.map((v,i)=><option key={v.id} value={String(v.id)}>{i+1} · {valueName(v)||'例如 '+(byLine.get(v.lines[0])?.id||'第 '+v.lines[0]+' 行')} · 本批 {new Set(v.lines).size} 条</option>)}
           </select>}
           {mode!=='gallery'&&<select aria-label="结构图大小" value={scale} onChange={e=>setScale(e.target.value)}>
             <option value="normal">标准图</option><option value="large">大图</option><option value="small">小图</option></select>}
+          </div>
           {(filter||keyword||valueFilter)&&<button className="text-button" onClick={()=>{
             setValueFilter('');setFilter('');setKeyword('')
           }}>清空筛选</button>}
