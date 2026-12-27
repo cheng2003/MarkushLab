@@ -12,6 +12,7 @@ from markush.substituents.matching.cut_preferences import (
     covers_lesson,
 )
 from . import ai_preview
+from .coordinator import Stopped, Task
 from .providers import workbuddy_sdk
 
 
@@ -58,14 +59,14 @@ def refine(text, core, order, vocabulary, examples, total, baseline, evaluate, f
     if not steps:
         steps.append(dict(title="本机核对", detail="文字要求尚不能完整解析，未据此预填。"))
     best = baseline
-    turns = 0
+    task = Task("lesson", fresh, clock=monotonic)
 
     def finish(message):
         analysis = {
             **best.get("analysis", {"groups": []}),
             "summary": message,
             "steps": steps,
-            "turns": turns,
+            "turns": task.attempts,
         }
         if "warning" in best:
             return dict(analysis=analysis, warning="请补充具体切口要求或手选示范。", used_model=False)
@@ -76,26 +77,14 @@ def refine(text, core, order, vocabulary, examples, total, baseline, evaluate, f
     payload = dict(
         instruction=text, available=available, examples=examples, unresolved=baseline.get("remaining", total)
     )
-    deadline = monotonic() + 75
     seen = set()
     history = []
-    for turn in range(1, 4):
-        ai_preview.checkpoint()
-        if not fresh() or monotonic() >= deadline:
-            return finish("已停止分析，保留先前核验结果。")
-        turns = turn
+    for turn in range(1, task.policy.turns + 1):
         try:
-            reply, _ = workbuddy_sdk.complete(
-                INSTRUCTIONS + encode(dict(payload, history=history)),
-                timeout=28,
-                retries=0,
-                before_send=fresh,
-                deadline=deadline,
-            )
-            ai_preview.checkpoint()
-            if not fresh() or monotonic() >= deadline:
-                return finish("分析已停止，迟到的建议未使用。")
+            reply, _ = task.complete(INSTRUCTIONS + encode(dict(payload, history=history)))
             tool, conditions = _parse(reply, available, text, core)
+        except Stopped:
+            return finish("已停止分析，保留先前核验结果。")
         except (workbuddy_sdk.WorkBuddySDKError, TimeoutError):
             return finish("AI 暂时不可用，保留先前核验结果。")
         except (ValueError, RecursionError):
@@ -110,7 +99,7 @@ def refine(text, core, order, vocabulary, examples, total, baseline, evaluate, f
         seen.add(key)
         result = evaluate(conditions, tool == "compare")
         ai_preview.checkpoint()
-        if not fresh() or monotonic() >= deadline:
+        if not task.current():
             return finish("分析已停止，未使用迟到的试算。")
         if "warning" in result:
             steps.append(dict(title=f"第 {turn} 轮核验", detail=result["warning"]))

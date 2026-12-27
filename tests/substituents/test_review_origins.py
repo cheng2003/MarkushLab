@@ -298,14 +298,120 @@ def test_formula_restored_and_renamed_before_upgrade_traces_only_its_own_cut(lab
         client, removed + via + "/restore-formula", json=dict(token=event["token"], name="已恢复通式")
     )
     restored = apply(client, removed, plan)
+    from tests.support.stage1_test_actions import core_edit
+
+    renamed = good(
+        core_edit(
+            client,
+            root + "/revisions/" + restored + "/core",
+            json=dict(group="已恢复通式", replacement=group["core"].replace("[*:1]", "[*:42]")),
+        )
+    )["revision_id"]
+    renamed_base = root + "/revisions/" + renamed
+    label = post(
+        client, renamed_base + via + "/rename", json=dict(group="已恢复通式", slot="R42", label="L1")
+    )
+    relabeled = apply(client, renamed_base, label)
+    label_base = root + "/revisions/" + relabeled
+    before_expand = good(client.get(label_base))["revision"]["data"]
+    (original,) = [g for g in before_expand["groups"] if g["name"] == "已恢复通式"]
+    expanded = good(
+        core_edit(
+            client,
+            label_base + "/core",
+            json=dict(group="已恢复通式", replacement=original["core"].replace("F", "[*:44]")),
+        )
+    )["revision_id"]
+    expansion_base = root + "/revisions/" + expanded
+    expansion = good(client.get(expansion_base))["revision"]["data"]
+    (old,) = [g for g in expansion["groups"] if g["name"] == "已恢复通式"]
+    changed = good(
+        core_edit(
+            client,
+            expansion_base + "/core",
+            json=dict(group=old["name"], replacement=old["core"].replace("[*:42]", "[*:47]")),
+        )
+    )["revision_id"]
+    repeated = good(
+        core_edit(
+            client,
+            root + "/revisions/" + changed + "/core",
+            json=dict(group=old["name"], replacement=old["core"]),
+        )
+    )["revision_id"]
+    previous = post(client, renamed_base + "/restore?expected_head=" + repeated)
+    workspace_v2.wait(client, root + "/jobs/" + previous["job_id"])
+    copy = post(client, root + "/revisions/" + repeated + "/restore?expected_head=" + previous["revision_id"])
+    workspace_v2.wait(client, root + "/jobs/" + copy["job_id"])
+    history_copy = copy["revision_id"]
+    previous = post(client, renamed_base + "/restore?expected_head=" + history_copy)
+    workspace_v2.wait(client, root + "/jobs/" + previous["job_id"])
+    second_copy = post(
+        client, root + "/revisions/" + history_copy + "/restore?expected_head=" + previous["revision_id"]
+    )
+    workspace_v2.wait(client, root + "/jobs/" + second_copy["job_id"])
     with client.app.state.store.connection(write=True) as db:
         raw = catalog.history_for(db, restored)
         assert raw["001"]["source"] == restored and not raw["001"].get("review_only")
+        assert catalog.history_for(db, expanded) == catalog.history_for(db, repeated)
+        for row in (expanded, history_copy):
+            ext = catalog.history_for(db, row)["001"]
+            assert ext["source"] == restored and not ext.get("review_only")
+            assert "F[*:44]" in ext["chosen"]
+        after_label = catalog.history_for(db, relabeled)
+        assert after_label["001"]["source"] == restored and not after_label["001"].get("review_only")
+        remapped = catalog.history_for(db, renamed)
+        assert remapped["001"]["source"] == restored and not remapped["001"].get("review_only")
+        assert (
+            remapped["001"]["drawing"] != raw["001"]["drawing"]
+            and remapped["001"]["chosen"] != raw["001"]["chosen"]
+        )
         db.execute(
             "UPDATE audit SET action='revision.workspace_cut' WHERE target=? AND action='revision.batch_drawing'",
             (saved,),
         )
         assert catalog.history_for(db, restored)["001"].get("review_only")
+        assert catalog.history_for(db, renamed)["001"].get("review_only")
+        assert catalog.history_for(db, relabeled)["001"].get("review_only")
+        assert catalog.history_for(db, expanded)["001"].get("review_only")
+        assert catalog.history_for(db, repeated)["001"].get("review_only")
+        assert catalog.history_for(db, history_copy)["001"].get("review_only")
+        assert catalog.history_for(db, second_copy["revision_id"])["001"].get("review_only")
+        db.execute(
+            "UPDATE audit SET target=json_set(target,'$.restored_from',?) WHERE action='revision.restore_source' AND json_extract(target,'$.revision_id')=?",
+            (renamed, history_copy),
+        )
+        assert not catalog.history_for(db, history_copy)["001"].get("review_only")
+        db.execute("DELETE FROM audit WHERE action='revision.restore_source'")
+        assert catalog.history_for(db, history_copy)["001"].get("review_only")
+        assert catalog.history_for(db, second_copy["revision_id"])["001"].get("review_only")
+        db.execute("UPDATE revisions SET parent_id=id WHERE id=?", (expanded,))
+        assert not catalog.history_for(db, expanded)["001"].get("review_only")
+        assert not catalog.history_for(db, history_copy)["001"].get("review_only")
+        db.execute("UPDATE revisions SET parent_id=? WHERE id=?", (relabeled, expanded))
+        for mismatch in (
+            dict(state={**remapped["001"]["state"], "formula": {"x_sites": 1}}),
+            dict(state={**remapped["001"]["state"], "formula": {"core": "not-a-formula"}}),
+            dict(source=saved + "-missing"),
+            dict(chosen=raw["001"]["chosen"]),
+            dict(drawing="unrelated"),
+        ):
+            bad = {**remapped, "001": {**remapped["001"], **mismatch}}
+            db.execute(
+                "UPDATE stage1_drawing_history SET decisions=? WHERE revision_id=?", (encode(bad), renamed)
+            )
+            assert not catalog.history_for(db, renamed)["001"].get("review_only")
+        db.execute(
+            "UPDATE stage1_drawing_history SET decisions=? WHERE revision_id=?", (encode(remapped), renamed)
+        )
+        assert (
+            decode(
+                db.execute(
+                    "SELECT decisions FROM stage1_drawing_history WHERE revision_id=?", (renamed,)
+                ).fetchone()[0]
+            )
+            == remapped
+        )
         assert (
             decode(
                 db.execute(

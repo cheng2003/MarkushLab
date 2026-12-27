@@ -81,7 +81,7 @@ try {
 
 ### 切口与归属
 
-重画与归属回归另跑[相邻环](../tests/substituents/test_adjacent_redraw.py)、[同锚点](../tests/substituents/test_shared_anchor_review.py)及浏览器的[共同成环](../frontend/tests/workspace-shared-anchor.spec.js)、[相邻环核对](../frontend/tests/workspace-feedback-1222.spec.js)、[暂存与重开](../frontend/tests/workspace-fragment-continuity.spec.js)、[手选与示范](../frontend/tests/stage1-drawing.spec.js)。换行序、换原子顺序，重新读取两种 Word 的编号和端向。逐项核对暂缓、锁、同值和改值确认、勾选示范、排除后暂存再恢复。另查[核对页批量调整](../tests/substituents/test_workspace_assignments.py)的来源和重开示范列表，检查旧暂存无来源、升级前缓存的同锚点图与未受影响任务。用[旧稿回归](../tests/substituents/test_review_origins.py)验证历史切口、归属、撤销与恢复的审计范围，覆盖升级之前完成多次恢复、移出通式改名恢复、缺证和重复事件。另查可变连接位点的共同成环缓存及受阻通式的暂存偏好。扩展契约比较仅容许预览、比较、教学、暂存新增可选 `manual_ids` 和暂存专用 `suspended_manual_ids`，均最多 1000 个字符串编号。
+重画与归属回归另跑[相邻环](../tests/substituents/test_adjacent_redraw.py)、[同锚点](../tests/substituents/test_shared_anchor_review.py)及浏览器的[共同成环](../frontend/tests/workspace-shared-anchor.spec.js)、[相邻环核对](../frontend/tests/workspace-feedback-1222.spec.js)、[暂存与重开](../frontend/tests/workspace-fragment-continuity.spec.js)、[手选与示范](../frontend/tests/stage1-drawing.spec.js)。换行序、换原子顺序，重新读取两种 Word 的编号和端向。逐项核对暂缓、锁、同值和改值确认、勾选示范、排除后暂存再恢复。另查[核对页批量调整](../tests/substituents/test_workspace_assignments.py)的来源和重开示范列表，检查旧暂存无来源、升级前缓存的同锚点图与未受影响任务。用[旧稿回归](../tests/substituents/test_review_origins.py)验证历史切口、归属、撤销与恢复的审计范围，覆盖升级之前完成多次恢复、移出通式改名恢复、恢复后改号再改标签、扩展末端、连续恢复副本、改号再改回后有多份相同快照、缺证和重复事件。保留真手绘、非等价映射、历史恢复来源不符及断链的对照。另查可变连接位点的共同成环缓存及受阻通式的暂存偏好。扩展契约比较仅容许预览、比较、教学、暂存新增可选 `manual_ids` 和暂存专用 `suspended_manual_ids`，均最多 1000 个字符串编号。
 
 用 `node --test frontend/unit/sdkResponses.test.js` 在本地替换 SDK 事件源。逐个验证单次与会话请求的成功、重复终态、错误次序、模型身份、清理及跨轮隔离。离线事件注入不能证明真实服务会产生这些异常。
 
@@ -249,3 +249,13 @@ Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分�
 依次检查[选题](../tests/substituents/test_active_guide.py)、[接口授权](../tests/substituents/test_guide_gateway.py)、[本机工具与模型替身](../tests/substituents/test_lesson_refinement.py)和[连接抽查](../tests/substituents/test_network_sampling.py)。旧协议要复跑[单次示范](../tests/substituents/test_drawing_lesson.py)。构建前端后在隔离端口跑[异步手选](../frontend/tests/workspace-active-guide.spec.js)、[整批示范](../frontend/tests/workspace-drawing-lesson.spec.js)和[锁定例外](../frontend/tests/workspace-locked-cut.spec.js)。[接口增量](../tests/engineering/test_guide_contract.py)限定新路径与原示范路径同形，并保持多轮请求默认关闭。
 
 自动回归只用合成数据。交给同事前，另用已获准的历史输入做本机隔离回放，只保留汇总。自动推荐的通式、操作模拟和回拼均需与同事实际通式、逐位答案和独立操作记录分开报告。
+
+## 第一步的任务管理与核对
+
+[任务边界测试](../tests/engineering/test_task_coordinator.py)注入时钟、模拟回包和授权变化，核对所有预算、取消和晚到回复。联测示范、连接诊断、候选排序和旧选择恢复。
+
+[旧调用约定](../tests/projects/test_stage1_transactions.py)覆盖授权撤回、迟到回复、无效结果与仅限内容错误的重试。
+
+回归见 [分组反例](../tests/substituents/test_recovery_advice.py) 和 [浏览器两条试算路径](../frontend/tests/workspace-batch-review.spec.js)。按项目预留检验批次后，在隔离环境按获准开发样本的聚合分布独立造新结构。分开统计已知答案、原批复测、留出检验、错漏分、未决和实际操作。不把回拼当成逐位正确，不将历史材料带入仓库。
+
+在原图有自动编号时注入新图未查完、立体冲突、缺少编号和部分匹配，验证不会显示未经排除的系列。

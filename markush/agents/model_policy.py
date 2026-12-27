@@ -16,6 +16,24 @@ def deepseek_key():
 # Application checks are additive to a provider's own local-only, job and
 # timeout checks. No permissions are kept on reusable clients or warm runners.
 _checks = ContextVar("model_delivery_checks", default=())
+_deadline = ContextVar("stage1_advice_deadline", default=None)
+
+
+def effective_deadline(explicit=None):
+    """A nested transport may shorten a request but cannot renew it."""
+    bound = _deadline.get()
+    if bound is None:
+        return explicit
+    return bound if explicit is None else min(bound, explicit)
+
+
+@contextmanager
+def deadline_scope(deadline):
+    token = _deadline.set(effective_deadline(deadline))
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
 
 
 class _DeliveryStopped(Exception):

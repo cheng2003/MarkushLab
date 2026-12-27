@@ -3,6 +3,7 @@ import re
 from time import monotonic
 
 from .providers import workbuddy_sdk
+from .coordinator import Task, Stopped
 from markush.formulas.network_check import STRATEGIES, ordered_search
 from markush.substituents.matching.candidates import solve_rows
 from markush.storage import encode
@@ -68,19 +69,18 @@ def advise_network(trial, records, current):
               "理由里避免使用英文、工具名和组号。若上一步无解请解释下一步需要检查的连接条件。"
               + encode(dict(groups=allowed, totals=counts, failures=check["failures"])))
     trace = []
-    deadline = monotonic()+70
-    for turn in range(2):
-        if not current() or not can_advise("assignments"):
-            return {"warning": "分析依据或授权已变化，请重新预览。"}
+    task = Task("network", lambda: current() and can_advise("assignments"), clock=monotonic)
+    for turn in range(task.policy.turns):
         try:
-            reply, _ = workbuddy_sdk.complete(prompt + " 本轮只能选 " + encode(actions),
-                timeout=32, retries=0, before_send=current, deadline=deadline)
+            reply, _ = task.complete(prompt + " 本轮只能选 " + encode(actions))
             data = workbuddy_sdk.parse_json(reply)
+        except Stopped:
+            return {"warning":"分析已停止，保留本机结果。"}
         except (workbuddy_sdk.WorkBuddySDKError, ValueError, TimeoutError):
             if not trace:
                 break
             data = None
-        if not current() or not can_advise("assignments"):
+        if not task.current():
             return {"warning":"通式已更新，请重新预览。"}
         if (not isinstance(data, dict) or not isinstance(data.get("group"), str)
                 or data["group"] not in allowed or data.get("tool") not in actions
@@ -112,13 +112,13 @@ def advise_network(trial, records, current):
         gain = added + sum(k in pending and bool(v.get("options")) for k,v in waiting.items())
         if gain:
             item["retry"] = True
-        if not pending or gain or monotonic() >= deadline:
+        if not pending or gain or monotonic() >= task.deadline:
             break
         actions.remove(action)
         prompt += " 上轮试算未找到新增解，请根据结果调整策略。" + encode(
             dict(tool=action, checked=len(sample), verified=len(auto), ambiguous=choices))
     if not trace:
         return {"warning":"AI 未返回可验证的分析，已保留本机结果。"}
-    if not current() or not can_advise("assignments"):
+    if not task.current():
         return {"warning": "分析依据或授权已变化，请重新预览。"}
     return dict(steps=trace, unresolved=bool(pending))

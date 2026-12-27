@@ -7,6 +7,8 @@ import time
 from collections import Counter
 from typing import Literal
 
+from .coordinator import POLICIES
+
 from pydantic import Field, ValidationError
 from rdkit import Chem, rdBase
 
@@ -24,8 +26,8 @@ from markush.formulas.total_formula import (
 
 
 JOB_KIND = "total_formula_assisted"
-MODEL = "deepseek-v4.1-flash"
-REFINE_SECONDS = 240
+MODEL = workbuddy_sdk.MODEL
+REFINE_SECONDS = POLICIES["layout"].seconds
 PROMPT = """这些是分子的 CSV。请结合整批分子的结构变化，找一个具有实质共同结构、能覆盖所有分子的 Markush 骨架；不要只根据单个代表分子、片段数量或表面相似度决定。比较取代位置、连接方向与键型、拓扑关系、官能团和完整环系，并区分共同结构、可变取代基、可选连接段及原子类型变化。只交骨架和连接位，具体片段与组合由本地程序提取。优先保留各分子共同的环系，并保留立体信息。
 尽量用一个共同骨架表达整批化合物；变量位置须保持一致的结构含义。区分末端取代位点为 H、中间连接基为单键、可选或重复结构单元不存在，以及可变原子类型等情形。对于可选片段或连接基，只有在共同骨架仍能如实表达各分子的直接连接关系时才将其置为变量，不能擅自补入、删去或改写原子与键。不要因个别结构差异而排除整条输入或改变其他分子的变量含义；若一个 R 位或 X 位的差异属于不同类型，不要混作同一种变量。若两个固定部分通过可变桥链连接，core 可以用点号分开，R 标签标明连接方向。
 只输出一个 JSON 对象，包含 core（带 [*:1]、[*:2] 等 R 连接端编号的标准 SMILES）。若芳香环内的原子在 CH 与 N 之间变化，用 [cH:1] 标记，并加 "x_sites":1 和 "atom_choices":{"X1":["CH","N"]}。R 位与 X 位分别编号。环外原子不能写成小写芳香原子；[cH:1] 必须在芳香环的闭合路径上。输出前检查骨架本身是有效的 SMILES。
@@ -369,7 +371,7 @@ def refine(records, progress, *, instruction="", compact=True, before_send=None,
     stats = {"model": MODEL, "compact": compact, "input_count": len(records), "unique_count": unique_count,
              "sample_count": len(samples), "attempts": 0, "correction_code": None}
     feedback = None
-    for turn in range(2):
+    for turn in range(POLICIES["layout"].turns):
         prompt = _refinement_prompt(samples, instruction, len(records), feedback, comparison)
         action = "修正骨架" if turn else "分析骨架"
         progress(f"等待 WorkBuddy {action}（{len(samples)} 个结构，本机核对全部 {len(records)} 条）",

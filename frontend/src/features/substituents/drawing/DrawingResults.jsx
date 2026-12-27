@@ -5,6 +5,7 @@ import { comparisonAction } from './drawingDecisions'
 import { useDrawingDecisions } from './useDrawingDecisions'
 import { useDrawingSave } from './useDrawingSave'
 import DrawingLesson from './DrawingLesson'
+import BatchReview from '../../../components/BatchReview'
 import BatchCutPlans from './BatchCutPlans'
 import FragmentChoices from './FragmentChoices'
 import './PreviewLayout.css'
@@ -456,6 +457,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
         </div>
       </div>
+      {unchanged&&!lock&&<BatchReview review={trial.report?.review}/>}
       {lookup&&auto.length>0&&<AutomaticMatches rings={result.rings} variants={result.stereo_rings} previous={owners} labels={result.site_labels} assignments={result.auto} records={byId} ids={auto}
         excluded={excluded} undo={undo} onExclude={exclude}/>}
       {positionPanel&&expectedHead&&positionChoices}

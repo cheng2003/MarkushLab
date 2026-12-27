@@ -6,6 +6,7 @@ from threading import Lock
 from time import monotonic
 
 from . import ai_preview
+from .coordinator import POLICIES
 from .model_policy import check_delivery
 from .providers import workbuddy_sdk
 from .chain_session import comparison_channel
@@ -15,9 +16,10 @@ from markush.substituents.matching.cut_preferences import (INTERPRETABLE, availa
                               site_names, verify_interpretation)
 from markush.revisions.mutations import combo_key
 
-MAX_ROUNDS = 3
-MAX_TRIALS = 5
-BUDGET_SECONDS = 75
+CHAIN = POLICIES["chain"]
+MAX_ROUNDS = CHAIN.turns
+MAX_TRIALS = CHAIN.trials
+BUDGET_SECONDS = CHAIN.seconds
 MAX_PROMPT = 24000
 
 # Two exclusive destinations joined within a single predicate cannot both be
@@ -149,7 +151,7 @@ def _model_action(payload, deadline, timing, channel):
     try:
         check_delivery()
         complete = channel.complete if channel else workbuddy_sdk.complete
-        output, meta = complete(prompt, retries=0, timeout=30, deadline=deadline, thinking="disabled")
+        output, meta = complete(prompt, retries=0, timeout=CHAIN.timeout, deadline=deadline, thinking="disabled")
     finally:
         timing["elapsed_ms"] = round(1000*(monotonic()-began))
     for name in ("bootstrap_ms", "queue_ms", "first_event_ms", "assistant_ms", "send_ms",

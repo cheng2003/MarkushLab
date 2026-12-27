@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from markush.agents import ai_preview
-from markush.agents.model_policy import check_delivery, local_only
+from markush.agents.model_policy import check_delivery, effective_deadline, local_only
 from .workbuddy_process import Runner
 
 MODEL = "deepseek-v4.1-flash"
@@ -369,6 +369,7 @@ def complete(
 ):
     if local_only():
         raise WorkBuddySDKError("纯本地模式已关闭外部模型。")
+    deadline = effective_deadline(deadline)
     if timeout is None:
         timeout = DEFAULT_TIMEOUT
     if type(timeout) not in (int, float) or not 0 < timeout < float("inf"):

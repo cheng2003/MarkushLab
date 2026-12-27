@@ -301,6 +301,16 @@ def drawing_router(edits, worker, current, local_trials):
         def compare(request):
             return drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,request)
         report = assist(batch,previous,records,prior,history,decisions,trial,body,compare)
+        if trial.get("pending") or trial.get("families"):
+            from markush.substituents.drawing.recovery_advice import recovery_advice
+
+            proposals = ([report["missing_site"]] if report.get("missing_site")
+                         else report.get("refinements", [])[:1])
+            report["review"] = recovery_advice(
+                batch, trial, records, proposals=proposals,
+                eligible=(previous is None and body.expected_head is None and not history
+                          and not decisions and not body.instruction.strip() and not getattr(body, "pins", None)),
+            )
         if trial["families"] and (trial.get("cut_ids") or trial.get("reviewed_cut_ids")):
             from markush.workspace_advice import can_advise
             report["lesson_ai"] = can_advise("assignments")

@@ -49,7 +49,7 @@ def history_for(db, revision):
         return {}
     row = db.execute("SELECT decisions FROM stage1_drawing_history WHERE revision_id=?", (revision,)).fetchone()
     history = decode(row["decisions"]) if row else {}
-    mark_review_origins(db, revision, history)
+    mark_review_origins(db, revision, history, _inherited_cut)
     return history
 
 
@@ -158,6 +158,32 @@ def _same_cut(state, owner):
     return (state and owner and not state.get("conflict") and not owner.get("conflict")
             and state["name"] == owner["name"] and state["formula"] == owner["formula"]
             and combo_key(state["parts"]) == combo_key(owner["parts"]))
+
+
+def _inherited_cut(key, original, current):
+    try:
+        return _valid_transfer(key, original, current)
+    except (KeyError, ValueError, TypeError, RuntimeError, AttributeError, IndexError):
+        # A damaged historical snapshot is not a proven port correspondence.
+        return False
+
+
+def _valid_transfer(key, original, current):
+    """Use the same port proof as inheritance before consulting a pre-edit choice."""
+    for record in (original, current):
+        owner = record.get("state") or {}
+        if (not owner.get("formula") or not owner.get("name") or not owner.get("parts")
+                or record.get("chosen") != list(combo_key(owner["parts"]))
+                or drawing_key(owner["formula"]) != record.get("drawing")):
+            return False
+    before, after = original["state"], current["state"]
+    left, right = before["formula"], after["formula"]
+    mapping = _history_mapping(dict(left, assignments={key: before["parts"]}),
+                               dict(right, assignments={key: after["parts"]}))
+    if not mapping:
+        return False
+    moved = _move_owner(before, {before["name"]: (left, after["name"], right, mapping)})
+    return _same_cut(after, moved)
 
 
 def inherit_teaching(db, revision, rules, updates, *, parent):
