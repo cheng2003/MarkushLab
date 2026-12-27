@@ -1,6 +1,8 @@
 import React, {useEffect, useRef, useState} from 'react'
 import {ArrowLeft, ArrowRight, Check, GitCompareArrows, LockKeyhole, ScanLine, Sparkles, X} from 'lucide-react'
 import {api} from '../../../services/api'
+import {previewRequest} from '../../../services/aiPreview'
+import BatchReview from '../../../components/BatchReview'
 import {Busy, Mol} from '../../../components/WorkbenchUi'
 import {BoundaryGuide, SelectionHints, useBoxSelection} from './CoreBoundary'
 import {IterationReview, TrialStats, TrialDetails, HistoryLocks} from './SeriesReview'
@@ -114,12 +116,15 @@ export function useRepresentatives(workspace,enabled) {
     if(!view||waiting||view.sign!==sign)return
     const ctl=new AbortController()
     tryRequest.current=ctl
-    setWaiting(useModel?'本机整批试算后请 AI 评议候选…':'正在核对整批取值与结构还原…')
+    const message=useModel?'本机整批试算后请 AI 评议候选…':'正在核对整批取值与结构还原…'
+    setWaiting(message)
     setError('')
     try {
-      const data=await api(base+'/try',{method:'POST',signal:ctl.signal,body:{
+      const data=await previewRequest(base+'/try',{
         ...payload,basis:view.basis,selected,lock,flexible,bridge:prefs.bridge||[],operation,use_model:useModel,...values,
-      }})
+      },ctl.signal,phase=>{
+        if(tryRequest.current===ctl&&!ctl.signal.aborted)setWaiting(phase||message)
+      })
       if(!ctl.signal.aborted)setResult({...data,sign,basis:view.basis,omit:values.omit||[],
         previous:operation==='extend'&&result?.sign===sign?{...result,previous:null}:null})
     } catch(e) {if(!ctl.signal.aborted)setError(e.message)}
@@ -280,11 +285,12 @@ function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
     {current&&<>
       <div className="rv-choice">
         {visible.map(o=><button key={o.id} aria-pressed={o===current} onClick={()=>choose(o.id)}>
-          {agent?.action===o.id?'★ ':''}{options.indexOf(o)+1} · {o.operation==='refine'?o.labels.join(' + '):codes[o.operation]} <b>{o.matched.length}/{total}</b>
+          {agent?.action===o.id?'★ ':''}{result.proposals.indexOf(o)+1} · {o.operation==='refine'?o.labels.join(' + '):codes[o.operation]} <b>{o.matched.length}/{total}</b>
         </button>)}
         {options.length>3&&<button onClick={()=>remember({all:!all})}>{all?'收起':'全部 '+options.length+' 项'}</button>}
       </div>
       <TrialStats current={current}/>
+      <BatchReview key={current.id} review={current.review}/>
       <div className="rv-pair">
         <div><small>{parent?'上一步':'基准分子'}</small>
           {parent?<Mol smiles={parent.group.core} xSites={parent.group.x_sites} alt="上一步通式"/>:

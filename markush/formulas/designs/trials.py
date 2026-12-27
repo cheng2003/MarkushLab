@@ -5,11 +5,13 @@ from time import monotonic
 
 from rdkit import Chem
 
+from markush.agents.ai_preview import checkpoint
 from markush.substituents.drawing import ownership
 from markush.revisions import structure_locks
 from markush.chemistry import atom_variable_positions, core_site_labels, molecule, validated_formula_smiles
 from .advice_types import BeforeSend, Chooser, VerifiedStep
 from .boundaries import boundaries
+from .candidate_review import review_candidates
 from .series import domain as _domain, continue_series
 from markush.formulas.selection import selection_candidate, split_selection
 from markush.substituents.matching.candidates import suggest_missing_site
@@ -341,6 +343,8 @@ def run_trial(
     history = constraints.get("history", {})
     locks = constraints.get("locks", [])
     read_only = constraints.get("read_only")
+    submitted = rows
+    evidence = {}
     invalid = [r["line"] for r in rows if r["problems"]]
     rows = [r for r in rows if not r["problems"]]
     anchor = view_key(rows, body.lines[0])
@@ -380,6 +384,7 @@ def run_trial(
             if removed & set(body.lock)
             else _pin(mol, body, positions, group)
         )
+        checkpoint()
         summary, auto, pending = evaluate(
             group, rows, unbound=not read_only, constraints=constraints, pins=pins
         )
@@ -449,6 +454,7 @@ def run_trial(
             option["next_moves"] = [a for a, _, _ in actions]
             for action, kept, xs in actions:
                 graph_moves[option["id"], action["id"]] = (kept, xs)
+        evidence[option["id"]] = auto
         proposals.append(option)
         if auto and pending and not positions and not parent:
             paths.append((option, auto, pending))
@@ -549,9 +555,11 @@ def run_trial(
             len(o["labels"]),
         )
     )
+    checkpoint()
     agent = choose(proposals) if proposals and choose is not None else None
     trace: list[VerifiedStep] = []
     for turn in range(body.rounds):
+        checkpoint()
         if not agent or not agent.get("next"):
             break
         parent = next(o for o in proposals if o["id"] == agent["action"])
@@ -610,6 +618,10 @@ def run_trial(
             break
         agent = reply
         agent["trace"] = trace
+    checkpoint()
+    review_candidates(
+        submitted, proposals, evidence, limited=limited or view.get("partial", False), read_only=read_only
+    )
     return dict(
         proposals=proposals,
         rejected=rejected,

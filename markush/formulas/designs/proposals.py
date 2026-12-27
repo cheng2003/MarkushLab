@@ -67,10 +67,15 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18, constrai
     # Preserve disabled-model warnings without preparing graph moves when the
     # capability is unavailable. Every request rechecks its own authorization.
     allow_moves = body.use_model and can_advise("representatives")
-
-    def advise(options: Sequence[RankingCandidate]) -> Advice:
-        return rank_proposals(options, before_send)
+    choose = None
+    if allow_moves:
+        from markush.agents.representative_advice import bounded_ranking
+        choose = bounded_ranking(rank_proposals, before_send, rounds=body.rounds)
+    elif body.use_model:
+        def disabled(_options):
+            return {"warning": "外部模型未启用。已保留本机试算。"}
+        choose = disabled
 
     return run_trial(rows, body, view, mols, maps, evaluate=evaluate,
-                     choose=advise if body.use_model else None, allow_moves=allow_moves,
+                     choose=choose, allow_moves=allow_moves,
                      before_send=before_send, budget=budget, constraints=constraints)

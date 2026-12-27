@@ -9,6 +9,7 @@ from markush.infrastructure.serialization import encode, fingerprint
 from markush.formulas.total_formula import propose_total_formula
 from .representatives import AlignmentInput, TrialInput, align, recommend, valid_rows
 from .proposals import experiment, evaluate
+from .candidate_review import grouped_review, review_candidates
 
 
 def geometry(group):
@@ -113,6 +114,19 @@ def _broad_alternative(candidates, seen, targets, best):
 
 
 def compare_designs(rows, candidates, progress, *, goal="balanced", extended=False, previous=None):
+    evidence = {}
+    output = _compare(rows, candidates, progress, goal=goal, extended=extended, previous=previous,
+                      evidence=evidence)
+    # Existing and resumed choices are read-only. Summaries describe this
+    # ordered input, never a prior run's position, search or draft state.
+    groups = [g for c in candidates for g in c["groups"]]
+    output["review"] = grouped_review(rows, groups)
+    options = ([output["existing"]] if "existing" in output else []) + output["options"]
+    review_candidates(rows, options, evidence, limited=output["limited"])
+    return output
+
+
+def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
     valid = valid_rows(rows)
     groups = [g for c in candidates for g in c["groups"]]
     structural = [g for g in groups if geometry(g)["variables"]]
@@ -140,7 +154,7 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
         seen.add(signature(groups[0]))
         if structural:
             # Having one group is not proof that each input has one assignment.
-            existing, _, _ = evaluate(_labels(groups[0]), valid)
+            existing, evidence[None], _ = evaluate(_labels(groups[0]), valid)
             existing["review_count"] = len(valid)-len(existing["matched"])
             existing["rank"] = rank_option({**existing, **geometry(groups[0]), "group": groups[0]}, len(valid))
             output["existing"] = existing
@@ -164,8 +178,9 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
                             and not _incomplete(old)), None)
             if summary is not None:
                 reused += 1
+        resolved = None
         if summary is None:
-            summary, _, _ = evaluate(formula, valid)
+            summary, resolved, _ = evaluate(formula, valid)
         ids = summary["matched"]
         verified = summary.get("verified", ids)
         if (witness and witness.get("verified") == len(valid) and not witness.get("missing")
@@ -174,6 +189,8 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
         if not verified and not summary["ambiguous"]:
             return
         identifier = fingerprint(encode(formula))[:16]
+        if resolved is not None:
+            evidence[identifier] = resolved
         option = {k: summary[k] for k in ("matched", "ambiguous", "unresolved")}
         option.update(verified=verified, equivalent=summary.get("equivalent", []),
                       fragments=summary.get("fragments"), review_count=len(valid)-len(ids))
@@ -270,6 +287,8 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
         if repeated is None or old["rank"] < repeated["rank"]:
             if repeated:
                 pool.remove(repeated)
+            # A reused summary has no raw term evidence from this evaluation.
+            evidence.pop(old["id"], None)
             pool.append({**old, "group": dict(old["group"])})
     pool.sort(key=lambda item: (item["rank"], item["id"]))
     if output["status"] != "equivalent":

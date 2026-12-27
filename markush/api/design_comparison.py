@@ -1,5 +1,7 @@
 """HTTP access, draft constraints and freshness checks for representative design."""
-from fastapi import Depends, HTTPException
+from contextlib import nullcontext
+
+from fastapi import Depends, HTTPException, Request
 from rdkit import rdBase
 
 from markush.formulas.designs.representatives import (
@@ -8,6 +10,7 @@ from markush.formulas.designs.representatives import (
     Atom as Atom, Line as Line, COLORS as COLORS, rdFMCS as rdFMCS, _matches as _matches,
 )
 from markush.infrastructure.serialization import decode
+from .formulas.previews import preview_user
 
 
 class Selection(AlignmentInput):
@@ -25,9 +28,10 @@ def install_compare(api, store, current, access, scoped):
     from markush.formulas.designs.proposals import experiment
     base = "/api/projects/{project}/batches/{batch}/representatives"
 
-    def source(project, batch, user, body=None, *, constraints=None):
-        with store.connection() as db:
-            db.execute("BEGIN")
+    def source(project, batch, user, body=None, *, constraints=None, connection=None):
+        with (store.connection() if connection is None else nullcontext(connection)) as db:
+            if connection is None:
+                db.execute("BEGIN")
             state = access(db, project, user)
             if state["batch_id"] != batch or (body and body.expected_head != state["head_id"]):
                 raise HTTPException(409, "批次或当前版本已更新，请重新对齐。")
@@ -70,14 +74,43 @@ def install_compare(api, store, current, access, scoped):
             return align(rows, body)[0]
 
     @api.post(base+"/try")
-    def preview(project: str, batch: str, body: Experiment, user=Depends(current)):
-        constraints = {}
-        rows = source(project, batch, user, body, constraints=constraints)
+    def preview(request: Request, project: str, batch: str, body: Experiment, user=Depends(preview_user(current))):
+        from markush.agents import ai_preview
+        from markush.agents.model_policy import delivery_scope
+        from markush.formulas.designs import proposals
+        from markush.projects.access import live_user, stable_read
+        from markush.storage import digest, now
+
+        session = digest(request.cookies.get(request.app.state.session_cookie, "").encode())
+        authorized = body.use_model and proposals.can_advise("representatives")
+
+        def read(db):
+            if not user.get("local_preview") and not db.execute(
+                "SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?",
+                (session, user["id"], now()),
+            ).fetchone():
+                raise HTTPException(401, "会话已过期，请重新登录。")
+            state = {}
+            current_rows = source(project, batch, live_user(db, user["id"]), body, constraints=state, connection=db)
+            return current_rows, state
+
+        rows, constraints = stable_read(store, read)
+
+        def fresh(*, model=True):
+            if ai_preview.stop_before_turn():
+                raise ai_preview.PreviewCancelled()
+            if stable_read(store, read) != (rows, constraints):
+                raise HTTPException(409, "试算依据已更新，请重新对齐。")
+            if model and not (authorized and proposals.can_advise("representatives")):
+                raise HTTPException(409, "代表分子评议授权已更新，请重新试算。")
+            ai_preview.checkpoint()
+            return True
+
         with rdBase.BlockLogs():
             view, mols, maps = align(rows, body, False)
             if body.basis != view["basis"]:
                 raise HTTPException(409, "选区依据已改变，请重新对齐后再试算。")
-            result = experiment(rows, body, view, mols, maps, lambda: bool(source(project, batch, user, body)),
-                                constraints=constraints)
-            source(project, batch, user, body)
-            return result
+            with (delivery_scope(fresh) if authorized else nullcontext()):
+                result = experiment(rows, body, view, mols, maps, fresh, constraints=constraints)
+                fresh(model=authorized)
+                return result

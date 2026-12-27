@@ -26,6 +26,7 @@ POLICIES = MappingProxyType(
         "lesson": Policy(3, 75, 28, brief=True),
         "network": Policy(2, 70, 32, brief=True),
         "advice": Policy(2, 90, 45),
+        "representatives": Policy(3, 90, 45),
         "chain": Policy(3, 75, 30, 5, brief=True),
         "layout": Policy(2, 240, 240),
     }

@@ -1,10 +1,30 @@
 """Bind anonymized model suggestions to the IDs and moves of one verified trial."""
 
 from collections.abc import Sequence
+from time import monotonic
 
 from markush.formulas.designs.advice_types import Advice, BeforeSend, RankingCandidate, Recommendation
 from markush.infrastructure.serialization import encode
+from .coordinator import Task
+from .model_policy import deadline_scope
 from .providers import workbuddy_sdk
+
+
+def bounded_ranking(rank, before_send, *, rounds, clock=monotonic):
+    """All optional turns and their format corrections share one request lifetime."""
+    task = Task("representatives", before_send, clock=clock)
+    stopped = "当前建议已停止，已保留本机试算。"
+
+    def choose(options):
+        if task.attempts >= rounds or not task.start():
+            return {"warning": stopped}
+        with deadline_scope(task.deadline):
+            result = rank(options, task.current)
+        if not task.current():
+            return {"warning": stopped}
+        return result
+
+    return choose
 
 
 def rank_proposals(

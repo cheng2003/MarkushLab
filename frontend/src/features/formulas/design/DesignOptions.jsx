@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from 'react'
 import {ArrowRight, GitCompareArrows, PencilLine} from 'lucide-react'
 import {Busy, Modal, Mol} from '../../../components/WorkbenchUi'
+import BatchReview from '../../../components/BatchReview'
 import {formulaStatus,pending,poll,requestFormula,readFormula} from '../../../services/workspaceRequests'
 import {DesignTargets} from './DesignTargets'
 import {compareDesigns} from './designGoals'
@@ -250,6 +251,7 @@ export function AutoTools({workspace,showGroupSelect,groups,index,setIndex,drawi
         {!version&&view&&<button className="button primary" disabled={busy} onClick={()=>setConfirm(design.id)}>核对整套分组</button>}
       </>}
       {choice&&<DrawingCounts key={choice.id} choice={choice} choices={choices}/>}
+      <BatchReview key={design.id+':'+(single?choice?.id:'series')} review={single?choice?.review:shelf?.review}/>
       {choice?.fragments?.rows>0&&<small>
         已确定归属的 {choice.fragments.rows} 条中，按位置需列 {choice.fragments.distinct} 种含重原子的完整片段，
         其中 {choice.fragments.multi_end} 种有多个连接端。最大片段含 {choice.fragments.largest} 个重原子。

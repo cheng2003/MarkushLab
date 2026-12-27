@@ -11,6 +11,27 @@ export default function BatchReview({ review }) {
     <details className="drawing-review" aria-label="本机分组核对">
       <summary>本机分组核对 · {message}</summary>
       {review.focus && <p>{review.focus}</p>}
+      {review.comparison && (
+        <div>
+          <p>对照{review.comparison.reference}。这里只比较已有取值，清单外组合请在保存预览中核对。</p>
+          {[
+            ['gained', '新增匹配'],
+            ['lost', '失去匹配'],
+            ['changed', '原有取值有变'],
+            ['unverified', '取值尚未对照'],
+          ].map(([key, label]) => {
+            const ids = review.comparison[key]
+            return ids.length ? (
+              <details key={key}>
+                <summary>
+                  {label} · {ids.length} 条
+                </summary>
+                <p>{ids.join('、')}</p>
+              </details>
+            ) : null
+          })}
+        </div>
+      )}
       {review.groups.map((group) => (
         <details key={group.kind}>
           <summary>
