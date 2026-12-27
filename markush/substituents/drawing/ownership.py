@@ -31,6 +31,11 @@ def for_drawing(history, signature):
     return scoped
 
 
+def reusable_example(item):
+    """Keep legacy explicit lessons, never promote a batch or an ordinary confirmation."""
+    return bool(item.get("chosen") and not item.get("batch_source") and not item.get("manual_confirmation"))
+
+
 def history_protection(group, history):
     """Return protected and reusable taught rows for this group only, before hard locks."""
     if not history:
@@ -42,7 +47,7 @@ def history_protection(group, history):
         for key in protected
         if not scoped[key]["excluded"]
         and scoped[key]["chosen"]
-        and not history[key].get("batch_source")
+        and reusable_example(history[key])
         and scoped[key]["chosen"] == list(combo_key(group["assignments"][key]))
     }
     return protected, taught
@@ -69,7 +74,70 @@ def same_formula(left, right):
     return not isinstance(mapping, LinkedMapping) or all(n == m for n, m in mapping.ports.items())
 
 
-def matching_assignments(formula, groups, context):
+def _ring_sources(row, group, parts, pairs):
+    """Prove the actual exterior and each ordered anchor in the original input."""
+    from markush.revisions.mutations import term_key
+    from markush.substituents.matching.site_equivalence import preview_terms
+
+    required = {tuple(f"R{n}" for n in pair) for pair in pairs}
+    sources = {}
+    for term in preview_terms(row, group, parts):
+        slots = tuple(term["slots"])
+        if slots not in required:
+            continue
+        ordered = term.get("attachment_by_slot") or {}
+        if (slots in sources or term.get("alignment") != "unique" or set(ordered) != set(slots)
+                or not term.get("atom_indices") or not term.get("bond_indices")
+                or len(set(ordered.values())) != 2 or set(ordered.values()) != set(term.get("attachment_atoms", ()))):
+            return None
+        sources[slots] = term_key(term["term"]), term["atom_indices"], term["bond_indices"], ordered
+    return sources if sources.keys() == required else None
+
+
+def matching_assignments(formula, groups, context, *, records=()):
+    """Use saved values only to rank verified choices, never as new candidates."""
+    from collections import Counter
+    from markush.chemistry import identity, molecule
+    from markush.substituents.matching.adjacent_rings import has_reversible_ports
+    from markush.substituents.matching.site_equivalence import exchange_targets, preview_terms
+
+    previous = _sibling_assignments(formula, groups, context)
+    if not records or not groups or not has_reversible_ports(formula, molecule(formula["core"])):
+        return previous
+    signature = drawing_key(formula)
+    protected = set(context.get("protected", ()))
+    rows = {r["id"]: r for r in records if not r["problems"] and r["id"] not in protected}
+    owners = Counter(key for group in groups for key in group["assignments"])
+    for group in groups:
+        if not eligible(group) or drawing_key(group) != signature:
+            continue
+        for key, parts in group["assignments"].items():
+            if key not in rows:
+                continue
+            row = rows[key]
+            source = molecule(row.get("raw"))
+            if (not parts or group.get("pins") or owners[key] != 1 or key in group.get("partial_evidence", {})
+                    or source is None or identity(source) != row["key"]):
+                previous[key] = None
+                continue
+            # A labelled symmetric graph can have several unlabelled site maps.
+            # Compare the two actual projections instead of guessing a permutation
+            # or copying the old fragment into the trial.
+            pairs = exchange_targets(group, parts, maps=[], include_closures=True)
+            if not pairs:
+                # Independent groups and a ring identical under reversal have
+                # no direction to prefer. A broken old cut still needs review.
+                if not preview_terms(row, group, parts):
+                    previous[key] = None
+                continue
+            previous[key] = None
+            before = _ring_sources(row, group, parts, pairs)
+            if before and before == _ring_sources(row, formula, combo_key(parts), pairs):
+                previous[key] = parts
+    return previous
+
+
+def _sibling_assignments(formula, groups, context):
     """A row must have a unique source, even when several groups share its formula."""
     from markush.substituents.matching.site_equivalence import free_permutations
 

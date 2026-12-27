@@ -23,7 +23,7 @@ def review_basis(db, project, revision, row, records, rules, checked):
     """Attach only decisions and history that still apply to this drawing and assignment."""
     checked = checked_with_evidence(db, project, revision, rules, checked, records)
     history = history_for(db, revision)
-    origins = {}
+    origins, confirmations = {}, {}
     for group in rules["groups"]:
         if not history or not linked_r_layout(molecule(group["core"])):
             continue
@@ -31,9 +31,11 @@ def review_basis(db, project, revision, row, records, rules, checked):
         for key, parts in group["assignments"].items():
             prior = history.get(key, {})
             if prior.get("drawing") == signature and prior.get("chosen") == list(combo_key(parts)):
+                if prior.get("manual_confirmation"):
+                    confirmations[group["name"], key] = prior["manual_confirmation"]
                 source = prior.get("batch_source")
                 origins[group["name"], key] = ("按位置批选" if source == "按位置批选" else
                                                "批量应用" if source else "人工选择")
     checked = dict(checked, stereo_preference=stereo_preference(db, project, row["batch_id"]),
-                   source_revision=revision, source_origins=origins)
+                   source_revision=revision, source_origins=origins, source_confirmations=confirmations)
     return records, rules, checked, decisions_for(db, revision)

@@ -98,6 +98,8 @@ try {
     meta.send_ms=Date.now()-started
     stage('waiting')
     const models = new Set()
+    // Each send owns its own result. Never publish before this iterator completes.
+    let finished = false
     let result
     for await (const event of (chain ? session.stream() : session)) {
       const elapsed = Date.now()-started
@@ -110,7 +112,11 @@ try {
         models.add(event.message.model)
         meta.assistant_ms ??= elapsed
       }
-      if (event.type==='result' && !event.is_error && event.subtype==='success') {
+      if (event.type==='error') throw new Error()
+      if (event.type==='result') {
+        if (finished || event.is_error || event.subtype!=='success' || event.errors?.length ||
+            models.size!==1 || !models.has(model)) throw new Error()
+        finished = true
         result=event.result
         if (Number.isFinite(event.duration_api_ms)) meta.api_ms=event.duration_api_ms
         if (event.usage) meta.usage=Object.fromEntries(Object.entries(event.usage).filter(([,v])=>Number.isFinite(v)))

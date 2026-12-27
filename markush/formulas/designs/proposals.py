@@ -43,7 +43,7 @@ def evaluate(group, rows, *, unbound=True, constraints=None, pins=None):
         history = context.get("history", {})
         protected = ownership.for_drawing(history, drawing_key(group))
         protected.update(dict.fromkeys(context.get("protected", ())))
-        preferred = (ownership.matching_assignments(group, previous["groups"], context)
+        preferred = (ownership.matching_assignments(group, previous["groups"], context, records=rows)
                      if previous else None)
         bound = dict(group, pins=pins) if pins else group
         search = port_search(bound, protected=protected, preferred=preferred)

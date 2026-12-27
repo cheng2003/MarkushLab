@@ -235,7 +235,7 @@ def _plans(batch, previous, records, prior, history, decisions, trial, body, bas
         # whole-document validation and history path as an explicit manual pick.
         family = _family([(key, label, assignments)])
         choice = DrawingChoice(family=family["key"], option=family["options"][0]["key"], ids=family["ids"])
-        request = regular.model_copy(update={"selections":[choice]})
+        request = regular.model_copy(update={"selections":[choice], "learned_ids":choice.ids})
         menu = {**trial, "auto":{}, "auto_ids":[], "families":[family]}
         try:
             plan = make_plan(batch, previous, records, prior, history, menu, request)

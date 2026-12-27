@@ -187,8 +187,9 @@ def inherit_teaching(db, revision, rules, updates, *, parent):
                     drawing = drawing_key(state["formula"])
                 entry.update(drawing=drawing,
                              chosen=list(combo_key(state["parts"])), before=_move_owner(item["before"], moves))
-                if item.get("batch_source"):
-                    entry["batch_source"] = item["batch_source"]
+                for field in ("batch_source", "manual_confirmation"):
+                    if item.get(field):
+                        entry[field] = item[field]
             if entry.get("excluded_drawings") or entry.get("chosen"):
                 decisions[key] = entry
     for key, item in (updates or {}).items():
@@ -197,8 +198,16 @@ def inherit_teaching(db, revision, rules, updates, *, parent):
         elif item != decisions.get(key):
             old = decisions.get(key, {})
             same_lesson = item.get("chosen") and all(old.get(k) == item.get(k) for k in ("drawing","chosen","before"))
-            decisions[key] = dict(item, state=assignment_owner(owners[key], key),
-                                  source=old["source"] if same_lesson else revision, context=context)
+            entry = dict(item, state=assignment_owner(owners[key], key),
+                         source=old["source"] if same_lesson else revision, context=context)
+            # Stamp the action only when a real revision is committed. A plain
+            # replay keeps both the previous action and the assignment's origin.
+            if entry.pop("confirm_manual", False):
+                entry["manual_confirmation"] = dict(
+                    revision=revision, same_value=bool(same_lesson), assignment_revision=entry["source"])
+            elif same_lesson and old.get("manual_confirmation"):
+                entry["manual_confirmation"] = old["manual_confirmation"]
+            decisions[key] = entry
     if decisions:
         db.execute("INSERT INTO stage1_drawing_history VALUES (?,?)",(revision, encode(decisions)))
 
@@ -249,6 +258,14 @@ def _reference_hints(group, auto, families, history):
                     option.setdefault("reference_ids", {})[key] = sorted(refs)
 
 
+def _shared_anchor_ports(core):
+    """Distinct terminal slots at one atom can close a ring even with nonexchangeable labels."""
+    return any(atom.GetAtomicNum() and len({
+        n.GetAtomMapNum() for n in atom.GetNeighbors()
+        if not n.GetAtomicNum() and n.GetDegree() == 1 and n.GetAtomMapNum()
+    }) >= 2 for atom in core.GetAtoms())
+
+
 def catalog_version(formula):
     """Keep previous jobs outside the changed candidate domains usable."""
     from markush.formulas.network_check import inspect_network
@@ -261,9 +278,11 @@ def catalog_version(formula):
     version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
     core = molecule(formula.get("core"))
     from markush.substituents.matching.site_equivalence import free_permutations
-    from markush.substituents.matching.adjacent_rings import has_adjacent_ports
+    from markush.substituents.matching.adjacent_rings import has_adjacent_ports, has_reversible_ports
     if core and has_adjacent_ports(core):
-        version = f"{version}.adjacent1"
+        version = f"{version}.adjacent2" if has_reversible_ports(formula, core) else f"{version}.adjacent1"
+    if core and _shared_anchor_ports(core):
+        version = f"{version}.shared1"
     if core and free_permutations(formula):
         version = f"{version}.ports9"
     if core and atom_variable_count(formula) and multi_anchor_ports(core):
@@ -452,8 +471,18 @@ def batch_sources(trial, body):
     return sources
 
 
+def check_manual_ids(body, selected, sources):
+    """The optional event list attributes existing picks. It never authorizes a pick."""
+    ids = set(body.manual_ids)
+    if (len(ids) != len(body.manual_ids) or ids.intersection(sources)
+            or ids.intersection(body.excluded_ids) or ids.intersection(body.undo_ids)
+            or ids.intersection(getattr(body, "held_ids", ()))
+            or any(not selected.get(key) for key in ids)):
+        raise Stage1Conflict("人工确认须对应本次单独选择，不能重复或与批选、暂缓及例外混用。")
+
+
 def resolve_choices(trial, body, *, allow_empty=False):
-    batch_sources(trial, body)
+    sources = batch_sources(trial, body)
     options = {(f["key"],o["key"]):o["assignments"] for f in trial["families"] for o in f["options"]}
     available = set(trial["auto"]) | {k for f in trial["families"] for k in f["ids"]}
     undo = set(body.undo_ids)
@@ -470,6 +499,7 @@ def resolve_choices(trial, body, *, allow_empty=False):
             if key not in pool or key in manual or key in excluded or key in undo:
                 raise Stage1Conflict("同一编号只能采用本类的一种有效拆分方式，不能同时排除或撤回。")
             manual[key] = pool[key]
+    check_manual_ids(body, manual, sources)
     if body.lock and not manual:
         raise Stage1Conflict("请选择需要锁定的人工拆分设置。")
     applied = {k:v for k,v in trial["auto"].items() if k not in excluded}
@@ -546,7 +576,7 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
     if body.scope_option:
         if trial.get("positions"):
             raise Stage1Conflict("可变位点请按实际命中的连接图核对范围。")
-        if body.batches or body.learned_ids or body.fragment_picks or body.position_pick:
+        if body.batches or body.learned_ids or body.manual_ids or body.fragment_picks or body.position_pick:
             raise Stage1Conflict("整批切法不能与另一种范围方案同时采用。")
         from .alternatives import scope_plan
         return scope_plan(batch, previous, records, prior, history, decisions, trial, body)
@@ -567,7 +597,18 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
                 raise Stage1Conflict("有取值未能按编号还原，不能应用该方案。")
     groups = _merge(previous, formula, applied, undo, history,targets=targets)
     sources = batch_sources(trial, body)
-    reason = f"整批手绘拆分，采用 {len(applied)} 条，人工选择 {len(manual)-len(sources)} 条，排除 {len(excluded)} 条，撤回 {len(undo)} 条"
+    confirmed = set(body.manual_ids)
+    carried = {k for k in manual.keys() - sources.keys() - confirmed
+               if history.get(k, {}).get("drawing") == signature
+               and history[k].get("chosen") == list(combo_key(manual[k]))}
+    # Presence distinguishes a current client (including restored choices with
+    # no evidence of a click) from legacy requests that predate this field.
+    unknown = manual.keys() - sources.keys() - confirmed - carried
+    if "manual_ids" in body.model_fields_set and unknown:
+        raise Stage1Conflict("无法核实以下选择的来源，请重新单独选择或批选：" + "、".join(sorted(unknown)))
+    reason = f"整批手绘拆分，采用 {len(applied)} 条，人工选择 {len(manual)-len(sources)-len(carried)} 条，排除 {len(excluded)} 条，撤回 {len(undo)} 条"
+    if carried:
+        reason += f"，沿用原选择 {len(carried)} 条"
     if sources:
         reason += f"，按整批切法选择 {len(sources)} 条"
     if released:
@@ -609,6 +650,8 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
                  ids=[key for key in g["assignments"] if key in applied])
             for g in groups if g.get("attachment") and applied.keys() & g["assignments"].keys()]
         summary["requires_confirmation"] = True
+    if confirmed:
+        summary["drawing_summary"]["manual_ids"] = list(body.manual_ids)
     if sources:
         summary["drawing_summary"]["batch_sources"] = sources
     if body.fragment_picks:
@@ -653,6 +696,8 @@ def make_plan(batch, previous, records, prior, history, trial, body, *, decision
             before = (old["before"] if old.get("chosen") and old["drawing"] == signature
                       else assignment_owner(owners[key], key))
             item = dict(drawing=signature, chosen=list(combo_key(applied[key])), before=before)
+        if key in confirmed:
+            item["confirm_manual"] = True
         if key in sources:
             item["batch_source"] = sources[key]
         elif (old.get("batch_source") and item.get("chosen") == old.get("chosen")

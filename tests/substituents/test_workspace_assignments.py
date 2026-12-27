@@ -1,9 +1,14 @@
 """Synthetic pending assignments must survive saving and partial confirmation."""
 import json
 
+import pytest
+
 from tests.support.workspace_review import apply, save_first
-from tests.support.workspace_v2 import lab, post
+from tests.support import workspace_v2
+from tests.support.workspace_v2 import post
 from tests.support.workspace_assignments import setup
+
+lab = workspace_v2.lab
 
 
 def test_compare_partial_confirm_reopen_and_lock(lab):
@@ -246,3 +251,45 @@ def test_restore_original_pending_counts_and_unlocked_rows(lab):
     restored_base = root+"/revisions/"+restored["revision_id"]
     assert client.get(restored_base+"/workspace/variables").json()["counts"]["ambiguous"] == 2
     assert len(post(client, restored_base+"/workspace/assignments", json=target)["choices"]) == 2
+
+
+def _check_review_choice(client, root, rev, selected, followers):
+    from markush.substituents.drawing.catalog import history_for, history_protection
+
+    with client.app.state.store.connection() as db:
+        history = history_for(db, rev)
+    rules = client.get(root + "/revisions/" + rev).json()["revision"]["data"]
+    assert history[selected]["manual_confirmation"]["revision"] == rev
+    for key in followers:
+        assert history[key]["batch_source"] and not history[key].get("manual_confirmation")
+    for group in rules["groups"]:
+        protected, taught = history_protection(group, history)
+        keys = {selected, *followers}.intersection(group["assignments"])
+        assert keys <= protected and not keys.intersection(taught)
+
+
+def test_pending_assignment_confirmation_is_not_a_reusable_example(lab):
+    client, root, _ = lab
+    base, target = setup(client, root)
+    url = base + "/workspace/assignments"
+    first = post(client, url, json=target)["choices"][0]
+    lines = [r["line"] for r in first["rows"]]
+    preview = post(client, url + "/preview", json=dict(**target, action=first["id"], lines=lines))
+    assert preview["strict"]["drawing_summary"]["batch_sources"] == {"04": "按核对页同类归属批量调整"}
+    _check_review_choice(client, root, apply(client, base, preview), "03", ["04"])
+
+
+@pytest.mark.parametrize("scope", ["one", "identical", "group", "all"])
+def test_cut_preview_confirmations_protect_but_do_not_teach(lab, scope):
+    client, root, _ = lab
+    base = save_first(client, root)
+    target = dict(line=2, group="手绘通式 1", slot="R1")
+    url = base + "/workspace/cuts"
+    option = post(client, url, json=target)["choices"][0]
+    preview = post(client, url + "/preview", json=dict(**target, bond=option["bond"], scope=scope))
+    changed = [row["id"] for row in preview["changes"]]
+    if scope in {"identical", "one"}:
+        assert changed == (["001", "002"] if scope == "identical" else ["001"])
+    else:
+        assert {"001", "002"} <= set(changed)
+    _check_review_choice(client, root, apply(client, base, preview), "001", set(changed) - {"001"})

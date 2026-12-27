@@ -63,6 +63,22 @@ def symmetric_pair(group, core, pair):
     return Chem.MolToSmiles(core, isomericSmiles=True) == Chem.MolToSmiles(other, isomericSmiles=True)
 
 
+def has_reversible_ports(group, core):
+    """Recognize a possible reversal even if the old assignment is incomplete."""
+    by_root = {}
+    for site, port in _ports(core).items():
+        root = port.GetNeighbors()[0]
+        if root.GetDegree() <= 3:
+            by_root.setdefault(root.GetIdx(), []).append(site)
+    for bond in core.GetBonds():
+        a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        for left in by_root.get(a, ()):
+            for right in by_root.get(b, ()):
+                if symmetric_pair(group, core, ((left, a), (right, b))):
+                    return True
+    return False
+
+
 def source_product(group, checked, identifier, expected):
     """Replay the exact saved atom ordering before applying row-specific tetrahedra."""
     product = rebuild_molecule(group["core"], group["assignments"][identifier],

@@ -28,7 +28,9 @@ function Plan({plan,index,line,onChoose}) {
     <b>切法 {index+1} · {ids.length} 次{sharedOrigin&&' · '+sharedOrigin}</b>
     <small>切口 {plan.id.slice(0,8)} · 代表编号 {ids[0]}</small>
     <div className="fe-ids">编号 {sources.map(s=>{
-      const note=[s.locked?'锁定':'',!sharedOrigin&&s.origin,s.centers].filter(Boolean).join(' · ')
+      const confirmation=s.manual_confirmation&&((s.confirmed_here?'本版人工确认':'此前人工确认')+
+        (s.manual_confirmation.same_value?'，同值重选':''))
+      const note=[s.locked?'锁定':'',!sharedOrigin&&s.origin,confirmation,s.centers].filter(Boolean).join(' · ')
       const label=s.id+(note?'（'+note+'）':'')
       return onChoose?<button key={s.line} type="button" className="text-button" aria-current={s.line===line}
         onClick={()=>onChoose(s)}>{label}</button>:<span key={s.line}>{label}</span>

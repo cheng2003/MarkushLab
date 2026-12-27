@@ -78,7 +78,7 @@ def _figure_sources(selected, fragments):
 
 def _row_notes(rows, selected, lines):
     pending, directions = [], {}
-    joint = {column["key"] for column in selected if column.get("joint")}
+    joint = [column["key"] for column in selected if column.get("joint")]
     for row in rows:
         if row["line"] not in lines:
             continue
@@ -92,12 +92,16 @@ def _row_notes(rows, selected, lines):
                 if not cell.get("orientation"):
                     continue
                 ring = cell["orientation"]["ring"]
+                if ring.get("kind") != "adjacent":
+                    if note := cell.get("port_note"):
+                        directions.setdefault((key, cell["id"]), []).append((row["id"], note, False))
+                    continue
                 labels = {end["slot"]: end["label"] for end in ring["outside"]}
                 ends = "、".join(
                     f"{labels.get(slot, slot)} → 原子 {cell['attachment_by_slot'][slot] + 1}"
                     for slot in ring["slots"]
                 )
-                directions.setdefault((key, cell["id"]), []).append((row["id"], ends))
+                directions.setdefault((key, cell["id"]), []).append((row["id"], ends, True))
     return pending_count(rows), pending, directions
 
 
@@ -138,8 +142,11 @@ def _document(selected, notes, renderer, figures, *, actual=False, centers=(), s
         if any((column["key"], item["id"]) in directions for item in column["values"]):
             doc.add_paragraph("以下原子序号按导入结构从 1 开始。")
         for i, item in enumerate(column["values"], 1):
-            for identifier, ends in directions.get((column["key"], item["id"]), ()):
-                doc.add_paragraph(f"第 {i} 项 · 编号 {identifier} 相对代表图反向，实际连接 {ends}。")
+            for identifier, ends, reversed_pair in directions.get((column["key"], item["id"]), ()):
+                if reversed_pair:
+                    doc.add_paragraph(f"第 {i} 项 · 编号 {identifier} 相对代表图反向，实际连接 {ends}。")
+                else:
+                    doc.add_paragraph(f"编号 {identifier} · 第 {i} 项，{ends}。")
         if actual:
             paragraph = doc.add_paragraph()
             for i, item in enumerate(column["values"]):

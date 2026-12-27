@@ -29,7 +29,7 @@ def _term_on(item):
     return item.GetProp(ASSIGNMENT_TERM) if item.HasProp(ASSIGNMENT_TERM) else None
 
 
-def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints=None):
+def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints=None, fragment_ends=None):
     """Project each reconstructed fragment onto atom and bond indices in the source SMILES."""
     # Remember the heavy atom adjacent to a labeled hydrogen before removing H.
     hydrogen_anchors = {}
@@ -83,6 +83,19 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints
             endpoints[term] = ({f"R{slot}": i for (slot, _), i in zip(pair, next(iter(positions)))}
                                if len(positions) == 1 else None)
     atom_terms = [_term_on(atom) for atom in query.GetAtoms()]
+    if fragment_ends is not None:
+        # Two ports can share a scaffold atom. Only name their fragment-side
+        # neighbours if every isomorphism agrees, before deduplicating ownership.
+        for atom in query.GetAtoms():
+            if not atom.HasProp("_fragment_ports"):
+                continue
+            ports = json.loads(atom.GetProp("_fragment_ports"))
+            if len(ports) != 1:
+                continue
+            idx = atom.GetIdx()
+            positions = {match[idx] for match in matches}
+            if len(positions) == 1:
+                fragment_ends.setdefault(atom_terms[idx], {})[f"R{ports[0]}"] = positions.pop()
     query_indices = {atom.GetIntProp("_trace_index"): atom.GetIdx() for atom in query.GetAtoms()}
     projections = {}
     joint_views = []
@@ -274,10 +287,12 @@ def _trace_assignment(record, group, *, rebuild_evidence=None):
     result = {"group": group["name"], "core": group["core"], "terms": terms, "missing_sites": missing_sites}
     if nested:
         result["sub_definitions"] = nested
+    fragment_ends = {} if any(len(t["slots"]) == 2 and not LINKED_R_VALUE.fullmatch(t["term"])
+                              for t in terms) else None
     try:
         product = rebuild_molecule(group["core"], parts, x_sites=atom_variable_count(group),
                                    atom_choices=group.get("atom_choices"), trace=True, input_key=record["key"],
-                                   evidence=rebuild_evidence)
+                                   evidence=rebuild_evidence, trace_ports=fragment_ends is not None)
     except ValueError as error:
         return {**result, "status": "rebuild_failed", "reason": str(error)}
     if identity(product) != record["key"]:
@@ -293,7 +308,7 @@ def _trace_assignment(record, group, *, rebuild_evidence=None):
                 endpoints[entry["term"]] = pair
     projections, alignment = _take_ownership(
         product, record.get("raw") or record["key"], equivalent_terms=equivalent_terms if allow_swaps else None,
-        endpoints=endpoints)
+        endpoints=endpoints, fragment_ends=fragment_ends)
     for entry in terms:
         if entry["kind"] == "absent":
             entry["alignment"] = "not_applicable"
@@ -302,6 +317,12 @@ def _trace_assignment(record, group, *, rebuild_evidence=None):
         if entry["alignment"] == "unique" and (mapped := endpoints.get(entry["term"])):
             if set(mapped.values()) == set(entry["attachment_atoms"]):
                 entry["attachment_by_slot"] = mapped
+        if (entry["alignment"] == "unique" and len(entry["slots"]) == 2
+                and len(entry["attachment_atoms"]) == 1 and not LINKED_R_VALUE.fullmatch(entry["term"])):
+            entry["attachment_by_slot"] = dict.fromkeys(entry["slots"], entry["attachment_atoms"][0])
+            ends = (fragment_ends or {}).get(entry["term"], {})
+            if set(ends) == set(entry["slots"]) and len(set(ends.values())) == 2:
+                entry["fragment_by_slot"] = ends
         if entry["term"] in equivalent_terms and entry["alignment"] == "ambiguous":
             reason = "symmetric_hydrogen" if entry["kind"] == "hydrogen" else "local_branch"
             entry.update(alignment="equivalent", equivalence_reason=reason)

@@ -29,6 +29,9 @@ test('多切口示范两条，整批核验、撤销、暂存与确认保存',asy
   }
   await demonstrate('M000',8)
   await demonstrate('M048',12)
+  await expect(panel.locator('summary').first()).not.toContainText('已示范')
+  await dialog.getByLabel('将 M000 作为示范').check()
+  await dialog.getByLabel('将 M048 作为示范').check()
   await expect(panel.locator('summary').first()).toContainText('已示范 2 条')
   await panel.locator('summary').first().click()
   await panel.scrollIntoViewIfNeeded()
@@ -119,6 +122,7 @@ test('文字要求与歧义、改写后清空旧建议、手选覆盖后撤销',
   await expect(dialog).toContainText('按规则已填 4 条')
   await button(dialog,'撤销批填，保留手选').click()
   await expect(dialog.locator('.drawing-totals')).toContainText('本图已选 1 / 6 条')
+  await dialog.getByRole('checkbox',{name:/将 K\d 作为示范/}).check()
   await expect(panel.locator('summary').first()).toContainText('已示范 1 条')
   expect(await head()).toBeNull()
   expect(issues).toEqual([])

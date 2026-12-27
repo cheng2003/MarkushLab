@@ -115,14 +115,20 @@ def _adds_manual_confirmation(before: dict, after: dict) -> bool:
     for name in ("DrawingPreview", "DrawingScratch", "DrawingComparison", "DrawingLesson"):
         model = schemas.get(name, {})
         properties = model.get("properties")
-        if not isinstance(properties, dict) or "manual_ids" in properties or "manual_ids" in model.get("required", []):
+        if not isinstance(properties, dict):
             return False
-        properties["manual_ids"] = {
-            "type": "array",
-            "items": {"type": "string"},
-            "maxItems": 1000,
-            "title": "Manual Ids",
-        }
+        additions = {"manual_ids": "Manual Ids"}
+        if name == "DrawingScratch":
+            additions["suspended_manual_ids"] = "Suspended Manual Ids"
+        for key, title in additions.items():
+            if key in properties or key in model.get("required", []):
+                return False
+            properties[key] = {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": 1000,
+                "title": title,
+            }
     return after == expected
 
 

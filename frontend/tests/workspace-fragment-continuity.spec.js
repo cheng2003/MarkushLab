@@ -257,6 +257,18 @@ for (const mode of ['held', 'locked', 'manual'])
             .then((rows) => rows.join(' ')),
         )
         .toContain('暂缓仅本轮有效')
+    if (mode === 'held') {
+      const draft = at(p, 'draft')
+      await click(p, '暂存并退出')
+      const response = await draft
+      expect(response.ok()).toBeTruthy()
+      expect(response.request().postDataJSON().individual).toContainEqual(['012', ''])
+      await expect(panel).toHaveCount(0)
+      await p.reload()
+      await click(p, /^继续核对暂存的拆分/)
+      await expect(panel.locator('.fc-impact')).toContainText('可用 11 条')
+      await expect(p.locator('.drawing-totals')).toContainText('暂不采用 1 条')
+    }
     await pick(mode === 'manual' ? 1 : 2)
     await expect(panel).toContainText('已填入 11 条')
     await click(panel, '撤销上次片段选择')
@@ -311,6 +323,11 @@ for (const mode of ['held', 'locked', 'manual'])
     if (mode === 'held') {
       const again = await edit()
       expect(again.fragments[0].rows.find((row) => row.id === '012').state).toBe('previous')
+      await expect(p.locator('.drawing-totals')).not.toContainText('暂不采用')
+      await single('012', 'opposite')
+      const changed = await check()
+      expect(ids(changed.body)).toContain('012')
+      expect(changed.body.lock).toBeFalsy()
     }
     expect(issues).toEqual([])
   })
@@ -354,6 +371,7 @@ test('原位置批选同值重选与异值改选的来源分开说明', async ({
   expect.soft(await d.locator('p').filter({ hasText: '012' }).innerText()).toContain('同值重选')
   const { body: next } = await check()
   const option = (b, id) => b.selections.find((s) => s.ids.includes(id)).option
+  expect.soft(next.manual_ids?.slice().sort()).toEqual(['001', '012'])
   expect(option(first, '012')).toBe(option(next, '012'))
   expect(option(first, '001')).not.toBe(option(next, '001'))
   const rev = await save()
@@ -362,7 +380,77 @@ test('原位置批选同值重选与异值改选的来源分开说明', async ({
   const sources = review.fragment_sets.flatMap((it) => it.plans.flatMap((pl) => pl.sources))
   expect(sources.find((s) => s.id === '012').origin).toBe('按位置批选')
   expect(sources.find((s) => s.id === '001').origin).toBe('人工选择')
+  expect(sources.find((s) => s.id === '012').manual_confirmation).toMatchObject({
+    revision: rev,
+    same_value: true,
+    assignment_revision: old,
+  })
+  expect(sources.find((s) => s.id === '001').manual_confirmation).toMatchObject({
+    revision: rev,
+    same_value: false,
+    assignment_revision: rev,
+  })
+  expect(sources.find((s) => s.id === '002').manual_confirmation).toBeUndefined()
+  const evidence = p.locator('.ws-fragment-evidence').first()
+  await evidence.locator('summary').click()
+  await expect(evidence.locator('.fe-ids').filter({ hasText: '012' })).toContainText('本版人工确认')
   expect(await head()).not.toBe(old)
+})
+
+test('排除和撤回暂停同值与异值手选，暂存恢复后取消例外才确认', async ({ page: p }, i) => {
+  const { head, position, check, save, read, edit, single, panel, search, issues } = await start(p, i)
+  await click(panel, '按位置统一选择 · 预览 12 条')
+  const { body: first } = await check(() => click(position(), /按两段基团对应/))
+  const old = await save()
+  await read(old)
+  await edit()
+  await single('001', 'opposite')
+  await single('012', 'same', false)
+  const one = region(p, '单独调整分子')
+  await click(one, '本通式不采用此分子 · 012')
+  await click(one, '返回片段确认')
+  const withdraw = p.locator('summary').filter({ hasText: '撤回上次的拆分示例' })
+  await withdraw.click()
+  const undo = p.getByRole('checkbox', { name: '撤回 001' })
+  await undo.check()
+  const saving = at(p, 'draft')
+  await click(p, '暂存并退出')
+  const draft = (await saving).request().postDataJSON()
+  expect(draft.suspended_manual_ids.sort()).toEqual(['001', '012'])
+  expect(draft.manual_ids).toBeUndefined()
+  expect(draft.excluded_ids).toEqual(['012'])
+  expect(draft.undo_ids).toEqual(['001'])
+  await expect(panel).toHaveCount(0)
+  await p.reload()
+  await click(p, /^继续核对暂存的拆分/)
+  await withdraw.click()
+  await expect(undo).toBeChecked()
+  await undo.uncheck()
+  await search('012')
+  const adjust = button(panel, '单独调整 012')
+  if (!(await adjust.isVisible())) await panel.locator('.fc-source summary').click()
+  await adjust.click()
+  await click(one, '取消排除 · 012')
+  const { body } = await check()
+  expect(body.manual_ids.sort()).toEqual(['001', '012'])
+  expect(body.suspended_manual_ids).toBeUndefined()
+  expect(body.lock).toBe(false)
+  const option = (b, id) => b.selections.find((s) => s.ids.includes(id)).option
+  expect(option(first, '012')).toBe(option(body, '012'))
+  expect(option(first, '001')).not.toBe(option(body, '001'))
+  expect(await head()).toBe(old)
+  const revision = await save()
+  const data = await read(revision)
+  const sources = data.fragment_sets.flatMap((it) => it.plans.flatMap((pl) => pl.sources))
+  expect(sources.find((s) => s.id === '012')).toMatchObject({
+    origin: '按位置批选',
+    manual_confirmation: { revision, assignment_revision: old, same_value: true },
+  })
+  expect(sources.find((s) => s.id === '001')).toMatchObject({
+    origin: '人工选择',
+    manual_confirmation: { revision, assignment_revision: revision, same_value: false },
+  })
+  expect(issues).toEqual([])
 })
 test('跨页更换分子时不沿用不同变量筛选', async ({ page: p }, i) => {
   const { head, pick, check, save } = await start(p, i)
@@ -595,6 +683,8 @@ test('同令牌异常回读不关闭，正常乱序可重试', async ({ page: p 
     (draft) => draft.fragment_picks[0].ids.fill('001'),
     (draft) => (draft.fragment_redo = false),
     (draft) => (draft.learned_ids = ''),
+    (draft) => (draft.suspended_manual_ids = ['012']),
+    (draft) => (draft.manual_ids = []),
     null,
   ]) {
     let draft
@@ -629,4 +719,125 @@ test('同令牌异常回读不关闭，正常乱序可重试', async ({ page: p 
   }
   await expect(panel).toHaveCount(0)
   expect(await head()).toBeNull()
+})
+
+test('无旧分配的暂缓只限本轮，重开仍能批选且未锁定', async ({ page: p }, i) => {
+  const { single, pick, check, save, read, edit, panel, issues } = await start(p, i)
+  await single('012', 0)
+  await pick(2)
+  const { body } = await check()
+  expect(ids(body)).toEqual(all.slice(0, 11))
+  expect(body.lock).toBeFalsy()
+  await read(await save())
+  const again = await edit()
+  expect(again.fragments[0].rows.find((row) => row.id === '012').state).toBe('available')
+  await expect(panel.locator('.fc-impact')).toContainText('可用 1 条')
+  await pick(1)
+  const changed = await check()
+  expect(changed.body.fragment_picks[0].ids).toEqual(['012'])
+  const result = await read(await save())
+  const rows = result.fragment_sets.flatMap((it) => it.plans.flatMap((pl) => pl.sources))
+  expect(rows.find((s) => s.id === '012')).toMatchObject({ atoms: [[4], [5, 6]], locked: false })
+  expect(issues).toEqual([])
+})
+
+test('只在明确勾选后推广同值手选，暂存保留确认但不代为示范', async ({ page: p }, i) => {
+  const { single, check, save, read, edit, panel, issues, head, api, position } = await start(p, i)
+  await click(panel, '按位置统一选择 · 预览 12 条')
+  const { body } = await check(() => click(position(), /按两段基团对应/))
+  const selections = body.selections.filter((s) => s.ids.includes('012')).map((s) => ({ ...s, ids: ['012'] }))
+  const preview = await p.request.post(api() + '/preview', {
+    headers,
+    data: { ...body, selections, position_pick: { ...body.position_pick, ids: ['012'] } },
+  })
+  expect(preview.ok()).toBeTruthy()
+  const applied = await p.request.post(api() + '/apply', {
+    headers,
+    data: { expected_head: null, preview_id: (await preview.json()).preview_id, confirmed: true },
+  })
+  expect(applied.ok()).toBeTruthy()
+  const previous = (await applied.json()).revision_id
+  await read(previous)
+  await edit()
+  const requests = []
+  p.on('request', (r) => {
+    if (
+      r.url().endsWith('/drawing/learn') ||
+      (r.url().endsWith('/drawing/compare') && r.postDataJSON().propagate)
+    )
+      requests.push(r.postDataJSON())
+  })
+  const demo = p.getByRole('checkbox', { name: '将 012 作为示范' })
+  await expect(demo).toHaveCount(0)
+  await single('012', 'same')
+  await expect(demo).not.toBeChecked()
+  const panelLesson = p.locator('.drawing-lesson')
+  await panelLesson.locator('summary').first().click()
+  await expect(button(panelLesson, '本机核对')).toBeDisabled()
+  expect(requests).toEqual([])
+  await demo.check()
+  await expect(panelLesson).toContainText('手选示范 · 012')
+  const learned = at(p, 'learn')
+  await click(panelLesson, '本机核对')
+  const response = await learned
+  expect(response.request().postDataJSON()).toMatchObject({ manual_ids: ['012'], example_ids: ['012'] })
+  expect(response.ok()).toBeTruthy()
+  expect((await response.json()).examples).toEqual(['012'])
+  await demo.uncheck()
+  await expect(panelLesson.locator('.lesson-result')).toHaveCount(0)
+  await demo.check()
+  const draft = at(p, 'draft')
+  await click(p, '暂存并退出')
+  expect((await draft).request().postDataJSON().manual_ids).toEqual(['012'])
+  await expect(panel).toHaveCount(0)
+  await p.reload()
+  await click(p, /^继续核对暂存的拆分/)
+  await expect(demo).not.toBeChecked()
+  expect(await head()).toBe(previous)
+  const next = await check()
+  expect(next.body.manual_ids).toEqual(['012'])
+  const revision = await save()
+  const data = await read(revision)
+  const row = data.fragment_sets[0].plans[0].sources[0]
+  expect(row).toMatchObject({
+    id: '012',
+    origin: '按位置批选',
+    manual_confirmation: { revision, assignment_revision: previous, same_value: true },
+  })
+  await edit()
+  await expect(demo).toHaveCount(0)
+  await expect(panelLesson).not.toContainText('手选示范 · 012')
+  expect(issues).toEqual([])
+})
+
+
+test('未署来源的旧暂存保留选择，逐号确认前不能保存成示范', async ({ page: p }, i) => {
+  const { head, panel, single, check, save, api } = await start(p, i)
+  await single('012', 1)
+  const pending = at(p, 'draft')
+  await click(p, '暂存并退出')
+  const saved = await pending
+  const { manual_ids, ...legacy } = saved.request().postDataJSON()
+  expect(manual_ids).toEqual(['012'])
+  await expect(panel).toHaveCount(0)
+  const older = await p.request.post(api() + '/draft', {
+    headers,
+    data: { ...legacy, previous_token: (await saved.json()).token },
+  })
+  expect(older.ok()).toBeTruthy()
+  await p.reload()
+  await click(p, /^继续核对暂存的拆分/)
+  await expect(panel).toBeVisible()
+  const denied = at(p, 'preview')
+  await click(p, /^(保存部分稿…|核验并查看保存影响|检查保存影响)$/)
+  const res = await denied
+  expect(res.request().postDataJSON().manual_ids).toEqual([])
+  expect(res.status()).toBe(409)
+  await expect(p.getByText(/无法核实以下选择的来源.*012/).first()).toBeVisible()
+  expect(await head()).toBeNull()
+  await single('012', 'same')
+  await expect(p.getByRole('checkbox', { name: '将 012 作为示范' })).not.toBeChecked()
+  const next = await check()
+  expect(next.body.manual_ids).toEqual(['012'])
+  await save()
 })

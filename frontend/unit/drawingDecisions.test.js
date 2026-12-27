@@ -57,6 +57,7 @@ test('a manual decision or deferral detaches only those IDs from both fragment h
     selections: [{family: 'F1', option: 'O1', ids: ['c']}, {family: 'F1', option: 'O2', ids: ['a']}],
     excluded_ids: [], undo_ids: [], lock: false, instruction: 'local',
     fragment_picks: [{...pick, ids: ['c']}],
+    manual_ids: ['a'],
   })
   assert.deepEqual(draft(all).fragment_picks, [pick])
   assert.strictEqual(drawingReducer(again, {type: 'applyFragment', book, pick}), again)
@@ -147,4 +148,93 @@ test('changing one undone fragment never gives another undone fragment to a posi
   const replayed = drawingReducer(changed, {type: 'replayFragment', book: catalog, held: () => ''})
   assert.deepEqual(selected(replayed, catalog).selections.map(x => x.ids), [['c'], ['a', 'b']])
   assert.equal(draft(apply(undoBoth(both), 'a', 'O2')).fragment_redo, undefined)
+})
+
+test('same-value manual confirmation survives a scratch, never an implicit demonstration', () => {
+  const taught = new Map([['a', 'O1'], ['b', 'O1']])
+  const initial = start(null, taught)
+  const choose = (state, option) => drawingReducer(state, { type: 'choose', ids: ['b'], option })
+  const manual = choose(initial, 'O1')
+  assert.deepEqual(selected(manual).manual_ids, ['b'])
+  assert.deepEqual(draft(manual).manual_ids, ['b'])
+  assert.equal(manual.examples.get('b').demonstrate, undefined)
+  const teaching = drawingReducer(manual, {type: 'demonstrate', id: 'b', checked: true})
+  assert.equal(teaching.examples.get('b').demonstrate, true)
+  assert.equal(choose(teaching, 'O2').examples.get('b').demonstrate, undefined)
+  const excluded = drawingReducer(teaching, {type:'exclude', id:'b'})
+  assert.equal(selected(excluded).manual_ids, undefined)
+  assert.equal(excluded.examples.get('b')?.demonstrate, undefined)
+  const restored = start(draft(teaching), taught)
+  assert.deepEqual(selected(restored).manual_ids, ['b'])
+  assert.equal(restored.examples.get('b')?.demonstrate, undefined)
+  assert.equal(selected(choose(teaching, '')).manual_ids, undefined)
+  assert.equal(selected(drawingReducer(teaching, {type: 'resetIndividual', taught})).manual_ids, undefined)
+})
+
+test('draft suspends a manual override until all exclusions and withdrawals are cancelled', () => {
+  const taught = new Map([['b', 'O1']])
+  for (const option of ['O1', 'O2']) {
+    for (const masks of [['exclude'], ['withdraw'], ['exclude', 'withdraw']]) {
+      const batch = drawingReducer(start(null, taught), {type: 'batch', batch: {strategy: 'near', ids}})
+      const manual = drawingReducer(batch, {type: 'choose', ids: ['b'], option})
+      const teaching = drawingReducer(manual, {type: 'demonstrate', id: 'b', checked: true})
+      const toggle = (state, type) => drawingReducer(state, {type, id: 'b'})
+      const suspended = masks.reduce(toggle, teaching)
+      const scratch = draft(suspended)
+      assert.equal(scratch.manual_ids, undefined)
+      assert.deepEqual(scratch.suspended_manual_ids, ['b'])
+      assert.deepEqual(scratch.batches, [{strategy: 'near', ids: ['a','c']}])
+      const cached = start(scratch, taught)
+      assert.deepEqual(draft(cached), scratch)
+      assert.equal(selected(cached).manual_ids, undefined)
+      assert.equal(selected(cached).suspended_manual_ids, undefined)
+      const active = masks.reduce(toggle, cached)
+      assert.deepEqual(selected(active), selected(masks.reduce(toggle, suspended)))
+      assert.deepEqual(selected(active).manual_ids, ['b'])
+      assert.equal(draft(active).suspended_manual_ids, undefined)
+      assert.deepEqual(active.examples.get('b'), {option})
+      assert.equal(active.lock, false)
+    }
+  }
+})
+
+test('only newly filled non-position comparison picks are marked as batch results', () => {
+  const picks = [{family: family.key, option: 'O1', ids}]
+  const manual = drawingReducer(start(), {type: 'choose', ids: ['a'], option: 'O2'})
+  const context = {positions: [plan], families: [family], matching: () => ids, untouched: id => id !== 'a'}
+  const filled = drawingReducer(manual, comparisonAction({picks}, context))
+  assert.deepEqual(selected(filled).learned_ids, ['b','c'])
+  assert.deepEqual(selected(filled).manual_ids, ['a'])
+  assert.deepEqual(selected(start(draft(filled))), selected(filled))
+  assert.deepEqual(selected(drawingReducer(filled, {type: 'undoLesson'})), selected(manual))
+  const position = drawingReducer(start(), comparisonAction({picks, choice: 'near'}, {...context, untouched: () => true}))
+  assert.deepEqual(selected(position).position_pick, {strategy: 'near', ids})
+  assert.equal(selected(position).learned_ids, undefined)
+})
+
+test('preflight fills remain batch choices through scratch and edits without relabelling a prior cut', () => {
+  const report = {selections: [{family: 'F1', option: 'O1', ids}], learned_ids: ['b','c']}
+  const taught = new Map([['a','O1']])
+  const first = initialDecisions({trial: {...trial, report}, taught})
+  assert.deepEqual(selected(first).learned_ids, ['b','c'])
+  const restored = start(draft(first), taught)
+  assert.deepEqual(selected(restored), selected(first))
+  const manual = drawingReducer(restored, {type: 'choose', ids: ['b'], option: 'O1'})
+  assert.deepEqual(selected(manual).learned_ids, ['c'])
+  assert.deepEqual(selected(manual).manual_ids, ['b'])
+  const reset = drawingReducer(manual, {type: 'undoLesson'})
+  assert.deepEqual([...reset.individual], [['a','O1'], ['b','O1']])
+})
+
+
+test('an unattributed selection from an older draft never submits as a legacy example', () => {
+  const restored = {...draft(start()), individual: [['a', 'O2']]}
+  const state = start(restored)
+  const resolve = state => drawingSelection({...state, restored: true, plans, families: [family],
+    fragments: {options: new Map(), reserved: new Set()}, auto: [], instruction: ''}).resolvePosition().selection
+  assert.deepEqual(resolve(state).manual_ids, [])
+  assert.deepEqual(resolve(state).selections, [{family: 'F1', option: 'O2', ids: ['a']}])
+  const confirmed = drawingReducer(state, {type: 'choose', ids: ['a'], option: 'O2'})
+  assert.deepEqual(resolve(confirmed).manual_ids, ['a'])
+  assert.equal(confirmed.examples.get('a').demonstrate, undefined)
 })

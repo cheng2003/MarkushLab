@@ -6,7 +6,7 @@ import { replayable, resolveFragments } from './previewTasks.js'
 /**
  * @typedef {object} Trial
  * @property {{ excluded_ids: string[], undoable_ids?: string[], previous_batch_ids?: string[] }} result
- * @property {{ selections?: Drawing.DrawingChoice[] }} [report]
+ * @property {{ selections?: Drawing.DrawingChoice[], learned_ids?: string[] }} [report]
  * @property {Drawing.DecisionDraft | null} [restored]
  */
 
@@ -33,6 +33,13 @@ export function initialDecisions({ trial, taught }) {
       }
     }
   }
+  if (restored) {
+    const saved = new Map(restored.individual)
+    for (const id of [...(restored.manual_ids || []), ...(restored.suspended_manual_ids || [])]) {
+      const option = saved.get(id)
+      if (option) examples.set(id, { option })
+    }
+  }
   return {
     initial,
     examples,
@@ -40,7 +47,7 @@ export function initialDecisions({ trial, taught }) {
     position: restored?.position || '',
     batches: restored?.batches || [],
     redo: [],
-    learned: new Set(restored?.learned_ids),
+    learned: new Set(restored ? restored.learned_ids : trial.report?.learned_ids),
     excluded: new Set(restored?.excluded_ids || result.excluded_ids),
     undo: new Set(restored?.undo_ids),
     lock: false,
@@ -50,7 +57,7 @@ export function initialDecisions({ trial, taught }) {
 
 /**
  * Restore exactly the choices, including explicit deferrals and fragment redo.
- * Locks, examples, authorization and preview tickets are never draft fields.
+ * Keep deliberate clicks, never a permission to teach, a lock or a save ticket.
  *
  * @param {Drawing.DecisionState} state
  * @param {string | null} expectedHead
@@ -60,6 +67,16 @@ export function initialDecisions({ trial, taught }) {
  */
 export function decisionDraft(state, expectedHead, jobId, instruction) {
   const { individual, position, excluded, undo, batches, learned, fragments } = state
+  const clicks = [...individual].flatMap(([id, option]) => {
+    const pick = state.examples.get(id)
+    return option && pick?.option === option && !pick.previous ? [id] : []
+  })
+  const manual = clicks.filter((id) => !withheld(id, undo, excluded))
+  const suspended = clicks.filter((id) => withheld(id, undo, excluded))
+  const detached = new Set(clicks)
+  const active = batches
+    .map((batch) => ({ ...batch, ids: batch.ids.filter((id) => !detached.has(id)) }))
+    .filter((batch) => batch.ids.length)
   return {
     expected_head: expectedHead,
     job_id: jobId,
@@ -68,7 +85,9 @@ export function decisionDraft(state, expectedHead, jobId, instruction) {
     position,
     excluded_ids: [...excluded],
     undo_ids: [...undo],
-    ...(batches.length ? { batches } : {}),
+    ...(manual.length ? { manual_ids: manual } : {}),
+    ...(suspended.length ? { suspended_manual_ids: suspended } : {}),
+    ...(active.length ? { batches: active } : {}),
     ...(learned.size ? { learned_ids: [...learned] } : {}),
     ...(fragments.picks.length ? { fragment_picks: fragments.picks } : {}),
     ...(fragments.redo.length ? { fragment_redo: fragments.redo } : {}),
@@ -84,10 +103,9 @@ export function decisionDraft(state, expectedHead, jobId, instruction) {
  *   positions: Drawing.Plan[], families: Drawing.Family[],
  *   matching: (plan: Drawing.Plan) => string[], untouched: (id: string) => boolean
  * }} context
- * @param {string[]} [lessonIds]
  * @returns {Drawing.Suggestion | null}
  */
-export function comparisonAction({ picks, choice }, { positions, families, matching, untouched }, lessonIds) {
+export function comparisonAction({ picks, choice }, { positions, families, matching, untouched }) {
   /** @type {Drawing.Choices} */
   const proposed = new Map()
   for (const pick of picks) {
@@ -107,9 +125,9 @@ export function comparisonAction({ picks, choice }, { positions, families, match
     scope.length === proposed.size &&
     scope.every((id) => proposed.get(id) === shared.options_by_id[id])
   ) {
-    return { type: 'position', value: shared.id, ids: entries.map(([id]) => id), lessonIds }
+    return { type: 'position', value: shared.id, ids: entries.map(([id]) => id) }
   }
-  return { type: 'comparison', entries, lessonIds }
+  return { type: 'comparison', entries }
 }
 
 /**
@@ -180,18 +198,33 @@ function choose(state, { ids, option }) {
  * @param {Drawing.Suggestion} action
  */
 function applySuggestion(state, action) {
-  const learned = action.lessonIds ? new Set([...state.learned, ...action.lessonIds]) : state.learned
   if (action.type === 'position') {
-    return { ...state, learned, position: action.value, fragments: detach(state.fragments, action.ids, true) }
+    return { ...state, position: action.value, fragments: detach(state.fragments, action.ids, true) }
   }
+  // Every non-position fill uses the same non-teaching marker, restricted
+  // to the rows that actually survived validation and manual overrides.
+  const learned = new Set(state.learned)
   const individual = new Map(state.individual)
   const examples = new Map(state.examples)
   for (const [id, option] of action.entries) {
     individual.set(id, option)
+    learned.add(id)
     examples.delete(id)
   }
   const ids = action.entries.map(([id]) => id)
   return { ...state, learned, individual, examples, fragments: detach(state.fragments, ids, true) }
+}
+
+/**
+ * @param {Drawing.DecisionState['examples']} examples
+ * @param {string} [id]
+ */
+function clearDemonstrations(examples, id) {
+  const next = new Map(examples)
+  for (const [key, pick] of examples) {
+    if (pick.demonstrate && (id === undefined || id === key)) next.set(key, { option: pick.option })
+  }
+  return next
 }
 
 /**
@@ -206,16 +239,37 @@ export function drawingReducer(state, action) {
   switch (type) {
     case 'choose':
       return choose(state, action)
+    case 'demonstrate': {
+      const { id, checked } = action
+      const pick = state.examples.get(id)
+      if (
+        !pick ||
+        pick.previous ||
+        state.individual.get(id) !== pick.option ||
+        state.lock ||
+        withheld(id, state.undo, state.excluded)
+      )
+        return state
+      const examples = new Map(state.examples)
+      examples.set(id, checked ? { option: pick.option, demonstrate: true } : { option: pick.option })
+      return { ...state, examples }
+    }
     case 'exclude':
       return {
         ...state,
+        examples: clearDemonstrations(state.examples, action.id),
         excluded: toggle(state.excluded, action.id),
         fragments: detach(fragments, [action.id]),
       }
     case 'withdraw':
-      return { ...state, undo: toggle(state.undo, action.id), fragments: detach(fragments, [action.id]) }
+      return {
+        ...state,
+        examples: clearDemonstrations(state.examples, action.id),
+        undo: toggle(state.undo, action.id),
+        fragments: detach(fragments, [action.id]),
+      }
     case 'lock':
-      return { ...state, lock: action.checked }
+      return { ...state, lock: action.checked, examples: clearDemonstrations(state.examples) }
     case 'resetIndividual':
       return { ...state, individual: action.taught, examples: new Map(), learned: new Set() }
     case 'releaseHeld': {

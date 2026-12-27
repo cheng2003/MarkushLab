@@ -7,12 +7,13 @@ import pytest
 from markush import workbuddy_sdk as sdk
 from markush.chemistry import split_linked_r_values
 from markush.drawing_rules import measure_options, teaching_conditions
-from tests.support.stage_01 import project_client
+from tests.support import stage_01
 from tests.support.stage1_drawing import setup, start
 from tests.support.workflow import good
 
 
 BASE = "O=C1CCCCN1c1cc({})ccc1Cl"
+project_client = stage_01.project_client
 
 
 def drawing(project, tails=("CCO","CCN","CCF"), sites="[*:7][*:4]"):
@@ -127,6 +128,10 @@ def test_transfer_of_distinguishing_boundary_is_local_and_requires_confirmation(
     report = good(client.post(path+"/compare",json=request))
     plan = report["transfer"]
     assert plan["ids"] == ["B"] and plan["examples"] == ["A"] and plan["after"] == 2
+    current = dict(request, manual_ids=["A"])
+    assert client.post(path+"/compare", json=current).status_code == 409
+    accepted = good(client.post(path+"/compare", json={**current, "held_ids":["C"]}))
+    assert accepted["transfer"]["ids"] == ["B"] and accepted["transfer"]["examples"] == ["A"]
     assert "仅亚甲基" in plan["conditions"]["R7"]
     for extra in [dict(lock=True),dict(instruction="R7 另有安排")]:
         assert not good(client.post(path+"/compare",json=dict(request,**extra)))["transfer"]
@@ -146,6 +151,27 @@ def test_boundary_transfer_keeps_the_adjacent_roles():
     other = {**original,"R2":{"仅亚甲基"}}
     rows = {"A": ("F1", {"O1":original, "O2":other})}
     assert teaching_conditions(rows, {"A":"O1"}) == original
+
+
+def test_transfer_does_not_silently_replace_an_older_teaching_choice(project_client, model):
+    from tests.support.stage1_drawing import save
+
+    client, root, path, body, trial = drawing(project_client)
+    family, = trial["families"]
+    old = next(o for o in family["options"] if "R7=C([*:1])[*:7]" not in o["assignments"]["A"])
+    selection = dict(ids=["A"], option=old["key"], family=family["key"])
+    revision = save(client, path, dict(body, selections=[selection]))
+    body, trial = start(client, root, path, revision, core=BASE.format("[*:7][*:4]"))
+    affected = next(f for f in trial["families"] if "A" in f["ids"])
+    target = next(f for f in trial["families"] if "B" in f["ids"])
+    new = next(o for o in affected["options"] if "R7=C([*:1])[*:7]" in o["assignments"]["A"])
+    assert "A" not in new["suggested_ids"]
+    selection = dict(ids=["A"], option=new["key"], family=affected["key"])
+    changed = dict(body, propagate=True, family=target["key"], selections=[selection])
+    assert not good(client.post(path + "/compare", json=changed))["transfer"]
+    explicit = good(client.post(path + "/compare", json=dict(changed, manual_ids=["A"])))["transfer"]
+    assert explicit["examples"] == ["A"] and explicit["ids"] == ["B", "C"]
+    assert not model[1] and good(client.get(root))["project"]["head_id"] == revision
 
 
 def test_position_explanations_must_agree_on_the_target(project_client):

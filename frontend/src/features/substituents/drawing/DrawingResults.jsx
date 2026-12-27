@@ -37,7 +37,7 @@ function Destinations({rows,origins,counts,reselected}) {
       {rows.map((r,i)=>!chosen||chosen===r.code?<p key={i}>
         第 {r.line??'未知'} 行 · {r.id||'编号为空'} · {r.state}
         {r.code==='selected'&&origins.has(r.id)&&' · '+origins.get(r.id)}
-        {reselected.has(r.id)&&' · 同值重选，保存后仍可能沿用原批选来源'}
+        {reselected.has(r.id)&&' · 同值重选，保留原批选来源并记录本版人工确认'}
         {r.protected&&r.code!=='protected'&&' · 受保护'}
         {!!r.previous.length&&' · 沿用 '+r.previous.join('、')}
         {r.review&&' · 需复核'}{r.reason&&' · '+(issueName[r.reason]||r.reason)}
@@ -161,7 +161,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const byId = useMemo(()=>new Map(records.map(row=>[row.id,row])),[records])
   const rule = positions.find(p=>p.id===position)
   const { available, matching, excludedIds, resolvePosition } = drawingSelection({
-    excluded, undo, individual, fragments, batches, plans, families, learned, auto, lock,
+    excluded, undo, individual, fragments, batches, plans, families, learned, auto, lock, examples, restored: !!resume,
     instruction: trial.instruction,
   })
   const {affected,choices,manual,count,selection}=resolvePosition(rule)
@@ -196,7 +196,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     }
   })
   const base = {expected_head:expectedHead,job_id:jobId,selections,excluded_ids:excludedIds,
-    undo_ids:[...undo],held_ids:[...new Set([...individual.keys(),...fragments.reserved])],
+    undo_ids:[...undo],held_ids:[...new Set([...heldBack,...fragments.reserved])],manual_ids:selection.manual_ids,
     batches:selection.batches,learned_ids:selection.learned_ids,position_pick:selection.position_pick,fragment_picks:selection.fragment_picks}
   const unchanged = !fragments.active&&!resume&&individual===initial&&!position&&!batches.length&&!undo.size&&!lock&&
     excluded.size===result.excluded_ids.length&&result.excluded_ids.every(k=>excluded.has(k))
@@ -206,13 +206,14 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const retainedOnly=reportSummary&&unmatched.length>0&&reportSummary.retained===unmatched.length&&
     reportSummary.applied+reportSummary.retained===records.length&&
     reportSummary.rows.filter(r=>r.status==='unmatched'&&r.retained.length).length===unmatched.length
-  const demonstrated = manual>0 && selections.every(p=>p.ids.every(id=>samples.get(id)===p.option&&!result.previous_batch_ids?.includes(id)))
+  const candidates = [...samples].filter(([id])=>originCodes.get(id)==='manual')
+  const demonstrations = candidates.filter(([id])=>examples.get(id)?.demonstrate)
+  const demonstrated = manual>0 && demonstrations.length===manual
   const focus = demonstrated && !undo.size && !lock && !position && !trial.instruction && menu.find(m=>m.key)?.key
   const context = {labels:result.site_labels,families,records:byId}
   const adviceAnchor = useRef(null)
   const teachingAnchor = useRef(null)
   const batchAnchor = useRef(null)
-  const demonstrations = [...samples].filter(([id])=>!result.previous_batch_ids?.includes(id))
   const eligible = new Set([...(result.cut_ids||[]),...(result.reviewed_cut_ids||[])])
   const lessonIds=demonstrations.map(([id])=>id)
   const canLearn = !result.positions&&!lock&&[...remaining].some(id=>eligible.has(id)&&untouched(id))
@@ -253,7 +254,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   // Opening a result, or restoring a saved draft, should not trigger a discard warning.
   const fromScratch = !!resume && (resume===scratch?.draft || !!resume.fromScratch)
   const baseline = fromScratch && scratch?.draft || {
-    individual:[...initial],position:'',excluded_ids:result.excluded_ids,undo_ids:[],
+    individual:[...initial],position:'',excluded_ids:result.excluded_ids,undo_ids:[],learned_ids:trial.report?.learned_ids,
   }
   const dirty = (lock && manual>0) || !sameChoices(draft,baseline)
   useLayoutEffect(()=>{
@@ -261,8 +262,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       waitingIds:[...remaining],chosenIds:[...choices.keys()]}
   },[progress,draft,fragments.book,fromScratch,dirty,unchanged,remaining.size,count,jobId])
 
-  function applyCompared(plan, lessonIds) {
-    const action = comparisonAction(plan, {positions, families, matching, untouched}, lessonIds)
+  function applyCompared(plan) {
+    const action = comparisonAction(plan, {positions, families, matching, untouched})
     if (!action) {
       setError('建议与当前候选不符，请按原有候选核对。已选结果保持不变。')
       return false
@@ -277,7 +278,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     const ids=plan.ids.filter(untouched)
     if (ids.length!==plan.ids.length) return
     const proposed=new Set(plan.picks.flatMap(p=>p.ids))
-    if(ids.length!==proposed.size||ids.some(id=>!proposed.has(id))||!applyCompared(plan, ids))return
+    if(ids.length!==proposed.size||ids.some(id=>!proposed.has(id))||!applyCompared(plan))return
     if(lessonAnchor.current)lessonAnchor.current.open=false
     setShowCompleted(false)
     const unresolved=[...remaining].find(id=>!ids.includes(id))
@@ -334,7 +335,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   for(const g of formulas)for(const id of Object.keys(g.assignments||{}))owners.set(id,[...(owners.get(id)||[]),g.name])
   const familyProps={rings:result.rings,previous:owners,labels:result.site_labels,records:byId,choices,excluded,undo,untouched,remaining,
     onChoose:choose,onExclude:exclude,resumeAt,setResumeAt}
-  const shared=<SharedDecisions items={trial.report?.shared} {...{untouched,choices,available,unchanged,transfer}} onPick={applyCompared}/>
+  const shared=<SharedDecisions items={trial.report?.shared} {...{untouched,choices,available,unchanged,transfer}} demonstrations={new Map(demonstrations)} onPick={applyCompared}/>
   const sharedCount=new Set(trial.report?.shared?.flatMap(q=>q.ids.filter(untouched))).size
   const batchActions=[sharedCount?'共同归属 '+sharedCount+' 条':'',positions.length&&!positionPanel?'按位置选择':'',
     menu.length?'比较取代基提取方式':''].filter(Boolean).join(' · ')
@@ -381,7 +382,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   </>
   const positionChoices=positions.length>0&&<div ref={positionAnchor} tabIndex={-1} className={positionPanel?'drawing-position-panel':'drawing-family'}>
         {returnLink('position')}
-        <PositionChoices {...{positions,position,individual,available}} matching={plan=>plan.id===position?affected:matching(plan)} preselected={individual===initial}
+        <PositionChoices {...{positions,position,individual,available,demonstrations}} matching={plan=>plan.id===position?affected:matching(plan)}
           prominent={positionPanel} onChange={selectPosition}/>
         {!positionPanel&&affected.length>0&&<strong>按此位置选择 {affected.length} 条</strong>}
         {individual!==taught&&(individual.size>0||taught.size>0)&&<button className="text-button" type="button"
@@ -456,6 +457,14 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         <strong>按规则已填 {selection.learned_ids?.length||0} 条</strong>
         <button type="button" className="text-button" onClick={undoLesson}>撤销批填，保留手选</button>
       </div>}
+      {!lock&&(canLearn||canBatch||sharedCount>0)&&candidates.length>0&&<section className="drawing-review" aria-label="选择本轮示范">
+        <p>手选只确认当前编号。勾选后才用作本轮示范，暂存或换稿后需重新勾选。</p>
+        <div className="drawing-checks">{candidates.map(([id])=><label key={id}>
+          <input type="checkbox" checked={!!examples.get(id)?.demonstrate}
+            onChange={e=>dispatch({type:'demonstrate',id,checked:e.target.checked})}/>
+          将 {id} 作为示范
+        </label>)}</div>
+      </section>}
       {canLearn&&<DrawingLesson path={path} base={base} context={context} examples={lessonIds}
         back={returnLink('lesson')} canAsk={trial.report?.lesson_ai} setBusy={setBusy} initial={trial.instruction} onApply={fillLesson} anchor={lessonAnchor}/>}
       {result.positions&&<AttachmentResults {...{result,choices,available}}/>}
@@ -536,7 +545,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         </label>)}</div>
       </details>}
       {!!heldBack.length&&<div className="drawing-family">
-        <p>已明确暂不采用 {heldBack.length} 条，统一选择会跳过这些编号。暂缓仅本轮有效，不会自动锁定。保存时可能沿用旧稿的拆分，重开后请重新核对。</p>
+        <p>已明确暂不采用 {heldBack.length} 条，统一选择会跳过这些编号。暂缓仅本轮有效，暂存后继续仍属本轮。保存时可能沿用旧稿的拆分，重开后可重新选择。需长期保护的编号请单独选定并锁定。</p>
         <button type="button" className="text-button" onClick={()=>{
           dispatch({type: 'releaseHeld', ids: heldBack, taught})
           setError('')

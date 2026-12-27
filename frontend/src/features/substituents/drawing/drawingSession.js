@@ -34,6 +34,8 @@ export function useDrawingScratch({path,expectedHead,mode,busy,setBusy,setError,
       (saved.fragment_picks?.length && JSON.stringify(saved.fragment_picks)!==JSON.stringify(draft.fragment_picks)) ||
       (saved.fragment_redo?.length && JSON.stringify(saved.fragment_redo)!==JSON.stringify(draft.fragment_redo)) ||
       (saved.batches?.length && JSON.stringify(saved.batches)!==JSON.stringify(draft.batches)) ||
+      (saved.manual_ids?.length && JSON.stringify(saved.manual_ids)!==JSON.stringify(draft.manual_ids)) ||
+      (saved.suspended_manual_ids?.length && JSON.stringify(saved.suspended_manual_ids)!==JSON.stringify(draft.suspended_manual_ids)) ||
       (saved.learned_ids?.length && JSON.stringify(saved.learned_ids)!==JSON.stringify(draft.learned_ids)) ||
       saved.individual.some(([id,value])=>byId.get(id)!==value) ||
       saved.excluded_ids.some(id=>!draft.excluded_ids.includes(id)) ||
@@ -171,7 +173,7 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
         const discard = ()=>{controller.abort();update(null)}
         task.advice = {pending:true,stop,discard}
         previewRequest(path+'/compare',{
-          ...base, family, selections:task.report.selections, excluded_ids:job.result.excluded_ids,
+          ...base, family, selections:task.report.selections, learned_ids:task.report.learned_ids, excluded_ids:job.result.excluded_ids,
           instruction:instruction.trim(),use_model:true,model_mode:'multi',include_structures:false,interpret:true,
         },controller.signal,message=>update({...task.advice,message})).then(reply=>{
           if (!controller.signal.aborted) update({...reply,family})

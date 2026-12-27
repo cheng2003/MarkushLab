@@ -60,6 +60,7 @@ def test_choose_commit_reopen_switch_and_undo_the_whole_batch(project_client, in
     assert summary["requires_confirmation"] and summary["risks"]
     assert summary["scope_complete"] and summary["extra_count"] == 0
     assert set(summary["manual_ids"]) == {"A","B"}
+    assert set(summary["drawing_summary"]["batch_sources"]) == {"A","B"}
     ticket = dict(expected_head=body["expected_head"], preview_id=result["preview_id"], confirmed=False)
     assert client.post(path+"/apply", json=ticket).status_code == 409
     assert good(client.get(root))["project"]["head_id"] == body["expected_head"]

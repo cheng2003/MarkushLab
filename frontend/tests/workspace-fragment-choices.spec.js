@@ -400,6 +400,8 @@ test('位置批选和相同切口的手选分开记录，只有手选可作示�
   await expect(routes.locator('option:checked')).toContainText('示范与逐类核对')
   await routes.selectOption('lesson')
   const lesson=page.locator('.drawing-lesson')
+  await expect(lesson).not.toContainText('已示范')
+  await page.getByLabel('将 001 作为示范').check()
   await expect(lesson).toContainText('已示范 1 条')
   const learn=page.waitForRequest(r=>r.url().endsWith('/drawing/learn'))
   await button(lesson,'本机核对').click()

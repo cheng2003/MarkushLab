@@ -10,6 +10,7 @@ from markush.substituents.matching.cut_rules import lesson_boundary
 from .rules import measure_options
 from markush.revisions.changes import Stage1Conflict
 from .catalog import batch_sources, resolve_choices, trial_plan
+from .ownership import history_protection
 from markush.revisions.validation import verified_cut_plan
 from markush.storage import encode
 from markush.workspace_advice import request_advice
@@ -121,9 +122,17 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
     examples, held = set(body.example_ids), set(body.held_ids)
     all_ids = {k for f in trial["families"] for k in f["ids"]}
     history_ids = set(trial["undoable_ids"]) | set(trial["excluded_ids"])
+    # A legacy client can explicitly reuse a saved teaching example. Verify
+    # the exact assignment as well as its provenance before granting that exception.
+    unconfirmed = (examples & history_ids) - set(body.manual_ids)
+    if unconfirmed and not body.manual_ids:
+        _, taught = history_protection({**trial, "assignments": manual}, history)
+        unconfirmed -= taught
     if (len(held) != len(body.held_ids) or not held <= all_ids
             or len(examples) != len(body.example_ids) or not examples <= manual.keys()
-            or examples.intersection(batch_sources(trial,body)) or examples.intersection(trial["previous_batch_ids"])):
+            or examples.intersection(batch_sources(trial,body))
+            or (body.manual_ids and not examples.issubset(body.manual_ids))
+            or unconfirmed):
         raise Stage1Conflict("示范须来自本次人工选择，不能重复或使用批填结果。")
     targets = all_ids - selected.keys() - held - excluded - undo - history_ids - set(trial["protected_ids"])
     lessons = {k:selected[k] for k in sorted(examples)}

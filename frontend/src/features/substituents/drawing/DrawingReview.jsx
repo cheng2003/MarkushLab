@@ -132,6 +132,7 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
         {flagged>0&&<strong className="drawing-risk"> · {flagged} 条核验有疑点</strong>}
       </summary>
       {saved&&<p>保存时可还原原分子 {verified} / {total}</p>}
+      {!!summary.manual_ids?.length&&<p><strong>本次人工确认（{summary.manual_ids.length} 条）</strong> {summary.manual_ids.join('、')}</p>}
       {summary.batch_sources&&Array.from(new Set(Object.values(summary.batch_sources)),title=>{
         const ids=Object.keys(summary.batch_sources).filter(id=>summary.batch_sources[id]===title)
         return <p key={title}><strong>{title}（{ids.length} 条）</strong> {ids.join('、')}</p>
@@ -154,14 +155,16 @@ function mostDistinct(ids,options) {
   return {example,count}
 }
 
-export function PositionChoices({positions,position,onChange,matching,individual,available,preselected,prominent}) {
+export function PositionChoices({positions,position,onChange,matching,individual,available,demonstrations,prominent}) {
   const menu = positions.map(p=>({...p,options:new Map(Object.entries(p.options_by_id)),ids:matching(p)}))
   const examples = [...individual].filter(([id,value])=>value&&available(id))
   for (const item of menu) {
     item.conflicts = examples.filter(([id,o])=>item.options.has(id)&&item.options.get(id)!==o).length
     item.unknown = examples.filter(([id])=>!item.options.has(id)).length
   }
-  const aligned = menu.filter(p=>!p.conflicts&&!p.unknown)
+  // Keep per-position comparisons factual. Only an explicit example may
+  // narrow the recommendation or determine which alternatives to compare.
+  const aligned = menu.filter(p=>demonstrations.every(([id,option])=>p.options.get(id)===option))
   const candidate = aligned.length===1&&aligned[0]
   const {example,count} = mostDistinct(aligned[0]?.ids||[],aligned.map(p=>p.options))
   return <>
@@ -201,11 +204,11 @@ export function PositionChoices({positions,position,onChange,matching,individual
       {menu.map(p=><p key={p.id}><strong>{p.title} · {p.ids.length} 条</strong>　{p.ids.join('、')||'没有可填的编号'}</p>)}
       <small>按位置只处理可用编号，保留单独选择、其他批选及待联选的片段。切换位置会更新本次位置批选。</small>
     </details>
-    {!preselected&&!!examples.length&&<p>{candidate
-      ? '只有“'+candidate.title+'”与已选的 '+examples.length+' 条均相符。请核对是否沿用。'
-      : aligned.length?'有 '+aligned.length+' 种位置与已选的 '+examples.length+' 条均相符。'
-      :'暂无一种位置能解释全部已选拆分方式。'}</p>}
-    {count>1&&(!prominent||!position)&&<p>编号 {example} 在{examples.length?'相符的':'这些'}位置方案中有 {count} 种不同拆分方式，可优先对照。</p>}
+    {!!demonstrations.length&&<p>{candidate
+      ? '只有“'+candidate.title+'”与本轮示范的 '+demonstrations.length+' 条均相符。请核对是否沿用。'
+      : aligned.length?'有 '+aligned.length+' 种位置与本轮示范的 '+demonstrations.length+' 条均相符。'
+      :'暂无一种位置能解释全部示范。'}</p>}
+    {count>1&&(!prominent||!position)&&<p>编号 {example} 在{demonstrations.length?'相符的':'这些'}位置方案中有 {count} 种不同拆分方式，可优先对照。</p>}
   </>
 }
 
@@ -428,14 +431,14 @@ function Overlap({plan,remaining,choice}) {
   </details>
 }
 
-export function SharedDecisions({items,untouched,choices,available,onPick,unchanged,transfer}) {
+export function SharedDecisions({items,untouched,choices,available,onPick,unchanged,transfer,demonstrations}) {
   if (!items?.length) return null
   return items.map(q=>{
     const remaining = q.ids.filter(untouched)
     if (!remaining.length) return null
     const prior = q.taught.filter(id=>available(id)&&choices.get(id))
-    const manual = q.ids.filter(id=>available(id)&&choices.get(id))
-    const compatible = q.choices.filter(c=>manual.every(id=>c.picks.some(p=>p.ids.includes(id)&&p.option===choices.get(id))))
+    const manual = q.ids.filter(id=>demonstrations.has(id))
+    const compatible = q.choices.filter(c=>manual.every(id=>c.picks.some(p=>p.ids.includes(id)&&p.option===demonstrations.get(id))))
     const linked = prior.length===q.taught.length&&q.taught.length>0&&unchanged
     const hint = linked?q.suggested:manual.length>0&&compatible.length===1?compatible[0].key:null
     const conflict = !compatible.length||linked&&q.conflict
@@ -443,7 +446,7 @@ export function SharedDecisions({items,untouched,choices,available,onPick,unchan
       <strong>{q.atom}归给哪一侧？</strong>
       <p>涉及 {q.families.length} 类，{remaining.length} 条待选。只填入未决定的行，已选项和例外保持原状。</p>
       {conflict&&<p className="field-error">已有选择不一致，不推断共同偏好。请核对例外。</p>}
-      {!conflict&&hint&&<p>{linked?'上次的拆分示例的 '+prior.join('、'):'本次已选的 '+manual.join('、')} 可供参照，仍需确认。</p>}
+      {!conflict&&hint&&<p>{linked?'上次的拆分示例的 '+prior.join('、'):'本轮示范 '+manual.join('、')} 可供参照，仍需确认。</p>}
       <Overlap plan={transfer} remaining={remaining} choice={!conflict&&q.choices.find(c=>c.key===hint)}/>
       <details><summary>查看待选编号和各类拆分方式</summary>
         {q.choices.map(c=><p key={c.key}>{q.atom}归 {c.label} · {c.picks.map(p=>{

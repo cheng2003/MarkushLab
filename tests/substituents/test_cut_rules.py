@@ -5,9 +5,11 @@ import pytest
 from markush.chemistry import import_csv, normalize_markush_smiles, split_linked_r_values
 from markush.cut_preferences import check_preference
 from markush.stage1_drawing import catalog
-from tests.support.stage_01 import project_client
+from tests.support import stage_01
 from tests.support.stage1_drawing import setup,start,save
 from tests.support.workflow import good
+
+project_client = stage_01.project_client
 
 BASE = "COc1nc({})cc(Br)c1"
 AMIDES = ["C(=O)NC2CCOCC2","S(=O)(=O)NCC","C(=O)Nc2ncccn2"]
@@ -73,6 +75,8 @@ def test_true_shared_preference_does_not_approve_extra_structures(project_client
     text="从母核向外，R8 是直链亚烷基，R13 仅含紧随其后的单个杂原子及其氢，剩余归 R6。"
     report=good(client.post(path+"/assist",json=dict(body,instruction=text)))
     assert report["drawing_summary"]["applied"]==3
+    assert sorted(report["learned_ids"]) == ["T0", "T1", "T2"]
+    assert set(report["drawing_summary"]["batch_sources"]) == set(report["learned_ids"])
     assert report["preflight"]["extra_count"]>0 and not report.get("preview_id")
     assert not report["questions"] and not report["follow_up"]
     assert not good(client.get(root))["project"]["head_id"]
@@ -187,3 +191,22 @@ def test_preference_reviewed_recuts_keep_exact_lesson_on_reopen(project_client):
         assert (bond["atoms"], bond["attachments"], bond["bond_indices"]) == ([], [4, 5], [4])
         assert (tail["atoms"], tail["attachments"], tail["bond_indices"]) == ([5, 6], [4], [4, 5])
 
+
+
+def test_confirmed_choice_is_kept_but_never_a_shared_boundary_vote(project_client):
+    client, root, _, path = setup(project_client, batch(AMIDES + ["C(=O)N(C)CC"]))
+    core = BASE.format(PAIR)
+    body, trial = start(client, root, path, core=core)
+    group, = good(client.post(path + "/assist", json=body))["shared"]
+    one = next(p for p in group["choices"][0]["picks"] if "T0" in p["ids"])
+    saved = save(client, path, dict(body, selections=[dict(one, ids=["T0"])], manual_ids=["T0"]))
+    body, trial = start(client, root, path, saved, core=core)
+    report = good(client.post(path + "/assist", json=body))
+    assert {k for p in report["selections"] for k in p["ids"]} == {"T0"}
+    assert all(not q["taught"] and not q["suggested"] for q in report["shared"])
+    from markush.substituents.drawing.catalog import history_for, history_protection
+    from markush.storage import decode
+    with client.app.state.store.connection() as db:
+        rules = decode(db.execute("SELECT data FROM revisions WHERE id=?", (saved,)).fetchone()[0])
+        history = history_for(db, saved)
+    assert history_protection(rules["groups"][0], history) == ({"T0"}, set())

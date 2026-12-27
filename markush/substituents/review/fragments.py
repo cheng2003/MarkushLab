@@ -155,6 +155,10 @@ def bind_fragments(data, records, rules, checked, *, projection_cache=None, scop
                     plan["sources"].append(dict(id=key, line=line, atoms=atoms, bonds=bonds, ports=row["ports"],
                                                 locked=reviewed[line]["locked"], origin=origins.get((name, key)),
                                                 centers=reviewed[line].get("input_centers")))
+                    confirmation = checked.get("source_confirmations", {}).get((name, key))
+                    if confirmation:
+                        plan["sources"][-1].update(manual_confirmation=confirmation,
+                                                   confirmed_here=confirmation["revision"] == checked["source_revision"])
                     used.add(line)
                 if not plans:
                     continue

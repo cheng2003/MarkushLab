@@ -35,6 +35,7 @@ try {
     yield {type: 'user', session_id: '', parent_tool_use_id: null, message: {role: 'user', content}}
   }
   const models = new Set()
+  let finished = false
   for await (const event of query({
     prompt: images?.length ? imagePrompt() : prompt,
     options: {
@@ -65,16 +66,20 @@ try {
     if (result.first_event_ms == null) result.first_event_ms = Date.now() - began
     if (event.type === 'assistant' && result.assistant_ms == null) result.assistant_ms = Date.now() - began
     if (event.type === 'assistant' && event.message?.model) models.add(event.message.model)
+    if (event.type === 'error') throw new Error('Failed model response')
     if (event.type !== 'result') continue
-    if (event.is_error || event.subtype !== 'success' || models.size !== 1 || !models.has(model)) {
+    if (finished || event.is_error || event.subtype !== 'success' || event.errors?.length ||
+        models.size !== 1 || !models.has(model)) {
       throw new Error('The requested model did not finish successfully')
     }
+    finished = true
     result.output = event.result
     if (event.usage) {
       result.usage = Object.fromEntries(Object.entries(event.usage).filter(([,value]) => Number.isFinite(value)))
     }
   }
-  if (typeof result.output !== 'string' || !result.output.trim()) throw new Error('No model response')
+  if (!finished || models.size !== 1 || !models.has(model) ||
+      typeof result.output !== 'string' || !result.output.trim()) throw new Error('No model response')
   result.seconds = (Date.now() - began) / 1000
   process.stdout.write(JSON.stringify(result))
 } catch {

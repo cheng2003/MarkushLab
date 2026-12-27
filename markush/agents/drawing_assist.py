@@ -7,6 +7,7 @@ from .chain_advisor import MAX_TRIALS
 from markush.substituents.matching.cut_preferences import check_preference, needs_separate_choices, site_instruction
 from markush.contracts import DrawingComparison, DrawingPreview
 from markush.substituents.drawing.catalog import trial_plan
+from markush.substituents.drawing.ownership import reusable_example
 from markush.substituents.drawing.rules import MAX_OPTION_CHECKS, shared_questions
 from markush.revisions.validation import clean_stage1
 
@@ -65,7 +66,8 @@ def _explicit_batch(batch, records, trial, base, instruction, deadline):
         for choice in dict.fromkeys(winners.values()):
             picks.append(dict(family=family["key"],option=choice,ids=[k for k,v in winners.items() if v==choice]))
     try:
-        request = DrawingPreview(**base,selections=picks,instruction=instruction)
+        request = DrawingPreview(**base, selections=picks, instruction=instruction,
+                                 learned_ids=[k for p in picks for k in p["ids"]])
         plan = trial_plan(batch,None,records,None,{},[],trial,request)
     except (Stage1Conflict,ValueError,RuntimeError):
         return [], None
@@ -88,6 +90,9 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     """Use a bounded local pass first. Offer at most one asynchronous model call chain."""
     started = monotonic()
     selections = _lessons(trial)
+    # Reused choices keep their own provenance. Only newly filled rows are
+    # marked, including the fast path that can issue a direct save ticket.
+    learned = []
     held = set(trial["excluded_ids"]) | set(trial["undoable_ids"])
     questions, comparisons = [], []
     attempts = 0
@@ -100,6 +105,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
     if (instruction and resolved and not scoped and not previous and body.expected_head is None
             and not history and not decisions and not held and not trial.get("pending")):
         selections, plan = _explicit_batch(batch, records, trial, base, instruction, started+3)
+        learned = [k for p in selections for k in p["ids"]]
         attempts = int(plan is not None)
     # Keep the explicit batch choices open. Per-family simulations otherwise
     # spend their budget on the first few rows before the user sees a plan.
@@ -121,7 +127,8 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         if attempts + min(len(options), MAX_TRIALS) > 3 * MAX_TRIALS or monotonic()-started > 12:
             questions.append(dict(item, reason="已到自动试算上限，请核对本类切法。"))
             continue
-        request = DrawingComparison(**base, selections=selections, instruction=instruction, family=focus)
+        request = DrawingComparison(**base, selections=selections, learned_ids=learned,
+                                    instruction=instruction, family=focus)
         try:
             report = compare(request)
         except Stage1Conflict as exc:
@@ -135,6 +142,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
                                          for t in report["trials"] if t["passed"]]))
         if picks:
             selections.extend(picks)
+            learned.extend(k for p in picks for k in p["ids"])
             continue
         passed = [t for t in report["trials"] if t["passed"]]
         if resolved is None:
@@ -149,7 +157,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         # Unknown natural language or a relevant prior lesson can benefit from
         # reasoning. Never upload complete structures or resolve a proven conflict.
         undecided = any("preference_match" not in t for t in passed)
-        taught = any(o["suggested_ids"] for o in options)
+        taught = any(reusable_example(history.get(key, {})) for o in options for key in o["suggested_ids"])
         if (not scoped and resolved is not None and not follow_up and len(passed)>1
                 and ((instruction and undecided) or (not instruction and taught and not report["skipped"]))):
             follow_up = focus
@@ -161,7 +169,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
         questions = [dict(q,ids=left) for q in questions if (left:=[k for k in q["ids"] if k not in grouped])]
     auto = set(trial["auto_ids"]) - held
     if auto or selections:
-        request = DrawingPreview(**base, selections=selections, instruction=instruction)
+        request = DrawingPreview(**base, selections=selections, learned_ids=learned, instruction=instruction)
         if not plan:
             plan = trial_plan(batch, previous, records, prior, history, decisions, trial, request)
     summary = plan["summary"] if plan else {}
@@ -186,7 +194,7 @@ def assist(batch, previous, records, prior, history, decisions, trial, body, com
             from markush.formulas.designs.refinement import refinements as refine
             refinements = refine(trial, records)
     return dict(ready_plan=plan if ready else None, missing_site=missing_site, refinements=refinements,
-                selections=selections, questions=questions, shared=shared, question_count=len(questions)+len(shared),
+                selections=selections, learned_ids=learned, questions=questions, shared=shared, question_count=len(questions)+len(shared),
                 attempts=attempts, comparisons=comparisons, follow_up=follow_up,
                 drawing_summary=summary.get("drawing_summary"), alternatives=alternatives,
                 preflight={k:summary[k] for k in ("scope_complete","scope_lost","extra_count","risks",

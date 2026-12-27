@@ -7,13 +7,29 @@ from markush.revisions.mutations import term_key
 from markush.infrastructure.serialization import encode, fingerprint
 from ..matching.uncertainty import UNRESOLVED_COMPETITOR
 from .deferred import _pending
-from .joint_values import source_ring
+from .joint_values import review_ring
 from .status import INCOMPLETE_CODES, finish_row, initial_status, summarize
 from .terms import connection_directions, value_text
 
 
 class StaleReview(Exception):
     """The assessment or a deferred decision belongs to a different set of inputs."""
+
+
+def _original_ends(record, group, term):
+    """Fill in the fragment-side neighbours missing in older, immutable traces."""
+    from .assignment_trace import _trace_assignment
+
+    actual = _trace_assignment(record, group)
+    matching = [t for t in actual["terms"] if t["term"] == term["term"]]
+    if (actual["status"] != "rebuilt" or len(matching) != 1 or matching[0].get("alignment") != "unique"
+            or any(list(matching[0].get(k, ())) != list(term.get(k, ()))
+                   for k in ("slots", "atom_indices", "attachment_atoms", "bond_indices"))):
+        raise StaleReview("共同成环的来源定位发生变化，请重新核算。")
+    # Keep the archived indices and representation. Only add the two new
+    # mappings, never replace an archived source with the current computation.
+    return {**term, **{k: matching[0][k] for k in ("attachment_by_slot", "fragment_by_slot")
+                       if k in matching[0]}}
 
 
 def review_data(records, rules, result, decisions):
@@ -116,9 +132,11 @@ def review_data(records, rules, result, decisions):
                 if not term["slots"] or set(term["slots"])-required[number] or term["kind"] == "unresolved":
                     row["unplaced"].append(dict(group=assignment["group"], term=term["term"]))
                     continue
-                ring = source_ring(cores[number], term["term"], rules["groups"][number],
-                                   result, identifier, expected=record["key"] if row["rebuilt"] else None,
-                                   alignment=term.get("alignment"))
+                ring = review_ring(cores[number], term, rules["groups"][number], result, identifier,
+                                   assignment["terms"], exchange_maps[number],
+                                   expected=record["key"] if row["rebuilt"] else None)
+                if ring and "anchor" in ring and "attachment_by_slot" not in term:
+                    term = _original_ends(record, rules["groups"][number], term)
                 for slot in dict.fromkeys(term["slots"]):
                     seen.add(slot)
                     key = f"{number}/{slot}"
@@ -148,8 +166,8 @@ def review_data(records, rules, result, decisions):
                         alignment=term.get("alignment"),
                         **{k: term[k] for k in ("mapping_count", "mapping_examples", "equivalence_reason",
                                               "bond_indices") if k in term},
-                        **({"attachment_by_slot": term["attachment_by_slot"]} if unique and
-                           term.get("attachment_by_slot") else {})))
+                        **{k: term[k] for k in ("attachment_by_slot", "fragment_by_slot")
+                           if unique and term.get(k)}))
             row["missing"].extend(f"{number}/{slot}" for slot in sorted(required[number]-seen))
         if row["unplaced"] or row["missing"]:
             row["reasons"].append("存在未定位的片段或缺失的变量取值，已保留可识别部分。")

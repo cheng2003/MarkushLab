@@ -184,7 +184,8 @@ def install_assignments(api, edits, current):
             if (key in trial["excluded_ids"]) != (body.operation == "excluded"):
                 raise HTTPException(409, "排除记录与当前图不一致，请从通式设计重新预览。")
             label = "取消排除" if body.operation == "excluded" else "撤回后重新匹配"
-        request = DrawingPreview(job_id="workspace", expected_head=revision, selections=selections, excluded_ids=[])
+        request = DrawingPreview(job_id="workspace", expected_head=revision, selections=selections, excluded_ids=[],
+                                 manual_ids=[key] if swap else [])
         plan = trial_plan(rules["batch_id"], rules, records, prior, history, decisions, trial, request,
                           rematch=body.operation == "undo")
         if body.operation == "undo":
@@ -214,11 +215,17 @@ def install_assignments(api, edits, current):
         ids = [r["id"] for r in rows if r["line"] in selected]
         if body.line not in selected or len(ids) != len(body.lines):
             raise ValueError("请选择当前行及同一类中不重复的编号。")
+        primary = next(r["id"] for r in rows if r["line"] == body.line)
         request = DrawingPreview(job_id="workspace", expected_head=revision, lock=body.lock,
+                                 manual_ids=[primary], learned_ids=[key for key in ids if key != primary],
                                  selections=[DrawingChoice(family=family["key"], option=option, ids=ids)])
         plan = trial_plan(rules["batch_id"], rules, records, prior, history, decisions, trial, request)
         if plan["summary"]["lost"] or set(plan["summary"]["applied_ids"]) != set(ids):
             raise HTTPException(409, "原有归属受影响，请重新比较。")
-        plan["rules"]["reason"] = "人工确认待定取代基归属，共 %d 条" % len(ids)
+        for key in request.learned_ids:
+            batch_source = "按核对页同类归属批量调整"
+            plan["teaching"][key]["batch_source"] = batch_source
+            plan["summary"]["drawing_summary"]["batch_sources"][key] = batch_source
+        plan["rules"]["reason"] = f"核对 {primary} 的待定取代基归属，共处理 {len(ids)} 条"
         owner = edits.commits.owner(project, revision, user, "changes")
         return edits.commits.put(owner, source, "revision.workspace_assignment", {"strict": plan})

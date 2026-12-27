@@ -97,6 +97,7 @@ test('先手选一个示例，再按完整切法跨类批选其余编号',async(
   await panel.getByRole('button',{name:'核对 '+example.identifier,exact:true}).first().click()
   const family=dialog.locator('.drawing-family[open]').filter({hasText:'查看本类分子'})
   await family.getByRole('combobox',{name:'单独调整 '+example.identifier}).selectOption(example.options[0])
+  await dialog.getByLabel('将 '+example.identifier+' 作为示范').check()
   await button(dialog,'查看符合示例的整批切法').click()
   await expect(panel.getByRole('checkbox',{name:/只看符合已选示例/})).toBeChecked()
   await button(panel,'采用甲 · 3 条').click()

@@ -205,7 +205,7 @@ def _proposal(rules, group, records, prior, key, body, protections, config, frag
         target["assignments"].update(updates)
     if conflict := structure_locks.conflict(locks, draft["groups"]):
         raise ValueError(conflict)
-    draft["reason"] = f"调整相连变量切口，以 {key} 为示范，处理 {len(updates)} 条"
+    draft["reason"] = f"按 {key} 的切口调整相连变量，处理 {len(updates)} 条"
     labels = core_site_labels(molecule(new_core))
     split = [dict(label=labels[int(site[1:])], value=v, atoms=block, features=features(v),
                   parent=labels[int(sites[parents[i-1]][1:])] if i else "母核", branched=branched)
@@ -309,7 +309,7 @@ def install_cuts(api, edits, current):
             skipped.extend(kept)
             applied.extend(extra)
             fork = any(a["fork"] for a in applied)
-            draft["reason"] = f"以 {key} 为示范跨通式调整切口，处理 {len(applied)} 组 {len(changes)} 条"
+            draft["reason"] = f"按 {key} 的切口跨通式调整，处理 {len(applied)} 组 {len(changes)} 条"
         draft["parent_id"] = revision
         draft = Revision.model_validate(draft).model_dump()
         normalize_evidence(draft)
@@ -317,8 +317,8 @@ def install_cuts(api, edits, current):
         impact = summarize_change(rules, draft, prior, result, len(records), force=True, records=records)
         if impact["lost"] or any(c["id"] not in result["verified_ids"] for c in changes):
             raise ValueError("整稿检查发现原分子无法还原，未生成可保存的预览。")
-        # Treat an explicitly accepted cut as a lesson. A later batch operation may never
-        # overwrite it silently, even if the user chose not to lock this molecule.
+        # Protect every accepted cut. Only the selected row was manually confirmed,
+        # and neither it nor the rows following it are implicit examples.
         history = protections[1]
         teaching = {}
         for change in changes:
@@ -328,6 +328,10 @@ def install_cuts(api, edits, current):
             teaching[identifier] = dict(drawing=signature, chosen=list(combo_key(target["assignments"][identifier])),
                                         before=assignment_owner(rules["groups"], identifier),
                                         **_exceptions(history.get(identifier, {}), release=signature))
+            if identifier == key:
+                teaching[identifier]["confirm_manual"] = True
+            else:
+                teaching[identifier]["batch_source"] = "按核对页切口批量调整"
         plan = dict(summary=impact, rules=draft, outcome=result, teaching=teaching)
         owner = edits.commits.owner(project, revision, user, "changes")
         ticket = edits.commits.put(owner, source, "revision.workspace_cut", {"strict": plan})

@@ -58,11 +58,12 @@ test('draft equality ignores individual ordering but retains deferrals and fragm
 const scratch = {
   individual: [['a', 'O1'], ['b', '']], position: '',
   excluded_ids: ['c', 'd'], undo_ids: ['e', 'f'], learned_ids: ['g', 'h'],
+  manual_ids: ['p', 'q'], suspended_manual_ids: ['c', 'e'],
   batches: [{strategy:'near', ids:['i','j']}],
   fragment_picks: [{fragment:'A', cut:'1', ids:['k','l']}],
   fragment_redo: [{fragment:'B', cut:'2', ids:['m','n']}, {fragment:'C', cut:'3', ids:['o']}],
 }
-for (const key of ['excluded_ids','undo_ids','learned_ids','individual','fragment_picks','fragment_redo','batches']) {
+for (const key of ['excluded_ids','undo_ids','learned_ids','manual_ids','suspended_manual_ids','individual','fragment_picks','fragment_redo','batches']) {
   test('scratch rejects duplicate, missing or malformed '+key, () => {
     const rows = scratch[key]
     const duplicate = key==='individual' ? [['a','bad'], ...rows] : [rows[0], rows[0]]

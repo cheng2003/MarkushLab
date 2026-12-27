@@ -81,6 +81,10 @@ try {
 
 ### 切口与归属
 
+重画与归属回归另跑[相邻环](../tests/substituents/test_adjacent_redraw.py)、[同锚点](../tests/substituents/test_shared_anchor_review.py)及浏览器的[共同成环](../frontend/tests/workspace-shared-anchor.spec.js)、[相邻环核对](../frontend/tests/workspace-feedback-1222.spec.js)、[暂存与重开](../frontend/tests/workspace-fragment-continuity.spec.js)、[手选与示范](../frontend/tests/stage1-drawing.spec.js)。换行序、换原子顺序，重新读取两种 Word 的编号和端向。逐项核对暂缓、锁、同值和改值确认、勾选示范、排除后暂存再恢复。另查[核对页批量调整](../tests/substituents/test_workspace_assignments.py)的来源和重开示范列表，检查旧暂存无来源、升级前缓存的同锚点图与未受影响任务。扩展契约比较仅容许预览、比较、教学、暂存新增可选 `manual_ids` 和暂存专用 `suspended_manual_ids`，均最多 1000 个字符串编号。
+
+用 `node --test frontend/unit/sdkResponses.test.js` 在本地替换 SDK 事件源。逐个验证单次与会话请求的成功、重复终态、错误次序、模型身份、清理及跨轮隔离。离线事件注入不能证明真实服务会产生这些异常。
+
 修改切口归并或旧稿重画时，运行[归属竞争用例](../tests/substituents/test_assignment_competition.py)及[重画和整理浏览器用例](../frontend/tests/workspace-assignment-competition.spec.js)。分别交换组序和输入写法，检查未确认时的稿头、原子与锚点、重切后的撤销依据、锁定行和重开后的待核原因。
 
 ### 分层许可

@@ -91,6 +91,8 @@ function sameHistory(left,right) {
 export function sameChoices(left, right) {
   if (!left||!right||left.position!==right.position||
       !sameIds(left.excluded_ids,right.excluded_ids)||!sameIds(left.undo_ids,right.undo_ids)||
+      !sameIds(left.manual_ids===undefined?[]:left.manual_ids,right.manual_ids===undefined?[]:right.manual_ids)||
+      !sameIds(left.suspended_manual_ids===undefined?[]:left.suspended_manual_ids,right.suspended_manual_ids===undefined?[]:right.suspended_manual_ids)||
       !sameIds(left.learned_ids===undefined?[]:left.learned_ids,right.learned_ids===undefined?[]:right.learned_ids)||
       !sameHistory(left,right)) return false
   const current = individualChoices(left.individual)
@@ -104,7 +106,7 @@ export function sameChoices(left, right) {
 // position must not mutate it or turn a suggestion into an individual choice.
 /** @param {Drawing.SelectionInput} input */
 export function drawingSelection({
-  excluded, undo, individual, fragments, batches, plans, families, learned, auto, lock, instruction,
+  excluded, undo, individual, fragments, batches, plans, families, learned, auto, lock, instruction, examples, restored,
 }) {
   /** @param {string} id */
   const available = id => !withheld(id, undo, excluded)
@@ -147,6 +149,12 @@ export function drawingSelection({
     const manual = selections.reduce((sum,item)=>sum+item.ids.length,0)
     /** @type {Drawing.PreviewSelection} */
     const selection = {selections,excluded_ids:excludedIds,undo_ids:[...undo],lock:lock&&manual>0,instruction}
+    const confirmed = selections.flatMap(({ids,option})=>ids.filter(id=>{
+      const pick=examples?.get(id)
+      return pick?.option===option&&!pick.previous&&individual.get(id)===option
+    }))
+    // Empty is significant for older drafts with no trustworthy click or batch marker.
+    if(confirmed.length||restored)selection.manual_ids=confirmed
     if(selected&&affected.length)selection.position_pick={strategy:selected.id,ids:affected}
     if(fragments.active)selection.fragment_picks=fragments.picks
     if(active.length)selection.batches=active

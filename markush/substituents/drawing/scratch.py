@@ -46,7 +46,7 @@ def job_payload(formula, head, preference, rules_digest, records, context, *, pi
                       and same_formula(g, formula)}
             if locked:
                 payload["fragment_locks"] = locked
-        preferred = matching_assignments(formula, previous["groups"], context)
+        preferred = matching_assignments(formula, previous["groups"], context, records=records)
         if preferred:
             payload["matching_assignments"] = preferred
     if previous and str(payload["version"]).endswith((".batch2",".pair2")):
@@ -113,11 +113,17 @@ def previous_formula(db, project, actor, batch, mode):
 
 
 def _check_choices(body, trial):
-    from .catalog import batch_sources
-    batch_sources(trial, body)
+    from .catalog import batch_sources, check_manual_ids
+    sources = batch_sources(trial, body)
+    selected = dict(body.individual)
+    check_manual_ids(body, selected, sources)
     options = {k:{o["key"] for o in f["options"]} for f in trial["families"] for k in f["ids"]}
     excluded, undo = set(body.excluded_ids), set(body.undo_ids)
-    if (len(dict(body.individual))!=len(body.individual)
+    suspended = set(body.suspended_manual_ids)
+    if (len(suspended) != len(body.suspended_manual_ids) or not suspended <= excluded | undo
+            or suspended.intersection(sources) or any(not selected.get(key) for key in suspended)):
+        raise Stage1Conflict("暂存中暂停的手选必须对应已排除或撤回的单独选择。")
+    if (len(selected)!=len(body.individual)
             or any(k not in options or (v and v not in options[k]) for k,v in body.individual)
             or (body.position and not any(r["id"]==body.position for r in trial["position_choices"]))
             or not excluded<=options.keys()|set(trial["auto_ids"])

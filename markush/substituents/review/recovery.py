@@ -119,6 +119,7 @@ def carry(db, project, revision, rules, outcome, source, action, change):
                 events.append(dict(token=_token(revision, r["line"], signature, kind), revision=revision,
                                    origin=origin, edited_group=name, source=parent,
                                    batch_source=earlier.get("batch_source") if kind == "undo" else None,
+                                   manual_confirmation=earlier.get("manual_confirmation") if kind == "undo" else None,
                                    id=key, line=r["line"], disposition=kind, time=moment, formula=signature,
                                    group=name, previous=_owners(previous, key), retained=_owners(rules, key)))
     return dict(events=events, removed=removed) if events or removed else {}
@@ -184,7 +185,7 @@ def _check_name(rules, name):
 
 
 def _release(item, signature):
-    keep = {k: item[k] for k in ("drawing", "chosen", "before", "batch_source") if k in item and item.get("chosen")}
+    keep = {k: item[k] for k in ("drawing", "chosen", "before", "batch_source", "manual_confirmation") if k in item and item.get("chosen")}
     return {**keep, **_exceptions(item, release=signature)}
 
 
@@ -249,8 +250,9 @@ def _rematch(group, events, rows, history, draft, updates, pending, closed):
                     owner = next(g for g in draft["groups"] if g["name"] == previous[0]["name"])
                     before = dict(previous[0], formula=_formula(owner))
                 item.update(drawing=signature, chosen=list(combo_key(parts)), before=before)
-                if event.get("batch_source"):
-                    item["batch_source"] = event["batch_source"]
+                for field in ("batch_source", "manual_confirmation"):
+                    if event.get(field):
+                        item[field] = event[field]
             change.update(result="restored" if lesson else "matched", after=[group["name"]],
                           reason="原示例与本版候选逐项一致，已复核切法。" if lesson else "重新匹配并核实唯一取值。")
         elif previous:
@@ -432,8 +434,9 @@ def install(api, edits, current):
                     if lesson.get("drawing") == signature and lesson.get("chosen") == list(exact):
                         teaching[key] = {**_exceptions(history.get(key, {})), "drawing": signature,
                                          "chosen": list(exact), "before": lesson.get("before")}
-                        if lesson.get("batch_source"):
-                            teaching[key]["batch_source"] = lesson["batch_source"]
+                        for field in ("batch_source", "manual_confirmation"):
+                            if lesson.get(field):
+                                teaching[key][field] = lesson[field]
                 else:
                     reason = "原取值未能复现，请重新核对拆分。"
                     by_id[key].update(result="pending", reason=reason)

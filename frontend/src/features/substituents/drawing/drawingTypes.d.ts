@@ -1,7 +1,7 @@
 // Only fields used by the drawing decision model. The server validates the
 // wire format, membership of IDs, and compatibility of the selected cuts.
 export type Choices = Map<string, string>
-export type Example = { option: string; previous?: boolean }
+export type Example = { option: string; previous?: boolean; demonstrate?: boolean }
 export type Family = {
   key: string
   ids: string[]
@@ -15,6 +15,7 @@ export type DrawingChoice = { family: string; option: string; ids: string[] }
 type SharedChoices = {
   excluded_ids: string[]
   undo_ids: string[]
+  manual_ids?: string[]
   learned_ids?: string[]
   batches?: Batch[]
   fragment_picks?: FragmentPick[]
@@ -25,6 +26,7 @@ type SharedChoices = {
 export type DraftChoices = SharedChoices & {
   individual: [string, string][]
   position: string
+  suspended_manual_ids?: string[]
   fragment_redo?: FragmentPick[]
 }
 export type DecisionDraft = DraftChoices & {
@@ -67,19 +69,22 @@ export type SelectionInput = Pick<
     redo?: FragmentPick[]
   }
   plans: Map<string, Plan>
+  examples?: DecisionState['examples']
+  restored?: boolean
   families: Family[]
   auto: string[]
   instruction: string
 }
 
 export type Suggestion =
-  | { type: 'position'; value: string; ids: string[]; lessonIds?: string[] }
-  | { type: 'comparison'; entries: [string, string][]; lessonIds?: string[] }
+  | { type: 'position'; value: string; ids: string[] }
+  | { type: 'comparison'; entries: [string, string][] }
 
 export type DrawingAction =
   | Suggestion
   | { type: 'choose'; ids: string[]; option: string | null }
   | { type: 'exclude' | 'withdraw'; id: string }
+  | { type: 'demonstrate'; id: string; checked: boolean }
   | { type: 'lock'; checked: boolean }
   | { type: 'resetIndividual'; taught: Choices }
   | { type: 'releaseHeld'; ids: string[]; taught: Choices }

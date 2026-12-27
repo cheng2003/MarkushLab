@@ -93,6 +93,22 @@ def test_manual_confirmation_is_one_exact_optional_extension():
     field = {"type": "array", "items": {"type": "string"}, "maxItems": 1000, "title": "Manual Ids"}
     for name in models:
         upgraded["api"]["components"]["schemas"][name]["properties"]["manual_ids"] = field.copy()
+    scratch = upgraded["api"]["components"]["schemas"]["DrawingScratch"]
+    assert check(original, upgraded) == ["API contract changed"]
+    suspended = {**field, "title": "Suspended Manual Ids"}
+    scratch["properties"]["suspended_manual_ids"] = suspended
+    for target in (*models, "DrawingApply"):
+        other = copy.deepcopy(upgraded)
+        model = other["api"]["components"]["schemas"][target]
+        if target == "DrawingScratch":
+            model["required"].append("suspended_manual_ids")
+        else:
+            model["properties"]["suspended_manual_ids"] = suspended
+        assert check(original, other) == ["API contract changed"]
+    for change in ({"maxItems": 1001}, {"items": {"type": "integer"}}):
+        other = copy.deepcopy(upgraded)
+        other["api"]["components"]["schemas"]["DrawingScratch"]["properties"]["suspended_manual_ids"].update(change)
+        assert check(original, other) == ["API contract changed"]
     assert not check(original, upgraded)
     assert original == saved
     assert not check(upgraded, upgraded)

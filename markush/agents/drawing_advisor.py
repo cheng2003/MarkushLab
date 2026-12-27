@@ -59,7 +59,9 @@ class DrawingTools(CutEvidence):
         self.target = dict(assignments=options)
         # A changed but unsaved selection is protected, not a new positive lesson.
         _,taught = history_protection({**trial,"assignments":manual},history)
-        self._examples = [split_linked_r_values(manual[k])[0] for k in taught]
+        previous_ids = set(trial["undoable_ids"]) | set(trial["excluded_ids"])
+        self._unconfirmed = (previous_ids & self.selected.keys()) - taught - set(body.manual_ids)
+        self._examples = [split_linked_r_values(manual[k])[0] for k in taught.difference(body.manual_ids)]
         unchanged, layouts = {}, {}
         for i,(ref,mapping) in enumerate(menu,1):
             code, additions, members = f"P{i}", defaultdict(list), []
@@ -120,6 +122,8 @@ class DrawingTools(CutEvidence):
 
     def supports_teaching(self, proposal):
         """A coarse signature hit cannot authorize different cuts on other rows."""
+        if self._unconfirmed or (self.body.manual_ids and not self.body.propagate):
+            return False
         if self.positions:
             return bool(self.selected) and self.matches_position(proposal)
         verified = self.transfer()
@@ -133,7 +137,8 @@ class DrawingTools(CutEvidence):
         body, trial = self.body, self.drawing
         if (body.instruction.strip() or body.lock or body.undo_ids or self.positions or body.batches
                 or body.position_pick or body.fragment_picks or body.learned_ids
-                or set(trial.get("previous_batch_ids",())).intersection(self.selected)
+                or (body.manual_ids and (not body.propagate or set(body.manual_ids) != self.selected.keys()))
+                or self._unconfirmed
                 or not body.selections or not self.eligible):
             return None
         examples = self.selected
@@ -199,8 +204,17 @@ class DrawingTools(CutEvidence):
             feedback["blocked"] = True
         return proposal, feedback
 
+    def _with_proposal(self, picks, **changes):
+        # The simulated rows follow an explicit example or a comparison.
+        # Preserve the existing confirmations without crediting the new rows to the user.
+        return self.body.model_copy(update={
+            "selections": [*self.body.selections, *picks],
+            "learned_ids": [*self.body.learned_ids, *(key for pick in picks for key in pick.ids)],
+            **changes,
+        })
+
     def checked_picks(self, picks, *, examples=()):
-        request = self.body.model_copy(update={"selections":[*self.body.selections, *picks]})
+        request = self._with_proposal(picks)
         ids = {key for p in picks for key in p.ids}
         if not ids <= self.eligible or not ids:
             return None
@@ -224,7 +238,7 @@ class DrawingTools(CutEvidence):
         code, = order
         ref, picks = self.variants[code]
         # The cache stores only neutral evidence. Apply the current preference after retrieval.
-        request = self.body.model_copy(update={"selections":[*self.body.selections,*picks], "instruction":""})
+        request = self._with_proposal(picks, instruction="")
         plan = trial_plan(self.batch, self.previous, self.records, self.prior, self.history,
                           self.decisions, self.drawing, request)
         chosen = {key:plan_group["assignments"][key] for plan_group in plan["rules"]["groups"]

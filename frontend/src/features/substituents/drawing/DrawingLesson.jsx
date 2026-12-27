@@ -30,7 +30,7 @@ export default function DrawingLesson({path,base,context,examples,canAsk,setBusy
     <div className="drawing-review">
       {back}
       <p>{examples.length?'手选示范 · '+examples.join('、'):
-        '填写要求，或先在下方手选一两条拆分方式。'} 只分析未选编号。建议先用本机核对。</p>
+        '填写要求，或手选拆分方式后勾选要用作示范的编号。'} 只分析未选编号。建议先用本机核对。</p>
       <div className="form-strip">
         <input aria-label="本次批量拆分要求" maxLength={300} value={text}
           placeholder="例如，靠母核的醚氧单列，中间碳链归一段，芳环连同取代基归末段"

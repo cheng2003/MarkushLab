@@ -7,7 +7,7 @@ from markush.chemistry import atom_variable_count, chain_length_sites, core_site
 from markush.revisions.mutations import term_key
 from markush.substituents.notation import short_substituent_name
 from markush.storage import encode, fingerprint
-from .joint_values import source_ring
+from .joint_values import review_ring
 from .status import is_confirmed
 from .terms import connection_directions, value_text
 
@@ -33,18 +33,22 @@ def _entry(line, key, term, text, order, direction):
 
 
 def source_index(checked, groups):
+    from markush.substituents.matching.site_equivalence import free_permutations
+
     layout = {g["name"]: (core_site_labels(molecule(g["core"])), linked_r_layout(molecule(g["core"])))
               for g in groups}
     rules = {g["name"]: g for g in groups}
     cores = {g["name"]: molecule(g["core"]) for g in groups}
+    exchanges = {g["name"]: free_permutations(g) for g in groups}
     by_site = defaultdict(list)
     for row in checked["validation"]["rows"]:
         for assignment in row["assignments"]:
             for term in assignment["terms"]:
                 if term["kind"] == "unresolved":
                     continue
-                if ring := source_ring(cores[assignment["group"]], term["term"],
-                                       rules[assignment["group"]], checked, row["id"], alignment=term.get("alignment")):
+                name = assignment["group"]
+                if ring := review_ring(cores[name], term, rules[name], checked, row["id"],
+                                       assignment["terms"], exchanges[name]):
                     term = dict(term, ring=ring)
                 entry = _entry(row["line"], row["id"], term, value_text(term), *connection_directions(term, *layout[assignment["group"]]))
                 for slot in dict.fromkeys(term["slots"]):
