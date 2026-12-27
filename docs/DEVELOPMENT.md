@@ -81,7 +81,7 @@ try {
 
 ### 切口与归属
 
-重画与归属回归另跑[相邻环](../tests/substituents/test_adjacent_redraw.py)、[同锚点](../tests/substituents/test_shared_anchor_review.py)及浏览器的[共同成环](../frontend/tests/workspace-shared-anchor.spec.js)、[相邻环核对](../frontend/tests/workspace-feedback-1222.spec.js)、[暂存与重开](../frontend/tests/workspace-fragment-continuity.spec.js)、[手选与示范](../frontend/tests/stage1-drawing.spec.js)。换行序、换原子顺序，重新读取两种 Word 的编号和端向。逐项核对暂缓、锁、同值和改值确认、勾选示范、排除后暂存再恢复。另查[核对页批量调整](../tests/substituents/test_workspace_assignments.py)的来源和重开示范列表，检查旧暂存无来源、升级前缓存的同锚点图与未受影响任务。扩展契约比较仅容许预览、比较、教学、暂存新增可选 `manual_ids` 和暂存专用 `suspended_manual_ids`，均最多 1000 个字符串编号。
+重画与归属回归另跑[相邻环](../tests/substituents/test_adjacent_redraw.py)、[同锚点](../tests/substituents/test_shared_anchor_review.py)及浏览器的[共同成环](../frontend/tests/workspace-shared-anchor.spec.js)、[相邻环核对](../frontend/tests/workspace-feedback-1222.spec.js)、[暂存与重开](../frontend/tests/workspace-fragment-continuity.spec.js)、[手选与示范](../frontend/tests/stage1-drawing.spec.js)。换行序、换原子顺序，重新读取两种 Word 的编号和端向。逐项核对暂缓、锁、同值和改值确认、勾选示范、排除后暂存再恢复。另查[核对页批量调整](../tests/substituents/test_workspace_assignments.py)的来源和重开示范列表，检查旧暂存无来源、升级前缓存的同锚点图与未受影响任务。用[旧稿回归](../tests/substituents/test_review_origins.py)验证历史切口、归属、撤销与恢复的审计范围，覆盖升级之前完成多次恢复、移出通式改名恢复、缺证和重复事件。另查可变连接位点的共同成环缓存及受阻通式的暂存偏好。扩展契约比较仅容许预览、比较、教学、暂存新增可选 `manual_ids` 和暂存专用 `suspended_manual_ids`，均最多 1000 个字符串编号。
 
 用 `node --test frontend/unit/sdkResponses.test.js` 在本地替换 SDK 事件源。逐个验证单次与会话请求的成功、重复终态、错误次序、模型身份、清理及跨轮隔离。离线事件注入不能证明真实服务会产生这些异常。
 
@@ -243,3 +243,9 @@ Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分�
 原件复用同时测试同项目重复上传、跨项目正常复用及错误原件、创建硬链接时换件、复制后撤权和分段下载。核对实际字节、临时目录清理和原文件是否保留。
 
 核对交互变更时，在已构建的 frontend 目录以本地模式运行 `node ./node_modules/@playwright/test/cli.js test tests/workspace-fragment-continuity.spec.js tests/workspace-fragment-routes.spec.js`。核对新保存或恢复的版本，先等待本版核算完成，再比较各编号的原子、切口和锁定状态。大批次需先等片段目录响应，避免将请求未完成误判为片段缺失。用 `node --test unit/drawingSelection.test.js` 覆盖重复、缺失、畸形与乱序回读。画布、可变位点与普通预览入口均需实测返回和确认，并核对发出的匹配请求。
+
+## 主动示范的回归
+
+依次检查[选题](../tests/substituents/test_active_guide.py)、[接口授权](../tests/substituents/test_guide_gateway.py)、[本机工具与模型替身](../tests/substituents/test_lesson_refinement.py)和[连接抽查](../tests/substituents/test_network_sampling.py)。旧协议要复跑[单次示范](../tests/substituents/test_drawing_lesson.py)。构建前端后在隔离端口跑[异步手选](../frontend/tests/workspace-active-guide.spec.js)、[整批示范](../frontend/tests/workspace-drawing-lesson.spec.js)和[锁定例外](../frontend/tests/workspace-locked-cut.spec.js)。[接口增量](../tests/engineering/test_guide_contract.py)限定新路径与原示范路径同形，并保持多轮请求默认关闭。
+
+自动回归只用合成数据。交给同事前，另用已获准的历史输入做本机隔离回放，只保留汇总。自动推荐的通式、操作模拟和回拼均需与同事实际通式、逐位答案和独立操作记录分开报告。

@@ -115,11 +115,13 @@ def carry(db, project, revision, rules, outcome, source, action, change):
             if kind in ("excluded", "undo"):
                 earlier = previous_history.get(key, {})
                 origin = ("匹配预览" if kind == "excluded" else
+                          "核对页调整" if earlier.get("review_only") else
                           "批量拆分示例" if earlier.get("batch_source") else "已选拆分示例")
                 events.append(dict(token=_token(revision, r["line"], signature, kind), revision=revision,
                                    origin=origin, edited_group=name, source=parent,
                                    batch_source=earlier.get("batch_source") if kind == "undo" else None,
                                    manual_confirmation=earlier.get("manual_confirmation") if kind == "undo" else None,
+                                   **({"review_only": True} if kind == "undo" and earlier.get("review_only") else {}),
                                    id=key, line=r["line"], disposition=kind, time=moment, formula=signature,
                                    group=name, previous=_owners(previous, key), retained=_owners(rules, key)))
     return dict(events=events, removed=removed) if events or removed else {}
@@ -185,7 +187,7 @@ def _check_name(rules, name):
 
 
 def _release(item, signature):
-    keep = {k: item[k] for k in ("drawing", "chosen", "before", "batch_source", "manual_confirmation") if k in item and item.get("chosen")}
+    keep = {k: item[k] for k in ("drawing", "chosen", "before", "batch_source", "manual_confirmation", "review_only") if k in item and item.get("chosen")}
     return {**keep, **_exceptions(item, release=signature)}
 
 
@@ -250,7 +252,7 @@ def _rematch(group, events, rows, history, draft, updates, pending, closed):
                     owner = next(g for g in draft["groups"] if g["name"] == previous[0]["name"])
                     before = dict(previous[0], formula=_formula(owner))
                 item.update(drawing=signature, chosen=list(combo_key(parts)), before=before)
-                for field in ("batch_source", "manual_confirmation"):
+                for field in ("batch_source", "manual_confirmation", "review_only"):
                     if event.get(field):
                         item[field] = event[field]
             change.update(result="restored" if lesson else "matched", after=[group["name"]],
@@ -307,6 +309,24 @@ def install(api, edits, current):
         events = [e for e in saved["exceptions"] if e["token"] in selected]
         if len(events) != len(body.tokens) or len({e["line"] for e in events}) != len(events):
             raise HTTPException(409, "记录已变化或重复。每个编号一次只选择一个对应通式。")
+        # Older undo records have no provenance. Consult their own source
+        # revision only, and bind to its exact drawing and saved cut.
+        pending = defaultdict(list)
+        for event in events:
+            if (event["disposition"] == "undo" and event.get("source") and len(event.get("previous") or ()) == 1
+                    and not any(event.get(k) for k in ("manual_confirmation", "batch_source", "review_only"))):
+                pending[event["source"]].append(event)
+        if pending:
+            with edits.store.connection() as db:
+                for source, related in pending.items():
+                    if not _rules(db, project, draft["batch_id"], source)["groups"]:
+                        continue
+                    original = history_for(db, source)
+                    for event in related:
+                        item = original.get(event["id"], {})
+                        if (item.get("review_only") and item.get("drawing") == event["formula"]
+                                and item.get("chosen") == list(combo_key(event["previous"][0]["parts"]))):
+                            event["review_only"] = True
         groups = {g["name"]: g for g in draft["groups"]}
         rows = {r["line"]: r for r in records if not r["problems"]}
         queues = defaultdict(list)
@@ -434,7 +454,7 @@ def install(api, edits, current):
                     if lesson.get("drawing") == signature and lesson.get("chosen") == list(exact):
                         teaching[key] = {**_exceptions(history.get(key, {})), "drawing": signature,
                                          "chosen": list(exact), "before": lesson.get("before")}
-                        for field in ("batch_source", "manual_confirmation"):
+                        for field in ("batch_source", "manual_confirmation", "review_only"):
                             if lesson.get(field):
                                 teaching[key][field] = lesson[field]
                 else:

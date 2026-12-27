@@ -132,9 +132,28 @@ def _adds_manual_confirmation(before: dict, after: dict) -> bool:
     return after == expected
 
 
+def _adds_guide(before: dict, after: dict) -> bool:
+    """Only mirror the original learn operation and add a default-off flag."""
+    expected = deepcopy(before)
+    root = "/api/projects/{project}/batches/{batch}/drawing/"
+    paths = expected.get("paths", {})
+    model = expected.get("components", {}).get("schemas", {}).get("DrawingLesson", {})
+    properties = model.get("properties", {})
+    if (root+"guide" in paths or "post" not in paths.get(root+"learn", {})
+            or not properties or "refine" in properties or "refine" in model.get("required", [])):
+        return False
+    guide = deepcopy(paths[root+"learn"]["post"])
+    guide.update(summary="Guide Drawing", operationId="guide_drawing_api_projects__project__batches__batch__drawing_guide_post")
+    paths[root+"guide"] = {"post": guide}
+    properties["refine"] = {"default":False,"title":"Refine","type":"boolean"}
+    return after == expected or _adds_manual_confirmation(expected, after)
+
+
 def check(baseline: dict, current: dict) -> list[str]:
     errors = []
-    if current["api"] != baseline["api"] and not _adds_manual_confirmation(baseline["api"], current["api"]):
+    if (current["api"] != baseline["api"]
+            and not _adds_manual_confirmation(baseline["api"], current["api"])
+            and not _adds_guide(baseline["api"], current["api"])):
         errors.append("API contract changed")
     if "schema" in baseline and current.get("schema") != baseline["schema"]:
         previous = baseline["schema"]

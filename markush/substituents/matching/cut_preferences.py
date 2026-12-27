@@ -291,6 +291,62 @@ def available_conditions(vocabulary, text, sites=()):
     return result
 
 
+def lesson_clauses(text, sites):
+    """Every clause of a trial needs an address, including ordinal sites."""
+    for clause in re.split(r"[，,。；;、\n]", text):
+        if clause.strip() and not _site_clauses(clause, sites):
+            return {}
+    return _site_clauses(text, sites)
+
+
+def _explains_clause(clause, words, site, sites):
+    # Consume the complete clause. An unrecognised qualifier must not vanish
+    # merely because the remainder happens to contain a supported predicate.
+    clause = re.sub(r"\s+", "", clause).removeprefix("请")
+    places = re.findall(_PLACE, clause)
+    if not places or any(_site(p, sites) != site for p in places):
+        return False
+    clause = re.sub(_PLACE, "", clause)
+    clause = re.sub(r"^(?:要求|希望|优先)?(?:取|选择|选|用|收下末尾|收下|收|放|偏向|保留|归|给|为|是|=)?(?:的|整段)?", "", clause)
+    if clause in words:
+        return True
+    if clause == "碳链":
+        return bool({"直链亚烷基", "饱和碳链"} & words)
+    if clause in ("从芳环开始连同环上取代基一起保留", "芳环连同取代基归", "芳环及取代基"):
+        return {"含芳环","环及全部外侧取代基"} <= words
+    if clause.startswith(("单列", "仅留", "只留", "只取", "仅保留", "只保留")):
+        exact = re.sub(r"^(?:单列|仅留|只留|只取|仅保留|只保留)的?", "", clause)
+        return "仅" + exact in words
+    for word in words:
+        if word.startswith(("仅", "含")) and word[1:] == clause:
+            return True
+        if word.startswith("从") and word.endswith("起") and clause in (word[1:-1], word[:-1]+"开始"):
+            return True
+        if word.startswith("到") and word.endswith("止") and clause in (word[1:-1], word[:-1]+"结束"):
+            return True
+    return False
+
+
+def covers_lesson(conditions, clauses, sites, *, demonstrated=None):
+    """Require support in both directions, including for old single-turn replies."""
+    if not clauses or clauses.keys() != conditions.keys():
+        return False
+    for site, text in clauses.items():
+        words = conditions[site]
+        parts = text.split("，")
+        if not all(_explains_clause(part, words, site, sites) for part in parts):
+            return False
+        # Do not silently add another predicate on an otherwise named site.
+        # Aromatic rings with all substituents require both measured facts.
+        for word in words - (demonstrated or {}).get(site, set()):
+            if not any(_explains_clause(part, {word}, site, sites)
+                       or (_explains_clause(part, words, site, sites)
+                           and not _explains_clause(part, words - {word}, site, sites))
+                       for part in parts):
+                return False
+    return True
+
+
 def correction_terms(alternatives, vocabulary, instruction):
     """A changed site must have its own unambiguous supporting clause."""
     result = {}

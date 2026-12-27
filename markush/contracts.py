@@ -135,6 +135,7 @@ class DrawingPreview(DrawingAssist):
 
 
 class DrawingLesson(DrawingPreview):
+    refine: bool = Field(False, strict=True)
     example_ids: list[str] = Field(default_factory=list, max_length=1000)
     held_ids: list[str] = Field(default_factory=list, max_length=1000)
     use_model: bool = Field(False, strict=True)

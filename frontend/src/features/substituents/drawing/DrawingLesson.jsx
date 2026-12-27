@@ -1,7 +1,9 @@
-import React, {useState} from 'react'
+import React, {useLayoutEffect,useMemo,useState} from 'react'
 import {Sparkles} from 'lucide-react'
+import {ActionStatus} from '../../../components/WorkbenchUi'
 import {usePreviewRequest} from '../../../services/aiPreview'
 import {VerifiedPicks,brief} from './DrawingReview'
+import LessonGuide from './LessonGuide'
 
 function ruleName(words) {
   if(words.some(w=>w.startsWith('仅')))return brief(words)
@@ -11,19 +13,55 @@ function ruleName(words) {
   return brief(words)
 }
 
-export default function DrawingLesson({path,base,context,examples,canAsk,setBusy,initial,onApply,anchor,back}) {
+function LessonAnalysis({report}) {
+  const analysis=report.analysis
+  const reasons=Object.entries(report.reasons||{})
+  const groups=analysis?.groups||[]
+  return <>
+    {analysis?.summary&&<p>{analysis.summary}</p>}
+    {!!analysis?.steps?.length&&<details>
+      <summary>查看分析过程</summary>
+      {analysis.steps.map(({title,detail,gained},i)=><p key={i}><strong>{title}</strong>　{detail}
+        {analysis.steps.length>1&&!!gained?.length&&<> 新增编号 {gained.join('、')}。</>}
+      </p>)}
+    </details>}
+    {reasons.map(([reason,ids])=>{
+      const remaining=new Set(ids)
+      return <details key={reason}>
+        <summary>{reason} · {ids.length} 条</summary>
+        {groups.map((group,i)=>{
+          const matches=group.ids.filter(id=>remaining.delete(id))
+          return !!matches.length&&<p key={i}>{group.reason!==reason&&<>{group.reason}　</>}{matches.join('、')}</p>
+        })}
+        {[...remaining].join('、')}
+      </details>
+    })}
+    {!reasons.length&&groups.map(({reason,ids},i)=>
+      <details key={i}><summary>{reason} · {ids.length} 条</summary><p>{ids.join('、')}</p></details>)}
+  </>
+}
+
+export default function DrawingLesson({path,base,context,examples,canAsk,busy,initial,onApply,anchor,back,guide}) {
   const [text,setText]=useState(initial||'')
-  const [message,setMessage]=useState('')
+  const [pending,setPending]=useState(null)
   const [response,setResponse]=useState(null)
-  const run=usePreviewRequest(setBusy,setMessage)
   const body={...base,example_ids:examples,instruction:text.trim()}
   const token=JSON.stringify(body)
-  const report=response?.token===token?response.report:null
-  const disabled=!examples.length&&!text.trim()
+  // Invalidate even if a change is undone. Allow manual edits while a lesson
+  // runs, and cancel this preview before inspecting or saving a different one.
+  const snapshot=useMemo(()=>({path,token}),[path,token])
+  const run=usePreviewRequest(
+    state=>setPending(state&&{...state,snapshot}),
+    message=>setResponse(message?{snapshot,message}:null),
+  )
+  useLayoutEffect(()=>{
+    if(pending&&(busy||pending.snapshot!==snapshot))pending.stop()
+  },[busy,pending,snapshot])
+  const {message,report}=response?.snapshot===snapshot?response:{}
+  const disabled=!!pending||(!examples.length&&!text.trim())
   function inspect(ai){
-    setResponse(null)
-    run('正在逐条核对切口和回拼结果…',path+'/learn',{...body,use_model:ai,consent:ai},
-      report=>setResponse({token,report}))
+    run('正在逐条核对切口和回拼结果…',path+'/learn',{...body,use_model:ai,consent:ai,...(ai?{refine:true}:{})},
+      report=>setResponse({snapshot,report}))
   }
   return <details className="drawing-lesson" ref={anchor}>
     <summary>按要求和示范批量拆分{examples.length>0?' · 已示范 '+examples.length+' 条':canAsk?' · 可用 AI':''}</summary>
@@ -34,13 +72,19 @@ export default function DrawingLesson({path,base,context,examples,canAsk,setBusy
       <div className="form-strip">
         <input aria-label="本次批量拆分要求" maxLength={300} value={text}
           placeholder="例如，靠母核的醚氧单列，中间碳链归一段，芳环连同取代基归末段"
-          onChange={e=>{setText(e.target.value);setResponse(null);setMessage('')}}/>
+          onChange={e=>setText(e.target.value)}/>
         {canAsk&&<button type="button" className="button ai small" disabled={disabled} onClick={()=>inspect(true)}>
           <Sparkles size={15}/>AI 分析</button>}
         <button type="button" className="button secondary small" disabled={disabled} onClick={()=>inspect(false)}>本机核对</button>
       </div>
-      {canAsk&&<small>点击 AI 分析会向 WorkBuddy 发送上方文字和匿名片段特征。请勿填写项目机密。</small>}
+      {canAsk&&<small>点击 AI 分析会向 WorkBuddy 发送上方文字和匿名片段特征。必要时会发送本轮核对的汇总计数来修正规则，最多 3 轮。请勿填写项目机密。本机核对不发送这些内容。</small>}
+      {pending&&<div role="status">
+        <ActionStatus>{pending.message}</ActionStatus>
+        <button type="button" className="text-button" onClick={pending.stop}>停止分析</button>
+      </div>}
+      {guide&&!report&&!pending&&<LessonGuide key={path+token} {...guide} path={path} token={token} families={context.families}/>}
       {(message||report?.warning)&&<p role="alert" className="drawing-risk">{message||report.warning}</p>}
+      {report?.analysis&&!report.ids&&<LessonAnalysis report={report}/>}
       {report?.ids&&<div role="status">
         <strong className="lesson-result">{report.used_model?'AI 建议':'本机核对'} · 可填 {report.ids.length} 条，仍待核对 {report.remaining} 条</strong>
         {Object.keys(report.conditions).length>0&&<>
@@ -50,8 +94,7 @@ export default function DrawingLesson({path,base,context,examples,canAsk,setBusy
             {report.examples.length>0&&<p>同时核对示范中每个切口两侧的原子和键型。</p>}
           </details>
         </>}
-        {Object.entries(report.reasons).map(([reason,ids])=>
-          <details key={reason}><summary>{reason} · {ids.length} 条</summary>{ids.join('、')}</details>)}
+        <LessonAnalysis report={report}/>
         <button type="button" className="text-button" onClick={()=>setResponse(null)}>取消本次建议</button>
         {report.ids.length>0&&<VerifiedPicks context={context} plan={report} onPick={onApply}>
           填入 {report.ids.length} 条</VerifiedPicks>}

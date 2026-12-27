@@ -14,6 +14,7 @@ from markush.revisions.changes import Stage1Conflict, edit_alignment, normalize_
 from markush.revisions.decisions import check_plan_constraints
 from markush.revisions.mutations import combo_key
 from markush.infrastructure.serialization import decode, digest as digest, encode
+from .legacy_origins import mark_review_origins
 from .ownership import (
     adjacent_redraw_changes, changed_selections, compare_candidates, eligible as _eligible, excluded_drawings, fold_assignments, for_drawing as _for_drawing,
     history_protection as history_protection, matching_assignments as matching_assignments,
@@ -47,7 +48,9 @@ def history_for(db, revision):
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage1_drawing_history'").fetchone():
         return {}
     row = db.execute("SELECT decisions FROM stage1_drawing_history WHERE revision_id=?", (revision,)).fetchone()
-    return decode(row["decisions"]) if row else {}
+    history = decode(row["decisions"]) if row else {}
+    mark_review_origins(db, revision, history)
+    return history
 
 
 def _exceptions(item, *, moves=None, exclude=None, release=None):
@@ -187,7 +190,7 @@ def inherit_teaching(db, revision, rules, updates, *, parent):
                     drawing = drawing_key(state["formula"])
                 entry.update(drawing=drawing,
                              chosen=list(combo_key(state["parts"])), before=_move_owner(item["before"], moves))
-                for field in ("batch_source", "manual_confirmation"):
+                for field in ("batch_source", "manual_confirmation", "review_only"):
                     if item.get(field):
                         entry[field] = item[field]
             if entry.get("excluded_drawings") or entry.get("chosen"):
@@ -207,6 +210,8 @@ def inherit_teaching(db, revision, rules, updates, *, parent):
                     revision=revision, same_value=bool(same_lesson), assignment_revision=entry["source"])
             elif same_lesson and old.get("manual_confirmation"):
                 entry["manual_confirmation"] = old["manual_confirmation"]
+            elif same_lesson and old.get("review_only"):
+                entry["review_only"] = True
             decisions[key] = entry
     if decisions:
         db.execute("INSERT INTO stage1_drawing_history VALUES (?,?)",(revision, encode(decisions)))
@@ -273,7 +278,11 @@ def catalog_version(formula):
     if check and check["blocked"]:
         return f"{DRAW_VERSION}.blocked1"
     if formula.get("positions"):
-        return f"{DRAW_VERSION}.positions4"
+        # The position catalog projects the concrete landings too. Movable
+        # terminals cannot start or land on a second occupied port.
+        template = molecule(formula.get("core"))
+        version = f"{DRAW_VERSION}.positions4"
+        return f"{version}.shared1" if template and _shared_anchor_ports(template) else version
     choices = formula.get("atom_choices") or {}
     version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
     core = molecule(formula.get("core"))

@@ -33,7 +33,8 @@ def for_drawing(history, signature):
 
 def reusable_example(item):
     """Keep legacy explicit lessons, never promote a batch or an ordinary confirmation."""
-    return bool(item.get("chosen") and not item.get("batch_source") and not item.get("manual_confirmation"))
+    return bool(item.get("chosen") and not item.get("batch_source")
+                and not item.get("manual_confirmation") and not item.get("review_only"))
 
 
 def history_protection(group, history):

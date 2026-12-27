@@ -35,7 +35,8 @@ def review_basis(db, project, revision, row, records, rules, checked):
                     confirmations[group["name"], key] = prior["manual_confirmation"]
                 source = prior.get("batch_source")
                 origins[group["name"], key] = ("按位置批选" if source == "按位置批选" else
-                                               "批量应用" if source else "人工选择")
+                                               "批量应用" if source else
+                                               "核对页调整" if prior.get("review_only") else "人工选择")
     checked = dict(checked, stereo_preference=stereo_preference(db, project, row["batch_id"]),
                    source_revision=revision, source_origins=origins, source_confirmations=confirmations)
     return records, rules, checked, decisions_for(db, revision)

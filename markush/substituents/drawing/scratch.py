@@ -73,6 +73,8 @@ def _saved_job(db, saved, job_id):
     if not job or not job["result"] or fingerprint(job["payload"]+":"+job["result"])!=saved["drawing_digest"]:
         return None
     payload = decode(job["payload"])
+    if payload.get("history") and payload["history"] != history_for(db, payload.get("expected_head")):
+        return None
     if payload.get("version")==catalog_version(payload.get("formula", {})):
         return job
 

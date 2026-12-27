@@ -110,6 +110,7 @@ def test_manual_exchange_still_overrides_the_saved_direction(project_client):
     assert change["after"][0]["attachment_by_slot"] == {"R6": 2, "R7": 1}
     updated = apply(c, base, preview)
     from markush.substituents.drawing.catalog import history_for, history_protection
+
     with c.app.state.store.connection() as db:
         history = history_for(db, updated)
     assert history["A"]["manual_confirmation"]["revision"] == updated

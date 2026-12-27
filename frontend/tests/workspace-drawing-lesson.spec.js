@@ -50,6 +50,11 @@ test('多切口示范两条，整批核验、撤销、暂存与确认保存',asy
     expect(plan.used_model).toBe(online)
     expect(plan.ids.length).toBe(142)
     expect(Object.values(plan.reasons).flat().sort()).toEqual(['M144','M145'])
+    if(!online){
+      const causes=Object.fromEntries(plan.analysis.groups.flatMap(g=>g.ids.map(id=>[id,g.reason])))
+      expect(causes.M144).toMatch(/R17.*氮/)
+      expect(causes.M145).toMatch(/R4.*氧/)
+    }
     expect(plan.after).toBe(144)
     await expect(panel).toContainText('可填 142 条，仍待核对 2 条')
     expect(await head()).toBeNull()

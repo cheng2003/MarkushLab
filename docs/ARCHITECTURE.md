@@ -187,6 +187,14 @@ PDF 解析只读摘要与上传记录一致的字节。本地识别和原页精�
 
 拆分预览、比较、教学和暂存请求通过可选的 `manual_ids` 区分主动手选与批填。暂存另用 `suspended_manual_ids` 记录被排除或撤回暂时遮住的手选。两者均不授权示范。暂存回读逐项核对，恢复时清空示范勾选。[保存历史](../markush/substituents/drawing/catalog.py)在实际提交时记下人工确认的修订、是否同值和原归属修订。同值重选保留原批选来源。普通确认和批填不作为旧示范自动传播。恢复拆分时即使没有手选也发送空的 `manual_ids`。未注明来源且与该图旧归属不符的选择须再确认。旧客户端省略字段时维持原协议。核对页逐号处理和交换记录确认，随同调整的行另记批量来源。
 
+对只有切口和来源修订的旧记录，读取时按同项目、同批次的来源修订查询核对页切口或归属调整审计。匹配时在内存标记 `review_only`，不修改历史行。撤回恢复再核对来源、通式和切口。若旧版已经恢复编号或整张通式，[旧稿来源判断](../markush/substituents/drawing/legacy_origins.py)沿已关闭的撤回或移出事件回查。每步限定项目和批次，核实原编号、通式和切口。遇到歧义或循环即停止，不把恢复本身当作核对页操作。旧试算绑定的历史与当前解释不一致时不能复用旧暂存。
+
 个人画布的写入回执包含保存状态、编辑会话、模式、基础版本与本次序号。[画布暂存](../frontend/src/features/structure-editor/useCanvasDraft.js)只接受当前修改的匹配回执。[拆分暂存](../frontend/src/features/substituents/drawing/drawingSession.js)按原模式回读新令牌、基础版本、任务、偏好和各项选择，核实后才关闭。逐条选择与各组编号只允许顺序变化，不允许重复、缺失或无效条目。片段和批次操作本身须保留顺序，保证下一次撤销或重做仍针对原操作。回执无效或回读失败时保留本地编辑，服务器可能已经收到写入。
 
 [已保存切口](../frontend/src/features/substituents/review/SavedFragments.jsx)按当前稿核对表的通式、片段和切口标识定位切法序号，并比对编号集合。标识缩写只供查看，排序和匹配使用完整标识。
+
+## 同一预览内的示范与试算
+
+[绘图路由](../markush/api/formulas/drawing.py)在同一份任务摘要上校验项目、批次、基础稿、通式和锁定依据。只读的 POST `drawing/guide` 与 `drawing/learn` 共用 DrawingLesson，前者拒绝模型许可与模型请求。[本机选题](../markush/substituents/drawing/guide.py)比较完整菜单和切口环境，预算内只返回一道问题。这个估算不产生保存凭证。
+
+`learn` 默认沿用原有单次分析协议。启用 `refine` 还需本次模型请求、许可和运行配置。[受限分析](../markush/agents/lesson_advisor.py)按文字证据选择候选比较或整批试算，只发送获准文字、允许特征与汇总。比较不能填入，试算由[示范核验](../markush/substituents/drawing/lesson.py)复核。步骤与编号保留在本次响应，单条选择及来源仍用既有暂存与确认链路。发送前和返回时复查当前登录会话、权限与依据。同账号另一次登录不会延长已失效请求的许可。[页面](../frontend/src/features/substituents/drawing/DrawingLesson.jsx)按请求快照取消并丢弃过期回复，改回旧值也不能恢复已失效的请求。

@@ -51,6 +51,8 @@
 .drawing-overview.expanded .mol { height: min(56vh,520px); cursor: zoom-out; }
 .drawing-list { max-height: 350px; overflow-y: auto; }
 .drawing-lesson > summary { cursor: pointer; color: var(--brand-dark); font-weight: 650; }
+.lesson-guide:empty { display: none; }
+.lesson-guide { overflow-wrap: anywhere; }
 .drawing-lesson > .drawing-review { margin-top: 8px; }
 .drawing-lesson .form-strip { margin: 6px 0; gap: 8px; flex-wrap: wrap; }
 .drawing-lesson .form-strip input { flex: 1 1 18rem; min-width: 0; }

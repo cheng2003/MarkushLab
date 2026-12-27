@@ -6,7 +6,7 @@ from threading import Lock
 from typing import Literal
 from time import monotonic, perf_counter
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field
 
 from markush import contracts as c
@@ -20,7 +20,7 @@ from markush.chem.sites import checked_atom_sites
 from markush.linked_r_batch import CHAIN_AI_SETTING
 from markush.revisions.commit import Source, fingerprint
 from markush.revisions.decisions import decisions_for
-from markush.storage import decode, digest, encode, enqueue
+from markush.storage import decode, digest, encode, enqueue, now
 from markush.agents.chain_advisor import compare_tools
 from markush.agents.drawing_advisor import DrawingTools
 from markush.substituents.drawing.scratch import job_key, job_payload
@@ -247,20 +247,42 @@ def drawing_router(edits, worker, current, local_trials):
         _, _, records, _, _, _, trial = drawing_snapshot(project,batch,body,user)
         return illustrate(trial,records,body)
 
+    def preview_guard(request, project, batch, body, user, source, *, model):
+        from markush.workspace_advice import can_advise
+
+        session = digest(request.cookies.get(request.app.state.session_cookie, "").encode())
+
+        def read(db):
+            snapshot = drawing_snapshot(project, batch, body, live_user(db, user["id"]))[0]
+            # A second login by the same actor does not renew this request.
+            if not user.get("local_preview") and not db.execute(
+                    "SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?",
+                    (session, user["id"], now())).fetchone():
+                raise HTTPException(401, "会话已过期，请重新登录。")
+            return snapshot
+
+        def check():
+            if ai_preview.stop_before_turn():
+                raise ai_preview.PreviewCancelled()
+            if (stable_read(store, read) != source or (model and not can_advise("assignments"))):
+                raise HTTPException(409, "通式或授权已更新，请重新预览。")
+            ai_preview.checkpoint()
+            return True
+
+        return check
+
     @api.post("/api/projects/{project}/batches/{batch}/drawing/network")
-    def check_network(project: str, batch: str, body: NetworkRequest, user=Depends(preview_user(current))):
+    def check_network(request: Request, project: str, batch: str, body: NetworkRequest, user=Depends(preview_user(current))):
         from markush.agents.network_advice import advise_network
         from markush.workspace_advice import can_advise
         if not body.consent or not can_advise("assignments"):
             raise HTTPException(403, "未授权本次连接分析。")
         source, _, records, _, _, _, trial = drawing_snapshot(project,batch,body,user)
 
-        def fresh():
-            return can_advise("assignments") and drawing_snapshot(project,batch,body,user)[0] == source
-
-        result = advise_network(trial, records, fresh)
-        if not fresh():
-            raise HTTPException(409, "通式或授权已更新，请重新预览。")
+        fresh = preview_guard(request, project, batch, body, user, source, model=True)
+        with delivery_scope(fresh):
+            result = advise_network(trial, records, fresh)
+        fresh()
         return result
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/assist")
@@ -340,21 +362,30 @@ def drawing_router(edits, worker, current, local_trials):
             report["combined"] = combined_interpretation(tools,report,began)
         return report
 
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/guide")
+    def guide_drawing(request: Request, project: str, batch: str, body: c.DrawingLesson, user=Depends(preview_user(current))):
+        from markush.substituents.drawing.guide import guide
+        if body.refine or body.use_model or body.consent:
+            raise HTTPException(400, "挑选示范只在本机进行。")
+        source, *snapshot = drawing_snapshot(project, batch, body, user)
+        result = guide(batch, *snapshot, body)
+        preview_guard(request, project, batch, body, user, source, model=False)()
+        return result
+
     @api.post("/api/projects/{project}/batches/{batch}/drawing/learn")
-    def learn_drawing(project: str, batch: str, body: c.DrawingLesson, user=Depends(preview_user(current))):
+    def learn_drawing(request: Request, project: str, batch: str, body: c.DrawingLesson, user=Depends(preview_user(current))):
         from markush.substituents.drawing.lesson import learn
         from markush.workspace_advice import can_advise
-        if body.use_model and not (body.consent and can_advise("assignments")):
+        if (body.use_model or body.refine) and not (body.use_model and body.consent and can_advise("assignments")):
             raise HTTPException(403, "未授权本次 AI 分析，请使用本机核对。")
         source, *snapshot = drawing_snapshot(project,batch,body,user)
-
-        def fresh():
-            return (not ai_preview.cancelled() and (not body.use_model or can_advise("assignments"))
-                    and drawing_snapshot(project,batch,body,user)[0] == source)
-
-        result = learn(batch, *snapshot, body, fresh)
-        if not fresh():
-            raise HTTPException(409, "通式或授权已更新，请重新预览。")
+        fresh = preview_guard(request, project, batch, body, user, source, model=body.use_model)
+        if body.use_model:
+            with delivery_scope(fresh):
+                result = learn(batch, *snapshot, body, fresh)
+        else:
+            result = learn(batch, *snapshot, body, fresh)
+        fresh()
         return result
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/compare")

@@ -21,6 +21,27 @@ def _local_reason(text, groups):
     return text
 
 
+def probe_sample(trial, records):
+    """Represent different local failure modes before repeating a common one."""
+    excluded = set().union(*(trial.get(k, ()) for k in ("protected_ids","excluded_ids","undoable_ids")))
+    causes = {p["id"]:p["code"] for p in trial["pending"] if p["code"] != "invalid_input"}
+    if not causes:
+        causes = {key:f["key"] for f in trial["families"] for key in f["ids"]}
+    if not causes:
+        causes = dict.fromkeys(trial["auto_ids"], "auto")
+    seen, first, rest = set(), [], []
+    for row in records:
+        key = row["id"]
+        if key in excluded or key not in causes or row["problems"]:
+            continue
+        cause = causes[key]
+        (rest if cause in seen else first).append(row)
+        seen.add(cause)
+        if len(first) == 4:
+            break
+    return (first + rest)[:4]
+
+
 def advise_network(trial, records, current):
     check = trial.get("network")
     if not check or trial.get("positions") or not can_advise("assignments"):
@@ -38,8 +59,7 @@ def advise_network(trial, records, current):
     counts = {"matched":len(trial["auto_ids"]), "uncertain":sum(len(g["ids"]) for g in trial["families"]),
               "unresolved":sum(p["code"] != "invalid_input" for p in trial["pending"])}
     pending = {p["id"] for p in trial["pending"] if p["code"] != "invalid_input"}
-    eligible = pending or {i for fam in trial["families"] for i in fam["ids"]} or set(trial["auto_ids"])
-    sample = [r for r in records if r["id"] in eligible and not r["problems"]][:4]
+    sample = probe_sample(trial, records)
     actions = ["inspect"] if check["blocked"] or not sample else ["anchors", "rings"]
     prompt = ("你是化学结构诊断助手。bridge 是独立多端变量，chain 是连续变量，detached 是与骨架断开的变量。"
               "根据给出的组和汇总，优先选择 bridge 或 chain 组和下一步本机工具。anchors 按多端约束优先匹配，"

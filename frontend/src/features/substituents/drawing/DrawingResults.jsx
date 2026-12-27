@@ -151,6 +151,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     if(value)fragments.setOpen(true)
   }
   const lessonAnchor = useRef(null)
+  const guideAnchor = useRef(null)
+  const singleCheck = useRef(null)
   const plans = useMemo(()=>new Map(result.batch_cuts?.plans.map(p=>[p.id,p])),[result])
   const [lookup,setLookup]=useState(false)
   const [expanded,setExpanded] = useState(false)
@@ -216,7 +218,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const batchAnchor = useRef(null)
   const eligible = new Set([...(result.cut_ids||[]),...(result.reviewed_cut_ids||[])])
   const lessonIds=demonstrations.map(([id])=>id)
-  const canLearn = !result.positions&&!lock&&[...remaining].some(id=>eligible.has(id)&&untouched(id))
+  const lessonTargets = new Set([...remaining].filter(id=>eligible.has(id)&&untouched(id)))
+  const canLearn = !result.positions&&!lock&&lessonTargets.size>0
   const hasBatchExamples = demonstrations.length>0 && [...plans.values()].some(p=>
     demonstrations.every(([id,key])=>p.options_by_id[id]===key)&&Object.keys(p.options_by_id).some(untouched))
   const transfer = useTeaching(path,focus?JSON.stringify({...base,family:focus,propagate:true}):'')
@@ -240,11 +243,23 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     const family=singleId&&families.find(f=>f.ids.includes(singleId))
     return family?{...family,ids:[singleId]}:null
   },[singleId,families])
-  function reviewAt(id,single=false){
+  function reviewAt(id,single=false,fromGuide=false){
     setShowCompleted(true)
-    setTool(single?'':'family')
+    setTool(fromGuide?'guide':single?'':'family')
     setSingleId(single?id:'')
     setResumeAt({id})
+  }
+  function chooseSingle(_,option){
+    choose([singleId],option)
+    if(tool!=='guide')return
+    // Only a direct click in the guided review can move focus, never a reply.
+    requestAnimationFrame(()=>{
+      if(!lessonAnchor.current)return
+      if(option&&singleCheck.current){
+        lessonAnchor.current.open=true
+        focusSection(singleCheck)
+      }else visitTool('lesson')
+    })
   }
   function continueChoices(){
     setSingleId('')
@@ -423,6 +438,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
               onClick={()=>setLookup(!lookup)}>{lookup?'收起编号查询':'按编号查看'}</button>}
             {!!protectedIds.length&&<span>受保护 {protectedIds.length} 条</span>}
             {!!heldBack.length&&<span>暂不采用 {heldBack.length} 条</span>}
+            <span className="lesson-guide" ref={guideAnchor}/>
           </div>
           {focused&&compact&&<button type="button" className="text-button" aria-expanded={formulaOpen}
             onClick={()=>setFormulaOpen(!formulaOpen)}>{formulaOpen?'收起通式':'查看通式'}</button>}
@@ -460,13 +476,14 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       {!lock&&(canLearn||canBatch||sharedCount>0)&&candidates.length>0&&<section className="drawing-review" aria-label="选择本轮示范">
         <p>手选只确认当前编号。勾选后才用作本轮示范，暂存或换稿后需重新勾选。</p>
         <div className="drawing-checks">{candidates.map(([id])=><label key={id}>
-          <input type="checkbox" checked={!!examples.get(id)?.demonstrate}
+          <input type="checkbox" ref={singleId===id?singleCheck:null} checked={!!examples.get(id)?.demonstrate}
             onChange={e=>dispatch({type:'demonstrate',id,checked:e.target.checked})}/>
           将 {id} 作为示范
         </label>)}</div>
       </section>}
       {canLearn&&<DrawingLesson path={path} base={base} context={context} examples={lessonIds}
-        back={returnLink('lesson')} canAsk={trial.report?.lesson_ai} setBusy={setBusy} initial={trial.instruction} onApply={fillLesson} anchor={lessonAnchor}/>}
+        guide={!busy&&lessonTargets.size>1&&{active:lessonTargets,anchor:guideAnchor,onReview:id=>reviewAt(id,true,true)}}
+        back={returnLink('lesson')} canAsk={trial.report?.lesson_ai} busy={busy} initial={trial.instruction} onApply={fillLesson} anchor={lessonAnchor}/>}
       {result.positions&&<AttachmentResults {...{result,choices,available}}/>}
       {positionPanel&&!expectedHead&&positionChoices}
       {!!plans.size&&<BatchCutPlans back={returnLink('batch')} {...{plans,path,expectedHead,jobId,busy,untouched,remaining,batches,redo,available,choices}}
@@ -565,10 +582,12 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         </div>}
       {(!complete||showCompleted)&&(singleFamily?<section className="preview-single" aria-label="单独调整分子">
         <div><strong>只调整 {singleId}</strong>　其他编号保持原选择。
-          <button type="button" className="text-button" onClick={()=>{setSingleId('');backToPreview()}}>返回片段确认</button>
+          {tool==='guide'&&canLearn?
+            <button type="button" className="text-button" onClick={()=>{setSingleId('');visitTool('lesson')}}>返回示范核对</button>:
+            <button type="button" className="text-button" onClick={()=>{setSingleId('');backToPreview()}}>返回片段确认</button>}
         </div>
         <DrawingFamily {...familyProps} compact initiallyOpen singleOnly key={singleId}
-          initialSample={singleId} family={singleFamily} onChoose={(_,option)=>choose([singleId],option)}/>
+          initialSample={singleId} family={singleFamily} onChoose={chooseSingle}/>
       </section>:compact?<FamilyReview families={families} {...familyProps}/>:
         families.map((family,index)=><DrawingFamily key={family.key} {...familyProps} {...{family,index}} initiallyOpen={index===0}/>))}
     </section>

@@ -5,9 +5,12 @@ import re
 
 from markush.agents import ai_preview
 from markush.contracts import DrawingChoice
-from markush.substituents.matching.cut_preferences import check_preference, needs_separate_choices, preference_veto, site_instruction
+from markush.substituents.matching.cut_preferences import (
+    check_preference, covers_lesson, lesson_clauses, needs_separate_choices, preference_veto, site_instruction,
+)
 from markush.substituents.matching.cut_rules import lesson_boundary
 from .rules import measure_options
+from .lesson_evidence import local_report, mismatch
 from markush.revisions.changes import Stage1Conflict
 from .catalog import batch_sources, resolve_choices, trial_plan
 from .ownership import history_protection
@@ -52,11 +55,11 @@ def _group(terms):
     return result
 
 
-def _matches(conditions, facts):
+def matches_lesson(conditions, facts):
     return all(v <= facts.get(s, set()) for s,v in conditions.items())
 
 
-def _lesson(rows, examples):
+def demonstrated_conditions(rows, examples):
     # A conjunction may distinguish a cut even when no *single* fact does.
     if not examples:
         return {}
@@ -114,7 +117,7 @@ def _interpret(rows, examples, text, fresh):
         stale="通式或授权已更新，请重新预览。")
 
 
-def learn(batch, previous, records, prior, history, decisions, trial, body, fresh):
+def lesson_inputs(trial, body, history):
     if trial.get("positions") or body.scope_option or body.lock or trial.get("network",{}).get("blocked"):
         raise Stage1Conflict("请先核对连接位置，解除本次锁定后再试。")
     _, manual, excluded, undo = resolve_choices(trial, body, allow_empty=True)
@@ -124,18 +127,28 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
     history_ids = set(trial["undoable_ids"]) | set(trial["excluded_ids"])
     # A legacy client can explicitly reuse a saved teaching example. Verify
     # the exact assignment as well as its provenance before granting that exception.
+    if examples & held and "manual_ids" not in body.model_fields_set:
+        raise Stage1Conflict("暂缓项不能用作示范。请刷新页面并重新勾选要推广的示范。")
     unconfirmed = (examples & history_ids) - set(body.manual_ids)
-    if unconfirmed and not body.manual_ids:
+    if unconfirmed and "manual_ids" not in body.model_fields_set:
         _, taught = history_protection({**trial, "assignments": manual}, history)
         unconfirmed -= taught
     if (len(held) != len(body.held_ids) or not held <= all_ids
             or len(examples) != len(body.example_ids) or not examples <= manual.keys()
-            or examples.intersection(batch_sources(trial,body))
-            or (body.manual_ids and not examples.issubset(body.manual_ids))
+            or examples & held or examples.intersection(batch_sources(trial,body))
+            or ("manual_ids" in body.model_fields_set and not examples.issubset(body.manual_ids))
             or unconfirmed):
         raise Stage1Conflict("示范须来自本次人工选择，不能重复或使用批填结果。")
     targets = all_ids - selected.keys() - held - excluded - undo - history_ids - set(trial["protected_ids"])
     lessons = {k:selected[k] for k in sorted(examples)}
+    return targets, lessons
+
+
+def learn(batch, previous, records, prior, history, decisions, trial, body, fresh):
+    if body.refine and not (body.use_model and body.consent):
+        raise Stage1Conflict("多轮核对须获得本次模型授权。")
+    targets, lessons = lesson_inputs(trial, body, history)
+    examples = set(lessons)
     text = body.instruction.strip()
     labels = trial["site_labels"]
     resolved = site_instruction(text, labels)
@@ -154,7 +167,7 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
     parts = {k:{o["key"]:o["assignments"][k] for o in f["options"]}
              for f in trial["families"] for k in f["ids"] if k in rows}
     core, atoms = trial["core"], trial.get("atom_choices")
-    conditions = _lesson(rows, lessons)
+    conditions = demonstrated_conditions(rows, lessons)
     signatures = {}
 
     def signature(key, option):
@@ -169,67 +182,123 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
     references = {signature(k,o) for k,o in lessons.items()}
     if examples and (None in references or len(references) > 1 or not conditions):
         return {"warning":"示范切口的化学环境不一致或重复出现，请分开示范或单独按文字要求分析。"}
-    if body.use_model:
+    if body.use_model and not body.refine:
         ai_preview.checkpoint()
         advice = _interpret(rows, lessons, resolved, fresh)
         if "warning" in advice:
             return advice
-        for s, words in advice["conditions"].items():
-            conditions.setdefault(s,set()).update(words)
+        # A legacy reply may repeat demonstration facts, but it may not
+        # create an artificial winner by adding further sites or qualifiers.
+        suggested = advice["conditions"]
+        if resolved:
+            sites = _site_order(rows)
+            clauses = lesson_clauses(resolved, sites)
+            asserted = {site: set(conditions.get(site, ())) for site in clauses}
+            for site, words in suggested.items():
+                if site not in clauses:
+                    if words <= conditions.get(site, set()):
+                        continue
+                    return {"warning":"AI 增加了未要求的位置，本次不推广。"}
+                asserted[site].update(words)
+            for site, clause in clauses.items():
+                if "芳环" in clause:
+                    asserted[site].add("含芳环")
+            if not clauses or not covers_lesson(asserted, clauses, sites, demonstrated=conditions):
+                return {"warning":"无法核实文字中的全部限定，本次不推广。"}
+            suggested = asserted
+        for site, words in suggested.items():
+            conditions.setdefault(site,set()).update(words)
 
-    def matches(key, option, facts):
-        if not _matches(conditions, facts) or (references and signature(key,option) not in references):
-            return False
-        if not text:
-            return True
-        proposal = {"assignments":{key:parts[key][option]}, "classes":[trial]}
-        result, _ = check_preference(text,core,proposal,atom_choices=atoms)
-        if result is not None:
-            return result
-        if not body.use_model:
-            return None
-        return not preference_veto(text,core,proposal,atom_choices=atoms)
+    def evaluate(conditions, model, compare=False):
+        def matches(key, option, facts):
+            if not matches_lesson(conditions, facts) or (references and signature(key,option) not in references):
+                return False
+            if not text:
+                return True
+            proposal = {"assignments":{key:parts[key][option]}, "classes":[trial]}
+            result, _ = check_preference(text,core,proposal,atom_choices=atoms)
+            if result is not None:
+                return result
+            if not model:
+                return None
+            return not preference_veto(text,core,proposal,atom_choices=atoms)
 
-    matches_by_id = defaultdict(list)
-    reasons = defaultdict(list)
-    for key in sorted(examples | targets):
+        matches_by_id = defaultdict(list)
+        reasons = defaultdict(list)
+        groups = defaultdict(list)
+        for key in sorted(examples | targets):
+            ai_preview.checkpoint()
+            if key in timed_out:
+                reasons["核对切口超时，请重试或逐条核对"].append(key)
+                groups["核对切口超时，请重试或逐条核对"].append(key)
+                continue
+            if key not in rows:
+                reasons["需单独核对骨架或切口"].append(key)
+                groups["需单独核对骨架或切口"].append(key)
+                continue
+            family, options = rows[key]
+            valid = []
+            for option,facts in options.items():
+                match = matches(key,option,facts)
+                if match is None:
+                    return {"warning":"本机无法核对完整要求，请写清各位置的片段，或使用 AI 分析。", "needs_interpretation":True}
+                if match:
+                    valid.append(option)
+            if key in examples:
+                if valid != [lessons[key]]:
+                    return {"warning":"规则与示范不符或无法唯一解释示范，请核对 " + key + " 的切口。"}
+            elif len(valid)==1:
+                matches_by_id[family,valid[0]].append(key)
+            else:
+                groups[mismatch(options, conditions, labels, valid)].append(key)
+                reasons["仍有多种切法" if valid else "没有符合规则的切法"].append(key)
+
+        picks = [DrawingChoice(family=f, option=o, ids=ids) for (f,o),ids in matches_by_id.items()]
+        ids = sorted(k for p in picks for k in p.ids)
+        order = _site_order(rows)
+        result = dict(ids=ids, examples=sorted(lessons), remaining=len(targets)-len(ids),
+                      reasons=dict(reasons), used_model=model,
+                      conditions={labels[s]:sorted(conditions[s]) for s in order if s in conditions})
+        if compare:
+            return {"unique":len(ids), "ambiguous":len(reasons.get("仍有多种切法",[])),
+                    "unmatched":len(reasons.get("没有符合规则的切法",[]))}
+        if not ids:
+            return local_report(result, groups)
+        request = body.model_copy(update=dict(selections=[*body.selections,*picks],
+                                              learned_ids=[*body.learned_ids,*ids]))
         ai_preview.checkpoint()
-        if key in timed_out:
-            reasons["核对切口超时，请重试或逐条核对"].append(key)
-            continue
-        if key not in rows:
-            reasons["需单独核对骨架或切口"].append(key)
-            continue
-        family, options = rows[key]
-        valid = []
-        for option,facts in options.items():
-            match = matches(key,option,facts)
-            if match is None:
-                return {"warning":"本机无法核对完整要求，请写清各位置的片段，或使用 AI 分析。"}
-            if match:
-                valid.append(option)
-        if key in examples:
-            if valid != [lessons[key]]:
-                return {"warning":"规则与示范不符或无法唯一解释示范，请核对 " + key + " 的切口。"}
-        elif len(valid)==1:
-            matches_by_id[family,valid[0]].append(key)
-        else:
-            reasons["仍有多种切法" if valid else "没有符合规则的切法"].append(key)
+        plan = trial_plan(batch,previous,records,prior,history,decisions,trial,request)
+        if not verified_cut_plan(plan, examples | set(ids)):
+            return {"warning":"整体回拼或范围检查未通过，本次未填入。请核对已有选择。"}
+        summary = plan["summary"]
+        changes = summary.get("drawing_summary", {})
+        changed = {v["id"] for field in ("ownership_changes", "cut_changes") for v in changes.get(field, [])}
+        result.update(picks=[p.model_dump() for p in picks], after=summary["after"],
+                      scope_complete=summary["scope_complete"], extra_count=summary["extra_count"],
+                      ownership_changes=sorted(changed.intersection(ids)))
+        return local_report(result, groups)
 
-    picks = [DrawingChoice(family=f, option=o, ids=ids) for (f,o),ids in matches_by_id.items()]
-    ids = sorted(k for p in picks for k in p.ids)
-    order = _site_order(rows)
-    result = dict(ids=ids, examples=sorted(lessons), remaining=len(targets)-len(ids),
-                  reasons=dict(reasons), used_model=body.use_model,
-                  conditions={labels[s]:sorted(conditions[s]) for s in order if s in conditions})
-    if not ids:
-        return result
-    request = body.model_copy(update=dict(selections=[*body.selections,*picks],
-                                          learned_ids=[*body.learned_ids,*ids]))
-    ai_preview.checkpoint()
-    plan = trial_plan(batch,previous,records,prior,history,decisions,trial,request)
-    if not verified_cut_plan(plan, examples | set(ids)):
-        return {"warning":"整体回拼或范围检查未通过，本次未填入。请核对已有选择。"}
-    summary = plan["summary"]
-    return dict(result, picks=[p.model_dump() for p in picks], after=summary["after"],
-                scope_complete=summary["scope_complete"], extra_count=summary["extra_count"])
+    if not body.refine:
+        return evaluate(conditions, body.use_model)
+
+    from markush.agents.lesson_advisor import refine
+    baseline = evaluate(conditions, False)
+    if "warning" in baseline and not baseline.get("needs_interpretation"):
+        return baseline
+    if timed_out or not resolved or not baseline.get("remaining", len(targets)):
+        return baseline
+    vocabulary = set()
+    for _, menu in rows.values():
+        for facts in menu.values():
+            vocabulary.update(_words(facts))
+    if lessons:
+        vocabulary.intersection_update(*(_words(rows[k][1][o]) for k,o in lessons.items()))
+
+    def trial_rule(extra, compare):
+        combined = {s:set(words) for s,words in conditions.items()}
+        for site,words in extra.items():
+            combined.setdefault(site,set()).update(words)
+        return evaluate(combined, True, compare)
+
+    return refine(resolved, core, _site_order(rows), _group(vocabulary), len(lessons),
+                  len(targets), baseline, trial_rule, fresh)
