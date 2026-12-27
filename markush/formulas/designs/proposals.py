@@ -63,7 +63,7 @@ def evaluate(group, rows, *, unbound=True, constraints=None, pins=None):
                 verified=verified, equivalent=folded), auto, pending
 
 
-def experiment(rows, body, view, mols, maps, before_send, *, budget=18, constraints=None):
+def experiment(rows, body, view, mols, maps, before_send, *, budget=18, constraints=None, capture=None):
     # Preserve disabled-model warnings without preparing graph moves when the
     # capability is unavailable. Every request rechecks its own authorization.
     allow_moves = body.use_model and can_advise("representatives")
@@ -78,4 +78,4 @@ def experiment(rows, body, view, mols, maps, before_send, *, budget=18, constrai
 
     return run_trial(rows, body, view, mols, maps, evaluate=evaluate,
                      choose=choose, allow_moves=allow_moves,
-                     before_send=before_send, budget=budget, constraints=constraints)
+                     before_send=before_send, budget=budget, constraints=constraints, capture=capture)

@@ -41,5 +41,14 @@ export function reviewLabel(revision,result){
   return notes.join(' · ')
 }
 
-export const reviewLabels={verified:'还原一致',skipped:'已跳过构型',ambiguous:'拆分方式待确认',unconfirmed:'切分位置待确认',review:'细节待核对',
+export const reviewLabels={ownership:'归属未核完',verified:'还原一致',skipped:'已跳过构型',ambiguous:'拆分方式待确认',unconfirmed:'切分位置待确认',review:'细节待核对',
   unassigned:'未匹配',unverified:'还原异常',incomplete:'未核完',excluded:'已排除或撤回',invalid:'输入异常'}
+
+// View state only. Keep stored unassigned rows and their original reason.
+export function inputStatus(row) {
+  return row.status==='unassigned'&&row.code==='ownership_pending'?'ownership':row.status
+}
+
+export function inReviewFilter(status,filter) {
+  return filter==='out'?status==='unassigned':!['verified','skipped','invalid','unassigned'].includes(status)
+}

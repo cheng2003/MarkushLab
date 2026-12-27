@@ -368,6 +368,10 @@ def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=())
                              preferred=preferred, trace=trace, keep_pair=swap_pair)
     auto, undecided = solve_checked(group, active, network, payload.get("network_strategy"),
                                     payload.get("network_focus"), trace=trace, search=search)
+    retry, recovered = None, set()
+    if payload.get("local_retry") == 1 and undecided and not keep_equivalent_choices and not swap_pair:
+        from .local_retry import retry_unfinished
+        retry, recovered = retry_unfinished(payload, active, network, auto, undecided)
     if trace:
         trace.groups = [g.get("sites") or g["labels"] for g in (network or {}).get("groups", [])]
         trace.observe("candidates", auto, undecided)
@@ -382,7 +386,9 @@ def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=())
     reopened = None
     if history and auto:
         from .alternatives import reopen_scope_family
-        reopened = reopen_scope_family(group, auto, active, payload["history"], trace=trace)
+        # Extra rows must not push the original manual comparison past its size limit.
+        prior_auto = {k:v for k,v in auto.items() if k not in recovered} if recovered else auto
+        reopened = reopen_scope_family(group, prior_auto, active, payload["history"], trace=trace)
         if reopened:
             for key in reopened["ids"]:
                 del auto[key]
@@ -461,7 +467,10 @@ def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=())
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
     labels = site_names(group["core"])
     summarize(network, undecided)
+    if retry:
+        retry["resolved"] = len(recovered.intersection(auto))
     return {**group, **({"network":network} if network else {}),
+            **({"local_retry":retry} if retry else {}),
             **({"pins": payload["pins"]} if payload.get("pins") else {}),
             **({"batch_cuts":batch.menu(families, labels)} if batch else {}),
             "previous_batch_ids":[k for k in undoable if payload["history"][k].get("batch_source")],

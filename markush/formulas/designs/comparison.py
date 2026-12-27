@@ -64,21 +64,42 @@ def search_budget(rows, groups, *, single, extended):
     return seconds if single else min(12, max(3, seconds // 5))
 
 
-def _incomplete(item):
-    return sum(r["code"] in ("search_limited", "calculation_failed", "ownership_pending")
-               for r in item["unresolved"])
+def _unfinished(item):
+    return {r["id"] for r in item["unresolved"]
+            if r["code"] in ("search_limited", "calculation_failed", "ownership_pending")}
+
+
+def _with_forward_proof(item, identifiers):
+    """Keep previously verified inverse options separate from a full reconstruction."""
+    if item.get("forward"):
+        return dict(item)
+    inverse = set(item["verified"])
+    choices = [key for key in item["ambiguous"] if key in inverse]
+    waiting = [dict(row, code="ownership_pending", reason="已按原组合回拼，反向核对未完成。" + row["reason"])
+               for row in item["unresolved"]]
+    waiting.extend(dict(id=key, code="ownership_pending", reason="已按原组合回拼，暂无可核对的反向选项。")
+                   for key in item["ambiguous"] if key not in inverse)
+    return dict(item, forward=True, verified=list(identifiers), ambiguous=choices, unresolved=waiting)
+
+
+def _checked(item):
+    # A forward witness proves reconstruction, but cannot finish an inverse search.
+    return len(set(item["verified"]) - _unfinished(item))
 
 
 def rank_option(item, valid):
     """All keys sort ascending. Only actual reconstructible IDs count."""
-    n = len(item["verified"])
+    n = _checked(item)
     determined = len(item["matched"])
-    incomplete = _incomplete(item)
+    incomplete = len(_unfinished(item))
     tier = 0 if determined == valid else 1 if n == valid else 2 if n else 3
     # Compare writing effort only at equal reconstruction and ownership.
     # Missing measurements must not beat a measured zero.
     fragments = item.get("fragments") or {}
-    return [tier, -n, -determined, incomplete,
+    # Preserve full coverage and the normal broad-cut order on small panels.
+    # Only give a partial option priority for a substantial ready-to-review set.
+    ready = determined if tier == 2 and determined >= 32 else 0
+    return [tier, -ready, -n, -determined, incomplete,
             fragments.get("largest", 10**9), fragments.get("total_atoms", 10**9),
             fragments.get("max_per_site", 10**9), -item["rings"], item.get("outside_max", 0),
             item.get("outside_mean", 0), -item["fixed"], item["variables"],
@@ -113,7 +134,8 @@ def _broad_alternative(candidates, seen, targets, best):
     return selected
 
 
-def compare_designs(rows, candidates, progress, *, goal="balanced", extended=False, previous=None):
+def compare_designs(rows, candidates, progress, *, goal="balanced", extended=False, previous=None,
+                    scope_check=None):
     evidence = {}
     output = _compare(rows, candidates, progress, goal=goal, extended=extended, previous=previous,
                       evidence=evidence)
@@ -123,6 +145,16 @@ def compare_designs(rows, candidates, progress, *, goal="balanced", extended=Fal
     output["review"] = grouped_review(rows, groups)
     options = ([output["existing"]] if "existing" in output else []) + output["options"]
     review_candidates(rows, options, evidence, limited=output["limited"])
+    if scope_check is not None:
+        for item in options:
+            group = item.get("group") or groups[0]
+            item["preview_extras"] = scope_check(rows, group, evidence.get(item.get("id")))
+    valid = len(valid_rows(rows))
+    output["workload"] = dict(
+        valid=valid, series=len(groups),
+        grouped=sum(len(g["ids"]) for g in output["review"]["groups"] if g["kind"] == "matched"),
+        remaining=valid-len(min(options, key=lambda x: x["rank"])["matched"]) if options else None,
+    )
     return output
 
 
@@ -163,7 +195,7 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
                 if single:
                     return output
 
-    def collect(group, origin, summary=None, *, witness=None):
+    def collect(group, origin, summary=None, *, witness=None, trial_terms=None):
         nonlocal reused
         formula = _labels(group)
         key = signature(formula)
@@ -175,18 +207,21 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
         # or an unfinished inverse search. A new witness is checked afresh.
         if summary is None and not witness:
             summary = next((old for old in prior if _labels(old["group"]) == formula
-                            and not _incomplete(old)), None)
+                            and not _unfinished(old)), None)
             if summary is not None:
                 reused += 1
-        resolved = None
+        resolved = trial_terms.get(summary["id"]) if trial_terms is not None else None
         if summary is None:
             summary, resolved, _ = evaluate(formula, valid)
         ids = summary["matched"]
         verified = summary.get("verified", ids)
-        if (witness and witness.get("verified") == len(valid) and not witness.get("missing")
-                and not witness.get("extra") and set(group.get("assignments", {})) == set(heavy)):
-            verified = list(heavy)
-        if not verified and not summary["ambiguous"]:
+        forward = bool(witness and witness.get("verified") == len(valid) and not witness.get("missing")
+                       and not witness.get("extra") and set(group.get("assignments", {})) == set(heavy))
+        # Never transfer a witness between renumbered cuts. previous_run checks
+        # the ordered input, goal, algorithm and project before supplying prior.
+        forward |= any(old.get("forward") and _labels(old["group"]) == formula
+                       and set(old["verified"]) == set(heavy) for old in prior)
+        if not forward and not verified and not summary["ambiguous"]:
             return
         identifier = fingerprint(encode(formula))[:16]
         if resolved is not None:
@@ -194,12 +229,8 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
         option = {k: summary[k] for k in ("matched", "ambiguous", "unresolved")}
         option.update(verified=verified, equivalent=summary.get("equivalent", []),
                       fragments=summary.get("fragments"), review_count=len(valid)-len(ids))
-        # The stored forward assignment rebuilt this molecule. A failed inverse
-        # search leaves its position open; it is not a missing molecule.
-        if witness and len(verified) == len(valid) and option["unresolved"]:
-            option["unresolved"] = [
-                dict(row, code="ownership_pending", reason="已按原组合回拼，反向核对未完成。" + row["reason"])
-                for row in option["unresolved"]]
+        if forward:
+            option = _with_forward_proof(option, heavy)
         sizes = [heavy[key] for key in ids if key in heavy]
         backbone = molecule(formula["core"]).GetNumHeavyAtoms()
         # Compare the size of the portion outside the core, not the SMILES string length.
@@ -207,6 +238,8 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
         pool.append(dict(option, id=identifier, group=formula, origin=origin,
                          outside_max=max(tail,default=0), outside_mean=round(sum(tail)/max(1,len(tail)),1),
                          **geometry(formula)))
+        if trial_terms is not None:
+            pool[-1]["source"] = "representatives"
         pool[-1]["rank"] = rank_option(pool[-1], len(valid))
 
     progress("比较不同骨架保留程度和整批归属")
@@ -248,7 +281,7 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
         # The primary and larger series can consume the entire soft budget.
         # Give one promising alternative the same protection on slow machines.
         known = pool + prior + ([output["existing"]] if "existing" in output else [])
-        best = max((len(item["verified"]) for item in known), default=0)
+        best = max((_checked(item) for item in known), default=0)
         broad = _broad_alternative(candidates, seen, targets, best)
         if broad:
             collect(broad, "备选切分位置")
@@ -261,18 +294,26 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
 
     progress("复核代表分子切口和整批逐条还原")
     try:
+        trial_terms = {}
         picks = recommend(valid, 6)
         body = AlignmentInput(lines=[r["line"] for r in picks], expected_head=None)
         with rdBase.BlockLogs():
             view, mols, maps = align(valid, body, False)
             actions = TrialInput(**body.model_dump(), basis=view["basis"])
+            cap = 24 if extended else 12 if single else 8
+            remaining = max(0, min(cap, start+seconds-monotonic()))
+            # One bounded local pass for unresolved multi-series batches, even
+            # when an indivisible broad check used the entire soft budget.
+            reserve = len(groups) > 1 and not any(
+                len(item["matched"]) == len(valid) for item in pool + prior)
             trial = experiment(valid, actions, view, mols, maps, lambda: False,
-                               budget=max(0, min(24 if extended else 12 if single else 8, start+seconds-monotonic())))
+                               budget=cap if reserve else remaining,
+                               **({"capture": trial_terms} if groups else {}))
         output["limited"] |= trial["limited"] or view.get("partial", False)
         if view["message"]:
             output["notes"].append(view["message"])
         for item in trial["proposals"]:
-            collect(item["group"], item["reason"], item)
+            collect(item["group"], item["reason"], item, trial_terms=trial_terms)
     except (ValueError, RuntimeError, IndexError, OverflowError):
         output["limited"] = True
         output["notes"].append("局部试算未完成，保留已核对的方案。")
@@ -284,6 +325,12 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
     # strategy times out. Its source is checked by workspace_runs.previous_run.
     for old in prior:
         repeated = next((p for p in pool if p["id"] == old["id"]), None)
+        # Normalize both sides before comparing ranks. A late forward proof
+        # does not make an old empty inverse menu into a selectable assignment.
+        if (repeated and repeated.get("forward") and not old.get("forward")
+                and _labels(repeated["group"]) == _labels(old["group"])):
+            old = _with_forward_proof(old, heavy)
+            old["rank"] = rank_option(old, len(valid))
         if repeated is None or old["rank"] < repeated["rank"]:
             if repeated:
                 pool.remove(repeated)
@@ -309,6 +356,15 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
         selected.append(min(larger, key=lambda p: (-p["fixed"] * len(p["matched"]), p["rank"])))
     elif partial and len([p for p in pool if p["rank"][0] < 2]) < 3:
         selected.append(min(partial, key=lambda p: (-p["fixed"], p["rank"])))
+    # Keep the strongest full forward proof visible as a trade-off.
+    if not any(len(p["verified"]) == len(valid) for p in selected):
+        proof = next((p for p in pool if len(p["verified"]) == len(valid)), None)
+        if proof:
+            selected.append(proof)
+    if len(selected) < 3 and selected[0]["rank"][0] == 2:
+        broadest = max(pool, key=_checked)
+        if _checked(broadest) > _checked(selected[0]) and broadest not in selected:
+            selected.append(broadest)
     # When two partial cuts cover exactly the same inputs, keep room for
     # a complementary series. Full-batch candidates retain their priority.
     remaining = [p for p in pool if p not in selected]

@@ -31,9 +31,31 @@ export function compareDesigns(a,b){
   return 0
 }
 
-function stronger(a,b){
-  const n=item=>item.verified?.length??item.matched.length
-  return n(a)===n(b)?compareDesigns(a,b)<0:n(a)>n(b)
+function stronger(a,b,currentRanking){
+  // For current jobs the server has already compared the number of resolved
+  // rows on large partial cuts. Old jobs still use the legacy evidence order.
+  if(currentRanking&&a.rank?.length>=4&&b.rank?.length>=4){
+    // Same labelled cut only. First compare coverage class, large-batch
+    // readiness, checked IDs and determined IDs. A complete forward proof
+    // can expose previously hidden unfinished rows, never discard it on
+    // account of that larger unfinished count alone.
+    for(let i=0;i<4;i++){
+      if(a.rank[i]!==b.rank[i])return a.rank[i]<b.rank[i]
+    }
+    if(!!a.forward!==!!b.forward)return !!a.forward
+    const order=compareDesigns(a,b)
+    if(order)return order<0
+  }
+  const n=item=>{
+    const pending=new Set((item.unresolved||[]).filter(r=>
+      ['ownership_pending','search_limited','calculation_failed'].includes(r.code)).map(r=>r.id))
+    return (item.verified??item.matched).filter(id=>!pending.has(id)).length
+  }
+  const difference=n(a)-n(b)
+  if(difference)return difference>0
+  const order=compareDesigns(a,b)
+  if(order)return order<0
+  return (a.verified?.length??0)>(b.verified?.length??0)
 }
 
 // A series adoption must always refer to the actual job that supplied its groups.
@@ -51,10 +73,11 @@ export function designView(goal,jobs){
   if(goal==='series'||completed.length<2||!design?.result?.shelf)return view
   const shelves=completed.map(key=>jobs[key].result.shelf).filter(Boolean)
   const shelf=design.result.shelf
+  const currentRanking=completed.every(key=>jobs[key].result.design?.algorithm>=11)
   const unique=new Map()
   for(const other of shelves){
     for(const item of other.options){
-      if(!unique.has(item.id)||stronger(item,unique.get(item.id)))unique.set(item.id,item)
+      if(!unique.has(item.id)||stronger(item,unique.get(item.id),currentRanking))unique.set(item.id,item)
     }
   }
   const options=[...unique.values()].sort(compareDesigns)

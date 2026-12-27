@@ -26,6 +26,7 @@ export const rowLabels = Object.freeze({
   failed: '计算失败',
   blocked: '通式待检查',
   unmatched: '暂未匹配',
+  ownership: '归属未核完',
   unknown: '原因待核对',
 })
 
@@ -41,14 +42,28 @@ export const fragmentLabels = Object.freeze({
 
 /**
  * @param {string} reason
- * @returns {'limited' | 'failed' | 'blocked' | 'unmatched' | 'unknown'}
+ * @returns {'limited' | 'failed' | 'blocked' | 'unmatched' | 'ownership' | 'unknown'}
  */
 export function pendingCode(reason) {
+  if (reason === 'ownership_pending') return 'ownership'
   if (['timeout', 'search_limited', 'mapping_limit', 'alignment_limit'].includes(reason)) return 'limited'
   if (reason === 'calculation_failed') return 'failed'
   if (reason === 'drawing_blocked') return 'blocked'
   if (['template_mismatch', 'chemical_exclusion'].includes(reason)) return 'unmatched'
   return 'unknown'
+}
+
+/**
+ * Never borrow another family's option or infer a fragment from the question's label.
+ * @param {{picks: {ids: string[], family: string, option: string}[]}} choice
+ * @param {string} id
+ * @param {{key: string, ids: string[], options: {key: string, assignments: Record<string, string[]>}[]}[]} families
+ */
+export function swapTerms(choice, id, families) {
+  const pick = choice.picks.find((p) => p.ids.includes(id))
+  const family = pick && families.find((f) => f.key === pick.family && f.ids.includes(id))
+  const parts = family?.options.find((o) => o.key === pick?.option)?.assignments[id]
+  return Array.isArray(parts) ? parts : []
 }
 
 /**

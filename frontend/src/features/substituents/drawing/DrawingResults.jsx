@@ -351,7 +351,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   for(const g of formulas)for(const id of Object.keys(g.assignments||{}))owners.set(id,[...(owners.get(id)||[]),g.name])
   const familyProps={rings:result.rings,previous:owners,labels:result.site_labels,records:byId,choices,excluded,undo,untouched,remaining,
     onChoose:choose,onExclude:exclude,resumeAt,setResumeAt}
-  const shared=<SharedDecisions items={trial.report?.shared} {...{untouched,choices,available,unchanged,transfer}} demonstrations={new Map(demonstrations)} onPick={applyCompared}/>
+  const shared=<SharedDecisions items={trial.report?.shared} labels={result.site_labels} {...{families,untouched,choices,available,unchanged,transfer}} demonstrations={new Map(demonstrations)} onPick={applyCompared}/>
   const sharedCount=new Set(trial.report?.shared?.flatMap(q=>q.ids.filter(untouched))).size
   const batchActions=[sharedCount?'共同归属 '+sharedCount+' 条':'',positions.length&&!positionPanel?'按位置选择':'',
     menu.length?'比较取代基提取方式':''].filter(Boolean).join(' · ')
@@ -570,7 +570,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           setError('')
         }}>取消暂不采用，恢复已有拆分示例和统一选择</button>
       </div>}
-      {compact&&batchActions?<details ref={extraAnchor} className="drawing-batch-tools">
+      {compact&&batchActions?<details ref={extraAnchor} className="drawing-batch-tools"
+        open={trial.report?.shared?.some(q=>q.kind==='swap'&&q.ids.some(untouched))||undefined}>
         <summary>{!positionPanel&&'批量处理　'}{batchActions}</summary>
         {returnLink('extra')}
         {shared}

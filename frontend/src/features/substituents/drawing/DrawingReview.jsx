@@ -1,11 +1,12 @@
 import OwnershipChange from './OwnershipChange'
+import {rowLabels,swapTerms} from './drawingStatus'
 import React, { useEffect, useState } from 'react'
 import { api, issueName } from '../../../services/api'
 import { preselected } from './CutComparison'
 import Fragment from '../review/AssignmentFragment'
 import { ActionStatus, Field, Mol } from '../../../components/WorkbenchUi'
 
-const status = {automatic:'自动匹配',selected:'按选择采用',undecided:'拆分方式待选',protected:'受保护',
+const status = {automatic:'自动匹配',selected:'按选择采用',undecided:'拆分方式待选',protected:'受保护',ownership:rowLabels.ownership,
   excluded:'本图排除',held:'暂不采用',undo:'撤回拆分示例',invalid:'导入异常',unmatched:'暂未匹配'}
 
 // Keep exceptions distinct, including their reasons and original identifiers.
@@ -79,8 +80,8 @@ export function DrawingSummary({summary,saved,plan,heldBack,combined}) {
   if (!summary) return null
   const {applied,total,verified,retained} = summary
   const held=new Set(heldBack)
-  const rows=held.size?summary.rows.map(row=>row.status==='undecided'&&held.has(row.id)
-    ? {...row,status:'held'}:row):summary.rows
+  const rows=summary.rows.map(row=>row.status==='undecided'&&held.has(row.id)
+    ? {...row,status:'held'}:row.status==='unmatched'&&row.code==='ownership_pending'?{...row,status:'ownership'}:row)
   const unspecified = new Set(summary.unspecified_stereo_ids || [])
   const preserved = new Set(summary.retained_chirality_ids || [])
   const flagged=rows.filter(r=>r.review || unspecified.has(r.id)).length
@@ -431,7 +432,7 @@ function Overlap({plan,remaining,choice}) {
   </details>
 }
 
-export function SharedDecisions({items,untouched,choices,available,onPick,unchanged,transfer,demonstrations}) {
+export function SharedDecisions({items,families=[],labels,untouched,choices,available,onPick,unchanged,transfer,demonstrations}) {
   if (!items?.length) return null
   return items.map(q=>{
     const remaining = q.ids.filter(untouched)
@@ -442,27 +443,39 @@ export function SharedDecisions({items,untouched,choices,available,onPick,unchan
     const linked = prior.length===q.taught.length&&q.taught.length>0&&unchanged
     const hint = linked?q.suggested:manual.length>0&&compatible.length===1?compatible[0].key:null
     const conflict = !compatible.length||linked&&q.conflict
-    return <section className="drawing-review" key={q.atom+q.ids[0]} aria-label="共同切口">
-      <strong>{q.atom}归给哪一侧？</strong>
+    const swap = q.kind==='swap'
+    const sample=remaining[0]
+    const examples=swap?q.choices.map(c=>swapTerms(c,sample,families)):[]
+    const bridge=examples.some(parts=>parts.some(t=>(t.match(/\[(?:\d+)?\*:\d+\]/g)||[]).length>1))
+    return <section className="drawing-review" key={q.atom+q.ids[0]} aria-label={swap?'共同位置归属':'共同切口'}>
+      <strong>{q.atom}{swap?'统一放在哪个位置？':'归给哪一侧？'}</strong>
+      {swap&&<p><strong>代表编号 {sample}</strong> · 两种方案只交换 {q.choices.map(c=>c.label).join(' 和 ')}，其余位置保持不变。请先单独调整例外。</p>}
       <p>涉及 {q.families.length} 类，{remaining.length} 条待选。只填入未决定的行，已选项和例外保持原状。</p>
       {conflict&&<p className="field-error">已有选择不一致，不推断共同偏好。请核对例外。</p>}
       {!conflict&&hint&&<p>{linked?'上次的拆分示例的 '+prior.join('、'):'本轮示范 '+manual.join('、')} 可供参照，仍需确认。</p>}
-      <Overlap plan={transfer} remaining={remaining} choice={!conflict&&q.choices.find(c=>c.key===hint)}/>
+      {!swap&&<Overlap plan={transfer} remaining={remaining} choice={!conflict&&q.choices.find(c=>c.key===hint)}/>}
       <details><summary>查看待选编号和各类拆分方式</summary>
         {q.choices.map(c=><p key={c.key}>{q.atom}归 {c.label} · {c.picks.map(p=>{
           const ids=p.ids.filter(untouched)
           return ids.length?'第 '+p.family.slice(1)+' 类拆分方式 '+p.option.slice(1)+'（'+ids.join('、')+'）':''
         }).filter(Boolean).join('，')}</p>)}
       </details>
-      <div className="drawing-shared-actions">
-        {q.choices.map(c=><div key={c.key}>
-          <button type="button" className="button secondary small" onClick={()=>onPick(c)}>
+      {!(swap&&conflict)&&<div className="drawing-shared-actions">
+        {q.choices.map((c,index)=><div key={c.key}>
+          {bridge&&<div className="drawing-terms">
+            {examples[index].map((term,i)=><div key={i}>
+              <Fragment labels={labels} term={term}/>
+              <code>{term}</code>
+            </div>)}
+          </div>}
+          <button type="button" className="button secondary small" aria-description={swap?'代表编号 '+sample:undefined} onClick={()=>onPick(c)}>
             {q.atom}归 {c.label} · 填入 {remaining.length} 条
           </button>
           {!conflict&&hint===c.key&&<small>与参照一致</small>}
           {unchanged&&<p>可还原原分子 {c.after} 条 · 额外结构{c.scope_complete?' ':'至少 '}{c.extra_count} 个</p>}
         </div>)}
-      </div>
+      </div>}
+      {swap&&unchanged&&q.choices.some(c=>c.extra_count>0)&&<p className="field-error">有方案会产生清单外结构，填入后请核对范围。</p>}
       {!unchanged&&<p>已有调整，请以重新检查的整稿结果为准。</p>}
     </section>
   })

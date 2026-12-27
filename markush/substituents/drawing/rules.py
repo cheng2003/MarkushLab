@@ -1,5 +1,6 @@
 """Find auditable, cross-family boundary decisions without treating row similarity as proof."""
 from collections import defaultdict
+from itertools import chain
 from time import monotonic
 
 from markush.revisions.changes import Stage1Conflict
@@ -10,6 +11,7 @@ from markush.substituents.matching.cut_preferences import check_preference
 from markush.substituents.matching.cut_rules import atoms, crossing, trace
 from markush.linked_r_batch import linked_r_chain, chain_sites
 from .catalog import trial_plan
+from .swaps import swap_members
 from markush.revisions.validation import verified_cut_plan
 
 
@@ -96,7 +98,7 @@ def _members(trial, pending, lessons, deadline, instruction=""):
         active = [k for k in items if k in pending]
         taught = [k for k in items if k in lessons]
         if active and (taught or len({items[k][0] for k in active})>1):
-            yield name, pair, items, active, taught
+            yield name, pair, items, active, taught, "cut"
 
 
 def shared_questions(batch, previous, records, prior, history, decisions, trial, request,
@@ -109,16 +111,28 @@ def shared_questions(batch, previous, records, prior, history, decisions, trial,
     lessons = confirmed_lessons(trial, initial, history, deadline=deadline)
     instruction = request.instruction.strip()
     shared, consumed = [], set()
-    for name,sites,items,active,taught in _members(trial,pending,lessons,deadline,instruction):
+    cuts = _members(trial,pending,lessons,deadline,instruction)
+    swaps = ()
+    if not (instruction or previous or request.expected_head or initial or history or decisions):
+        swaps = swap_members(trial,pending,deadline,MAX_OPTION_CHECKS)
+    for name,sites,items,active,taught,kind in chain(cuts,swaps):
         if monotonic()>=deadline or len(shared)>=3:
             break
-        if set(active)&consumed:
+        if kind == "swap":
+            # Two different fragments can each be shared. Verify the second rule
+            # afresh on its remaining rows, never offer a second pick for a row.
+            active = [k for k in active if k not in consumed]
+            if len({items[k][0] for k in active}) < 2:
+                continue
+        elif set(active)&consumed:
             continue
         labels = [trial["site_labels"][s] for s in sites]
         votes = {next((s for s,v in items[k][1].items() if v==lessons[k]), None) for k in taught}
         suggested = next(iter(votes)) if len(votes)==1 else None
         choices = []
         for side, label in zip(("inside","outside"),labels,strict=True):
+            if kind == "swap" and monotonic() >= deadline:
+                break
             groups = defaultdict(list)
             for k in active:
                 family, mapping = items[k]
@@ -127,9 +141,11 @@ def shared_questions(batch, previous, records, prior, history, decisions, trial,
             try:
                 body = DrawingPreview(job_id=request.job_id,expected_head=request.expected_head,
                                       excluded_ids=trial["excluded_ids"],selections=initial+picks,
-                                      instruction=instruction)
+                                      learned_ids=active if kind == "swap" else [], instruction=instruction)
                 plan = trial_plan(batch, previous, records, prior, history, decisions, trial, body)
                 summary = plan["summary"]
+                if kind == "swap" and not summary["scope_complete"]:
+                    break
                 if summary.get("preference_review") or not verified_cut_plan(plan,active):
                     break
                 choices.append(dict(key=side, label=label, picks=picks, after=summary["after"],
@@ -139,6 +155,8 @@ def shared_questions(batch, previous, records, prior, history, decisions, trial,
         if len(choices)==2:
             shared.append(dict(atom=name,ids=active,choices=choices,taught=taught,suggested=suggested,
                                conflict=bool(taught and not suggested),families=sorted({items[k][0] for k in active})))
+            if kind == "swap":
+                shared[-1]["kind"] = kind
             consumed.update(active)
     return shared
 

@@ -85,10 +85,11 @@ def scaffold_candidates(payload, progress, propose, calculate, *, previous=None,
     result = {"candidates": candidates}
     if payload.get("workspace_compare"):
         from markush.formulas.designs.comparison import compare_designs
+        from markush.formulas.designs.preview_scope import preview_extras
         try:
             spec = payload.get("design", {})
             result["shelf"] = compare_designs(payload["records"], candidates, progress,
-                                              goal=spec.get("goal","balanced"),
+                                              goal=spec.get("goal","balanced"), scope_check=preview_extras,
                                               extended=spec.get("intensity")=="extended",
                                               previous=previous and previous["shelf"])
             if previous:

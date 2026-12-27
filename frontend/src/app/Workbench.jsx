@@ -1,4 +1,4 @@
-import {checkSummary,reviewLabels} from './workspaceStatus'
+import {checkSummary,reviewLabels,inputStatus,inReviewFilter} from './workspaceStatus'
 import {CandidateNote,DraftTools,FormulaEdit,PanelButtons,useBoard} from '../features/formulas/design/DesignBoard'
 import RenameVariable from '../features/substituents/review/RenameVariable'
 import MergeDialog from '../features/formulas/design/MergeDialog'
@@ -27,13 +27,13 @@ const modes = [
 
 function InputList({batch,row,navigate,review,search,summary,switcher}){
   const {query,setQuery,filter,setFilter}=search
-  const statuses=new Map(review?.rows.map(r=>[r.line,r.status]))
+  const statuses=new Map(review?.rows.map(r=>[r.line,inputStatus(r)]))
   const items=batch.records.filter(item=>{
     if(query.trim()&&query.trim()!==item.id)return false
     const status=statuses.get(item.line)
     if(filter==='issue')return item.problems.length
     if(!review||filter==='all')return true
-    return filter==='out'?status==='unassigned':!['verified','skipped','invalid','unassigned'].includes(status)
+    return inReviewFilter(status,filter)
   })
   const list=useRef()
   useEffect(()=>{
@@ -233,7 +233,7 @@ export function Bench({workspace,actions,summary,drawing,locked,onImportFormula,
       <StructureView {...{row,group,batch,workspace,board}} navigate={selectRow} control={currentView?savedControl:null}>
         <div className="v2-caption">
           {row.problems.length?row.problems.map(k=>issueName[k]||k).join('，'):
-            currentView?<span>编号 {row.id}{selected?selected.status!=='verified'&&' · '+reviewLabels[selected.status]:!saved&&' · 未分配通式'}
+            currentView?<span>编号 {row.id}{selected?selected.status!=='verified'&&' · '+reviewLabels[inputStatus(selected)]:!saved&&' · 未分配通式'}
               {selected?.locked?' · 切口已锁定':''}</span>:
             compare&&board.inputs&&candidate?<CandidateNote row={row} group={candidate} groups={groups} choice={choices.choice}/>:
             group?'候选预览':

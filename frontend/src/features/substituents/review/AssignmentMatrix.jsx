@@ -1,4 +1,5 @@
 import Value from './VariableValue'
+import {unassignedLabel} from './reviewReason'
 import {needsAttention,exception,cellValue,checkConnection,reviewReason} from './reviewRows'
 import {reviewLabels as statuses} from '../../../app/workspaceStatus'
 import React, {useEffect,useMemo,useRef} from 'react'
@@ -20,7 +21,7 @@ function matrixColumns(columns,groups) {
   return [...result.values()]
 }
 
-export default function Matrix({columns,groups,rows,byLine,byId,current,active,choose,scale,issues,references}) {
+export default function Matrix({columns,groups,rows,byLine,byId,current,active,choose,scale,issues,references,changes}) {
   const scroll=useRef(null)
   const headers=useMemo(()=>matrixColumns(columns,groups),[columns,groups])
   useEffect(()=>{
@@ -44,20 +45,22 @@ export default function Matrix({columns,groups,rows,byLine,byId,current,active,c
   },[active,headers,scale,issues])
   return <div className={'ws-table '+scale} ref={scroll}>
     <table aria-label="取代基结构矩阵">
-      <thead><tr><th>编号</th><th>原始结构</th>{issues&&<th>待核原因</th>}
+      <thead><tr><th>编号</th><th>原始结构</th>{issues&&<th>{changes?.size?'核对原因':'待核原因'}</th>}
         {headers.map(h=><th key={h.key} className={h.members.some(c=>c.key===active)?'ws-active-column':undefined}>
           <strong>{h.label}</strong>{h.members.length>1?<small>{h.members.length} 种连接图</small>:
             references.has(h.group)&&<small title={h.group}>{references.get(h.group)}</small>}</th>)}</tr></thead>
       <tbody>{rows.map(row=>{
         const source=byLine.get(row.line)
         const select=()=>choose(row)
+        const label=row.status==='unassigned'?unassignedLabel([row]):statuses[row.status]
         const reason=exception(row)||(checkConnection(row)?'外接键待核':row.stereo_only?'构型待核':
-          ({ambiguous:'待选切法',unconfirmed:'待选切法',unassigned:'未匹配',review:'待核对',invalid:'输入异常',unverified:'还原待核'})[row.status])
+          ({ambiguous:'待选切法',unconfirmed:'待选切法',review:'待核对',invalid:'输入异常',unverified:'还原待核'})[row.status])
         return <tr key={row.line} aria-selected={current.line===row.line}>
           <td><button onClick={select} title={'原表第 '+row.line+' 行'}>{row.id||'行 '+row.line}{row.locked&&<LockKeyhole size={13}/>}
-            {!issues&&needsAttention(row)&&<small className="v2-warn">{reason||statuses[row.status]}</small>}</button></td>
+            {!issues&&needsAttention(row)&&<small className="v2-warn">{reason||label}</small>}</button></td>
           <td><button aria-label={'核对原图 '+row.line} onClick={select}><Mol compact smiles={source.key?source.raw||source.key:null} alt="原始结构"/></button></td>
-          {issues&&<td><button onClick={select} className="v2-warn">{exception(row)||statuses[row.status]}
+          {issues&&<td><button onClick={select} className={needsAttention(row)?'v2-warn':undefined}>{exception(row)||label}
+            {changes?.has(row.line)&&<small>{changes.get(row.line)}</small>}
             {issues&&<small>{(row.reasons[0]&&reviewReason(row.reasons[0],row))||issueName[source.problems[0]]||issueName[source.warnings?.[0]]}</small>}</button></td>}
           {headers.map(h=>{
             const matches=h.members.filter(c=>row.cells[c.key]?.length)

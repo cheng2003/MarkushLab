@@ -75,3 +75,54 @@ test('a new comparison never inherits stale counts from an older algorithm',()=>
   expect(view.design.id).toBe('new')
   expect(view.design.result.shelf.options.map(item=>item.id)).toEqual(['current'])
 })
+
+test('same drawing keeps checked terms over a larger unfinished forward proof',()=>{
+  const pending=option('same',{rank:[3,0,0],verified:['a','b'],unresolved:[
+    {id:'a',code:'ownership_pending'},{id:'b',code:'ownership_pending'}]})
+  const checked=option('same',{rank:[2,-1,-1],matched:['a'],verified:['a']})
+  for(const [early,late] of [[pending,checked],[checked,pending]]){
+    const view=designView('single',{
+      balanced:job('b','balanced','done',[early]),single:job('s','single','done',[late]),
+    })
+    expect(view.design.result.shelf.options).toEqual([checked])
+  }
+})
+
+test('an equal inverse result retains the complete forward proof',()=>{
+  const verified=option('same',{rank:[2,-1,-1],verified:['a','b'],matched:['a'],
+    unresolved:[{id:'b',code:'ownership_pending'}]})
+  const newer=option('same',{rank:[2,-1,-1],verified:['a'],matched:['a'],
+    unresolved:[{id:'b',code:'search_limited'}]})
+  const view=designView('single',{
+    balanced:job('b','balanced','done',[verified]),single:job('s','single','done',[newer]),
+  })
+  expect(view.design.result.shelf.options).toEqual([verified])
+})
+
+test('a resumed large partial cut respects the current ownership ranking',()=>{
+  const ids=Array.from({length:64},(_,i)=>String(i))
+  const smaller=option('same',{rank:[2,0,-60,-31,4],matched:ids.slice(0,31),verified:ids.slice(0,60)})
+  const larger=option('same',{rank:[2,-32,-59,-32,5],matched:ids.slice(0,32),verified:ids.slice(0,59)})
+  for(const [a,b] of [[smaller,larger],[larger,smaller]]){
+    const balanced=job('b','balanced','done',[a]),single=job('s','single','done',[b])
+    for(const j of [balanced,single])j.result.design={algorithm:11}
+    expect(designView('single',{balanced,single}).design.result.shelf.options).toEqual([larger])
+  }
+})
+
+test('same drawing with equal inverse coverage retains a late complete proof across both goals',()=>{
+  for (const goal of ['single','extended'])for (const reversed of [false,true]){
+    const weaker=option('same',{rank:[2,0,-2,-1,0],matched:['a'],ambiguous:['b','c'],verified:['a','c']})
+    const stronger={...option('same',{rank:[2,0,-2,-1,1],matched:['a'],ambiguous:['c'],
+      verified:['a','b','c'],unresolved:[{id:'b',code:'ownership_pending'}]}),forward:true}
+    const balanced=job('b','balanced','done',[reversed?stronger:weaker])
+    const run=job('s',goal,'done',[reversed?weaker:stronger])
+    for(const j of [balanced,run])j.result.design={algorithm:11}
+    const displayed=designView(goal,{balanced,[goal]:run}).design.result.shelf.options
+    expect(displayed).toEqual([stronger])
+    const more=option('same',{rank:[0,0,-3,-3,0],matched:['a','b','c'],verified:['a','b','c']})
+    balanced.result.shelf.options=[more]
+    run.result.shelf.options=[stronger]
+    expect(designView(goal,{balanced,[goal]:run}).design.result.shelf.options).toEqual([more])
+  }
+})

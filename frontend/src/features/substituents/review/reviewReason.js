@@ -1,4 +1,11 @@
+export function unassignedLabel(rows){
+  const group=rows.filter(r=>r.status==='unassigned')
+  const pending=group.filter(r=>r.code==='ownership_pending').length
+  return pending===0?'未匹配':pending===group.length?'归属未核完':'待分配'
+}
+
 export function reviewGuide(code,status){
+  if(code==='ownership_pending')return ['归属未核完','请核对候选位置和连接端。归属核验尚未完成，不能据此判定母核不匹配。']
   if(code==='drawing_blocked')return ['通式连接待检查','先修正通式连接，再整批试算。']
   if(code==='calculation_failed')return ['程序异常','计算没有给出结论。重试后仍失败，请保留编号和报错交给维护人员。']
   if(['timeout','search_limited','mapping_limit'].includes(code))

@@ -87,7 +87,7 @@ function FailedGroup({group,records,blocked,formula,onNetwork,onEdit}) {
         const row=records.get(item.id)
         return <div key={item.id}>
           <b>{item.id}</b><small>原表第 {row?.line} 行</small>
-          {row?.key?<Mol compact smiles={row.raw||row.key} alt={'未匹配结构 '+item.id}/>:<small>原表第 {row?.line} 行 · 无可用结构</small>}
+          {row?.key?<Mol compact smiles={row.raw||row.key} alt={(item.code==='ownership_pending'?'归属未核完结构 ':'未匹配结构 ')+item.id}/>:<small>原表第 {row?.line} 行 · 无可用结构</small>}
           {item.kept?.length>0&&<small>沿用 {item.kept.join('、')}</small>}
           {!!row?.key&&!row.problems?.length&&<button type="button" className="text-button" aria-expanded={selected===item.id}
             onClick={()=>select(selected===item.id?'':item.id)}>
@@ -132,7 +132,9 @@ export function PendingList({reasonFocus,items,retained,blocked,records,summary,
   }
   const partial=categories.some(k=>k!=='unmatched')
   return <details className="drawing-list preview-pending" ref={anchor} open={!blocked}>
-    <summary>{blocked?'受通式影响的编号':retained?'新式未匹配，沿用原式的编号':partial?'未匹配与待核对原因':'未匹配的结构与原因'}（{items.length}）</summary>
+    <summary>{blocked?'受通式影响的编号':categories.includes('ownership')?
+      (categories.length===1?'归属未核完':'待核对原因')+(retained?'，沿用原式的编号':''):
+      retained?'新式未匹配，沿用原式的编号':partial?'未匹配与待核对原因':'未匹配的结构与原因'}（{items.length}）</summary>
     <div className="preview-tools">
       {items.length>6&&<input type="search" placeholder="输入完整编号" aria-label="定位异常编号" value={search}
         onChange={e=>setSearch(e.target.value)}/>}

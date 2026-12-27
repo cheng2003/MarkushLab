@@ -324,7 +324,7 @@ def _moves(mol, keep, positions, flexible, changes, differing, lock):
 
 def run_trial(
     rows, body, view, mols, maps, *, evaluate, choose: Chooser | None, allow_moves,
-    before_send: BeforeSend, budget=18, constraints=None
+    before_send: BeforeSend, budget=18, constraints=None, capture=None
 ):
     """Verify all candidates locally, including any choice among bounded follow-up moves."""
     mol = mols[0]
@@ -619,6 +619,9 @@ def run_trial(
         agent = reply
         agent["trace"] = trace
     checkpoint()
+    if capture is not None:
+        # Local comparison needs the checked terms. Never store them in a preview.
+        capture.update({item["id"]: evidence[item["id"]] for item in proposals if item["id"] in evidence})
     review_candidates(
         submitted, proposals, evidence, limited=limited or view.get("partial", False), read_only=read_only
     )

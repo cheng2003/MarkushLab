@@ -49,7 +49,39 @@ export function restoreFilters(context, read = key => sessionStorage.getItem(key
   }
 }
 
-export function visibleRows({rows, mode, keyword, filter, column, valueFilter, events}) {
+// Changes describe the saved drawing, not a new assessment of a row. Only
+// attribute an ID-only delta to a unique, applied input in this version.
+export function reviewFocus(rows, summary, events = []) {
+  const ids = new Map()
+  for (const { id } of rows) ids.set(id, (ids.get(id) || 0) + 1)
+  const applied = new Map((summary?.rows || [])
+    .filter(r => ['automatic', 'selected'].includes(r.status)).map(r => [r.line, r.id]))
+  const ownership = new Set(summary?.ownership_changes?.map(r => r.id))
+  const cuts = new Set(summary?.cut_changes?.map(r => r.id))
+  const records = new Map(rows.map(r => [r.line, r.id]))
+  const exceptions = new Map()
+  for (const e of events) {
+    if (!isEvent(e.disposition) || records.get(e.line) !== e.id) continue
+    if (!exceptions.has(e.line)) exceptions.set(e.line, new Set())
+    exceptions.get(e.line).add(e.disposition === 'undo' ? '有撤回记录' : '有排除记录')
+  }
+  const lines = new Set()
+  const changes = new Map()
+  for (const row of rows) {
+    const { line, id } = row
+    const reasons = [...(exceptions.get(line) || [])]
+    if (id && ids.get(id) === 1 && applied.get(line) === id) {
+      if (ownership.has(id)) reasons.push('归属变化')
+      if (cuts.has(id)) reasons.push('与常规切口不同')
+    }
+    if (reasons.length) changes.set(line, reasons.join(' · '))
+    if (needsAttention(row) || reasons.length) lines.add(line)
+  }
+  return { lines, changes, enabled: rows.length >= 32 && lines.size > 0 && lines.size <= rows.length / 2 }
+}
+
+export function visibleRows({rows, mode, keyword, filter, column, valueFilter, events, priority}) {
+  if (filter === 'priority') return rows.filter(r => priority.lines.has(r.line))
   return rows.filter(r => (
     (mode !== 'issues' || needsAttention(r) || isEvent(filter)) &&
     (!filter || (isEvent(filter) ? events.some(e => e.line === r.line && e.disposition === filter) : r.status === filter)) &&

@@ -233,6 +233,7 @@ export function AutoTools({workspace,showGroupSelect,groups,index,setIndex,drawi
   const facts=choice||shelf?.baseline?.[index]
   const plan=transferPlan(batch.records,groups,index,choice)
   const searching=workspace.state.running&&single
+  const broader=choice&&choices.options?.find(item=>item.verified?.length>choice.verified?.length)
   const invalid=batch.records.length-batch.valid
   return <>
     <DesignTargets workspace={workspace} choice={choice}/>
@@ -251,6 +252,16 @@ export function AutoTools({workspace,showGroupSelect,groups,index,setIndex,drawi
         {!version&&view&&<button className="button primary" disabled={busy} onClick={()=>setConfirm(design.id)}>核对整套分组</button>}
       </>}
       {choice&&<DrawingCounts key={choice.id} choice={choice} choices={choices}/>}
+      {choice&&shelf?.workload?.series>1&&<small>
+        {choice.source==='representatives'&&'代表分子试算。'}本图还有 {shelf.workload.valid-choice.matched.length} 条有效输入待核。
+        分为 {shelf.workload.series} 组可分配 {shelf.workload.grouped} 条，取值和范围另核。
+      </small>}
+      {broader&&<small className="v2-warn">
+        另有方案可还原 {broader.verified.length} 条，其中自动确定 {broader.matched.length} 条。换图前请对照未匹配编号。
+      </small>}
+      {choice&&Number.isInteger(choice.preview_extras)&&<small className={choice.preview_extras?'v2-warn':''}>
+        按本图已定取值自由组合，清单外结构 {choice.preview_extras} 个。保存时按实际限定复核。
+      </small>}
       <BatchReview key={design.id+':'+(single?choice?.id:'series')} review={single?choice?.review:shelf?.review}/>
       {choice?.fragments?.rows>0&&<small>
         已确定归属的 {choice.fragments.rows} 条中，按位置需列 {choice.fragments.distinct} 种含重原子的完整片段，

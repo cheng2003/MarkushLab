@@ -32,6 +32,8 @@ assert len(evidence["matched"]) == len(evidence["ambiguous"]) == 1
 blocked = {"markush.api", "markush.work", "markush.storage", "markush.workspace_advice",
            "markush.agents.representative_advice", "markush.agents.providers.workbuddy_sdk",
            "docx", "httpx", "fastapi"}
+group = dict(core="[*:1]c1ccccc1",name="g",assignments={"1":["C[*:1]"],"2":["F[*:1]"]})
+assert comparison.compare_designs(rows, [dict(groups=[group])], lambda *_:None, goal="single")["existing"]
 assert not (blocked & sys.modules.keys()), sorted(blocked & sys.modules.keys())
 """
     subprocess.run([sys.executable, "-B", "-c", script], check=True, cwd=Path(__file__).parents[2])

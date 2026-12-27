@@ -102,7 +102,7 @@ export default function Inspector({fragmentSets,onShowIssue,workspace,events,ope
     </div>
     {events.map(e=><ExceptionNote key={e.token} item={e}/>)}
     {!readOnly&&!current.locked&&<RowChange workspace={workspace} row={current} events={events} openRecovery={openRecovery}/>}
-    {current.retained?.length>0&&<small>新通式未匹配，已按原式还原 · {current.retained.join('、')}</small>}
+    {current.retained?.length>0&&<small>{current.code==='ownership_pending'?'新通式归属未核完':'新通式未匹配'}，已按原式还原 · {current.retained.join('、')}</small>}
     {current.input_centers&&<small title="原子序号按导入结构解析后的顺序，从 1 开始">原始手性 · {current.input_centers}</small>}
     {onShowIssue&&column&&!cell&&<p className="v2-warn">当前编号无 {column.label} 取值
       {reviewIssue&&<button className="text-button" onClick={onShowIssue}>查看此条异常</button>}</p>}

@@ -8,7 +8,8 @@ from .catalog import catalog_version, drawing_context, history_for
 from markush.storage import decode, encode, enqueue, fingerprint, now, uid
 
 
-def job_payload(formula, head, preference, rules_digest, records, context, *, pins=None, previous=None):
+def job_payload(formula, head, preference, rules_digest, records, context, *, pins=None, previous=None,
+                local_retry=True):
     """Use the exact same cache identity on a fresh trial and on a verified rebind."""
     payload = dict(version=catalog_version(formula), formula=formula, expected_head=head,
                    check_cut_preference=preference, rules_digest=rules_digest, records=records, **context)
@@ -16,6 +17,8 @@ def job_payload(formula, head, preference, rules_digest, records, context, *, pi
     # still refer to their exact original job and candidate numbering.
     from markush.chemistry import molecule
     core = molecule(formula["core"])
+    if local_retry and not pins and not formula.get("positions"):
+        payload["local_retry"] = 1
     if core and any(not a.GetAtomicNum() and (a.GetDegree() > 1 or
             any(not n.GetAtomicNum() for n in a.GetNeighbors())) for a in core.GetAtoms()):
         from markush.chem.links import has_aromatic_port
@@ -191,12 +194,16 @@ def _inherit_slot(db, project, actor, batch, parent, revision, records, mode, re
         payload = decode(job["payload"])
         formula, preference = payload["formula"], payload["check_cut_preference"]
         pins = payload.get("pins")
-        expected = job_payload(formula, parent, preference, fingerprint(rows[parent]), records, previous, pins=pins, previous=before)
+        # A title change must preserve the original search and candidate numbers.
+        retry = payload.get("local_retry") == 1
+        expected = job_payload(formula, parent, preference, fingerprint(rows[parent]), records, previous,
+                               pins=pins, previous=before, local_retry=retry)
         strategy = {k:payload[k] for k in ("network_strategy", "network_focus") if k in payload}
         expected.update(strategy)
         if payload!=expected or job["request_key"]!=job_key(batch,expected):
             return
-        rebound = job_payload(formula, revision, preference, fingerprint(rows[revision]), records, current, pins=pins, previous=after)
+        rebound = job_payload(formula, revision, preference, fingerprint(rows[revision]), records, current,
+                              pins=pins, previous=after, local_retry=retry)
         rebound.update(strategy)
         trial = decode(job["result"])
         if trial.get("pins") != pins or any(trial[k]!=v for k,v in formula.items()):
