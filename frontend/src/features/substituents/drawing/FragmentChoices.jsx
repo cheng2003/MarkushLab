@@ -63,12 +63,22 @@ export function SegmentFigures({item,cut,layout,notify,inspect}){
 }
 
 export function Source({item,row,record,cut,original}){
-  const anchors=[...new Set(row.ports?.map(p=>p.anchor)||[])]
-  const parts=cut?cut.segments.map(s=>({...s,atoms:s.atoms.map(i=>row.atom_map[i]).filter(a=>a!=null)})):
-    [{atoms:row.atom_map?.filter(a=>a!=null)||[]}]
-  const details=cut?.bonds.map(b=>b.atoms.map(a=>row.atom_map[a]??row.ports.find(p=>p.bond===row.bond_map[b.bond])?.anchor))
+  const [position,setPosition]=useState(null)
+  const positions=row.equivalent_maps
+  const mapping=positions?.includes(position)?position:positions?.[0]||row
+  const anchors=[...new Set(mapping.ports?.map(p=>p.anchor)||[])]
+  const parts=cut?cut.segments.map(s=>({...s,atoms:s.atoms.map(i=>mapping.atom_map[i]).filter(a=>a!=null)})):
+    [{atoms:mapping.atom_map?.filter(a=>a!=null)||[]}]
+  const details=cut?.bonds.map(b=>b.atoms.map(a=>mapping.atom_map[a]??mapping.ports.find(p=>p.bond===mapping.bond_map[b.bond])?.anchor))
   return <div className="fc-compare">
     <strong>原分子 {row.id}</strong>　<span>粉色标出连接端{anchors.length?' · 原子 '+anchors.map(a=>a+1).join('、'):''}</span>
+    {positions?.length>0&&<div className="ws-buttons">
+      <small>同一环有两种等价定位，切换只改变高亮。</small>
+      {positions.map((view,i)=><button type="button" key={i} className="ws-pill"
+        aria-pressed={view===mapping} onClick={()=>setPosition(view)}>
+        定位 {i+1} · {view.ports.map(p=>item.labels[item.sites.indexOf(p.slot)]+' → 原子 '+(p.anchor+1)).join('、')}
+      </button>)}
+    </div>}
     {record&&<Diagram key={row.id} alt={'原分子 '+row.id} mode="source" value={record.raw||record.key} zoom>
       {map=><Highlight catalog={map} parts={[...parts,{atoms:anchors,color:'#de3c72'}]}/>}
     </Diagram>}
@@ -118,7 +128,8 @@ export function Gallery({items,item,show}){
     {items.slice(0,limit).map(f=><div className="fc-thumb" key={f.id} aria-current={f.id===item.id} data-id={f.id}>
       <button type="button" aria-label={groupName(f)+' · '+f.rows.length+' 条 · 示例 '+f.rows[0].id}
         onClick={()=>show(f)}><b>{groupName(f)}</b><span>{failed.has(f.id)?'待核对':f.state}</span></button>
-      {f.structure?<Diagram alt={groupName(f)+' 完整片段 · '+f.rows[0].id} value={f.ring?.figure||f.structure}
+      {f.rows[0].ring_pending?<small>环图待核对</small>:f.structure?
+        <Diagram alt={groupName(f)+' 完整片段 · '+f.rows[0].id} value={f.rows[0].ring?.figure||f.structure}
         onStatus={state=>note(f.id,state)} onInspect={()=>show(f,true)}/>:<small>{f.condition||'证据不足，待核对'}</small>}
       <small>{gallerySources(f)}</small>
     </div>)}
@@ -246,7 +257,8 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
     </div>
     <div className="fc-figures">
       <div className="fc-whole">
-        {item.structure?<Diagram value={ring?.figure||item.structure} alt={name+' 完整片段'} zoom
+        {row.ring_pending?<p>尚未核实本编号的完整环，请对照原分子。</p>:
+          item.structure?<Diagram value={ring?.figure||item.structure} alt={name+' 完整片段'} zoom
           onMap={setCatalog} onStatus={state=>notify('whole',state)} onInspect={()=>inspect(row.id)}>
           {map=>!ring&&<BondLayer catalog={map} pins={canPick?pins:undefined} preview labels={item.labels} parts={cut?.segments} choices={canPick?bonds:cut?.bonds||[]}
             chosen={canPick?bonds.filter(b=>cut&&contains(cut,b.bond)):cut?.bonds||[]}
@@ -342,7 +354,7 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
         <SegmentFigures item={item} cut={prior} layout={model.book.layout}/></>}
       {revisedSource(row,current)
         ? <p>{reasons[current]}。原图仅标出片段范围，请按编号核对本轮选择。</p>
-        : !prior&&['protected','previous','mapping'].includes(row.state)&&<p>未能唯一定位原切口，保留原记录，请按编号核对。</p>}
+        : !ring&&!prior&&['protected','previous','mapping'].includes(row.state)&&<p>未能唯一定位原切口，保留原记录，请按编号核对。</p>}
     </>}
   </div>
 }

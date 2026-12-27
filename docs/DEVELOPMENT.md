@@ -83,6 +83,8 @@ try {
 
 重画与归属回归另跑[相邻环](../tests/substituents/test_adjacent_redraw.py)、[同锚点](../tests/substituents/test_shared_anchor_review.py)及浏览器的[共同成环](../frontend/tests/workspace-shared-anchor.spec.js)、[相邻环核对](../frontend/tests/workspace-feedback-1222.spec.js)、[暂存与重开](../frontend/tests/workspace-fragment-continuity.spec.js)、[手选与示范](../frontend/tests/stage1-drawing.spec.js)。换行序、换原子顺序，重新读取两种 Word 的编号和端向。逐项核对暂缓、锁、同值和改值确认、勾选示范、排除后暂存再恢复。另查[核对页批量调整](../tests/substituents/test_workspace_assignments.py)的来源和重开示范列表，检查旧暂存无来源、升级前缓存的同锚点图与未受影响任务。用[旧稿回归](../tests/substituents/test_review_origins.py)验证历史切口、归属、撤销与恢复的审计范围，覆盖升级之前完成多次恢复、移出通式改名恢复、恢复后改号再改标签、扩展末端、连续恢复副本、改号再改回后有多份相同快照、缺证和重复事件。保留真手绘、非等价映射、历史恢复来源不符及断链的对照。另查可变连接位点的共同成环缓存及受阻通式的暂存偏好。扩展契约比较仅容许预览、比较、教学、暂存新增可选 `manual_ids` 和暂存专用 `suspended_manual_ids`，均最多 1000 个字符串编号。
 
+[相邻环等价定位回归](../tests/substituents/test_equivalent_ring_positions.py)涵盖原子顺序、两套连接键、等价反例、锁定、可变位点与多种切法同现、保存重开和两种 Word 的可编辑对象回读。浏览器运行 [12 月反馈](../frontend/tests/workspace-feedback-1222.spec.js) 中的等价相邻环用例，检查完整片段与核对表的两种高亮，核实版本未改变。另测[锁定行重画](../tests/substituents/test_preserved_ring_gallery.py)，交替锁定一对构型相反的编号。锁定行缺少可用环图时须提示待核，不能借用另一行的构型。
+
 用 `node --test frontend/unit/sdkResponses.test.js` 在本地替换 SDK 事件源。逐个验证单次与会话请求的成功、重复终态、错误次序、模型身份、清理及跨轮隔离。离线事件注入不能证明真实服务会产生这些异常。
 
 修改切口归并或旧稿重画时，运行[归属竞争用例](../tests/substituents/test_assignment_competition.py)及[重画和整理浏览器用例](../frontend/tests/workspace-assignment-competition.spec.js)。分别交换组序和输入写法，检查未确认时的稿头、原子与锚点、重切后的撤销依据、锁定行和重开后的待核原因。

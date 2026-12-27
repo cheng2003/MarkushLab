@@ -49,7 +49,8 @@ function Assignment({item, onHighlight}) {
         {term.alignment==='unique'&&position.length>0&&
           <button className="text-button" type="button" onClick={()=>onHighlight(position)}>高亮原分子位置</button>}
         {term.alignment==='ambiguous'&&<small> · 存在多个原子映射</small>}
-        {term.alignment==='equivalent'&&<small> · {term.equivalence_reason==='local_branch'
+        {term.alignment==='equivalent'&&<small> · {term.equivalence_reason==='adjacent_ring' ? '同一环有两种等价定位'
+          : term.equivalence_reason==='local_branch'
           ? '对称等价，交换相同支链不改变取值' : '相同取值可对称互换'}</small>}
         {term.mapping_examples?.map((view,i)=>
           <button type="button" className="text-button" key={i}

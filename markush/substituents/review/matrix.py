@@ -132,6 +132,16 @@ def review_data(records, rules, result, decisions):
                 if not term["slots"] or set(term["slots"])-required[number] or term["kind"] == "unresolved":
                     row["unplaced"].append(dict(group=assignment["group"], term=term["term"]))
                     continue
+                if term.get("equivalence_reason") == "adjacent_ring":
+                    # Source atom numbers belong to this exact row, even when two products coincide.
+                    from .assignment_trace import _trace_assignment
+                    from ..matching.ring_positions import equivalent_ring
+
+                    current = _trace_assignment(record, rules["groups"][number])
+                    actual = [t for t in current["terms"] if t["term"] == term["term"]]
+                    if (len(actual) != 1 or not equivalent_ring(term) or not equivalent_ring(actual[0])
+                            or encode(actual[0]["mapping_examples"]) != encode(term["mapping_examples"])):
+                        raise StaleReview("相邻环的等价位置与原分子不符，请重新核算。")
                 ring = review_ring(cores[number], term, rules["groups"][number], result, identifier,
                                    assignment["terms"], exchange_maps[number],
                                    expected=record["key"] if row["rebuilt"] else None)
@@ -164,6 +174,8 @@ def review_data(records, rules, result, decisions):
                         id=value["id"], atoms=term.get("atom_indices", []) if unique else [],
                         attachments=term.get("attachment_atoms", []) if unique else [],
                         alignment=term.get("alignment"),
+                        **({"attachment_labels": {s: columns[f"{number}/{s}"]["label"] for s in term["slots"]}}
+                           if term.get("equivalence_reason") == "adjacent_ring" else {}),
                         **{k: term[k] for k in ("mapping_count", "mapping_examples", "equivalence_reason",
                                               "bond_indices") if k in term},
                         **{k: term[k] for k in ("attachment_by_slot", "fragment_by_slot")

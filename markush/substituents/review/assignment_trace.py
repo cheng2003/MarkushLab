@@ -19,6 +19,7 @@ from markush.chemistry import (
     rebuild_molecule,
 )
 from markush.substituents.matching.local_symmetry import equivalent_hydrogen_anchors, equivalent_local_terms
+from markush.substituents.matching.ring_positions import ring_examples
 from .partial_evidence import read_partial_evidence
 from markush.revisions.mutations import combo_key
 
@@ -29,7 +30,8 @@ def _term_on(item):
     return item.GetProp(ASSIGNMENT_TERM) if item.HasProp(ASSIGNMENT_TERM) else None
 
 
-def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints=None, fragment_ends=None):
+def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints=None, fragment_ends=None,
+                    ring_maps=None):
     """Project each reconstructed fragment onto atom and bond indices in the source SMILES."""
     # Remember the heavy atom adjacent to a labeled hydrogen before removing H.
     hydrogen_anchors = {}
@@ -69,6 +71,7 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints
     if not matches:
         return {}, "unavailable"
 
+    alternatives = {}
     if endpoints:
         # Keep the R-to-source correspondence before collapsing identical
         # atom ownership. A symmetric reversal may preserve the pair as a
@@ -80,6 +83,14 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints
                 endpoints[term] = None
                 continue
             positions = {tuple(match[origins[idx]] for _, idx in pair) for match in matches}
+            if len(positions) == 2 and ring_maps is not None:
+                selected = [atom.GetIdx() for atom in query.GetAtoms() if _term_on(atom) == term]
+                # Pair each fragment with its actual ordered anchors BEFORE deduplicating.
+                alternatives[term] = {
+                    (frozenset(match[i] for i in selected),
+                     tuple((f"R{slot}", match[origins[idx]]) for slot, idx in pair))
+                    for match in matches
+                }
             endpoints[term] = ({f"R{slot}": i for (slot, _), i in zip(pair, next(iter(positions)))}
                                if len(positions) == 1 else None)
     atom_terms = [_term_on(atom) for atom in query.GetAtoms()]
@@ -172,6 +183,15 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints
         except (ValueError, RuntimeError, IndexError):
             # An unproved equivalence remains ambiguous.
             pass
+    if (alternatives and parent is None and source.GetNumAtoms() == query.GetNumAtoms()
+            and source.GetNumBonds() == query.GetNumBonds() and identity(source) == identity(query)):
+        changing = [term for term, views in projections.items() if len(views) != 1]
+        if len(changing) == 1 and changing[0] in alternatives:
+            term = changing[0]
+            examples = ring_examples(source, alternatives[term])
+            if examples and {(e["atom_indices"], e["bond_indices"], e["attachment_atoms"])
+                             for e in examples} == projections[term]:
+                ring_maps[term] = examples
     return projections, "mapped"
 
 
@@ -306,9 +326,11 @@ def _trace_assignment(record, group, *, rebuild_evidence=None):
         for entry in terms:
             if pair := adjacent_pair(core, entry["term"]):
                 endpoints[entry["term"]] = pair
+    ring_maps = {}
     projections, alignment = _take_ownership(
         product, record.get("raw") or record["key"], equivalent_terms=equivalent_terms if allow_swaps else None,
-        endpoints=endpoints, fragment_ends=fragment_ends)
+        endpoints=endpoints, fragment_ends=fragment_ends,
+        ring_maps=ring_maps if allow_swaps and not group.get("pins") else None)
     for entry in terms:
         if entry["kind"] == "absent":
             entry["alignment"] = "not_applicable"
@@ -323,7 +345,10 @@ def _trace_assignment(record, group, *, rebuild_evidence=None):
             ends = (fragment_ends or {}).get(entry["term"], {})
             if set(ends) == set(entry["slots"]) and len(set(ends.values())) == 2:
                 entry["fragment_by_slot"] = ends
-        if entry["term"] in equivalent_terms and entry["alignment"] == "ambiguous":
+        if entry["term"] in ring_maps and entry["alignment"] == "ambiguous":
+            entry.update(alignment="equivalent", equivalence_reason="adjacent_ring",
+                         mapping_examples=ring_maps[entry["term"]])
+        elif entry["term"] in equivalent_terms and entry["alignment"] == "ambiguous":
             reason = "symmetric_hydrogen" if entry["kind"] == "hydrogen" else "local_branch"
             entry.update(alignment="equivalent", equivalence_reason=reason)
     if nested:

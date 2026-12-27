@@ -313,6 +313,8 @@ def catalog_version(formula):
         # terminals cannot start or land on a second occupied port.
         template = molecule(formula.get("core"))
         version = f"{DRAW_VERSION}.positions4"
+        if template and sum(not a.GetAtomicNum() and a.GetDegree() == 1 for a in template.GetAtoms()) >= 2:
+            version += ".ringmaps1"
         return f"{version}.shared1" if template and _shared_anchor_ports(template) else version
     choices = formula.get("atom_choices") or {}
     version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
@@ -321,6 +323,7 @@ def catalog_version(formula):
     from markush.substituents.matching.adjacent_rings import has_adjacent_ports, has_reversible_ports
     if core and has_adjacent_ports(core):
         version = f"{version}.adjacent2" if has_reversible_ports(formula, core) else f"{version}.adjacent1"
+        version += ".ringmaps1"
     if core and _shared_anchor_ports(core):
         version = f"{version}.shared1"
     if core and free_permutations(formula):

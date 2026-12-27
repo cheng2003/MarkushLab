@@ -533,6 +533,17 @@ def _restriction(group, options):
     return None
 
 
+def _single_ring(group, row, parts):
+    from .ring_positions import equivalent_ring
+
+    if (group.get("pins") or group.get("sub_definitions") or group.get("combinations") is not None
+            or not any(term.count("*") == 2 for term in parts)):
+        return False
+    terms = _projection(row, group, parts)
+    return (bool(terms) and any(equivalent_ring(t) for t in terms)
+            and all(t.get("alignment") in ("unique", "not_applicable") or equivalent_ring(t) for t in terms))
+
+
 def collapse(group, records, auto, pending, *, protected=(), preferred=None, require_match=False, trace=None,
              stage="equivalence", keep_manual=False):
     """Remove proved label swaps inside each real allocation. Never infer a cut or landing."""
@@ -553,6 +564,24 @@ def collapse(group, records, auto, pending, *, protected=(), preferred=None, req
                 or item.get("candidates_truncated") or item.get("code") in ("search_limited", "calculation_failed")):
             skip("incomplete")
             continue
+        if (len(opts) == 1 and item.get("code") == "ambiguous_assignment"
+                and not keep_manual and key not in protected and not item.get("unsplit")
+                and not item.get("reviewed_cut") and not item.get("inner_link")):
+            prior = (preferred or {}).get(key)
+            if key in (preferred or {}) and (not prior or combo_key(prior) != combo_key(opts[0])):
+                skip("preferred_missing")
+                continue
+            try:
+                if _single_ring(group, row, opts[0]):
+                    auto[key] = opts[0]
+                    del pending[key]
+                    folded.append(key)
+                    continue
+            except (ValueError, RuntimeError, OverflowError) as error:
+                if trace:
+                    trace.error(key, "_single_ring", error, stage=stage)
+                skip("proof_error")
+                continue
         if len(opts) < 2 or item.get("code") not in (None, "ambiguous_assignment"):
             skip("not_ambiguous")
             continue

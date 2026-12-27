@@ -9,11 +9,15 @@ import {useReviewChange} from './useReviewChange'
 export function CandidatePositions({term,position,onChoose}){
   if(!term?.mapping_examples?.length)return null
   return <div className="ws-guide">
-    <strong>{term.alignment==='equivalent'?'对称等价位置':'映射不唯一'} · {term.mapping_count} 种位置</strong>
+    <strong>{term.equivalence_reason==='adjacent_ring'?'同一环有两种等价定位':
+      (term.alignment==='equivalent'?'对称等价位置':'映射不唯一')+' · '+term.mapping_count+' 种位置'}</strong>
     <p>原图有多个满足同一取值的落点。{term.mapping_count>term.mapping_examples.length?'仅列前三种。':''}点击候选对照原图，不改变归属。</p>
     {term.mapping_examples.map((example,i)=><button type="button" className="ws-pill" key={i} aria-pressed={example===position}
       onClick={()=>onChoose(example===position?null:example)}>
-      候选 {i+1} · 原子 {atomList(example.atom_indices)} · 连接端 {atomList(example.attachment_atoms)}</button>)}
+      候选 {i+1} · 原子 {atomList(example.atom_indices)} · 连接端 {example.attachment_by_slot?
+        Object.entries(example.attachment_by_slot).map(([s,a])=>
+          (term.attachment_labels?.[s]||term.sites?.[term.slots?.indexOf(s)]||s)+' → 原子 '+(a+1)).join('、'):
+        atomList(example.attachment_atoms)}</button>)}
   </div>
 }
 

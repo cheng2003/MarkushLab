@@ -89,6 +89,13 @@ def _row_notes(rows, selected, lines):
             pending.append((row["id"], "；".join(reasons) or "请在核对表查看此编号的归属和来源"))
         for key in joint:
             for cell in row["cells"].get(key, ()):
+                if cell.get("equivalence_reason") == "adjacent_ring":
+                    labels = cell["attachment_labels"]
+                    pairs = ["、".join(f"{name} → 原子 {view['attachment_by_slot'][s]+1}"
+                                      for s, name in labels.items()) for view in cell["mapping_examples"]]
+                    note = "同一环有两种等价定位，" + " 或 ".join(pairs)
+                    directions.setdefault((key, cell["id"]), []).append((row["id"], note, False))
+                    continue
                 if not cell.get("orientation"):
                     continue
                 ring = cell["orientation"]["ring"]

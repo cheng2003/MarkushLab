@@ -5,6 +5,7 @@ from rdkit import Chem
 
 from ...chemistry import LINKED_R_VALUE, atom_variable_count, core_site_labels, is_atom_variable, molecule
 from markush.revisions.mutations import term_key
+from markush.substituents.matching.ring_positions import equivalent_ring
 from markush.substituents.matching.adjacent_rings import adjacent_pair, adjacent_ring, orientation_key, source_product
 
 
@@ -108,7 +109,10 @@ def _located(ring, term, trace):
 def source_ring(core, term, group, checked, identifier, *, expected=None, alignment="unique", trace=None):
     """Derive the joint depiction from this row, never from a different stereoisomer."""
     if alignment != "unique":
-        return None
+        matched = [t for t in trace or () if t["term"] == term]
+        if (alignment != "equivalent" or len(matched) != 1 or not equivalent_ring(matched[0])
+                or not adjacent_pair(core, term)):
+            return None
     ring = shared_ring(core, term, group=group)
     if not ring:
         pair = adjacent_pair(core, term)
@@ -300,8 +304,9 @@ def trial_rings(group, auto, families, records, *, trace=None):
             if not relevant:
                 return
             if paired:
-                located = {t["term"] for t in projected if t["alignment"] == "unique"
-                           and len(t.get("attachment_atoms", ())) == 2}
+                located = {t["term"] for t in projected
+                           if (t["alignment"] == "unique" and len(t.get("attachment_atoms", ())) == 2)
+                           or (not group.get("sub_definitions") and equivalent_ring(t))}
                 if not paired <= located:
                     raise ValueError("未能唯一定位相邻环的两个端点。")
             figures, _ = verified_closures(group, parts, key, row["key"])
@@ -422,6 +427,9 @@ def _matching_locations(left, right, adjacent):
     # have a unique source and one or two distinct verified scaffold atoms.
     if not adjacent and left.keys() == right.keys() == {"id"}:
         return True
+    if adjacent and equivalent_ring(left) and equivalent_ring(right):
+        return (left["mapping_examples"] == right["mapping_examples"]
+                and not any(left.get(k) for k in ("atoms", "attachments", "attachment_by_slot", "bond_indices")))
     anchors = left.get("attachments", ())
     return left.get("alignment") == "unique" and len(set(anchors)) == len(anchors) == (2 if adjacent else 1)
 

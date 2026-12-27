@@ -9,7 +9,8 @@ import json
 
 from rdkit import Chem
 
-from markush.substituents.review.assignment_trace import MAX_ALIGNMENTS, _term_details, _term_on
+from markush.substituents.review.assignment_trace import MAX_ALIGNMENTS, _term_details, _term_on, _trace_assignment
+from markush.substituents.matching.ring_positions import equivalent_ring
 from markush.chemistry import (atom_variable_count, identity, linked_r_layout, molecule,
                         rebuild_molecule)
 from markush.substituents.matching.linked_topology import variable_networks
@@ -186,7 +187,27 @@ def _anchor_stereo(query, external, ranks):
     return result
 
 
-def _project_region(source, query, matches, region, terms, ranks):
+def _joint_maps(source, evidence, row, formula, parts, term, slots):
+    group = dict(formula, name="joint", assignments={row["id"]: parts})
+    trace = _trace_assignment(row, group)
+    views = [t for t in trace["terms"] if t["term"] == term and equivalent_ring(t)]
+    if len(views) != 1:
+        raise Unresolved("multiple_landings")
+    drawings, maps = [], []
+    for view in views[0]["mapping_examples"]:
+        atoms = frozenset(view["atom_indices"])
+        ends = tuple((s, view["attachment_by_slot"][s]) for s in slots)
+        if (atoms, ends) not in evidence:
+            raise Unresolved("multiple_landings")
+        info, mapping = _cut(source, atoms, [(s, a, view["bond_by_slot"][s]) for s, a in ends])
+        drawings.append(info)
+        maps.append(mapping)
+    if drawings[0] != drawings[1]:
+        raise Unresolved("multiple_landings")
+    return drawings[0], dict(atom_map=[], bond_map=[], ports=[], equivalent_maps=maps)
+
+
+def _project_region(source, query, matches, region, terms, ranks, context):
     term_names = {t["term"] for t in terms}
     origins = {a.GetIntProp("_lock_source_index"): a.GetIdx() for a in query.GetAtoms()
                if a.HasProp("_lock_source_index")}
@@ -213,6 +234,8 @@ def _project_region(source, query, matches, region, terms, ranks):
             raise Unresolved("multiple_landings")
     atoms, anchors = min(evidence, key=lambda v: v[1])
     reverse = len(evidence) == 2
+    if reverse and region.kind == "joint" and len(terms) == 1 and len(region.slots) == 2:
+        return _joint_maps(source, evidence, *context, terms[0]["term"], region.slots)
     if reverse and (len(anchors) != 2 or len(region.slots) != 1 or anchors[0] == anchors[1]
                     or (atoms, anchors[::-1]) not in evidence or _anchor_stereo(query, external, ranks)):
         raise Unresolved("multiple_landings")
@@ -274,7 +297,7 @@ def project(row, source, formula, base, parts):
     for region in _combined(base, details):
         terms = [t for t in details if set(region.slots).intersection(t["slots"])]
         try:
-            info, mapping = _project_region(source, query, matches, region, terms, ranks)
+            info, mapping = _project_region(source, query, matches, region, terms, ranks, (row, formula, parts))
         except Unresolved as error:
             yield region, None, None, str(error), ()
         else:

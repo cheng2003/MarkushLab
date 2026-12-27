@@ -126,9 +126,44 @@ def _evaluate(row, formula, trial, parts, landing):
     return trace["terms"]
 
 
-def _gallery(index, payload, trial, records):
+def _common_ring(trial, row, sites, parts, family):
+    """A choice in another region must neither open this ring nor pick an orientation."""
+    key = row["id"]
+    if parts:
+        variants = [(parts, trial.get("stereo_rings", {}).get(key, {}))]
+    elif family and (row["state"] == "verified" or row.get("reason") == "confirmation_required"):
+        variants = []
+        for option in family["options"]:
+            if row.get("landing") != option.get("landing_id"):
+                return None
+            variants.append((option["assignments"].get(key, ()), option.get("ring_variants", {}).get(key, {})))
+    else:
+        return None
+    common = None
+    for terms, by_term in variants:
+        rings = [by_term.get(t, trial.get("rings", {}).get(t)) for t in terms]
+        matches = [ring for ring in rings if ring and set(ring["slots"]) == set(sites)]
+        if len(matches) != 1 or (common is not None and common != matches[0]):
+            return None
+        common = matches[0]
+    return common
+
+
+def _locked_figures(formula, record, parts):
+    """A locked row never participated in the trial's shared stereoisomer dictionary."""
+    from markush.substituents.review.joint_values import trial_rings
+
+    key = record["id"]
+    try:
+        rings, variants, failed = trial_rings(formula, {key: parts}, [], [record])
+    except (KeyError, IndexError, ValueError, RuntimeError):
+        return None
+    return None if key in failed else {**rings, **variants.get(key, {})}
+
+
+def _gallery(index, payload, trial, records, families):
     """Display-only source evidence. Never add a saved or automatic cut to the allowed options."""
-    gallery, issues = [], []
+    gallery, issues, locked_figures = [], [], {}
     try:
         layout = linked_r_layout(molecule(payload["formula"]["core"]))
     except (ValueError, RuntimeError):
@@ -145,7 +180,7 @@ def _gallery(index, payload, trial, records):
                 key = row["id"]
                 state = _status(row, trial)
                 source = {k: row[k] for k in ("id", "line", "atom_map", "bond_map", "ports",
-                                               "orientation", "reason") if k in row}
+                                               "orientation", "equivalent_maps", "reason") if k in row}
                 item["rows"].append(source)
                 source["state"] = state
                 if len(sites) < 2 or f["kind"] != "structure":
@@ -154,12 +189,22 @@ def _gallery(index, payload, trial, records):
                 # full ring, including its scaffold atom(s) and actual stereo.
                 parts = trial["auto"].get(key) or payload.get("fragment_locks", {}).get(key)
                 if group["kind"] == "joint":
-                    variants = trial.get("stereo_rings", {}).get(key, {})
-                    for term in parts or ():
-                        ring = variants.get(term, trial.get("rings", {}).get(term))
-                        if ring and set(ring["slots"]) == set(sites):
-                            source["ring"] = ring
-                            item.setdefault("ring", ring)
+                    if row.get("protected") and key in payload.get("fragment_locks", {}):
+                        parts = payload["fragment_locks"][key]
+                        if key not in locked_figures and key in records:
+                            locked_figures[key] = _locked_figures(payload["formula"], records[key], parts)
+                        if locked_figures.get(key) is None:
+                            source["ring_pending"] = True
+                            continue
+                        ring = _common_ring({"rings": locked_figures[key]}, row, sites, parts, None)
+                    else:
+                        ring = _common_ring(trial, row, sites, parts, families.get(key))
+                    if ring:
+                        source["ring"] = ring
+                        if len(item["rows"]) == 1:
+                            item["ring"] = ring
+                    elif row.get("equivalent_maps"):
+                        source["ring_pending"] = True
                     continue
                 if not parts or key not in records:
                     continue
@@ -298,7 +343,12 @@ def build_book(payload, trial):
             cut["opens_ring"] = any(graph.GetBondWithIdx(b["bond"]).IsInRing() for b in cut["bonds"])
             cut["reuse"] = sum(frequency[s["site"], s["value"]] for s in cut["segments"])
     items.sort(key=lambda f: (-sum(r["state"] == "available" for r in f["rows"]), f["rows"][0]["line"]))
-    return dict(fragments=items, unresolved=unresolved, **_gallery(index, payload, trial, rows))
+    gallery = _gallery(index, payload, trial, rows, families)
+    # A proven closed ring has no internal cut to offer. Keep any whole-row
+    # block computed above, without overwriting the prior/locked display state.
+    closed = {f["id"] for f in gallery["gallery"]
+              if f["topology"] == "joint" and all(r.get("ring") for r in f["rows"])}
+    return dict(fragments=[f for f in items if f["id"] not in closed], unresolved=unresolved, **gallery)
 
 
 def menu(book, formula, instruction):
@@ -379,4 +429,4 @@ def saved_gallery(index, formula, records, protected):
         rings, variants, _ = trial_rings(formula, assignments, [], records)
         trial.update(rings=rings, stereo_rings=variants)
     rows = {r["id"]: r for r in records if not r["problems"] and r["id"] in assignments}
-    return _gallery(index, dict(formula=formula), trial, rows)
+    return _gallery(index, dict(formula=formula), trial, rows, families={})

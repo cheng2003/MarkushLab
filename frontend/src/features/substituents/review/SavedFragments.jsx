@@ -26,7 +26,7 @@ function SavedEvidence({workspace,column,identifier,variables,onLocate,fragmentS
   },[path,attempt])
   const items=useMemo(()=>data?.formulas.flatMap((group,n)=>group.gallery.map(f=>({
     ...f,fragmentId:f.id,id:n+'-'+f.id,formula:group.name,layout:group.layout,
-    state:f.saved?Object.keys(f.saved).length+' 种切法':f.ring?'共同成环':f.kind==='not_applicable'?'不适用':'已提取',
+    state:f.saved?Object.keys(f.saved).length+' 种切法':f.rows[0].ring_pending?'环图待核对':f.ring&&f.rows[0].equivalent_maps?'成环复算':f.ring?'共同成环':f.kind==='not_applicable'?'不适用':'已提取',
   }))).sort((a,b)=>b.sites.length-a.sites.length||b.rows.length-a.rows.length)||[],[data])
   const covers=(f,c)=>f.formula===c?.group&&(c.joint?c.slots.every(slot=>f.sites.includes(slot)):f.sites.includes(c.slot))
   const matches=f=>covers(f,column)
@@ -62,7 +62,9 @@ function SavedEvidence({workspace,column,identifier,variables,onLocate,fragmentS
           </div>
           <div className="fc-figures">
             <div className="fc-whole">
-              {item.structure?<Diagram value={row.ring?.figure||item.structure} alt={groupName(item)+' 已保存完整片段'} zoom>
+              {row.equivalent_maps&&<p role="status">按当前规则复算，仅供对照，未改动本版。若核对表仍分列待核，请重新匹配后确认。</p>}
+              {row.ring_pending?<p>尚未核实本编号的完整环，请对照原分子。</p>:
+                item.structure?<Diagram value={row.ring?.figure||item.structure} alt={groupName(item)+' 已保存完整片段'} zoom>
                 {map=>cut&&<BondLayer catalog={map} preview labels={item.labels} parts={cut.segments} choices={cut.bonds}
                   chosen={cut.bonds} disabled={()=>true}/>}
               </Diagram>:<p>{item.condition||'没有已证实的片段，待核对。'}</p>}
