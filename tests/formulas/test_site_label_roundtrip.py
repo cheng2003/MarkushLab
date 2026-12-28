@@ -88,8 +88,13 @@ def test_svg_draws_named_sites_at_the_actual_mapped_positions(core, substituent)
     png = export.render_structure_png(mol, 800, 420, substituent=substituent)[0]
     assert png != export.render_structure_png(chem.molecule(core.replace("环B", "环Z")), 800, 420,
                                               substituent=substituent)[0]
-    with pytest.raises(ValueError, match="中文"):
-        chemdraw.EditableFigures().draw(Document(), mol, 800, 420, 3, substituent=substituent)
+    figures = chemdraw.EditableFigures()
+    figures.draw(Document(), mol, 800, 420, 3, substituent=substituent)
+    (_, xml, _, _), = figures.files
+    labels = set(ET.fromstring(xml).itertext())
+    for atom in mol.GetAtoms():
+        if name := chem.custom_variable_label(atom):
+            assert name in labels
 
 
 def test_decompose_mixed_names_and_check_text_scope_and_word(tmp_path,monkeypatch):
@@ -110,11 +115,18 @@ def test_decompose_mixed_names_and_check_text_scope_and_word(tmp_path,monkeypatc
     assert result["draft_scope"]["complete"] and not result["draft_scope"]["extra_count"]
     monkeypatch.setattr(routes, "word_available", lambda: True)
     data, fmt = routes.checked_draft_docx({}, {"stage":1}, rules, result, [], chemdraw=True, image_fallback=True)
-    assert fmt == "images"
+    assert fmt == "chemdraw"
     with ZipFile(BytesIO(data)) as archive:
-        assert not any(n.startswith("word/embeddings/") for n in archive.namelist())
+        streams = [chemdraw.read_cdx_stream(archive.read(n)) for n in archive.namelist()
+                   if n.startswith("word/embeddings/")]
+        assert any(all(stream.count(name.encode()) >= 2 for name in ("环A", "环B")) for stream in streams)
     doc = Document(BytesIO(data))
     prose = "".join(p.text for p in doc.paragraphs)
     assert "环A为氟" in prose and "R1为氯" in prose and "环B为溴" in prose
     assert "环A为碘" in prose and "R1为甲基" in prose and "环B为羟基" in prose
-    assert "R2" not in prose and "R3" not in prose and len(doc.inline_shapes) == 1
+    assert "R2" not in prose and "R3" not in prose
+    images, fmt = routes.checked_draft_docx({}, {"stage":1}, rules, result, [], chemdraw=False)
+    assert fmt == "images"
+    with ZipFile(BytesIO(images)) as archive:
+        assert not any(n.startswith("word/embeddings/") for n in archive.namelist())
+    assert len(Document(BytesIO(images)).inline_shapes) == 1
