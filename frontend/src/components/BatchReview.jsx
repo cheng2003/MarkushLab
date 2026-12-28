@@ -6,7 +6,9 @@ export default function BatchReview({ review }) {
   const options = review.options || []
   const message = options.length
     ? (options[0].kind === 'series' ? '可另列通式' : '可局部调整') + '，请比较新旧范围。'
-    : review.summary
+    : review.portfolio
+      ? `另列 ${review.portfolio.series.length} 组可补齐 ${review.portfolio.gained.length} 条，请比较范围。`
+      : review.summary
   return (
     <details className="drawing-review" aria-label="本机分组核对">
       <summary>本机分组核对 · {message}</summary>
@@ -54,6 +56,30 @@ export default function BatchReview({ review }) {
           <p>{group.ids.join('、')}</p>
         </details>
       ))}
+      {review.portfolio && (
+        <section>
+          <strong>
+            保留原图，另列 {review.portfolio.series.length} 组可覆盖其余 {review.portfolio.gained.length} 条
+          </strong>
+          <p>已核对各组互不重叠，原图保留 {review.portfolio.retained} 条。仅供比较，未改稿。</p>
+          {review.portfolio.series.map((group, index) => (
+            <details key={group.core}>
+              <summary>
+                补充通式 {index + 1} · {group.ids.length} 条 · 先看 {group.examples.join('、')}
+              </summary>
+              <Mol smiles={group.core} monochrome alt={'补充通式 ' + (index + 1)} />
+              <p>根据{group.basis}提出，已用整批复核。可复制通式另行预览。</p>
+              <code>{group.core}</code>
+              <p>{group.ids.join('、')}</p>
+            </details>
+          ))}
+          <p>
+            {review.portfolio.scope_complete
+              ? '清单外组合 ' + review.portfolio.extra_count + ' 个。'
+              : '组合范围尚未核完。'}
+          </p>
+        </section>
+      )}
       {review.skipped && <p>只有整批核实且旧编号归属无冲突时才列出方案。本次保留原图，仍可按编号核对。</p>}
       {options.map((item) => (
         <section key={item.kind}>

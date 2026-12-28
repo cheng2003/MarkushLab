@@ -41,7 +41,7 @@ def _families(records, missed, deadline):
 
 
 def _series(families, deadline):
-    """Only the largest repeated framework can trigger this additional local calculation."""
+    """Prepare one framework at a time. Only full verification can publish it."""
     if not families or monotonic() >= deadline:
         return None
     core, subset = families[0]
@@ -129,6 +129,108 @@ def _compare(batch, trial, rows, missed, hint, series, deadline):
     )
 
 
+def _portfolio(batch, trial, records, missed, families, deadline):
+    """A single disjoint partition. Verify all negative edges, then the whole draft."""
+    from markush.formulas.designs.representatives import recommend
+    from markush.work import calculate
+
+    if not 2 <= len(families) <= 3 or monotonic() >= deadline:
+        return None
+    all_ids = {r["id"] for r in records}
+    old = trial["auto"]
+    if (
+        not old
+        or set(trial["auto_ids"]) != old.keys()
+        or len(trial["pending"]) != len(missed)
+        or missed != all_ids - old.keys()
+        or missed & old.keys()
+    ):
+        return None
+    if set.union(*({r["id"] for r in subset} for _, subset in families)) != missed:
+        return None
+    if len(records) > 96 or any(len(r["key"]) > 180 for r in records):
+        return None
+    groups = [_as_group("原通式", trial, old)] if old else []
+    decisions, covered = [], set(old)
+    for core, subset in families:
+        if monotonic() >= deadline:
+            return None
+        wanted = {r["id"] for r in subset}
+        if covered & wanted or len(wanted) != len(subset):
+            return None
+        chosen = recommend(subset, min(4, len(subset)))
+        by_line = {r["line"]: r for r in subset}
+        seeds = [by_line[item["line"]] for item in chosen]
+        if len(seeds) < 2 or len(by_line) != len(subset):
+            return None
+        # Prefer a smaller site set inferred from representatives. A missed arm
+        # is detected across the entire batch before trying all family members.
+        candidates = [seeds, subset] if len(seeds) < len(subset) else [subset]
+        seen = set()
+        for source in candidates:
+            if monotonic() >= deadline:
+                return None
+            try:
+                hint = _series([(core, source)], deadline)
+                if not hint or hint["core"] in seen or monotonic() >= deadline:
+                    continue
+                seen.add(hint["core"])
+                other = catalog(
+                    dict(records=records, formula={"core": hint["core"]}, protected=[], history={})
+                )
+            except (RuntimeError, ValueError, OverflowError):
+                continue
+            pending = other["pending"]
+            if (
+                monotonic() >= deadline
+                or other["families"]
+                or other.get("positions")
+                or other.get("network", {}).get("blocked")
+                or set(other["auto"]) != wanted
+                or len(pending) != len(all_ids - wanted)
+                or {r["id"] for r in pending if r["code"] == "template_mismatch"} != all_ids - wanted
+            ):
+                continue
+            groups.append(_as_group("补充通式" + str(len(decisions) + 1), hint, other["auto"]))
+            decisions.append(
+                dict(
+                    core=hint["core"],
+                    ids=sorted(wanted),
+                    examples=[r["id"] for r in seeds],
+                    basis="代表分子" if source is seeds else "该组全部分子",
+                )
+            )
+            covered.update(wanted)
+            break
+        else:
+            return None
+    if covered != all_ids or monotonic() >= deadline:
+        return None
+    rules = Revision(
+        batch_id=batch, stage=1, title="未匹配系列核对", scheme="grouped", groups=groups, reason="范围比较"
+    ).model_dump()
+    proof = calculate(records, rules, [], lambda _: None)
+    if monotonic() >= deadline or set(proof["verified_ids"]) != all_ids:
+        return None
+    validation = proof["validation"]
+    if validation["issues"] or any(not ok for k, ok in validation["checks"].items() if k != "scope"):
+        return None
+    scope = proof["draft_scope"]
+    complete = bool(
+        scope["complete"]
+        and not scope["failed_combinations"]
+        and not scope.get("unverified_ids")
+        and not scope.get("review")
+    )
+    return dict(
+        series=decisions,
+        gained=sorted(missed),
+        retained=len(old),
+        scope_complete=complete,
+        extra_count=scope["extra_count"] if complete else None,
+    )
+
+
 def recovery_advice(batch, trial, records, *, eligible, proposals=(), seconds=3):
     """Preserve existing hints when an additional comparison is unavailable."""
     deadline = monotonic() + seconds
@@ -170,15 +272,35 @@ def recovery_advice(batch, trial, records, *, eligible, proposals=(), seconds=3)
         return report
     if (
         seconds <= 0
-        or len(records) > 32
+        or len(records) > 96
         or len({r["id"] for r in records}) != len(records)
         or any(r.get("warnings") or r["problems"] or not r.get("key") or len(r["key"]) > 180 for r in records)
     ):
         report["skipped"] = True
         return report
+    # Preserve a complete single-edit option before considering extra groups.
+    if proposals and len(records) <= 32:
+        try:
+            adjustment = _compare(batch, trial, records, missed, proposals[0], False, deadline)
+            if adjustment:
+                report["options"].append(adjustment)
+                return report
+        except (Stage1Conflict, ValueError, RuntimeError, KeyError, OverflowError):
+            pass
+    if 2 <= len(families) <= 3:
+        try:
+            portfolio = _portfolio(batch, trial, records, missed, families, deadline)
+            if portfolio:
+                report["portfolio"] = portfolio
+                return report
+        except (Stage1Conflict, ValueError, RuntimeError, KeyError, OverflowError):
+            report["skipped"] = True
+    if proposals or len(records) > 32:
+        report["skipped"] = True
+        return report
     try:
-        option = proposals[0] if proposals else _series(families, deadline)
-        answer = _compare(batch, trial, records, missed, option, not proposals, deadline)
+        option = _series(families, deadline)
+        answer = _compare(batch, trial, records, missed, option, True, deadline)
         if answer:
             report["options"].append(answer)
         if (option and not answer) or monotonic() >= deadline:
