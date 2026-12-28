@@ -94,7 +94,26 @@ def test_length_question_only_asks_about_distinct_menus():
         str(i): ("f", {"x": terms(1, 1, i), "y": terms(2, 1, i - 1), "z": terms(1, 2, i - 1)}) for i in [3, 4]
     }
     labels = {"R1": "A", "R2": "B", "R3": "C"}
+    assert length_question(rows, decision_shapes(rows), labels) is None
+    labels = {"R1": "A1", "R2": "B2", "R3": "C3"}
     hint = length_question(rows, decision_shapes(rows), labels)
-    assert hint == dict(first="3", count=2, instruction="A、B各留一个重原子")
+    assert hint == dict(first="3", count=2, instruction="A1、B2各留一个重原子")
     rows["4"] = rows["3"]
     assert length_question(rows, decision_shapes(rows), labels) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "R1 7、R4各留一个重原子",
+        "R17、R4各留1　2个重原子",
+        "R17、R4各留一个重原子，R1 7不含氮",
+        "R 17、R4各留一个重原子",
+        "按示范分组，R1 7不含氮",
+    ],
+)
+def test_split_numbers_are_not_repaired(text):
+    from markush.substituents.drawing.conditional import parse_request
+
+    with pytest.raises(ValueError):
+        parse_request(text)

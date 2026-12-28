@@ -3,6 +3,8 @@
 import re
 from collections import defaultdict
 
+from markush.substituents.matching.cut_preferences import site_instruction
+
 _NUMBER = re.compile(r"重原子数([1-9][0-9]*)")
 _SITES = r"(R[1-9][0-9]*(?:、R[1-9][0-9]*)*)"
 _LENGTH = re.compile(
@@ -24,6 +26,8 @@ def lengths(sites, facts):
 def parse_request(text):
     # Try this grammar only on an explicit request. Do not soften a rejected
     # qualifier or feed a partial rule to the single-conjunction interpreter.
+    if ("重原子" in text or "按示范分组" in text) and re.search(r"(?<=[R0-9])\s+(?=[0-9])", text):
+        raise ValueError("请连续填写位置编号和重原子个数。")
     compact = re.sub(r"[ \t　]+", "", text).removesuffix("。").removeprefix("请")
     first, *tail = re.split("[,，;；]", compact)
     match = _LENGTH.fullmatch(first)
@@ -129,5 +133,8 @@ def length_question(rows, shapes, labels):
         if score[0] < 2 or (best and score <= best[0]):
             continue
         text = "、".join(labels[s] for s in sites) + "各留一个重原子"
+        expected = "、".join(sites) + "各留一个重原子"
+        if site_instruction(text, labels) != expected:
+            continue
         best = score, dict(first=min(ids), count=len(ids), instruction=text)
     return best[1] if best else None
