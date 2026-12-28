@@ -169,3 +169,40 @@ def test_enumerating_methylene_positions_does_not_reparse_every_side_chain(monke
     cols = topology._columns(mols, "length", False, 128, monotonic() + 8, expose=True, retained=frame)
     assert cols
     assert len(calls) == len(mols)
+
+
+@pytest.mark.parametrize("elapsed, cpu, complete", [(13, 7, True), (13, 10, False), (24, 3, False)])
+def test_inflight_preview_survives_preemption_but_not_compute_or_wall_exhaustion(
+    monkeypatch, elapsed, cpu, complete
+):
+    from markush.formulas import design
+
+    # The first complete block is a prerequisite for any scheduling credit.
+    clock = [0.0, 0.0]
+    original = topology.solve_rows
+    visits = []
+
+    def measured(*args, **kwargs):
+        visits.append(clock[0])
+        answer = original(*args, **kwargs)
+        clock[:] = [elapsed, cpu]
+        return answer
+
+    monkeypatch.setattr(topology, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(topology, "thread_time", lambda: clock[1], raising=False)
+    monkeypatch.setattr(design, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(topology, "solve_rows", measured)
+    monkeypatch.setattr(design, "search_templates", lambda *a, **kw: {"status": "search_limited"})
+    monkeypatch.setattr("markush.formulas.ring_recovery.recover_core", lambda *a, **kw: None)
+    rows = family()
+    result = design.design_formulas(
+        rows, lambda *a, **k: None, time_limit=12, deep=False, groups=[],
+        limits=None, previous=None, preview=True,
+    )
+    assert visits == [0]
+    assert result["search"]["limited"] and result["search"]["topology"]["timeout"]
+    assert bool(result.get("group")) == complete
+    if complete:
+        assert result["check"]["verified"] == len(rows)
+        assert result["alignment"]["status"] == "consistent"
+        assert result["search"]["topology"]["scheduling_credit"] == 1

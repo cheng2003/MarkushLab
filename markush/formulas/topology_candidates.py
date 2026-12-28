@@ -7,7 +7,7 @@ place every molecule, round trip it and trace the sites onto the original.
 from collections import Counter, deque
 from dataclasses import dataclass
 from itertools import combinations, islice
-from time import monotonic
+from time import monotonic, thread_time
 
 from rdkit import Chem, rdBase
 
@@ -24,9 +24,33 @@ class _TrialLimit(Exception):
     """Bound reached while generating one hypothesis."""
 
 
+@dataclass
+class _InFlight:
+    """One preview verification, bounded by both compute time and elapsed time."""
+
+    end: float
+    start: float
+    cpu: float
+    progressed: bool = False
+    credited: bool = False
+
+    def check(self):
+        now = monotonic()
+        if now < self.end:
+            return
+        # No extra hypotheses and no credit for an unstarted verification.
+        # Count the entire search on this thread, including failed alternatives.
+        span = self.end - self.start
+        if not self.progressed or now >= self.end + min(12.0, span) or thread_time() - self.cpu >= span:
+            raise TimeoutError
+        self.credited = True
+
+
 def _tick(deadline):
     checkpoint()
-    if monotonic() >= deadline:
+    if isinstance(deadline, _InFlight):
+        deadline.check()
+    elif monotonic() >= deadline:
         raise TimeoutError
 
 
@@ -458,6 +482,8 @@ def _validate(group, records, deadline, stats, reference_id):
                     _record(stats, info["code"])
             return None
         group["assignments"].update(solved)
+        if isinstance(deadline, _InFlight):
+            deadline.progressed = True
     # An alternative solver orientation must not leave an unsupported atom
     # in a proposed domain. Only observed values may appear on a new drawing.
     for index, (low, high, _) in chain_length_sites(molecule(group["core"])).items():
@@ -499,6 +525,7 @@ def _search(records, deadline, deep, trace, include_conserved, finish_by):
     if (not 2 <= len(records) <= MAX_ROWS or any(row["problems"] or not row["key"] for row in records)
             or len({r["id"] for r in records}) != len(records)):
         return
+    window = (monotonic(), thread_time()) if include_conserved and finish_by is not None else None
     unique = sorted({row["key"] for row in records})
     if len(unique) < 2:
         return
@@ -546,7 +573,7 @@ def _search(records, deadline, deep, trace, include_conserved, finish_by):
                 _tick(deadline)
                 # Only the current whole-batch check may finish in the reserved
                 # window. No new hypotheses start after the search deadline.
-                check_end = finish_by if include_conserved and finish_by is not None else deadline
+                check_end = _InFlight(finish_by, *window) if window else deadline
                 alignment = _validate(group, ordered, check_end, trace, references[cols[0].mol])
             except _TrialLimit as exc:
                 _record(trace, str(exc))
@@ -559,6 +586,8 @@ def _search(records, deadline, deep, trace, include_conserved, finish_by):
                 continue
             if alignment:
                 _tick(check_end)
+                if isinstance(check_end, _InFlight) and check_end.credited:
+                    _record(trace, "scheduling_credit")
                 yield kind, group, alignment
     _tick(deadline)
 
