@@ -250,3 +250,26 @@ def test_inquiry_distinguishes_display_names_from_row_identifiers(batch, monkeyp
         assert bool(result.get("analysis", {}).get("question")) == allowed
     assert len(sent) == 4
     assert all("Left" not in prompt for prompt in sent)
+
+
+def test_mixed_ids_cannot_hide_in_preferences_or_aliases(batch, monkeypatch):
+    trial, records = deepcopy(batch)
+
+    def reject(*args, **kwargs):
+        pytest.fail("preference containing a record ID must not leave the project")
+
+    monkeypatch.setattr(workbuddy_sdk, "complete", reject)
+    for key, text in [
+        ("甲组R17", "优先保留甲组R17"),
+        ("1R17", "优先保留1R17"),
+        ("R17组", "优先保留R17组"),
+        ("十七", "参考十七"),
+        ("17", "保留R17和17"),
+        ("17", "保留R17，第17条"),
+    ]:
+        source = (trial, [*records, {"id": key}])
+        request(source, "归纳示范，" + text, ["M0", "M4"], True)
+    trial["site_labels"].update(R4="R17", R17="Left")
+    for key in ["甲组Left", "甲组R17", "甲组R4", "R17", "Left"]:
+        source = (trial, [*records, {"id": key}])
+        request(source, "归纳示范，优先甲组Left和甲组R17", ["M0", "M4"], True)

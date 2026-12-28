@@ -204,7 +204,9 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
         ids = {str(row["id"]) for row in records if row.get("id")}
         if (re.search(r"[^\u3400-\u9fff0-9，。 、；：！？（）,\s]", prose)
                 or ids.intersection(sites)
-                or any(key in prose for key in ids if not tokens.fullmatch(key))):
+                or any(key in prose for key in ids if key.isdecimal())
+                or any(key in raw or key in preference for key in ids
+                       if not key.isdecimal() and not tokens.fullmatch(key))):
             return {"warning":"偏好请只用中文和位点名称，不含清单编号或结构。未调用模型。"}
     if not targets or not (examples or text):
         raise Stage1Conflict("请填写要求或先手选示范，并保留待选编号。")
