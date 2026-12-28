@@ -13,12 +13,20 @@ function ruleName(words) {
   return brief(words)
 }
 
-function LessonAnalysis({report}) {
+function LessonAnalysis({report,onInspect,busy}) {
   const analysis=report.analysis
   const reasons=Object.entries(report.reasons||{})
   const groups=analysis?.groups||[]
   return <>
     {analysis?.summary&&<p>{analysis.summary}</p>}
+    {analysis?.review&&<details className="drawing-risk">
+      <summary>只供逐条核对 · 新增 {analysis.review.rows.length} 条，范围未核完</summary>
+      <p>试算至少有 {analysis.review.extra_count} 个清单外组合。点击编号查看原候选，不自动选择。</p>
+      {analysis.review.rows.map(row=><p key={row.id}>
+        <button type="button" className="text-button" disabled={busy} onClick={()=>onInspect(row.id)}>{row.id}</button>
+        {' · 第 '+row.family.slice(1)+' 类，建议看拆分方式 '+row.option.slice(1)}
+      </p>)}
+    </details>}
     {!!analysis?.steps?.length&&<details>
       <summary>查看分析过程</summary>
       {analysis.steps.map(({title,detail,gained},i)=><p key={i}><strong>{title}</strong>　{detail}
@@ -41,7 +49,7 @@ function LessonAnalysis({report}) {
   </>
 }
 
-export default function DrawingLesson({path,base,context,examples,canAsk,busy,initial,onApply,anchor,back,guide}) {
+export default function DrawingLesson({onReport,onInspect,path,base,context,examples,canAsk,busy,initial,onApply,anchor,back,guide}) {
   const [text,setText]=useState(initial||'')
   const [pending,setPending]=useState(null)
   const [response,setResponse]=useState(null)
@@ -60,8 +68,9 @@ export default function DrawingLesson({path,base,context,examples,canAsk,busy,in
   const {message,report}=response?.snapshot===snapshot?response:{}
   const disabled=!!pending||(!examples.length&&!text.trim())
   function inspect(ai){
+    const start=performance.now()
     run('正在逐条核对切口和回拼结果…',path+'/learn',{...body,use_model:ai,consent:ai,...(ai?{refine:true}:{})},
-      report=>setResponse({snapshot,report}))
+      report=>{setResponse({snapshot,report});onReport(report,performance.now()-start)})
   }
   return <details className="drawing-lesson" ref={anchor}>
     <summary>按要求和示范批量拆分{examples.length>0?' · 已示范 '+examples.length+' 条':canAsk?' · 可用 AI':''}</summary>
@@ -84,7 +93,7 @@ export default function DrawingLesson({path,base,context,examples,canAsk,busy,in
       </div>}
       {guide&&!report&&!pending&&<LessonGuide key={path+token} {...guide} path={path} token={token} families={context.families}/>}
       {(message||report?.warning)&&<p role="alert" className="drawing-risk">{message||report.warning}</p>}
-      {report?.analysis&&!report.ids&&<LessonAnalysis report={report}/>}
+      {report?.analysis&&!report.ids&&<LessonAnalysis {...{report,onInspect,busy}}/>}
       {report?.ids&&<div role="status">
         <strong className="lesson-result">{report.used_model?'AI 建议':'本机核对'} · 可填 {report.ids.length} 条，仍待核对 {report.remaining} 条</strong>
         {Object.keys(report.conditions).length>0&&<>
@@ -94,7 +103,7 @@ export default function DrawingLesson({path,base,context,examples,canAsk,busy,in
             {report.examples.length>0&&<p>同时核对示范中每个切口两侧的原子和键型。</p>}
           </details>
         </>}
-        <LessonAnalysis report={report}/>
+        <LessonAnalysis {...{report,onInspect,busy}}/>
         <button type="button" className="text-button" onClick={()=>setResponse(null)}>取消本次建议</button>
         {report.ids.length>0&&<VerifiedPicks context={context} plan={report} onPick={onApply}>
           填入 {report.ids.length} 条</VerifiedPicks>}

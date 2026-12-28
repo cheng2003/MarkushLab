@@ -1,0 +1,23 @@
+// Only in this preview. No telemetry, draft state or identifiers in storage.
+export function lessonProgress({ report, applied }, current) {
+  const learned = new Set(current.learned_ids)
+  const options = new Map()
+  for (const pick of current.selections || []) {
+    for (const id of pick.ids) options.set(id, pick)
+  }
+  const retained = new Set()
+  for (const pick of (applied && report.picks) || []) {
+    for (const id of pick.ids) {
+      const now = options.get(id)
+      if (learned.has(id) && now?.family === pick.family && now?.option === pick.option) retained.add(id)
+    }
+  }
+  return {
+    turns: report.analysis?.turns || 0,
+    replies: report.analysis?.replies || 0,
+    review: report.analysis?.review?.rows.length || 0,
+    ready: report.ids?.length || 0,
+    accepted: applied ? report.ids.length : 0,
+    retained: retained.size,
+  }
+}

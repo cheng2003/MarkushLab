@@ -59,6 +59,8 @@ def refine(text, core, order, vocabulary, examples, total, baseline, evaluate, f
     if not steps:
         steps.append(dict(title="本机核对", detail="文字要求尚不能完整解析，未据此预填。"))
     best = baseline
+    replies = 0
+    review = None
     task = Task("lesson", fresh, clock=monotonic)
 
     def finish(message):
@@ -67,6 +69,8 @@ def refine(text, core, order, vocabulary, examples, total, baseline, evaluate, f
             "summary": message,
             "steps": steps,
             "turns": task.attempts,
+            "replies": replies,
+            **({"review": review} if review else {}),
         }
         if "warning" in best:
             return dict(analysis=analysis, warning="请补充具体切口要求或手选示范。", used_model=False)
@@ -82,6 +86,7 @@ def refine(text, core, order, vocabulary, examples, total, baseline, evaluate, f
     for turn in range(1, task.policy.turns + 1):
         try:
             reply, _ = task.complete(INSTRUCTIONS + encode(dict(payload, history=history)))
+            replies += 1
             tool, conditions = _parse(reply, available, text, core)
         except Stopped:
             return finish("已停止分析，保留先前核验结果。")
@@ -118,7 +123,16 @@ def refine(text, core, order, vocabulary, examples, total, baseline, evaluate, f
             if not impact["gained"]:
                 return finish("未增加可核对的编号，已保留先前结果。")
             if not result["scope_complete"]:
-                return finish("新规则的范围尚未核完，未采用。")
+                # Evidence cannot be submitted as a selection plan.
+                gained = set(impact["gained"])
+                rows = [
+                    dict(id=key, family=pick["family"], option=pick["option"])
+                    for pick in result.get("picks", ())
+                    for key in pick["ids"] if key in gained
+                ]
+                if len(rows) == len(gained) and gained == {row["id"] for row in rows}:
+                    review = dict(rows=rows, extra_count=result["extra_count"])
+                return finish("新增切法已逐条回拼。整稿范围尚未核完，保留原有结果，未采用新增建议。")
             best = result
             counts = dict(
                 unique=len(result["ids"]), remaining=result["remaining"], extras=result["extra_count"]
