@@ -61,7 +61,10 @@ export default function BatchReview({ review }) {
           <strong>
             保留原图，另列 {review.portfolio.series.length} 组可覆盖其余 {review.portfolio.gained.length} 条
           </strong>
-          <p>已核对各组互不重叠，原图保留 {review.portfolio.retained} 条。仅供比较，未改稿。</p>
+          <p>
+            本批编号各自只匹配一组，原图保留 {review.portfolio.retained}{' '}
+            条。组合范围是否重叠仍需核对，未改稿。
+          </p>
           {review.portfolio.series.map((group, index) => (
             <details key={group.core}>
               <summary>

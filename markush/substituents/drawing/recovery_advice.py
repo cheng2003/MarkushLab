@@ -59,6 +59,21 @@ def _as_group(name, source, selections):
     return Group(name=name, assignments=selections, **fields)
 
 
+def _covers_batch(proof, identifiers):
+    """Full row attribution and draft coverage are independent obligations."""
+    scope, validation = proof["draft_scope"], proof["validation"]
+    return (
+        set(proof["verified_ids"]) == identifiers
+        and validation.get("status") in {"partial", "expanded", "verified"}
+        and not validation["issues"]
+        and all(ok for key, ok in validation["checks"].items() if key != "scope")
+        and not scope.get("input_issue_count")
+        and not scope["missing_ids"]
+        and not scope["unverified_ids"]
+        and set(scope.get("covered_ids", ())) == identifiers
+    )
+
+
 def _compare(batch, trial, rows, missed, hint, series, deadline):
     from markush.work import calculate
 
@@ -107,12 +122,9 @@ def _compare(batch, trial, rows, missed, hint, series, deadline):
     if monotonic() >= deadline:
         return None
     proof = calculate(rows, rules, [], lambda _: None)
-    if monotonic() >= deadline or set(proof["verified_ids"]) != set(combined):
+    if monotonic() >= deadline or not _covers_batch(proof, set(combined)):
         return None
     scope = proof["draft_scope"]
-    checks = proof["validation"]["checks"]
-    if any(not ok for key, ok in checks.items() if key != "scope") or proof["validation"]["issues"]:
-        return None
     complete = bool(
         scope["complete"]
         and not scope["failed_combinations"]
@@ -210,10 +222,7 @@ def _portfolio(batch, trial, records, missed, families, deadline):
         batch_id=batch, stage=1, title="未匹配系列核对", scheme="grouped", groups=groups, reason="范围比较"
     ).model_dump()
     proof = calculate(records, rules, [], lambda _: None)
-    if monotonic() >= deadline or set(proof["verified_ids"]) != all_ids:
-        return None
-    validation = proof["validation"]
-    if validation["issues"] or any(not ok for k, ok in validation["checks"].items() if k != "scope"):
+    if monotonic() >= deadline or not _covers_batch(proof, all_ids):
         return None
     scope = proof["draft_scope"]
     complete = bool(
