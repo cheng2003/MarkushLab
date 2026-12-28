@@ -197,10 +197,14 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
         preference = (resolved or "").partition("，")[2]
         # Keep the new text channel to Chinese preferences and resolved R labels.
         # Never attach IDs or raw structures from the current drawing.
-        prose = re.sub(r"R[1-9][0-9]*", lambda m: " " if m[0] in labels else m[0], preference)
-        ids = (str(row["id"]) for row in records if row.get("id"))
+        raw = text.partition("，")[2]
+        tokens = re.compile(r"(?:环)?[A-Za-z][A-Za-z0-9'_-]*")
+        sites = set(tokens.findall(raw)) | set(tokens.findall(preference))
+        prose = tokens.sub(lambda m: " " if m[0] in labels else m[0], preference)
+        ids = {str(row["id"]) for row in records if row.get("id")}
         if (re.search(r"[^\u3400-\u9fff0-9，。 、；：！？（）,\s]", prose)
-                or any(key in (prose if key.isdecimal() else preference) for key in ids)):
+                or ids.intersection(sites)
+                or any(key in prose for key in ids if not tokens.fullmatch(key))):
             return {"warning":"偏好请只用中文和位点名称，不含清单编号或结构。未调用模型。"}
     if not targets or not (examples or text):
         raise Stage1Conflict("请填写要求或先手选示范，并保留待选编号。")

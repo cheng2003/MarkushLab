@@ -231,3 +231,22 @@ def test_numeric_ids_do_not_match_digits_in_a_valid_site(batch, monkeypatch):
         rejected = request(source, "归纳示范，优先保留R17和" + identifier, ["M0", "M4"], True)
         assert not rejected.get("analysis", {}).get("question")
     assert len(calls) == 2
+
+
+def test_inquiry_distinguishes_display_names_from_row_identifiers(batch, monkeypatch):
+    trial, records = deepcopy(batch)
+    trial["site_labels"].update(R4="R17", R17="Left")
+    sent = []
+
+    def reply(prompt, **kw):
+        sent.append(prompt)
+        return '{"choice":0}', {}
+
+    monkeypatch.setattr(workbuddy_sdk, "complete", reply)
+    for identifier in ["R17", "R4", "Left", "1", "17", "R1", "A01"]:
+        source = (trial, [*records, {"id": identifier}])
+        allowed = identifier not in {"R17", "R4", "Left"}
+        result = request(source, "归纳示范，优先保留R17和Left", ["M0", "M4"], True)
+        assert bool(result.get("analysis", {}).get("question")) == allowed
+    assert len(sent) == 4
+    assert all("Left" not in prompt for prompt in sent)
