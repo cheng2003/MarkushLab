@@ -59,7 +59,7 @@ def refine(text, core, order, vocabulary, examples, total, baseline, evaluate, f
     if not steps:
         steps.append(dict(title="本机核对", detail="文字要求尚不能完整解析，未据此预填。"))
     best = baseline
-    replies = 0
+    replies = trials = 0
     review = None
     task = Task("lesson", fresh, clock=monotonic)
 
@@ -70,10 +70,11 @@ def refine(text, core, order, vocabulary, examples, total, baseline, evaluate, f
             "steps": steps,
             "turns": task.attempts,
             "replies": replies,
+            "trials": trials,
             **({"review": review} if review else {}),
         }
         if "warning" in best:
-            return dict(analysis=analysis, warning="请补充具体切口要求或手选示范。", used_model=False)
+            return dict(analysis=analysis, warning="" if review else "请补充具体切口要求或手选示范。", used_model=False)
         return dict(best, analysis=analysis)
 
     if not available or clauses.keys() != available.keys() or sum(map(len, available.values())) > 1400:
@@ -116,6 +117,7 @@ def refine(text, core, order, vocabulary, examples, total, baseline, evaluate, f
                 return finish("比较没有新增证据，停止试算。")
             counts = result
         else:
+            trials += 1
             impact = step(f"第 {turn} 轮整批复验", best, result)
             steps.append(impact)
             if impact["lost"] or impact["changed"]:

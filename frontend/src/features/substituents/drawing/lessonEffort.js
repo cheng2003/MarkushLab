@@ -1,5 +1,12 @@
 // Only in this preview. No telemetry, draft state or identifiers in storage.
-export function lessonProgress({ report, applied }, current) {
+export function keepLessonCredit(attempt, learned) {
+  if (!attempt?.applied) return attempt
+  const credit = attempt.credit.filter((id) => learned.has(id))
+  return credit.length === attempt.credit.length ? attempt : { ...attempt, credit }
+}
+
+export function lessonProgress({ report, applied, credit }, current) {
+  const attributed = new Set(credit)
   const learned = new Set(current.learned_ids)
   const options = new Map()
   for (const pick of current.selections || []) {
@@ -9,7 +16,8 @@ export function lessonProgress({ report, applied }, current) {
   for (const pick of (applied && report.picks) || []) {
     for (const id of pick.ids) {
       const now = options.get(id)
-      if (learned.has(id) && now?.family === pick.family && now?.option === pick.option) retained.add(id)
+      if (attributed.has(id) && learned.has(id) && now?.family === pick.family && now?.option === pick.option)
+        retained.add(id)
     }
   }
   return {

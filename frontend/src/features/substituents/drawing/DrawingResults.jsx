@@ -4,7 +4,7 @@ import { drawingSelection, sameChoices } from './drawingSelection'
 import { comparisonAction } from './drawingDecisions'
 import { useDrawingDecisions } from './useDrawingDecisions'
 import { useDrawingSave } from './useDrawingSave'
-import {lessonProgress} from './lessonEffort'
+import {keepLessonCredit,lessonProgress} from './lessonEffort'
 import DrawingLesson from './DrawingLesson'
 import BatchReview from '../../../components/BatchReview'
 import BatchCutPlans from './BatchCutPlans'
@@ -299,14 +299,17 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   }
 
   const [attempt,setAttempt]=useState(null)
-  const progressReport=attempt?.job===jobId&&attempt?lessonProgress(attempt,base):null
+  useLayoutEffect(()=>{
+    setAttempt(last=>keepLessonCredit(last,learned))
+  },[learned])
+  const progressReport=attempt&&attempt.job===jobId?lessonProgress(attempt,base):null
   function fillLesson(plan) {
     // Store the source separately. Editing a filled row converts only that row to a human decision.
     const ids=plan.ids.filter(untouched)
     if (ids.length!==plan.ids.length) return
     const proposed=new Set(plan.picks.flatMap(p=>p.ids))
     if(ids.length!==proposed.size||ids.some(id=>!proposed.has(id))||!applyCompared(plan))return
-    setAttempt(last=>last?.report===plan?{...last,applied:true}:last)
+    setAttempt(last=>last?.report===plan?{...last,applied:true,credit:plan.ids}:last)
     if(lessonAnchor.current)lessonAnchor.current.open=false
     setShowCompleted(false)
     const unresolved=[...remaining].find(id=>!ids.includes(id))
@@ -505,9 +508,9 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       {progressReport&&<details className="drawing-review">
         <summary>最近一次批量分析 · 当前保留 {progressReport.retained} 条</summary>
         <p>分析前可核对 {attempt.targets} 条，示范 {attempt.examples} 条。等待 {(attempt.ms/1000).toFixed(1)} 秒。
-          模型尝试 {progressReport.turns} 轮，收到 {progressReport.replies} 轮回复。</p>
+          模型尝试 {progressReport.turns} 轮，收到 {progressReport.replies} 轮回复，其中 {attempt.report.analysis?.trials||0} 轮完成整批试算。</p>
         <p>仅供查看 {progressReport.review} 条，可填 {progressReport.ready} 条，已点击填入 {progressReport.accepted} 条。
-          当前保留按编号和选项核对，手选和撤销不计入。条数不代表节省的操作次数。</p>
+          其中 {progressReport.accepted-progressReport.retained} 条已不再保留。当前保留按编号和选项核对，手选和撤销不计入。条数不代表节省的操作次数。</p>
       </details>}
       {canLearn&&<DrawingLesson onReport={(report,ms)=>setAttempt({job:jobId,targets:lessonTargets.size,examples:lessonIds.length,report,ms})}
         onInspect={id=>reviewAt(id,true,true)} path={path} base={base} context={context} examples={lessonIds}
