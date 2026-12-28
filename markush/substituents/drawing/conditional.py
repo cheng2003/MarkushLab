@@ -102,10 +102,15 @@ def compile_rule(request, rows, examples, labels, signature, common, matches):
 
 def decision_shapes(rows):
     """One proxy for different decision menus. Never infer chemical equivalence."""
-    return {
-        k: frozenset(frozenset((s, frozenset(v)) for s, v in terms.items()) for terms in menu.values())
-        for k, (_, menu) in rows.items()
-    }
+    result = {}
+    for key, (_, menu) in rows.items():
+        changing = {
+            s for s in next(iter(menu.values())) if len({frozenset(facts[s]) for facts in menu.values()}) > 1
+        }
+        result[key] = frozenset(
+            frozenset((s, frozenset(terms[s])) for s in changing) for terms in menu.values()
+        )
+    return result
 
 
 def length_question(rows, shapes, labels):

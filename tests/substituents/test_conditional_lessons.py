@@ -11,13 +11,17 @@ from tests.support.lesson_menu import CORE, TAILS, choice
 from tests.support.drawing_batch import csv
 
 
-@pytest.fixture(scope="module")
-def batch():
+def make_lesson_batch():
     tails = [*TAILS, "NCCc2ccc(F)cc2", "NCCc2ccc(Cl)cc2"]
     records = import_csv(csv(tails), retain_unspecified=True)
     group = dict(core=normalize_markush_smiles(CORE), x_sites=None, atom_choices=None)
     trial = catalog(job_payload(group, None, False, "", records, dict(history={}, protected=[])))
     return trial, records
+
+
+@pytest.fixture(scope="module", name="batch")
+def synthetic_menu():
+    return make_lesson_batch()
 
 
 def analyze(batch, text, seeds=(), **opts):

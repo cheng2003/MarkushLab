@@ -149,17 +149,33 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
     if body.refine and not (body.use_model and body.consent):
         raise Stage1Conflict("多轮核对须获得本次模型授权。")
     targets, lessons = lesson_inputs(trial, body, history)
-    examples = set(lessons)
     text = body.instruction.strip()
+    reuse = text == "沿用上次示范"
+    if reuse:
+        if (not body.expected_head or lessons or body.undo_ids or body.held_ids or body.manual_ids
+                or trial.get("pins") or body.learned_ids or body.batches or body.fragment_picks):
+            return {"warning":"请在未改选的同一稿件中核对上次示范。"}
+        prior_picks = [p.model_dump() for p in body.selections]
+        confirmed = confirmed_lessons(trial, prior_picks, history)
+        forbidden = set(body.excluded_ids) | set(batch_sources(trial, body))
+        lessons = {key:option for key,option in confirmed.items()
+                   if key not in forbidden and history[key].get("state") and "before" in history[key]}
+        if not lessons:
+            return {"warning":"没有可逐位核实的上次示范。普通确认和批填不会自动推广。"}
+        text = ""
+    examples = set(lessons)
     labels = trial["site_labels"]
     resolved = site_instruction(text, labels)
+    inquiry = text == "归纳示范" or text.startswith("归纳示范，")
+    if inquiry and (not body.refine or len(examples)<2 or examples.intersection(trial["undoable_ids"])):
+        return {"warning":"请勾选本次至少两条新手选示范，再点 AI 分析。历史示范只在本机核对。"}
     if not targets or not (examples or text):
         raise Stage1Conflict("请填写要求或先手选示范，并保留待选编号。")
     try:
         explicit = parse_request(resolved or "")
     except ValueError as exc:
         return {"warning": str(exc)}
-    if resolved is None or (not explicit and needs_separate_choices(resolved)):
+    if resolved is None or (not explicit and not inquiry and needs_separate_choices(resolved)):
         return {"warning":"要求含未知位置、例外或分情况条件，请先分开处理。"}
     eligible = set(trial["cut_ids"]) | set(trial.get("reviewed_cut_ids", ()))
     rows, timed_out = _measure(trial, (targets | examples) & eligible)
@@ -184,7 +200,13 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
                 signatures[values] = None
         return signatures[values]
 
-    references = {signature(k,o) for k,o in lessons.items()}
+    if inquiry:
+        from .project_question import candidates, propose
+        if timed_out:
+            return {"warning":"候选未核完，未调用模型。请重试或减少待核对编号。"}
+        choices = candidates(rows, targets, lessons, labels, signature, demonstrated_conditions, matches_lesson)
+        return propose(choices, resolved.partition("，")[2], fresh)
+    references = set() if explicit else {signature(k,o) for k,o in lessons.items()}
     if explicit:
         try:
             accepts, description = compile_rule(explicit, rows, lessons, labels, signature,
@@ -194,7 +216,7 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
         conditions = {}
     elif examples and (None in references or len(references) > 1 or not conditions):
         return {"warning":"示范切口的化学环境不一致或重复出现，请分开示范或单独按文字要求分析。"}
-    if not explicit and body.use_model and not body.refine:
+    if not reuse and not explicit and body.use_model and not body.refine:
         ai_preview.checkpoint()
         advice = _interpret(rows, lessons, resolved, fresh)
         if "warning" in advice:
@@ -295,6 +317,11 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
                       ownership_changes=sorted(changed.intersection(ids)))
         return local_report(result, groups)
 
+    if reuse:
+        result = evaluate(conditions, False)
+        if "ids" in result:
+            result["rule_description"] = "已逐位复核同一稿件的上次示范，仅在本机试算。"
+        return result
     if explicit:
         return evaluate({}, False)
     if not body.refine:

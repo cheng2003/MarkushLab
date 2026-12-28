@@ -2,8 +2,11 @@
 from markush import workbuddy_sdk
 from tests.support.lesson_menu import CORE, TAILS, choice
 from tests.support.drawing_batch import csv
-from tests.support.stage_01 import project_client
+from tests.support import stage_01
 from tests.support.stage1_drawing import good, setup, start, save
+
+project_client = stage_01.project_client
+
 
 def lesson(project_client):
     client,root,_,path = setup(project_client,csv(TAILS))
@@ -123,3 +126,18 @@ def test_deadline_is_not_an_ambiguous_cut_or_a_partial_lesson(project_client, mo
     assert plan["ids"] == ["M1", "M2"] and plan["remaining"] == 3
     assert [ids for reason, ids in plan["reasons"].items() if "超时" in reason] == [["M3"]]
     assert sorted(k for ids in plan["reasons"].values() for k in ids) == ["M3", "M4", "M5"]
+
+
+def test_reopen_previous_example_only_by_explicit_request(project_client):
+    client, root, path, body, trial, _ = lesson(project_client)
+    # Legacy drawings record an explicit lesson. Ordinary confirmations are
+    # tested separately and remain ineligible.
+    head = save(client, path, dict(body, selections=[choice(trial, "M0")]))
+    opened, again = start(client, root, path, head, core=CORE)
+    picks = [choice(again, "M0")]
+    request = dict(opened, selections=picks, manual_ids=[], instruction="沿用上次示范")
+    result = good(client.post(path + "/learn", json=request))
+    assert result.get("ids") == ["M1", "M2", "M3"], result
+    assert result["examples"] == ["M0"] and not result["used_model"]
+    assert not good(client.post(path + "/learn", json=dict(request, manual_ids=["M0"]))).get("picks")
+    assert client.get(root).json()["project"]["head_id"] == head

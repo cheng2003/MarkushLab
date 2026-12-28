@@ -24,6 +24,8 @@ class Policy:
 POLICIES = MappingProxyType(
     {
         "lesson": Policy(3, 75, 28, brief=True),
+        "lesson_question": Policy(1, 45, 35, brief=True),
+        "lesson_compare": Policy(1, 60, 48, brief=True),
         "network": Policy(2, 70, 32, brief=True),
         "advice": Policy(2, 90, 45),
         "representatives": Policy(3, 90, 45),
@@ -76,6 +78,10 @@ class Task:
             stopped=self.stopped,
         )
 
+    @property
+    def model(self):
+        return "deepseek-v4-pro" if self.operation == "lesson_compare" else workbuddy_sdk.MODEL
+
     def complete(self, prompt):
         if not self.start():
             raise Stopped()
@@ -84,7 +90,7 @@ class Task:
             deadline=self.deadline,
             retries=0,
             before_send=self.current,
-            model=workbuddy_sdk.MODEL,
+            model=self.model,
         )
         if self.policy.brief:
             options["thinking"] = "disabled"

@@ -13,12 +13,18 @@ function ruleName(words) {
   return brief(words)
 }
 
-function LessonAnalysis({report,onInspect,busy}) {
+function LessonAnalysis({report,onInspect,busy,onQuestion}) {
   const analysis=report.analysis
   const reasons=Object.entries(report.reasons||{})
   const groups=analysis?.groups||[]
   return <>
     {analysis?.summary&&<p>{analysis.summary}</p>}
+    {analysis?.model&&<small>本次请求的模型 · {analysis.model}</small>}
+    {analysis?.question&&<div>
+      <p>是否按“{analysis.question.instruction}”处理？{analysis.question.description}</p>
+      <p>可唯一匹配 {analysis.question.count} 条，另有 {analysis.question.summary.remaining} 条待核对。仅带入上面显示的规则，不会带入其他偏好。若有遗漏，请先补全。</p>
+      <button type="button" className="text-button" disabled={busy} onClick={()=>onQuestion(analysis.question.instruction)}>将这条规则放入要求栏</button>
+    </div>}
     {analysis?.review&&<details className="drawing-risk">
       <summary>只供逐条核对 · 新增 {analysis.review.rows.length} 条，范围未核完</summary>
       <p>试算至少有 {analysis.review.extra_count} 个清单外组合。点击编号查看原候选，不自动选择。</p>
@@ -78,8 +84,10 @@ export default function DrawingLesson({onReport,onInspect,path,base,context,exam
       {back}
       <p>{examples.length?'手选示范 · '+examples.join('、'):
         '填写要求，或手选拆分方式后勾选要用作示范的编号。'} 只分析未选编号。建议先用本机核对。</p>
+      {canAsk&&examples.length>=2&&<small>想找共同规律，可输入“归纳示范”后点 AI 分析。可在中文逗号后补充偏好。模型只建议先确认哪条规则。</small>}
       <details>
         <summary>怎样用一条要求处理不同片段？</summary>
+        {base.expected_head&&<p>未改选时，输入“沿用上次示范”可在本机复核同一稿件中有据可查的示范。</p>}
         <p>例如“R1、R2各留一个重原子，R2不含氮”。已勾选至少两条手选示范时，可写“R1、R2按示范的重原子数”，或写“按示范分组”分别核对不同切口环境。请换成本图的位置名称。明确规则由本机直接核对。</p>
       </details>
       <div className="form-strip">
@@ -90,14 +98,14 @@ export default function DrawingLesson({onReport,onInspect,path,base,context,exam
           <Sparkles size={15}/>AI 分析</button>}
         <button type="button" className="button secondary small" disabled={disabled} onClick={()=>inspect(false)}>本机核对</button>
       </div>
-      {canAsk&&<small>点击 AI 分析会向 WorkBuddy 发送上方文字和匿名片段特征。必要时会发送本轮核对的汇总计数来修正规则，最多 3 轮。请勿填写项目机密。本机核对不发送这些内容。</small>}
+      {canAsk&&<small>点击 AI 分析时，明确分组、长度规则和上次示范由本机直接核对。需要模型时将向 WorkBuddy 发送本次要求、匿名特征或候选汇总，通常使用 Flash，复杂的示范比较可使用 Pro。必要时会发送本轮核对的汇总计数来修正规则，最多 3 轮。请勿填写项目机密。本机核对不发送这些内容。</small>}
       {pending&&<div role="status">
         <ActionStatus>{pending.message}</ActionStatus>
         <button type="button" className="text-button" onClick={pending.stop}>停止分析</button>
       </div>}
       {guide&&!report&&!pending&&<LessonGuide key={path+token} {...guide} path={path} token={token} families={context.families}/>}
       {(message||report?.warning)&&<p role="alert" className="drawing-risk">{message||report.warning}</p>}
-      {report?.analysis&&!report.ids&&<LessonAnalysis {...{report,onInspect,busy}}/>}
+      {report?.analysis&&!report.ids&&<LessonAnalysis {...{report,onInspect,busy}} onQuestion={setText}/>}
       {report?.ids&&<div role="status">
         <strong className="lesson-result">{report.used_model?'AI 建议':'本机核对'} · 可填 {report.ids.length} 条，仍待核对 {report.remaining} 条</strong>
         {Object.keys(report.conditions).length>0&&<>
@@ -108,7 +116,7 @@ export default function DrawingLesson({onReport,onInspect,path,base,context,exam
           </details>
         </>}
         {report.rule_description&&<p>{report.rule_description}</p>}
-        <LessonAnalysis {...{report,onInspect,busy}}/>
+        <LessonAnalysis {...{report,onInspect,busy}} onQuestion={setText}/>
         <button type="button" className="text-button" onClick={()=>setResponse(null)}>取消本次建议</button>
         {report.ids.length>0&&<VerifiedPicks context={context} plan={report} onPick={onApply}>
           填入 {report.ids.length} 条</VerifiedPicks>}
