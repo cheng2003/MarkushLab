@@ -5,8 +5,7 @@ from time import monotonic
 import json
 
 from markush.agents import ai_preview
-from markush.agents.coordinator import Task, Stopped
-from markush.agents.providers import workbuddy_sdk
+from markush.agents.coordinator import CompletionError, Task, Stopped
 from markush.substituents.matching.cut_preferences import site_instruction
 from markush.storage import encode
 
@@ -63,7 +62,9 @@ def candidates(rows, targets, examples, labels, signature, common, matches):
             remaining=len(targets) - len(ids),
         )
         found.append(dict(instruction=text, description=description, summary=summary, count=len(ids)))
-    return sorted(found, key=_rank)[:8]
+    ranked = sorted(found, key=_rank)[:8]
+    ai_preview.checkpoint()
+    return ranked if monotonic() < deadline else []
 
 
 def _rank(item):
@@ -129,7 +130,7 @@ def propose(choices, intent, fresh):
         return report("AI 建议先确认这条共同规则。尚未进行整稿回拼和范围检查。", choices[idx])
     except Stopped:
         return report("本次分析已停止，未使用迟到的回复。")
-    except (TimeoutError, workbuddy_sdk.WorkBuddySDKError):
+    except (TimeoutError, CompletionError):
         return report("模型暂不可用，未生成问题。仍可明确写出规则后在本机核对。")
     except (ValueError, RecursionError):
         return report("模型回复不符合本次候选，未采用。")

@@ -53,6 +53,10 @@ def test_explicit_scoped_history_never_contacts_model(batch, monkeypatch):
         state=dict(formula=formula, name="saved", parts=parts),
     )
     trial["undoable_ids"] = ["M0"]
+    for family in trial["families"]:
+        for option in family["options"]:
+            if (family["key"], option["key"]) == (pick["family"], pick["option"]):
+                option["suggested_ids"].append("M0")
     monkeypatch.setattr(workbuddy_sdk, "complete", lambda *a, **kw: pytest.fail("history must stay local"))
 
     def use(entry):
@@ -132,3 +136,80 @@ def test_simple_and_hard_comparisons_only_receive_summary(batch, monkeypatch):
     assert calls == [workbuddy_sdk.MODEL, workbuddy_sdk.MODEL, "deepseek-v4-pro"]
     assert not propose(choices, "", lambda: False)["analysis"]["question"]
     assert len(calls) == 3
+
+
+def test_new_inquiry_refuses_missing_partial_and_sensitive_origins(batch, monkeypatch):
+    from markush.revisions.conflicts import Stage1Conflict
+
+    trial, records = batch
+    ids = ["M0", "M4"]
+    picks = [choice(trial, "M0"), choice(trial, "M4", "仅氮")]
+    calls = []
+
+    def complete(*args, **kw):
+        calls.append(1)
+        return '{"choice":0}', {}
+
+    monkeypatch.setattr(workbuddy_sdk, "complete", complete)
+    for fields in [{}, {"manual_ids": []}, {"manual_ids": ["M0"]}, {"manual_ids": ids, "detail": "优先 M0 和 M4"},
+                   {"manual_ids": ids, "detail": "参考 [*:1]CC"}]:
+        text = "归纳示范" + ("，" + fields.pop("detail") if "detail" in fields else "")
+        body = DrawingLesson(job_id="current", expected_head=None, instruction=text, selections=picks,
+                             example_ids=ids, use_model=True, consent=True, refine=True, **fields)
+        try:
+            answer = learn("batch", None, records, None, {}, [], trial, body, lambda: True)
+        except Stage1Conflict:
+            continue
+        assert not answer.get("analysis", {}).get("question")
+    assert not calls
+
+
+def test_expired_during_last_candidate_never_sent(monkeypatch):
+    from markush.substituents.drawing import project_question as planner
+
+    clock = [0]
+    monkeypatch.setattr(planner, "monotonic", lambda: clock[0])
+
+    def evaluate(k, option, facts):
+        if k == "last":
+            clock[0] = 8
+        return True
+
+    monkeypatch.setattr(planner, "compile_rule", lambda *a: (evaluate, "late"))
+    rows = {k: (None, {"option": {}}) for k in ["first", "second", "last"]}
+    examples = dict(first="option", second="option")
+    assert not planner.candidates(rows, {"last"}, examples, {}, None, None, None)
+
+
+def test_history_requires_unchanged_saved_choices_and_exclusions(batch, monkeypatch):
+    trial, records = deepcopy(batch)
+    monkeypatch.setattr(workbuddy_sdk, "complete", lambda *a, **kw: pytest.fail("no network"))
+    history = {}
+    picks = []
+    for key in ["M0", "M1"]:
+        pick = choice(trial, key)
+        picks.append(pick)
+        opt = next(o for f in trial["families"] if f["key"] == pick["family"]
+                   for o in f["options"] if o["key"] == pick["option"])
+        parts = opt["assignments"][key]
+        opt["suggested_ids"].append(key)
+        history[key] = dict(drawing=drawing_key(trial), before=None, chosen=list(combo_key(parts)),
+                            state=dict(formula={"core": trial["core"]}, name="saved", parts=parts))
+    trial["undoable_ids"] = list(history)
+    trial["excluded_ids"] = ["M3"]
+
+    def replay(selections, **kwargs):
+        body = DrawingLesson(job_id="current", expected_head="saved", instruction="沿用上次示范",
+                             selections=selections, manual_ids=[], **kwargs)
+        return learn("batch", None, records, None, history, [], trial, body, lambda: True)
+
+    assert "M2" in replay(picks)["ids"]
+    assert "M2" in replay(picks, excluded_ids=["M3"])["ids"]
+    assert not replay(picks[:1]).get("picks")
+    assert not replay(picks, excluded_ids=[]).get("picks")
+    assert not replay(picks[:1], excluded_ids=["M3", "M1"]).get("picks")
+    assert not replay(picks + [choice(trial, "M2")]).get("picks")
+    trial["position_choices"] = [dict(id="position", options_by_id={"M1": picks[1]["option"]})]
+    assert not replay(picks, position_pick=dict(strategy="position", ids=["M1"])).get("picks")
+    del history["M1"]["before"]
+    assert not replay(picks).get("picks")

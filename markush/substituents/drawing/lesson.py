@@ -145,6 +145,33 @@ def lesson_inputs(trial, body, history):
     return targets, lessons
 
 
+def _unchanged_examples(trial, body, history):
+    # Match the entire server snapshot, including ordinary non-teaching picks.
+    # Trimming one conflicting example must not turn a tie into an answer.
+    excluded = set(trial["excluded_ids"])
+    if "excluded_ids" in body.model_fields_set and set(body.excluded_ids) != excluded:
+        return {}
+    expected = {}
+    for family in trial["families"]:
+        for option in family["options"]:
+            for key in option.get("suggested_ids", ()):
+                if key not in excluded:
+                    if key in expected:
+                        return {}
+                    expected[key] = (family["key"], option["key"])
+    supplied = {k:(p.family, p.option) for p in body.selections for k in p.ids}
+    if supplied != expected or expected.keys() != set(trial["undoable_ids"]) - excluded:
+        return {}
+    if any(row.get("chosen") and ("before" not in row or not row.get("drawing"))
+           for row in history.values()):
+        return {}
+    prior = [p.model_dump() for p in body.selections]
+    confirmed = confirmed_lessons(trial, prior, history)
+    if any(not history[key].get("state") for key in confirmed):
+        return {}
+    return confirmed
+
+
 def learn(batch, previous, records, prior, history, decisions, trial, body, fresh):
     if body.refine and not (body.use_model and body.consent):
         raise Stage1Conflict("多轮核对须获得本次模型授权。")
@@ -153,13 +180,9 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
     reuse = text == "沿用上次示范"
     if reuse:
         if (not body.expected_head or lessons or body.undo_ids or body.held_ids or body.manual_ids
-                or trial.get("pins") or body.learned_ids or body.batches or body.fragment_picks):
+                or trial.get("pins") or body.learned_ids or body.batches or body.fragment_picks or body.position_pick):
             return {"warning":"请在未改选的同一稿件中核对上次示范。"}
-        prior_picks = [p.model_dump() for p in body.selections]
-        confirmed = confirmed_lessons(trial, prior_picks, history)
-        forbidden = set(body.excluded_ids) | set(batch_sources(trial, body))
-        lessons = {key:option for key,option in confirmed.items()
-                   if key not in forbidden and history[key].get("state") and "before" in history[key]}
+        lessons = _unchanged_examples(trial, body, history)
         if not lessons:
             return {"warning":"没有可逐位核实的上次示范。普通确认和批填不会自动推广。"}
         text = ""
@@ -167,8 +190,17 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
     labels = trial["site_labels"]
     resolved = site_instruction(text, labels)
     inquiry = text == "归纳示范" or text.startswith("归纳示范，")
-    if inquiry and (not body.refine or len(examples)<2 or examples.intersection(trial["undoable_ids"])):
+    if inquiry and (not body.refine or len(examples)<2 or not examples.issubset(body.manual_ids)
+                    or examples.intersection(trial["undoable_ids"]) or examples.intersection(trial["excluded_ids"])):
         return {"warning":"请勾选本次至少两条新手选示范，再点 AI 分析。历史示范只在本机核对。"}
+    if inquiry:
+        preference = (resolved or "").partition("，")[2]
+        # Keep the new text channel to Chinese preferences and resolved R labels.
+        # Never attach IDs or raw structures from the current drawing.
+        prose = re.sub(r"R[1-9][0-9]*", "", preference)
+        if (re.search(r"[^\u3400-\u9fff0-9，。 、；：！？（）,\s]", prose)
+                or any(row.get("id") and str(row["id"]) in preference for row in records)):
+            return {"warning":"偏好请只用中文和位点名称，不含清单编号或结构。未调用模型。"}
     if not targets or not (examples or text):
         raise Stage1Conflict("请填写要求或先手选示范，并保留待选编号。")
     try:

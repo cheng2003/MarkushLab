@@ -87,7 +87,7 @@ export default function DrawingLesson({onReport,onInspect,path,base,context,exam
       {canAsk&&examples.length>=2&&<small>想找共同规律，可输入“归纳示范”后点 AI 分析。可在中文逗号后补充偏好。模型只建议先确认哪条规则。</small>}
       <details>
         <summary>怎样用一条要求处理不同片段？</summary>
-        {base.expected_head&&<p>未改选时，输入“沿用上次示范”可在本机复核同一稿件中有据可查的示范。</p>}
+        {base.expected_head&&<p>未改选时，输入“沿用上次示范”可在本机复核同一稿件中有来源记录的旧版示范。本轮勾选不会留作下次示范。</p>}
         <p>例如“R1、R2各留一个重原子，R2不含氮”。已勾选至少两条手选示范时，可写“R1、R2按示范的重原子数”，或写“按示范分组”分别核对不同切口环境。请换成本图的位置名称。明确规则由本机直接核对。</p>
       </details>
       <div className="form-strip">
@@ -98,7 +98,7 @@ export default function DrawingLesson({onReport,onInspect,path,base,context,exam
           <Sparkles size={15}/>AI 分析</button>}
         <button type="button" className="button secondary small" disabled={disabled} onClick={()=>inspect(false)}>本机核对</button>
       </div>
-      {canAsk&&<small>点击 AI 分析时，明确分组、长度规则和上次示范由本机直接核对。需要模型时将向 WorkBuddy 发送本次要求、匿名特征或候选汇总，通常使用 Flash，复杂的示范比较可使用 Pro。必要时会发送本轮核对的汇总计数来修正规则，最多 3 轮。请勿填写项目机密。本机核对不发送这些内容。</small>}
+      {canAsk&&<small>点击 AI 分析时，明确分组、长度规则和上次示范由本机直接核对。需要模型时将向 WorkBuddy 发送本次要求、匿名片段特征或候选汇总。手填偏好会发给模型，请勿包含编号和结构。通常使用 Flash，复杂的示范比较可使用 Pro。必要时会发送本轮核对的汇总计数来修正规则，最多 3 轮。请勿填写项目机密。本机核对不发送这些内容。</small>}
       {pending&&<div role="status">
         <ActionStatus>{pending.message}</ActionStatus>
         <button type="button" className="text-button" onClick={pending.stop}>停止分析</button>

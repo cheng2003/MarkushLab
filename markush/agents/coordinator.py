@@ -10,6 +10,8 @@ from . import ai_preview
 from .model_policy import deadline_scope
 from .providers import workbuddy_sdk
 
+CompletionError = workbuddy_sdk.WorkBuddySDKError
+
 
 @dataclass(frozen=True)
 class Policy:
