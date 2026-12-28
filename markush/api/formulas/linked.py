@@ -1,4 +1,5 @@
 """Repair and compare linked assignments on a saved revision."""
+from markush.errors import InvalidInput
 from time import perf_counter
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -111,12 +112,12 @@ def linked_router(edits, current, local_trials):
                 if (not body.review_exceptions or not body.assignments
                         or not body.local_assignments.keys() <= saved_ids
                         or body.local_assignments.keys() & body.assignments.keys()):
-                    raise ValueError("仅可为异常建议补充当前通式中未请求建议的编号。")
+                    raise InvalidInput("仅可为异常建议补充当前通式中未请求建议的编号。")
             if body.include_repair_structures and not body.review_exceptions:
-                raise ValueError("仅生成异常建议时可附带示例结构。")
+                raise InvalidInput("仅生成异常建议时可附带示例结构。")
             if body.review_exceptions or body.ai_classify:
                 if body.assignments is not None and not body.assignments.keys() <= saved_ids:
-                    raise ValueError("建议只能使用当前通式已有的编号。")
+                    raise InvalidInput("建议只能使用当前通式已有的编号。")
                 version = scoped(db, "revisions", project, revision)
                 previous = coverage_snapshot(db, project, version, records)
             if body.assignments is not None:
@@ -127,7 +128,7 @@ def linked_router(edits, current, local_trials):
         if body.review_exceptions:
             if (not edges or not body.ai_assign or body.ai_classify or body.reference_id
                     or body.review_cut or body.summary_only or body.remerge or body.strategy or body.retained_fragment):
-                raise ValueError("仅可对待处理的相连变量请求 AI 异常建议。")
+                raise InvalidInput("仅可对待处理的相连变量请求 AI 异常建议。")
             feedback = RepairFeedback(saved_group, records, previous, body.include_repair_structures)
             proposal = advise(suggest_chain_cuts, group, records, edges, body.instruction, exceptions=True,
                                           feedback=feedback, graph=graph)
@@ -139,7 +140,7 @@ def linked_router(edits, current, local_trials):
         if graph:
             if (body.ai_assign or body.ai_classify or body.reference_id
                     or body.remerge or body.strategy or body.retained_fragment):
-                raise ValueError("当前通式按实际连接端点拆分，请从候选中确认拆分方式。")
+                raise InvalidInput("当前通式按实际连接端点拆分，请从候选中确认拆分方式。")
             cut = tuple(body.review_cut) if body.review_cut is not None else None
             plan = graph_split_plan(group, records, graph, review_cut=cut)
             if body.summary_only:
@@ -149,13 +150,13 @@ def linked_router(edits, current, local_trials):
         if body.reference_id is not None:
             if (not edges or not body.review_cut or body.summary_only or body.remerge
                     or body.ai_assign or body.ai_classify or body.strategy or body.retained_fragment):
-                raise ValueError("请先选择一组相连变量的拆分方式。")
+                raise InvalidInput("请先选择一组相连变量的拆分方式。")
             return preview_similar_chain_cuts(group, records, edges, body.reference_id, tuple(body.review_cut))
         if body.summary_only and len(edges) <= 1:
             return None
         if len(edges) > 1:
             if body.remerge or body.strategy or body.retained_fragment:
-                raise ValueError("多个串联变量请按连接顺序拆分，并核对有歧义的分组。")
+                raise InvalidInput("多个串联变量请按连接顺序拆分，并核对有歧义的分组。")
             if body.ai_classify:
                 proposal = advise(classify_chain_cuts, group, records, edges, body.instruction)
                 return preview_repair(rules, records, previous, group, proposal)
@@ -183,7 +184,7 @@ def linked_router(edits, current, local_trials):
             group = {**group, "assignments": merged}
         if body.review_cut is not None:
             if len(body.review_cut) != 2:
-                raise ValueError("请选择两个相连变量的片段。")
+                raise InvalidInput("请选择两个相连变量的片段。")
             return apply_review_cut(group, records, body.review_cut)
         if body.ai_assign:
             result = advise(ai_split_linked_r, group, records, instruction=body.instruction)
@@ -239,7 +240,7 @@ def linked_router(edits, current, local_trials):
         original = repair_group(rules, body.group.name)
         if body.group.model_dump(exclude={"assignments"}) != c.Group.model_validate(original).model_dump(
                 exclude={"assignments"}):
-            raise ValueError("批量修正只能更新逐分子取值。通式或允许组合的改动请单独核对。")
+            raise InvalidInput("批量修正只能更新逐分子取值。通式或允许组合的改动请单独核对。")
         draft, outcome = evaluate_repair(rules, records, previous, body.group.name,
                                          body.group.assignments, body.repair_ids)
         draft.update(parent_id=revision, reason="采用相连变量修正建议并整批复核")
@@ -262,19 +263,19 @@ def linked_router(edits, current, local_trials):
             previous = assessments.read(db, version, coverage, raw).result
         classes = result["classes"]
         if body.class_ids is not None and body.selected_ids is not None:
-            raise ValueError("请选择类别或具体编号，不能同时提交两种选择。")
+            raise InvalidInput("请选择类别或具体编号，不能同时提交两种选择。")
         if body.class_ids is not None:
             selected = set(body.class_ids)
             classes = [item for item in classes if item["ids"][0] in selected]
             if len(classes) != len(selected) or len(selected) != len(body.class_ids):
-                raise ValueError("请选择当前建议中的类别。")
+                raise InvalidInput("请选择当前建议中的类别。")
         if body.selected_ids is not None:
             selected = set(body.selected_ids)
             if len(selected) != len(body.selected_ids):
-                raise ValueError("所选分子编号重复。")
+                raise InvalidInput("所选分子编号重复。")
             classes = selected_classes(classes, selected, result.get("recommendations", ()))
             if selected != {key for item in classes for key in item["ids"]}:
-                raise ValueError("所选编号不属于该版本的建议，请刷新后再核对。")
+                raise InvalidInput("所选编号不属于该版本的建议，请刷新后再核对。")
         identifiers = [identifier for item in classes for identifier in item["ids"]]
         group = repair_group(rules, result["group"])
         if (len(set(identifiers)) != len(identifiers)

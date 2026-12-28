@@ -3,9 +3,20 @@ import {EvidenceSites} from './NetworkCheck'
 import {BondLayer,Diagram,Highlight,bondNames,palette} from './CutDiagram'
 import './FragmentChoices.css'
 import {cutEndpoints,comparisonLabels,togglePin} from './cutComparisonText'
-import {eligibility,joinGallery,previewScope,resolveFragments,replayable,sourceCut,sourceState,revisedSource} from './previewTasks'
+import {
+  eligibility,
+  joinGallery,
+  previewScope,
+  replacementScope,
+  resolveFragments,
+  replayable,
+  sourceCut,
+  sourceState,
+  revisedSource,
+} from './previewTasks'
 export {resolveFragments} from './previewTasks'
 
+/** @type {Partial<Record<string, string>>} */
 const evidenceReasons={
   search_limited:'搜索未完成', ambiguous_assignment:'归属不唯一', unsplit:'已定位，待拆分', no_cut:'未找到可用切口',
   projection_failed:'无法确定原子对应关系', confirmation_required:'需要单独确认', chain_domain:'链长超出范围',
@@ -16,6 +27,7 @@ const evidenceReasons={
   out_of_scope:'不在允许组合内', source_mismatch:'来源与原结构不符',
 }
 
+/** @type {Partial<Record<string, string>>} */
 const reasons={
   available:'可用', protected:'锁定或受保护', previous:'保留原有选择', adopted:'已采用',
   manual:'保留单独选择', held:'已暂不采用', excluded:'已排除', undo:'已撤回',
@@ -332,7 +344,17 @@ function Detail({item,focused,hasNext,model,held,busy,choices,records,canReview,
       </div>)}
     </div>}
     {chosen&&<button type="button" className="text-button" disabled={busy} onClick={()=>revise(chosen)}>重新选择此片段的切口</button>}
-    {(hasError||item.status==='review')&&<p role="alert">待核对 · {evidenceReasons[row.reason]||reasons[row.state]||'未证明可用切口'}。请对照原分子，按编号单独核对。</p>}
+      {(hasError || item.status === 'review') && (
+        <p role="alert">
+          待核对 ·{' '}
+          {hasError
+            ? '片段图加载失败'
+            : evidenceReasons[row.reason] ||
+              (row.state !== 'available' && reasons[row.state]) ||
+              '未证明可用切口'}
+          。请对照原分子，按编号单独核对。
+        </p>
+      )}
     {!!deferred.length&&<details><summary>{deferred.length} 条另有对称切法，无法唯一定位的切口未列入批选</summary>
       {deferred.map(r=>r.id).join('、')}。如需采用这些切法，请按编号单独核对。
     </details>}
@@ -366,6 +388,7 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
   const scopes=useRef(new Map())
   const returnFocus=useRef(null)
   const replay=redo.length?replayable(book,picks,redo.at(-1),held):null
+  const [replacePrevious, setReplacePrevious] = useState(false)
   const [search,setSearch]=useState('')
   const [filterOpen,setFilterOpen]=useState(false)
   const [notice,setNotice]=useState('')
@@ -374,10 +397,17 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
   const [issue,setIssue]=useState('')
   const [expandedIssues,setExpandedIssues]=useState(false)
   const [query,setQuery]=useState('')
-  const items=useMemo(()=>book?joinGallery(book):[],[book])
-  const groups=useMemo(()=>[...new Map(items.map(f=>[f.sites.join(','),f])).values()],[items])
+  const original = useMemo(() => (book ? joinGallery(book) : []), [book])
+  const {
+    items,
+    held: scopeHold,
+    available: replaceable,
+  } = replacementScope(original, held, model, replacePrevious)
+  const groups = useMemo(() => [...new Map(original.map((f) => [f.sites.join(','), f])).values()], [original])
   const matches=f=>site.includes(',')?site===f.sites.join(','):f.sites.includes(site)
-  const {all,visible,pending,check,completed,pendingCount,reviewCount,other,pendingRows,sources}=previewScope(items,model,held,remaining,site)
+  const scopeRows = replacePrevious ? new Set([...remaining, ...replaceable]) : remaining
+  const { all, visible, pending, check, completed, pendingCount, reviewCount, other, pendingRows, sources } =
+    previewScope(items, model, scopeHold, scopeRows, site)
   const list=done?completed:[...pending,...check]
   const item=list.find(f=>f.id===focus)||list[0]
   const group=item?.sites.join(',')||''
@@ -410,6 +440,7 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
     setNotice(hits.length>1?'涉及 '+hits.length+' 组，优先显示待选片段':'')
   }
   function update(fn,refocus='',target=''){
+    setReplacePrevious(false)
     fn();changed();setSearch('');setNotice('');setFocus(refocus);setDone(false);setInspect(false)
     if(target!==site){
       returnFocus.current={id:refocus}
@@ -426,6 +457,9 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
     const last=lastAction.current
     if(event?.detail>1||event?.detail===1&&last&&event.timeStamp-last.time<260&&
         Math.hypot(last.x-event.clientX,last.y-event.clientY)<5)return
+    if (event && replacePrevious && /** @type {string[]} */ (pick.ids).some((id) => replaceable.has(id))) {
+      pick = { ...pick, replace_previous: true }
+    }
     const next=resolveFragments(book,[...picks,pick])
     if(!next){setNotice('当前切口与关联选择冲突，已保留原决定。');return}
     lastAction.current=event?.detail?{x:event.clientX,y:event.clientY,time:event.timeStamp}:null
@@ -450,8 +484,18 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
   return <section className="fc-panel" aria-label="按完整片段选择"
     onPointerDownCapture={e=>{if(!e.target.closest('.fc-apply'))lastAction.current=null}}>
     <div className="fc-heading">
-      <button type="button" className="text-button" aria-label="按完整片段选择" aria-expanded={model.open}
-        onClick={()=>model.setOpen(!model.open)}>按片段确认</button>
+        <button
+          type="button"
+          className="text-button"
+          aria-label="按完整片段选择"
+          aria-expanded={model.open}
+          onClick={() => {
+            setReplacePrevious(false)
+            model.setOpen(!model.open)
+          }}
+        >
+          按片段确认
+        </button>
       {model.open&&book&&<span className="fc-counts">待选 {pendingCount} 种{(!focused||remaining.size!==pendingRows.size||sources.size>pendingRows.size)&&' · '+pendingRows.size+' 条待选'}
         {sources.size>pendingRows.size&&'（共 '+sources.size+' 条来源）'}
         {!!reviewCount&&' · 待核对 '+reviewCount+' 种'}
@@ -474,6 +518,22 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
           <button type="button" onClick={()=>update(model.reset)}>清除失效的片段选择</button></p>
         :<>
           <div className="fc-filters">
+                {replaceable.size > 0 && (
+                  <label className="check-inline">
+                    <input
+                      type="checkbox"
+                      checked={replacePrevious}
+                      disabled={busy}
+                      onChange={(event) => {
+                        setReplacePrevious(event.target.checked)
+                        setDone(false)
+                        setInspect(false)
+                        setFocus('')
+                      }}
+                    />
+                    包含上次批选（{replaceable.size} 条）
+                  </label>
+                )}
             {compactFilters&&<button type="button" aria-expanded={filterOpen} onClick={()=>setFilterOpen(!filterOpen)}>
               {filterOpen?'收起查找':'查编号或选变量'}{!filterOpen&&site?' · '+(groups.find(matches)?groupName(groups.find(matches)):site):''}
             </button>}
@@ -501,8 +561,21 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
           {focused&&notice&&<p role="status">{notice}</p>}
           {item?<div className="fc-body">
             <Gallery items={list} item={item} show={show}/>
-            <Detail key={item.id+'-'+inspect+'-'+!!model.chosen.has(item.id)}
-              hasNext={pendingCount>1} {...{item,focused,model,held,busy,choices,records,canReview,onSingle}} inspectInitially={inspect}
+                  <Detail
+                    key={item.id + '-' + inspect + '-' + !!model.chosen.has(item.id) + '-' + replacePrevious}
+                    hasNext={pendingCount > 1}
+                    {...{
+                      item,
+                      focused,
+                      model,
+                      held: scopeHold,
+                      busy,
+                      choices,
+                      records,
+                      canReview,
+                      onSingle,
+                    }}
+                    inspectInitially={inspect}
               initialCut={restoredPlan?.fragment===item.id?restoredPlan.cut:null}
               apply={advance} revise={pick=>revisit(pick,()=>model.revise(pick))}/>
           </div>:<p>{site&&pendingCount?'此范围没有可选切口，请返回全部待处理。':other.length?'仍有待选分子，请按编号或逐类核对。':items.length?'当前范围没有待选切口。可查看已完成的结构与例外，或检查保存影响。':onProblems?<button className="text-button" type="button" onClick={onProblems}>没有可定位的完整片段，查看原因与原分子</button>:'没有可定位的完整片段，请对照原图核对。'}</p>}

@@ -2,7 +2,7 @@
 from contextlib import contextmanager, ExitStack
 from time import monotonic
 
-from . import ai_preview
+from markush.infrastructure import ai_preview
 from .model_policy import check_delivery
 from .providers import workbuddy_sdk as sdk
 

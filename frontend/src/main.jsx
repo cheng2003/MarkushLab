@@ -1,8 +1,9 @@
-import React, {lazy, Suspense, useCallback, useEffect, useState} from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import {ArrowRight, Eye, EyeOff, Hexagon, ShieldCheck} from 'lucide-react'
-import {api,bindWorkspaceActor} from './services/api'
-import {Busy, Field, Modal} from './components/WorkbenchUi'
+import { ArrowRight, Eye, EyeOff, Hexagon, ShieldCheck } from 'lucide-react'
+import { api, bindWorkspaceActor } from './services/api'
+import { Busy, Field, Modal } from './components/WorkbenchUi'
+import ErrorBoundary from './ErrorBoundary'
 import './styles/global.css'
 import './styles/revisionStatus.css'
 
@@ -130,5 +131,9 @@ function App() {
   </Suspense>
 }
 
-createRoot(document.getElementById('root')).render(<App/>)
+createRoot(document.getElementById('root')).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>,
+)
 

@@ -7,7 +7,7 @@ from markush.substituents.drawing.catalog import drawing_key
 from markush.storage import encode, fingerprint
 
 
-SCHEMA = 1
+SCHEMA = 2  # Older projections marked decisions from unrelated drawings as previous.
 REVIEW = "review"
 BOUNDARY = "boundary_pending"
 UNSPLIT = "split_pending"
@@ -203,7 +203,8 @@ def fragment_index(payload, trial):
             source["excluded"] = True
         if payload.get("pins") or formula.get("pins"):
             source["pinned"] = True
-        if payload.get("history", {}).get(identifier, {}).get("chosen"):
+        prior = payload.get("history", {}).get(identifier, {})
+        if prior.get("drawing") == key and prior.get("chosen"):
             source["previous_choice"] = True
         choices = options[identifier]
         if locked and (old := payload.get("fragment_locks", {}).get(identifier)):

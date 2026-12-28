@@ -1,5 +1,6 @@
 """Select and align representatives independently of the HTTP and job entry points."""
 
+from markush.errors import InvalidInput
 from base64 import b64encode
 from functools import lru_cache
 from typing import Annotated, Literal
@@ -345,19 +346,19 @@ def _description(mols, maps, n):
 def align(rows, body, pictures=True):
     table = {r["line"]: r for r in valid_rows(rows)}
     if len(set(body.lines)) != len(body.lines) or not set(body.lines) <= table.keys():
-        raise ValueError("请选择不同的有效输入行。")
+        raise InvalidInput("请选择不同的有效输入行。")
     selected = [table[i] for i in body.lines]
     if not set(body.alternatives) <= {str(i) for i in body.lines[1:]}:
-        raise ValueError("请重新选择待比较的编号。")
+        raise InvalidInput("请重新选择待比较的编号。")
     mols = [Chem.MolFromSmiles(r["key"]) for r in selected]
     if any(not mol or mol.GetNumAtoms() >= 1000 for mol in mols):
-        raise ValueError("结构过大或无法解析，请单独打开结构画布。")
+        raise InvalidInput("结构过大或无法解析，请单独打开结构画布。")
     choices, message, partial = _matches(tuple(r["key"] for r in selected))
     maps, views = [], []
     for row, options in zip(selected, choices):
         index = body.alternatives.get(str(row["line"]), 0)
         if index >= len(options):
-            raise ValueError("对应方式已变化，请重新对齐。")
+            raise InvalidInput("对应方式已变化，请重新对齐。")
         maps.append(options[index])
         views.append(dict(id=row["id"], line=row["line"], option=index, options=len(options)))
     painted, differences = _classify(mols, maps)

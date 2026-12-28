@@ -9,7 +9,7 @@ import subprocess
 import threading
 from time import monotonic
 
-from markush.agents import ai_preview
+from markush.infrastructure import ai_preview
 
 
 def _windows_job(process):

@@ -1,4 +1,5 @@
 """Reopen a deferred choice against its exact saved formula and original input lines."""
+from markush.errors import InvalidInput
 from collections import Counter
 
 from fastapi import Depends, HTTPException
@@ -18,8 +19,6 @@ from .handlers import value_text
 
 
 class Target(Strict):
-    # Preserve the published OpenAPI component name after the module move.
-    __module__ = "markush.workspace_assignments"
     line: int = Field(ge=1, strict=True)
     group: str = Field(min_length=1, max_length=100)
 
@@ -214,7 +213,7 @@ def install_assignments(api, edits, current):
         selected = set(body.lines)
         ids = [r["id"] for r in rows if r["line"] in selected]
         if body.line not in selected or len(ids) != len(body.lines):
-            raise ValueError("请选择当前行及同一类中不重复的编号。")
+            raise InvalidInput("请选择当前行及同一类中不重复的编号。")
         primary = next(r["id"] for r in rows if r["line"] == body.line)
         request = DrawingPreview(job_id="workspace", expected_head=revision, lock=body.lock,
                                  manual_ids=[primary], learned_ids=[key for key in ids if key != primary],

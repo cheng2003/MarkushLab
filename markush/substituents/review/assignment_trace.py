@@ -38,7 +38,14 @@ def _take_ownership(query, raw, *, parent=None, equivalent_terms=None, endpoints
     for atom in query.GetAtoms():
         atom.SetIntProp("_trace_index", atom.GetIdx())
         if atom.GetAtomicNum() == 1 and not atom.GetIsotope() and atom.GetDegree() == 1 and (term := _term_on(atom)):
-            hydrogen_anchors[term] = atom.GetNeighbors()[0].GetIdx()
+            anchor = atom.GetNeighbors()[0].GetIdx()
+            hydrogen_anchors[term] = anchor
+            # Removing terminal H also removes its bond. A contracted linker
+            # ending there still has this one real anchor, and no heavy bond.
+            edge = atom.GetBonds()[0]
+            if edge.HasProp(DIRECT_ASSIGNMENT_TERMS):
+                for link in json.loads(edge.GetProp(DIRECT_ASSIGNMENT_TERMS)):
+                    hydrogen_anchors[link] = anchor
     query = Chem.RemoveHs(query)
     Chem.AssignStereochemistry(query, cleanIt=True, force=True)
     source = molecule(raw)
@@ -276,8 +283,10 @@ def _term_details(group, parts):
                 kind = str(direct).lower() + "_bond"
             elif absent_site(term):
                 kind = "absent"
-            if kind in ("hydrogen", "single_bond") and len(numbers) == 1 and numbers[0] in chain_sites:
-                kind = "repeat_zero"
+            if len(numbers) == 1 and numbers[0] in chain_sites:
+                low, _, degree = chain_sites[numbers[0]]
+                if low == 0 and (kind, degree) in (("hydrogen", 1), ("single_bond", 2)):
+                    kind = "repeat_zero"
         entries.append({"term": term, "slots": slots, "sites": [required.get(slot, slot) for slot in slots],
                         "value": value, "kind": kind})
         if kind == "absent":

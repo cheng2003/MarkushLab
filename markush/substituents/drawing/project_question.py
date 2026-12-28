@@ -4,7 +4,7 @@ from itertools import combinations
 from time import monotonic
 import json
 
-from markush.agents import ai_preview
+from markush.infrastructure import ai_preview
 from markush.agents.coordinator import CompletionError, Task, Stopped
 from markush.substituents.matching.cut_preferences import site_instruction
 from markush.storage import encode

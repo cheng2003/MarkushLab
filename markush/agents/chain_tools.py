@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from functools import lru_cache
 
-from .ai_preview import checkpoint
+from markush.infrastructure.ai_preview import checkpoint
 from markush.chemistry import direct_bond_type, molecule, split_linked_r_values
 from markush.substituents.matching.cut_preferences import check_preference, site_names
 from markush.linked_r_batch import (chain_split_plan, linked_r_chain, linked_r_graph, position_choices,

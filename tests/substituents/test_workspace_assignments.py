@@ -24,7 +24,11 @@ def test_compare_partial_confirm_reopen_and_lock(lab):
     body = dict(**target, action=a["id"], lock=True, lines=[one["line"]])
     for update in [dict(action="a"*64), dict(lines=[two["line"]]), dict(lines=body["lines"]*2),
                    dict(lines=[one["line"], 9999]), dict(parts=["O"]), dict(group="other")]:
-        assert client.post(url+"/preview", json={**body, **update}).status_code >= 400
+        status = client.post(url+"/preview", json={**body, **update}).status_code
+        if "lines" in update:
+            assert status == 400
+        else:
+            assert status in (409, 422)
     preview = post(client, url+"/preview", json=body)
     assert preview["strict"]["applied_ids"] == ["03"] and not preview["strict"]["lost"]
     post(client, root+"/previews/discard", json={"preview_id": preview["preview_id"]})
@@ -82,7 +86,8 @@ def test_multicut_piperidine_carbonyl_recut_and_analogues(lab, monkeypatch):
     assert before["right"]["carbonyl"] == 1 and not after["left"]["carbonyl"]
     target = dict(**request, bond=after["bond"], additional=[before["bond"]], scope="proximal", basis=packet["basis"])
     for update in ({"basis":"stale"}, {"additional":[after["bond"]]}, {"additional":[999]}):
-        assert client.post(url+"/preview", json={**target, **update}).status_code >= 400
+        status = client.post(url+"/preview", json={**target, **update}).status_code
+        assert status == (400 if "additional" in update else 409)
     monkeypatch.setattr("markush.workspace_agent.can_advise", lambda feature: feature == "assignments")
     def mock(prompt, **kwargs):
         assert "carbonyl" in prompt and "P01" not in prompt and "c2ccc" not in prompt

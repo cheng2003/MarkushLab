@@ -1,8 +1,7 @@
 """Drawing jobs, private selections, comparisons and verified previews."""
-from collections import OrderedDict
+from markush.errors import InvalidInput
 from contextlib import contextmanager
 from dataclasses import replace
-from threading import Lock
 from typing import Literal
 from time import monotonic, perf_counter
 
@@ -10,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field
 
 from markush import contracts as c
-from markush.agents import ai_preview
+from markush.infrastructure import ai_preview
 from markush.revisions import structure_locks
 from markush.substituents.drawing import catalog as stage1_drawing
 from markush.formulas.display import drawing_caption
@@ -75,22 +74,9 @@ def drawing_router(edits, worker, current, local_trials):
     store, commits = edits.store, edits.commits
     # Keep heavy, derived atom projections out of ordinary previews. A job's
     # immutable payload + result digest is checked again before every use.
-    books, book_lock = OrderedDict(), Lock()
-
-    def fragment_book(source, payload, trial):
+    def fragment_book(project, source, payload, trial):
         from markush.substituents.fragments.choices import build_book
-        key = source.drawing_digest
-        with book_lock:
-            if key in books:
-                books.move_to_end(key)
-                return books[key]
-        book = build_book(payload, trial)
-        if len(encode(book)) < 4_000_000:
-            with book_lock:
-                books[key] = book
-                if len(books) > 4:
-                    books.popitem(last=False)
-        return book
+        return worker.fragment_books.read(project, source.drawing_digest, lambda: build_book(payload, trial))
 
     def drawing_source(project, batch, head, user, *, job_id=None):
         with drawing_read(store, project, user, access) as (db, current_project):
@@ -155,14 +141,14 @@ def drawing_router(edits, worker, current, local_trials):
         source, previous, _, prior, _, _, _ = drawing_source(project, batch, head, user)
         if body.release:
             if body.group or body.pins:
-                raise ValueError("请单独解除一处骨架锁。")
+                raise InvalidInput("请单独解除一处骨架锁。")
             change = {"structure_release": body.release}
             reason = "解除一处骨架锁"
             action = "structure.release"
         else:
             group = next((g for g in previous["groups"] if g["name"] == body.group), None)
             if not group or not body.pins:
-                raise ValueError("请选择当前稿中的通式和要锁定的结构。")
+                raise InvalidInput("请选择当前稿中的通式和要锁定的结构。")
             ids = sorted(group["assignments"])
             if not ids or not set(ids) <= set(prior["verified_ids"]):
                 raise HTTPException(409, "该组有编号尚未完成还原。请先核对，或在批量拆分预览中锁定通过的编号。")
@@ -191,7 +177,7 @@ def drawing_router(edits, worker, current, local_trials):
         source = replace(source, drawing_job=body.job_id, drawing_digest=fingerprint(job["payload"]+":"+job["result"]))
         trial = decode(job["result"])
         if fragments or getattr(body, "fragment_picks", None) or getattr(body, "fragment_redo", None):
-            trial["_fragment_book"] = fragment_book(source, payload, trial)
+            trial["_fragment_book"] = fragment_book(project, source, payload, trial)
         return source, previous, records, prior, history, decisions, trial
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/fragment-choices")

@@ -212,6 +212,11 @@ def _observe_draft_revocation(db):
         db.execute(f"CREATE TEMP TRIGGER {name} {event} BEGIN {_REVOKE_INACTIVE} AND {affected}; END")
 
 
+class _WorkspaceConnection(sqlite3.Connection):
+    """Own only short-lived, reproducible values. Never persist a cache to SQLite."""
+    history_cache = None
+
+
 class Store:
     def __init__(self, root):
         self.root = Path(root).resolve()
@@ -253,7 +258,7 @@ class Store:
 
     @contextlib.contextmanager
     def connection(self, write=False):
-        db = sqlite3.connect(self.database, timeout=15)
+        db = sqlite3.connect(self.database, timeout=15, factory=_WorkspaceConnection)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA busy_timeout=15000")
         db.execute("PRAGMA foreign_keys=ON")

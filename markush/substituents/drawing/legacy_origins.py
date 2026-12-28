@@ -107,34 +107,8 @@ def _prior_revision(db, cursor, parent):
     return found
 
 
-def mark_review_origins(db, revision, history, inherited_cut):
-    # A review audit can show which screen changed a choice. It cannot tell
-    # which of the selected rows were clicked or followed a batch action.
-    candidates = {
-        key: item
-        for key, item in history.items()
-        if item.get("chosen")
-        and not any(item.get(k) for k in ("batch_source", "manual_confirmation", "review_only"))
-    }
-    if not candidates:
-        return
-    for item in candidates.values():
-        if not isinstance(item.get("source"), str) or not item["source"]:
-            item["origin_unverified"] = True
-    candidates = {k: v for k, v in candidates.items() if not v.get("origin_unverified")}
-    if not candidates:
-        return
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit'").fetchone():
-        for item in candidates.values():
-            item["origin_unverified"] = True
-        return
-    actions = _actions(db, revision, {item["source"] for item in candidates.values()})
-    # Accept the same two scope digests as inherit_teaching, against this
-    # revision's real claims. A stale lesson can still be a protected choice.
-    data = decode(db.execute("SELECT data FROM revisions WHERE id=?", (revision,)).fetchone()[0])
-    basis = [data["batch_id"], data["scope"], data["claims"]]
-    contexts = (value_digest(basis), value_digest([*basis, data.get("write_combination_limits")]))
-
+def _proof_readers(db, revision, contexts, basis):
+    """Scope all snapshot and row lookups to a single provenance check."""
     @lru_cache(maxsize=256)
     def normalized(raw):
         return drawing_key(decode(raw))
@@ -177,6 +151,11 @@ def mark_review_origins(db, revision, history, inherited_cut):
                 rows[key] = None if key in rows else group
         return valid, rows
 
+    @lru_cache(maxsize=64)
+    def prior(cursor):
+        current = snapshot(cursor)
+        return _prior_revision(db, cursor, current[0]) if current else None
+
     def proven(key, cursor, item):
         evidence = owners(cursor)
         if (
@@ -211,10 +190,38 @@ def mark_review_origins(db, revision, history, inherited_cut):
             and list(combo_key(state["parts"])) == chosen
         )
 
-    @lru_cache(maxsize=64)
-    def prior(cursor):
-        current = snapshot(cursor)
-        return _prior_revision(db, cursor, current[0]) if current else None
+    return snapshot, prior, proven
+
+
+def mark_review_origins(db, revision, history, inherited_cut):
+    # A review audit can show which screen changed a choice. It cannot tell
+    # which of the selected rows were clicked or followed a batch action.
+    candidates = {
+        key: item
+        for key, item in history.items()
+        if item.get("chosen")
+        and not any(item.get(k) for k in ("batch_source", "manual_confirmation", "review_only"))
+    }
+    if not candidates:
+        return
+    for item in candidates.values():
+        if not isinstance(item.get("source"), str) or not item["source"]:
+            item["origin_unverified"] = True
+    candidates = {k: v for k, v in candidates.items() if not v.get("origin_unverified")}
+    if not candidates:
+        return
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit'").fetchone():
+        for item in candidates.values():
+            item["origin_unverified"] = True
+        return
+    actions = _actions(db, revision, {item["source"] for item in candidates.values()})
+    # Accept the same two scope digests as inherit_teaching, against this
+    # revision's real claims. A stale lesson can still be a protected choice.
+    data = decode(db.execute("SELECT data FROM revisions WHERE id=?", (revision,)).fetchone()[0])
+    basis = [data["batch_id"], data["scope"], data["claims"]]
+    contexts = (value_digest(basis), value_digest([*basis, data.get("write_combination_limits")]))
+
+    snapshot, prior, proven = _proof_readers(db, revision, contexts, basis)
 
     # A shared history is a graph of revisions. Traverse that graph once per
     # source, but prove each row independently across every possible edge.

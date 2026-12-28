@@ -335,11 +335,11 @@ def test_edit_child_value_and_template_rebuilds_only_the_selected_sub_definition
 
 
 def test_hzx_146_r3_r5_multi_round_split_rewrites_clean_per_site_draft(tmp_path):
-    from pathlib import Path
+    from tests.support.offline_cases import historical_input
     from markush.chemistry import import_csv
     from markush.total_formula import propose_total_formula
 
-    csv_bytes = Path("datasets/HZX_146.csv").read_bytes()
+    csv_bytes = historical_input("HZX_146.csv").read_bytes()
     records = import_csv(csv_bytes)
     for row in records:
         if "unspecified_stereo" in row["problems"]:

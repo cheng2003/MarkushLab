@@ -133,3 +133,14 @@ def test_explicit_merge_replaces_only_selected_r_sites(source, atoms, result, me
 def test_merge_requires_an_unambiguous_explicit_selection(source, selection, error):
     with pytest.raises(ValueError, match=error):
         selected(source, **selection)
+
+def test_internal_selection_failure_is_not_reported_as_bad_input(monkeypatch):
+    from markush.errors import InvalidInput
+
+    def broken(*args, **kwargs):
+        raise ValueError("private internal details")
+
+    monkeypatch.setattr("markush.formulas.selection.selection_candidate", broken)
+    with pytest.raises(ValueError) as exc:
+        selected("CCN", bond=[1, 2])
+    assert not isinstance(exc.value, InvalidInput)

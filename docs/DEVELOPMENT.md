@@ -303,3 +303,9 @@ Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分�
 运行 `python -m pytest tests/substituents/test_project_lesson.py tests/substituents/test_conditional_lessons.py tests/substituents/test_drawing_lesson.py`。检验配对长度、排除条件、标签歧义、锁定、历史来源、未授权、无效索引及迟到回复。分别回归旧的逐条选择、分组、批填、撤销、暂存、保存重开和未核完范围的只读入口。
 
 同一输入和目标下对照原有片段批选、明确文字和两条示范后归纳。比较逐号切口及保留数，分列示范数、规则确认、未决和额外组合。区分模型选出的规则与本机首选是否相同。记录脚本和模型等待，实际人工时长单独采集。模型联调仅使用获准外发的独立模拟材料，历史回放单独离线执行。
+
+## 全量前端检查与本机历史回归
+
+普通与核心任务的 quality-delta 同时对比计划基线与候选的全部 src 下 JS、JSX。可用 python frontend/quality/check-new.py --base <基线提交> 单独复验。ESLint 与严格 checkJs 对比新增诊断，Prettier 核对变更行，保留原有受控文件的严格检查。运行 python frontend/quality/test-check-new.py 可核对增量比较的正反例。存量问题单列，不以总数抵扣新问题。
+
+三处历史回归只在专门的离线进程执行。由仓库外隔离程序在授权范围内按批暂存只读副本，禁用联网和外部模型，设置 MARKUSH_LOCAL_ONLY=1、MARKUSH_ISOLATED_CASES 指向该次私有暂存目录，用隔离 Python 和独立临时库运行。没有暂存目录时这些用例显式跳过，不计入历史验收。不得在 CI 设置此目录。

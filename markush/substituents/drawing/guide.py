@@ -3,7 +3,7 @@
 from collections import defaultdict
 from time import monotonic
 
-from markush.agents import ai_preview
+from markush.infrastructure import ai_preview
 from markush.substituents.matching.cut_preferences import (
     check_preference,
     needs_separate_choices,

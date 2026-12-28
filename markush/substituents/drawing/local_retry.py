@@ -3,7 +3,7 @@
 from collections import Counter
 from time import monotonic
 
-from markush.agents.ai_preview import checkpoint
+from markush.infrastructure.ai_preview import checkpoint
 from markush.chemistry import atom_variable_count, molecule
 from markush.formulas.network_check import ordered_search, search_order
 from markush.substituents.matching import candidates, site_equivalence

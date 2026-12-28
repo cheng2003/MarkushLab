@@ -284,7 +284,7 @@ def stereo_conflict(core, mol, bare, sites):
     return False
 
 
-def aligned_terms(core, mol, orders, sites, *, search=None, key=None):
+def aligned_terms(core, mol, orders, sites, *, search=None, key=None, forms=None):
     """Enumerate cuts at explicit ports, including two labelled branches on the same atom.
 
     Mappings exchanging a fixed group with a variable stay manual even when the
@@ -293,7 +293,9 @@ def aligned_terms(core, mol, orders, sites, *, search=None, key=None):
     ports = [a.GetAtomMapNum() for a in core.GetAtoms() if not a.GetAtomicNum()]
     found = {}
     trials = 0
+    original = mol
     for order in orders:
+        mol = forms.get(order, original) if forms else original
         mapped = set(order)
         slots = defaultdict(list)
         for (anchor, kind), port in zip(sites, ports, strict=True):
@@ -764,6 +766,31 @@ def drawing_positions(group, records, pending, families, *, permits=None):
     return [p for p in proposals if p["matching"] >= 2]
 
 
+def inner_recuts(parts, edges, sites, *, allowed=None):
+    """Regenerate one inner direct link from a real cut, retaining all other branches."""
+    from markush.linked_r_batch import skip_linker
+    from markush.chemistry import split_linked_r_values
+
+    values, ordinary = split_linked_r_values(parts)
+    fragments = [molecule(values[s]) for s in sites]
+    if any(not f.GetNumHeavyAtoms() for f in fragments):
+        return
+    for i in range(1,len(edges)):
+        edge = edges[i]
+        if edge.bond_type != "SINGLE" or edges[i-1].bond_type != "SINGLE":
+            continue
+        if allowed and not allowed(values, ordinary, i, fragments[i], edge.anchor):
+            continue
+        with rdBase.BlockLogs():
+            joined = Chem.molzip(fragments[i],fragments[i+1])
+            if joined is None or Chem.SanitizeMol(joined,catchErrors=True):
+                raise ReconstructionUncertain("无法核对相邻片段合并后的键型。")
+        pair = skip_linker(joined,edge)
+        if pair:
+            terms = {**values, sites[i]:pair[0], sites[i+1]:pair[1]}
+            yield [*ordinary, *(f"{s}={terms[s]}" for s in sites)]
+
+
 def supplement_inner_links(group, auto, pending, inputs, history, *, review, trace=None):
     """Offer one internal direct bond without moving the preceding atoms.
 
@@ -772,7 +799,7 @@ def supplement_inner_links(group, auto, pending, inputs, history, *, review, tra
     comparison even when the reference molecule is no longer available.
     """
     from markush.chemistry import direct_bond_type, split_linked_r_values
-    from markush.linked_r_batch import chain_sites, linked_r_chain, skip_linker, verified_cut
+    from markush.linked_r_batch import chain_sites, linked_r_chain, verified_cut
 
     edges = linked_r_chain(molecule(group["core"]))
     if len(edges) < 2:
@@ -805,25 +832,8 @@ def supplement_inner_links(group, auto, pending, inputs, history, *, review, tra
     if not hints and not review and not history:
         return
 
-    def recuts(parts, explicit):
-        values, ordinary = split_linked_r_values(parts)
-        fragments = [molecule(values[s]) for s in sites]
-        if any(not f.GetNumHeavyAtoms() for f in fragments):
-            return
-        for i in range(1,len(edges)):
-            edge = edges[i]
-            if edge.bond_type != "SINGLE" or edges[i-1].bond_type != "SINGLE":
-                continue
-            if not explicit and context(values, ordinary, i, fragments[i], edge.anchor) not in hints:
-                continue
-            with rdBase.BlockLogs():
-                joined = Chem.molzip(fragments[i],fragments[i+1])
-                if joined is None or Chem.SanitizeMol(joined,catchErrors=True):
-                    raise ReconstructionUncertain("无法核对相邻片段合并后的键型。")
-            pair = skip_linker(joined,edge)
-            if pair:
-                terms = {**values, sites[i]:pair[0], sites[i+1]:pair[1]}
-                yield [*ordinary, *(f"{s}={terms[s]}" for s in sites)]
+    def hinted(*args):
+        return context(*args) in hints
 
     for key,target in inputs.items():
         item = pending.get(key,{})
@@ -834,7 +844,7 @@ def supplement_inner_links(group, auto, pending, inputs, history, *, review, tra
         try:
             options = {combo_key(p):p for p in choices}
             for parts in choices:
-                for cut in recuts(parts, review or lesson):
+                for cut in inner_recuts(parts, edges, sites, allowed=None if review or lesson else hinted):
                     if verified_cut(group,cut,target,rebuild):
                         options.setdefault(combo_key(cut),cut)
                     if len(options) > MAX_ROW_CHOICES:

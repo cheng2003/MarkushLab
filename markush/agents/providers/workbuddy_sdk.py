@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from markush.agents import ai_preview
+from markush.infrastructure import ai_preview
 from markush.agents.model_policy import check_delivery, effective_deadline, local_only
 from .workbuddy_process import Runner
 

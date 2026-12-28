@@ -48,9 +48,25 @@ def history_for(db, revision):
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage1_drawing_history'").fetchone():
         return {}
     row = db.execute("SELECT decisions FROM stage1_drawing_history WHERE revision_id=?", (revision,)).fetchone()
-    history = decode(row["decisions"]) if row else {}
-    mark_review_origins(db, revision, history, _inherited_cut)
-    return history
+    if not row:
+        return {}
+    raw = row["decisions"]
+
+    def read():
+        history = decode(raw)
+        mark_review_origins(db, revision, history, _inherited_cut)
+        return history
+
+    # A proof depends on audit, saved jobs and ancestors, not just decisions.
+    # Never reuse it across connections, a local write, or a transaction.
+    if not hasattr(db, "history_cache") or db.in_transaction or db.total_changes:
+        return read()
+    from markush.infrastructure.projections import ProjectionCache
+    from markush.infrastructure.serialization import fingerprint
+    if db.history_cache is None:
+        db.history_cache = ProjectionCache(entries=4, capacity=4 * 1024 * 1024)
+    version = db.execute("PRAGMA main.data_version").fetchone()[0]
+    return db.history_cache.read(version, (revision, fingerprint(raw)), read)
 
 
 def _exceptions(item, *, moves=None, exclude=None, release=None):
@@ -302,41 +318,68 @@ def _shared_anchor_ports(core):
     }) >= 2 for atom in core.GetAtoms())
 
 
+def _batch_kind(core):
+    from markush.substituents.matching.linked_topology import linked_r_components
+    if core:
+        if sum(len(g.edges) for g, _ in linked_r_components(core)) > 1:
+            return "batch"
+        if linked_r_chain(core):
+            return "pair"
+    return None
+
+
+def supports_batches(formula):
+    from markush.formulas.network_check import inspect_network
+    if formula.get("positions"):
+        return False
+    check = inspect_network(formula)
+    return not (check and check["blocked"]) and bool(_batch_kind(molecule(formula.get("core"))))
+
+
+def _catalog_tags(formula, core):
+    """Only invalidate jobs in domains whose numbering or candidates changed."""
+    from markush.chem.sites import chain_length_sites
+    from markush.substituents.matching.site_equivalence import free_permutations
+    from markush.substituents.matching.adjacent_rings import has_adjacent_ports, has_reversible_ports
+
+    if chain_length_sites(core):
+        yield "chain2"
+    if formula.get("positions"):
+        yield "positions4"
+        if core and sum(not a.GetAtomicNum() and a.GetDegree() == 1 for a in core.GetAtoms()) >= 2:
+            yield "ringmaps2"
+        if core and _shared_anchor_ports(core):
+            yield "shared2"
+        return
+    choices = formula.get("atom_choices") or {}
+    if prod(map(len, choices.values())) > MAX_X_COMBINATIONS:
+        yield "x1"
+    if not core:
+        return
+    if has_adjacent_ports(core):
+        yield "adjacent2" if has_reversible_ports(formula, core) else "adjacent1"
+        yield "ringmaps2"
+    if _shared_anchor_ports(core):
+        yield "shared2"
+    if free_permutations(formula):
+        yield "ports10"
+    if atom_variable_count(formula) and multi_anchor_ports(core):
+        yield "anchor1"
+    kind = _batch_kind(core)
+    if kind == "batch":
+        yield "batch3"
+    elif kind == "pair":
+        yield "axis1"
+        yield "pair3"
+
+
 def catalog_version(formula):
-    """Keep previous jobs outside the changed candidate domains usable."""
     from markush.formulas.network_check import inspect_network
     check = inspect_network(formula)
     if check and check["blocked"]:
         return f"{DRAW_VERSION}.blocked1"
-    if formula.get("positions"):
-        # The position catalog projects the concrete landings too. Movable
-        # terminals cannot start or land on a second occupied port.
-        template = molecule(formula.get("core"))
-        version = f"{DRAW_VERSION}.positions4"
-        if template and sum(not a.GetAtomicNum() and a.GetDegree() == 1 for a in template.GetAtoms()) >= 2:
-            version += ".ringmaps1"
-        return f"{version}.shared1" if template and _shared_anchor_ports(template) else version
-    choices = formula.get("atom_choices") or {}
-    version = f"{DRAW_VERSION}.x1" if prod(map(len, choices.values())) > MAX_X_COMBINATIONS else DRAW_VERSION
-    core = molecule(formula.get("core"))
-    from markush.substituents.matching.site_equivalence import free_permutations
-    from markush.substituents.matching.adjacent_rings import has_adjacent_ports, has_reversible_ports
-    if core and has_adjacent_ports(core):
-        version = f"{version}.adjacent2" if has_reversible_ports(formula, core) else f"{version}.adjacent1"
-        version += ".ringmaps1"
-    if core and _shared_anchor_ports(core):
-        version = f"{version}.shared1"
-    if core and free_permutations(formula):
-        version = f"{version}.ports9"
-    if core and atom_variable_count(formula) and multi_anchor_ports(core):
-        version = f"{version}.anchor1"
-    if core:
-        from markush.substituents.matching.linked_topology import linked_r_components
-        if sum(len(g.edges) for g, _ in linked_r_components(core)) > 1:
-            return f"{version}.batch2"
-        if linked_r_chain(core):
-            return f"{version}.axis1.pair2"
-    return version
+    tags = tuple(_catalog_tags(formula, molecule(formula.get("core"))))
+    return ".".join((str(DRAW_VERSION), *tags)) if tags else DRAW_VERSION
 
 
 def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=()):
@@ -428,7 +471,7 @@ def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=())
         trace.observe("cut_review", auto, undecided, families=reopened_families,
                       skip=None if review or history else "no_preference_or_history")
     batch = None
-    if str(payload.get("version") or catalog_version(group)).endswith((".batch2",".pair2")):
+    if _batch_kind(molecule(group["core"])):
         from .batch import BatchCuts
         batch = BatchCuts(group, active, payload.get("extension_sources", ()), history, payload["history"],
                           first=not payload.get("expected_head") and not payload.get("pins"))

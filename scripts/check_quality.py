@@ -63,7 +63,16 @@ def main() -> None:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--freeze", type=Path)
     group.add_argument("--compare", type=Path)
+    parser.add_argument("--source-base", help="Run all JS/JSX diagnostics against this Git commit")
     args = parser.parse_args()
+    if args.source_base and (not args.compare or args.python_only):
+        parser.error("--source-base requires a full --compare")
+    if args.source_base:
+        subprocess.run(
+            [sys.executable, str(FRONT / "quality/check-new.py"), "--base", args.source_base],
+            cwd=ROOT,
+            check=True,
+        )
     subprocess.run(RUFF, cwd=ROOT, check=True)
     current = debt(args.python_only)
     if not args.python_only:

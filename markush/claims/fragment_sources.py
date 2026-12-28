@@ -1,5 +1,6 @@
 """Track fragment references and the source inputs for each occurrence in a claim."""
 
+from markush.export import resolve_hook
 import re
 from collections import defaultdict
 
@@ -147,7 +148,7 @@ class FragmentSources:
             if names := fragment_site_names.get(figure["smiles"]):
                 figure["site_labels"] = names
             figure["input_ids"] = list(self.fragment_inputs[figure["smiles"]])
-            figure["size"] = claim_fragment_size_class(molecule(figure["smiles"]), figure["sites"])
+            figure["size"] = resolve_hook("claim_fragment_size_class", claim_fragment_size_class)(molecule(figure["smiles"]), figure["sites"])
         return inputs
 
     def occurrence(self, block, smiles):
@@ -173,7 +174,7 @@ class FragmentSources:
                 ]
                 if not references_in_text:
                     continue
-                parts = claim_display_parts(text, figures)
+                parts = resolve_hook("claim_display_parts", claim_display_parts)(text, figures)
                 structures = [entry for part in parts for entry in part.get("structures", ())]
                 displayed_text = "".join(
                     part["text"]

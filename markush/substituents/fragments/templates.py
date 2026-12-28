@@ -1,5 +1,6 @@
 """Parse fragment templates, construct attachment queries and rejoin branches."""
 
+from markush.errors import InvalidInput
 from collections import defaultdict
 from functools import lru_cache
 import re
@@ -30,11 +31,11 @@ def _read_template_mol(template_input, replacement_format="molfile"):
     if replacement_format == "molfile":
         mol = read_molfile_with_custom_labels(template_input, auto_number=False)
         if mol is None or not mol.GetNumAtoms():
-            raise ValueError("请绘制有效的片段模板结构。")
+            raise InvalidInput("请绘制有效的片段模板结构。")
         return mol
     mol = draft_smiles_molecule(template_input, auto_number=False)
     if mol is None or not mol.GetNumAtoms():
-        raise ValueError("请提供有效的片段模板 SMILES。")
+        raise InvalidInput("请提供有效的片段模板 SMILES。")
     return mol
 
 
@@ -43,7 +44,7 @@ def molfile_to_mapped_smiles(molfile):
     mol = _read_template_mol(molfile, replacement_format="molfile")
     with rdBase.BlockLogs():
         if Chem.SanitizeMol(mol, catchErrors=True):
-            raise ValueError("结构化学价态有误，请检查绘制内容。")
+            raise InvalidInput("结构化学价态有误，请检查绘制内容。")
     for atom in mol.GetAtoms():
         if atom.GetAtomicNum() == 0 and atom.HasProp("atomLabel"):
             atom.ClearProp("atomLabel")
@@ -61,16 +62,16 @@ def parse_fragment_template(
     """Validate the parent attachment and derive child positions from the drawing."""
     before = molecule(original_smiles)
     if before is None or not before.GetNumAtoms():
-        raise ValueError("原片段结构无法解析。")
+        raise InvalidInput("原片段结构无法解析。")
     before_sites = draft_attachment_atoms(before)
     if len(before_sites) != 1:
-        raise ValueError("目前仅支持对单个 R 位的取代基拆分子 R 位，暂不支持跨多 R 位的桥接基团。")
+        raise InvalidInput("目前仅支持对单个 R 位的取代基拆分子 R 位，暂不支持跨多 R 位的桥接基团。")
     site, before_atom = next(iter(before_sites.items()))
     expected_bond = before_atom.GetBonds()[0].GetBondType()
 
     after = _read_template_mol(template_input, replacement_format=replacement_format)
     if len(Chem.GetMolFrags(after)) != 1:
-        raise ValueError("拆分模板须为一个连续的片段骨架。")
+        raise InvalidInput("拆分模板须为一个连续的片段骨架。")
 
     mother_candidates = []
     sub_candidates = []
@@ -78,10 +79,10 @@ def parse_fragment_template(
         if atom.GetAtomicNum() != 0:
             continue
         if atom.GetDegree() != 1:
-            raise ValueError("每个连接端点或子 R 位只能以单条键连在骨架原子上。")
+            raise InvalidInput("每个连接端点或子 R 位只能以单条键连在骨架原子上。")
         neighbor = atom.GetNeighbors()[0]
         if neighbor.GetAtomicNum() == 0:
-            raise ValueError("请至少保留 1 个与原连接端相连的骨架原子，再引出子 R 位。")
+            raise InvalidInput("请至少保留 1 个与原连接端相连的骨架原子，再引出子 R 位。")
         label = atom.GetAtomMapNum()
         if label == site:
             mother_candidates.append(atom)
@@ -89,23 +90,23 @@ def parse_fragment_template(
             sub_candidates.append((label, atom))
 
     if not mother_candidates:
-        raise ValueError(f"请保留原有的连接端（波浪线，对应 R{site}），不要删除它。")
+        raise InvalidInput(f"请保留原有的连接端（波浪线，对应 R{site}），不要删除它。")
     if len(mother_candidates) > 1:
         suggestion = 1 if site != 1 else 2
-        raise ValueError(
+        raise InvalidInput(
             f"新增的子 R 位编号不能与原连接端 R{site} 重复，请改选其他编号（例如 R{suggestion}）。"
         )
 
     mother_atom = mother_candidates[0]
     if mother_atom.GetBonds()[0].GetBondType() != expected_bond:
-        raise ValueError(f"连接回 R{site} 的波浪线键型必须与原片段一致。")
+        raise InvalidInput(f"连接回 R{site} 的波浪线键型必须与原片段一致。")
 
     if not sub_candidates:
-        raise ValueError(
+        raise InvalidInput(
             "请在要拆分的位置至少放置 1 个新的子 R 位（例如用左侧 R-Group 工具放置 R1、R2 等）。"
         )
     if after.GetNumHeavyAtoms() < 1:
-        raise ValueError("模板中至少须保留 1 个骨架原子。")
+        raise InvalidInput("模板中至少须保留 1 个骨架原子。")
 
     seen_labels = set()
     seen_custom_names = set()
@@ -113,11 +114,11 @@ def parse_fragment_template(
         custom = custom_variable_label(sub_atom)
         if custom:
             if custom in seen_custom_names:
-                raise ValueError(f"新增的子变量名 {custom} 重复，请为每个拆分支链使用不同的变量名。")
+                raise InvalidInput(f"新增的子变量名 {custom} 重复，请为每个拆分支链使用不同的变量名。")
             seen_custom_names.add(custom)
         if label > 0:
             if label in seen_labels:
-                raise ValueError(f"新增的子 R 位编号 R{label} 重复，请为每个拆分支链使用不同的 R 编号。")
+                raise InvalidInput(f"新增的子 R 位编号 R{label} 重复，请为每个拆分支链使用不同的 R 编号。")
             seen_labels.add(label)
 
     # Sort labeled sub-sites by R number first, then unlabeled dummies by atom index.
@@ -140,7 +141,7 @@ def parse_fragment_template(
 
     with rdBase.BlockLogs():
         if Chem.SanitizeMol(editable, catchErrors=True):
-            raise ValueError("拆分模板的化学价态有误，请检查结构。")
+            raise InvalidInput("拆分模板的化学价态有误，请检查结构。")
     if return_labels:
         drawn_names = [
             custom_variable_label(atom) or (f"R{port}" if port else None) for port, atom in sub_candidates

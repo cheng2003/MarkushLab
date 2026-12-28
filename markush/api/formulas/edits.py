@@ -1,11 +1,12 @@
 """Revision edits, fragments, decisions and scope changes."""
+from markush.errors import InvalidInput
 from contextlib import nullcontext
 from copy import deepcopy
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from markush import contracts as c
-from markush.agents import ai_preview
+from markush.infrastructure import ai_preview
 from markush.formulas.core_edit import plan_edit, prepare_form_changes
 from markush.claims import scope_progress
 from markush.chemistry import draft_attachment_atoms, molecule, validate_draft_structure
@@ -67,7 +68,7 @@ def update_group_fragment_references(group, claims, replacements):
     by_key = {}
     for original, replacement in replacements.items():
         if term_key(by_key.setdefault(term_key(original), replacement)) != term_key(replacement):
-            raise ValueError("同一片段存在多种修改结果，请核对后再保存。")
+            raise InvalidInput("同一片段存在多种修改结果，请核对后再保存。")
     found = False
 
     def replace(combo):
@@ -263,10 +264,10 @@ def edit_router(edits, current):
             before = draft_attachment_atoms(molecule(body.original))
             after = draft_attachment_atoms(molecule(replacement))
             if before.keys() != after.keys() or any(atom.GetDegree() != 1 for atom in after.values()):
-                raise ValueError("请保留全部原有连接端点及编号，每个端点只接一条键。")
+                raise InvalidInput("请保留全部原有连接端点及编号，每个端点只接一条键。")
             if body.split_id and any(before[port].GetBonds()[0].GetBondType() != atom.GetBonds()[0].GetBondType()
                                      for port, atom in after.items()):
-                raise ValueError("请保留所有子变量连接端点原有的键型。")
+                raise InvalidInput("请保留所有子变量连接端点原有的键型。")
         found = False
         for group in groups:
             if body.split_id:
@@ -281,7 +282,7 @@ def edit_router(edits, current):
                 prefix = f"R{body.linked_site}="
                 updated = prefix + replacement
                 if len(updated) > 4000:
-                    raise ValueError("修改后的相连变量片段超出 SMILES 长度限制。")
+                    raise InvalidInput("修改后的相连变量片段超出 SMILES 长度限制。")
                 replacements = {prefix + body.original: updated}
             else:
                 replacements = {body.original: replacement}

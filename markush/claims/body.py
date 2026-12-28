@@ -1,5 +1,6 @@
 """Assemble claim text, scope witnesses and fragment metadata without a Word renderer."""
 
+from markush.export import resolve_hook
 from collections import defaultdict
 
 from markush.chemistry import (
@@ -167,7 +168,7 @@ class _ClaimBody:
                     extra.append({"text": f"对于{labels_here}，{VACANCY_RULE}", "role": "limit"})
                     read_vacancy_rules(extra, anchors, names)
                 if whole:
-                    lines, options = combination_limit_content(
+                    lines, options = resolve_hook("combination_limit_content", combination_limit_content)(
                         combinations,
                         core,
                         layout,
@@ -184,7 +185,7 @@ class _ClaimBody:
                     extra.extend(lines)
                 for projection in local:
                     subset = {part for row in projection for part in row}
-                    lines, options = combination_limit_content(
+                    lines, options = resolve_hook("combination_limit_content", combination_limit_content)(
                         projection,
                         core,
                         layout,
@@ -376,7 +377,7 @@ class _ClaimBody:
             combos = list(dict.fromkeys(tuple(sorted(combo)) for combo in allowed_combinations(group)))
             if any(LINKED_R_VALUE.fullmatch(part) for combo in combos for part in combo):
                 definitions = self.definitions_for(group, reference, claim)
-                paragraphs, matches, entries, errors = linked_formula_content(
+                paragraphs, matches, entries, errors = resolve_hook("linked_formula_content", linked_formula_content)(
                     combos,
                     core,
                     layout,
@@ -406,9 +407,9 @@ class _ClaimBody:
                 self.issues.extend(f"权利要求 {number} · {reference['label']} · {error}" for error in errors)
                 return
             formula["linked_r_pending"] = True
-        fragments, combinations, paragraphs = stage1_formula_content(group, self.audit_labels)
+        fragments, combinations, paragraphs = resolve_hook("stage1_formula_content", stage1_formula_content)(group, self.audit_labels)
         definitions = self.definitions_for(group, reference, claim)
-        emitted = site_definition_paragraphs(
+        emitted = resolve_hook("site_definition_paragraphs", site_definition_paragraphs)(
             combinations,
             self.fragments.labels,
             definitions,
@@ -439,7 +440,7 @@ class _ClaimBody:
             try:
                 if (core := molecule(group["core"])) is not None:
                     labels(core, core=True)
-                matches = audit_formula_text(
+                matches = resolve_hook("audit_formula_text", audit_formula_text)(
                     reference["sites"], fragments, combinations, paragraphs, audit_figures
                 )
             except ValueError as exc:

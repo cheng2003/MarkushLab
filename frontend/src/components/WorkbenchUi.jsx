@@ -66,6 +66,11 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
       if (event.key !== 'Escape') return
       // Let the native decision dialog handle Escape without closing the editor below it.
       if (document.querySelector('dialog.core-decision[open]')) return
+      if (closeDisabled) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        return
+      }
       // The drawing editor defers key handling and may be unmounted by onClose.
       if (captureEscape) {
         event.preventDefault()
@@ -73,9 +78,9 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
       }
       onClose()
     }
-    window.addEventListener('keydown', close, captureEscape)
-    return () => window.removeEventListener('keydown', close, captureEscape)
-  }, [onClose, captureEscape, suspended])
+    window.addEventListener('keydown', close, captureEscape || closeDisabled)
+    return () => window.removeEventListener('keydown', close, captureEscape || closeDisabled)
+  }, [onClose, captureEscape, suspended, closeDisabled])
 
   useEffect(() => {
     if (!adjustable) return
@@ -157,7 +162,7 @@ export function Modal({ title, onClose, children, wide, captureEscape = false, a
   ].filter(Boolean).join(' ')
 
   return <div className={'overlay' + (adjustable ? ' overlay-adjustable' : '')} style={suspended?{display:'none'}:undefined}
-    onMouseDown={event => event.target === event.currentTarget && onClose()}>
+    onMouseDown={event => !closeDisabled && event.target === event.currentTarget && onClose()}>
     <section ref={modalRef} className={modalClass} style={style} role={suspended?undefined:'dialog'} aria-modal={!suspended||undefined} aria-label={title}
       onPointerMove={adjustable ? moveDrag : undefined}
       onPointerUp={adjustable ? endDrag : undefined}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import { api } from '../../../services/api'
 import { initialChoices } from './drawingSelection'
-import { decisionDraft, drawingReducer, initialDecisions } from './drawingDecisions'
+import { activeIndividuals, decisionDraft, drawingReducer, initialDecisions } from './drawingDecisions'
 import { resolveFragments } from './previewTasks'
 
 function useFragmentBook(path, jobId, expectedHead, instruction, requested) {
@@ -50,5 +50,9 @@ export function useDrawingDecisions(path, expectedHead, trial, startOpen) {
     replay: held => dispatch({type: 'replayFragment', book, held}),
     reset: () => dispatch({type: 'resetFragments'}),
   }
-  return {decisions, dispatch, draft, taught, fragments}
+  const individual = useMemo(
+    () => activeIndividuals(decisions.individual, picks),
+    [decisions.individual, picks],
+  )
+  return { decisions: { ...decisions, individual }, dispatch, draft, taught, fragments }
 }

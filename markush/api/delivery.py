@@ -271,16 +271,14 @@ def install_delivery(api, store, worker, current, assessments, working_copy, che
                 rules, _, outcome = preview
                 row.update(reviewed_at=None, review_matches=False)
             if row["stage"] == 1 and result and result["status"] == "done":
-                from markush.chemistry import linked_r_layout, molecule
                 from markush.substituents.review.handlers import bound_review, review_basis, workspace_fragments
-                if any(linked_r_layout(molecule(g["core"])) or any(
-                        t.count("*") > 1 for parts in g["assignments"].values() for t in parts)
-                       for g in rules["groups"]):
-                    basis = review_basis(db, project, revision, row, decode(raw_records), rules, outcome)
-                    bound = bound_review(*basis)
-                    row["fragment_selection"] = workspace_fragments.selection(bound, [], definition=True)
-                    row["definition_columns"] = bound["variables"]
-                    preference = bound["stereo_preference"]
+                # Short single-site entries also need a verified source figure.
+                # Use the same revision and checked columns as the manuscript.
+                basis = review_basis(db, project, revision, row, decode(raw_records), rules, outcome)
+                bound = bound_review(*basis)
+                row["fragment_selection"] = workspace_fragments.selection(bound, [], definition=True)
+                row["definition_columns"] = bound["variables"]
+                preference = bound["stereo_preference"]
             comparison = revision_comparison(db, project, row, outcome)
         data, word_format = checked_draft_docx(p, row, rules, outcome, refs, comparison=comparison, review_note=note,
                                                chemdraw=chemdraw, image_fallback=image_fallback)

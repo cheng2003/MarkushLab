@@ -5,7 +5,7 @@ import { replayable, resolveFragments } from './previewTasks.js'
 
 /**
  * @typedef {object} Trial
- * @property {{ excluded_ids: string[], undoable_ids?: string[], previous_batch_ids?: string[] }} result
+ * @property {{ excluded_ids: string[], undoable_ids?: string[], previous_batch_ids?: string[], protected_ids?: string[], families?: Drawing.Family[] }} result
  * @property {{ selections?: Drawing.DrawingChoice[], learned_ids?: string[] }} [report]
  * @property {Drawing.DecisionDraft | null} [restored]
  */
@@ -33,17 +33,56 @@ export function initialDecisions({ trial, taught }) {
       }
     }
   }
+  const individual = restored ? new Map(restored.individual) : initial
   if (restored) {
-    const saved = new Map(restored.individual)
+    const previous = new Set(result.previous_batch_ids)
+    const untouched = new Set(result.undoable_ids)
+    for (const id of [
+      ...(result.protected_ids || []),
+      ...(restored.excluded_ids || result.excluded_ids),
+      ...(restored.undo_ids || []),
+      ...(restored.learned_ids || []),
+      ...(restored.batches || []).flatMap((batch) => batch.ids),
+    ]) {
+      untouched.delete(id)
+    }
+    // The draft stores an explicit replacement only once. Keep the saved
+    // whole-row choice underneath it so undo can restore it after reopening.
+    for (const pick of [...(restored.fragment_picks || []), ...(restored.fragment_redo || [])]) {
+      if (!pick.replace_previous) continue
+      for (const id of pick.ids) {
+        const option = taught.get(id)
+        if (option && previous.has(id) && !individual.has(id)) {
+          individual.set(id, option)
+          examples.set(id, { option, previous: true })
+        }
+      }
+    }
+    // A scratch can also contain untouched rows outside the replacement.
+    // Mark only proven, unchanged batches. Explicit clicks below take precedence.
+    for (const family of result.families || []) {
+      for (const option of family.options) {
+        for (const id of option.suggested_ids || []) {
+          if (
+            previous.has(id) &&
+            untouched.has(id) &&
+            taught.get(id) === option.key &&
+            individual.get(id) === option.key
+          ) {
+            examples.set(id, { option: option.key, previous: true })
+          }
+        }
+      }
+    }
     for (const id of [...(restored.manual_ids || []), ...(restored.suspended_manual_ids || [])]) {
-      const option = saved.get(id)
+      const option = individual.get(id)
       if (option) examples.set(id, { option })
     }
   }
   return {
     initial,
     examples,
-    individual: restored ? new Map(restored.individual) : initial,
+    individual,
     position: restored?.position || '',
     batches: restored?.batches || [],
     redo: [],
@@ -53,6 +92,21 @@ export function initialDecisions({ trial, taught }) {
     lock: false,
     fragments: { picks: restored?.fragment_picks || [], redo: restored?.fragment_redo || [] },
   }
+}
+
+/**
+ * Current clicks detach their row from both stacks. Only the old, inherited
+ * choices are masked while a replacement is active.
+ * @param {Drawing.Choices} individual
+ * @param {Drawing.FragmentPick[]} picks
+ */
+export function activeIndividuals(individual, picks) {
+  if (!picks.some((pick) => pick.replace_previous)) return individual
+  const active = new Map(individual)
+  for (const pick of picks) {
+    if (pick.replace_previous) for (const id of pick.ids) active.delete(id)
+  }
+  return active
 }
 
 /**
@@ -66,7 +120,8 @@ export function initialDecisions({ trial, taught }) {
  * @returns {Drawing.DecisionDraft}
  */
 export function decisionDraft(state, expectedHead, jobId, instruction) {
-  const { individual, position, excluded, undo, batches, learned, fragments } = state
+  const { position, excluded, undo, batches, learned, fragments } = state
+  const individual = activeIndividuals(state.individual, [...fragments.picks, ...fragments.redo])
   const clicks = [...individual].flatMap(([id, option]) => {
     const pick = state.examples.get(id)
     return option && pick?.option === option && !pick.previous ? [id] : []

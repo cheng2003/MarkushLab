@@ -161,13 +161,12 @@ def test_double_bond_port_can_recover_an_aromatic_ring_but_not_change_the_produc
 
 @pytest.mark.parametrize("filename", ["HZX_146.csv", "colleague_projects/1_30.xlsx"])
 def test_disconnected_ring_group_rematches_from_raw_batches(filename):
-    from pathlib import Path
+    from tests.support.offline_cases import historical_input
     from markush.chemistry import import_csv, normalize_markush_smiles, rebuild
     from markush.spreadsheet import import_xlsx
 
-    root = Path(__file__).resolve().parents[2] / "datasets"
     reader = import_csv if filename.endswith(".csv") else import_xlsx
-    rows = reader((root / filename).read_bytes(), retain_unspecified=True)
+    rows = reader(historical_input(filename).read_bytes(), retain_unspecified=True)
     # One of the independently generated series, with a two-ended bridge.
     core = normalize_markush_smiles("C#CC1=Cc2cnc([*:4])nc2N([*:3])C1=[*:2].CS(=O)(=O)N1CCC([*:1])CC1")
     automatic, _ = solve_rows(dict(core=core), rows)

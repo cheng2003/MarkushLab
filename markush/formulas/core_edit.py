@@ -1,4 +1,5 @@
 """Pure Stage 1 scaffold editing. Nothing here commits a revision or calls a model."""
+from markush.errors import InvalidInput
 from copy import deepcopy
 from itertools import product
 
@@ -306,7 +307,7 @@ def _compute(rules, records, group_index, core, prior, move=None, origin=None, d
     pending, auto_chain = _migrate(group, origin or before, draft["claims"], records, migration, move, rejected,
                                   current=before if origin else None, positions=positions, strategy=strategy)
     if strategy and not any(option["id"] == strategy for option in positions):
-        raise ValueError("当前画法没有这项切分方案，请重新核对。")
+        raise InvalidInput("当前画法没有这项切分方案，请重新核对。")
     remember_cut(draft, group, before, set(prior["verified_ids"]))
     normalize_evidence(draft)
     outcome = calculate(records, draft, [], lambda _: None, alignment=edit_alignment(rules, draft, prior))
@@ -491,11 +492,11 @@ def plan_edit(rules, records, body, history=None, *, prior=None):
 
     index = next((i for i, g in enumerate(rules["groups"]) if g["name"] == body.group), None)
     if index is None:
-        raise ValueError("当前基础草稿未引用该结构。")
+        raise InvalidInput("当前基础草稿未引用该结构。")
     before = rules["groups"][index]
     if body.retry_saved:
         if body.format != "smiles" or body.replacement != before["core"] or linked_r_layout(molecule(before["core"])):
-            raise ValueError("只能重算已保存的普通通式。相连变量请使用批量切分。")
+            raise InvalidInput("只能重算已保存的普通通式。相连变量请使用批量切分。")
         core = before["core"]
     else:
         core = validate_draft_structure(before["core"], body.replacement, core=True,
@@ -527,7 +528,7 @@ def plan_edit(rules, records, body, history=None, *, prior=None):
     _offer_unassigned(plans, rules, records, index, prior, history)
     if body.retry_saved:
         if not (strict["summary"]["gained"] or "alternative" in plans or "unassigned_scan" in strict["summary"]):
-            raise ValueError("重算后没有新增可确认的分子，当前稿保持不变。请核对母核连接位置。")
+            raise InvalidInput("重算后没有新增可确认的分子，当前稿保持不变。请核对母核连接位置。")
         if not strict["summary"]["gained"]:
             strict["summary"]["unchanged"] = True
     return plans

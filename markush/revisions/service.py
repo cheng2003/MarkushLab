@@ -4,6 +4,7 @@ The writer owns no transaction or connection lifecycle. Its writes, inherited de
 and any subsequent receipt or manuscript insert must succeed or roll back together.
 """
 
+from markush.errors import InvalidInput
 from .citations import check_draft_pages
 
 
@@ -11,7 +12,7 @@ def _prepare_rules(rules):
     if rules["stage"] == 1:
         from markush.formulas.names import naming_issues
         if conflicts := naming_issues(rules):
-            raise ValueError(conflicts[0]["reason"])
+            raise InvalidInput(conflicts[0]["reason"])
     if any(group.get("partial_evidence") for group in rules["groups"]):
         from markush.substituents.review.partial_evidence import clear_stale_partial_evidence
         rules = {**rules, "groups": [clear_stale_partial_evidence(group) for group in rules["groups"]]}

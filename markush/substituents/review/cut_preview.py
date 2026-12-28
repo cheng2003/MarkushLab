@@ -1,4 +1,7 @@
 """Preview a demonstrated bond cut, then commit the recalculated server plan."""
+from markush.errors import InvalidInput
+from markush.chem.rebuild import ChainDomainError
+from markush.chem.term_semantics import CandidateSearchLimit
 from copy import deepcopy
 from typing import Literal
 
@@ -27,8 +30,6 @@ from markush.work import calculate
 
 
 class Target(Strict):
-    # Preserve the published OpenAPI component name after the module move.
-    __module__ = "markush.workspace_cut"
     line: int = Field(ge=1, strict=True)
     group: str = Field(min_length=1, max_length=100)
     slot: str = Field(pattern=r"^R[1-9]\d{0,8}$")
@@ -63,20 +64,20 @@ class Cut(Target):
 def _connection(group, slot):
     core = molecule(group["core"])
     if group.get("combinations") is not None or group.get("sub_definitions") or group.get("partial_evidence"):
-        raise ValueError("本图含显式组合、嵌套定义或未完成的归属。请在高级编辑中核对，避免覆盖原限定。")
+        raise InvalidInput("本图含显式组合、嵌套定义或未完成的归属。请在高级编辑中核对，避免覆盖原限定。")
     if linked_r_layout(core):
         edges = rooted_edges(core)
         if not edges or slot not in chain_sites(edges) or any(e.bond_type != "SINGLE" for e in edges):
-            raise ValueError("请选择由一个母核连接端出发的单键变量链或分支。多端、闭环结构需单独核对。")
+            raise InvalidInput("请选择由一个母核连接端出发的单键变量链或分支。多端、闭环结构需单独核对。")
         return group["core"], edges[0], edges
     port = int(slot[1:])
     labels = core_site_labels(core)
     atom = next((a for a in core.GetAtoms() if not a.GetAtomicNum() and a.GetAtomMapNum() == port), None)
     if not atom or atom.GetDegree() != 1 or atom.GetIsotope() or atom.GetBonds()[0].GetBondType() != Chem.BondType.SINGLE:
-        raise ValueError("请从一个单端、单键连接的普通取代位开始。")
+        raise InvalidInput("请从一个单端、单键连接的普通取代位开始。")
     free = next((n for n in range(1, 1000) if n not in labels and f"R{n}" not in labels.values()), None)
     if not free:
-        raise ValueError("没有可用的取代位编号。")
+        raise InvalidInput("没有可用的取代位编号。")
     modified = Chem.RWMol(core)
     far = Chem.Atom(0)
     far.SetAtomMapNum(free)
@@ -113,7 +114,7 @@ def _catalog(fragment, edge, labels, linked):
                             left=left, right=right,
                             x=50*(a[0]+b[0])/width, y=50*(a[1]+b[1])/height))
     if not choices:
-        raise ValueError("当前片段没有可拆分的非环单键。氢、直连和环内键不会自动拆开。")
+        raise InvalidInput("当前片段没有可拆分的非环单键。氢、直连和环内键不会自动拆开。")
     return dict(image=geometry["image"], choices=choices, linked=bool(linked),
                 points=points, lines=lines, minimum=len(linked or ()) or 1, agent=can_advise("assignments"), goals=GOALS,
                 near=labels[edge.anchor], far=labels[int(edge.far_site[1:])])
@@ -148,13 +149,13 @@ def _proposal(rules, group, records, prior, key, body, protections, config, frag
             if body.scope == "identical" and not identical:
                 continue
             if identifier in others:
-                raise ValueError("同一编号存在多组归属，请先核对归属")
+                raise InvalidInput("同一编号存在多组归属，请先核对归属")
             if identifier in locked:
-                raise ValueError("已锁定，保留原切口")
+                raise InvalidInput("已锁定，保留原切口")
             if identifier != key and history.get(identifier, {}).get("chosen"):
-                raise ValueError("已有人工确认的归属，请单独调整")
+                raise InvalidInput("已有人工确认的归属，请单独调整")
             if identifier not in verified or identifier not in targets:
-                raise ValueError("原稿尚未验证还原")
+                raise InvalidInput("原稿尚未验证还原")
             if identical:
                 values = selected
             elif body.scope in {"group", "all"}:
@@ -168,31 +169,33 @@ def _proposal(rules, group, records, prior, key, body, protections, config, frag
                 for part, edge_i in zip(selected[:-1], edges, strict=True):
                     options = split_fragments(other, edge_i, allow_hydrogen=False).get(part, set())
                     if len(options) != 1:
-                        raise ValueError("无唯一的同侧片段，未套用")
+                        raise InvalidInput("无唯一的同侧片段，未套用")
                     tail = next(iter(options))
                     values.append(part)
                     other = molecule(tail)
                 values.append(tail)
             updated = [*ordinary, *(f"{slot}={value}" for slot, value in zip(sites, values, strict=True))]
             if linked and combo_key(updated) == combo_key(parts):
-                raise ValueError("与当前切口相同")
+                raise InvalidInput("与当前切口相同")
             if rebuild(new_core, updated, x_sites=atom_variable_count(group),
                        atom_choices=group.get("atom_choices"), input_key=targets[identifier]) != targets[identifier]:
-                raise ValueError("原分子还原不一致")
+                raise InvalidInput("原分子还原不一致")
             updates[identifier] = updated
             changes.append(dict(id=identifier, near=values[0], far=values[-1], values=values))
-        except (ValueError, RuntimeError) as exc:
+        except (InvalidInput, ChainDomainError) as exc:
             skipped.append(dict(id=identifier, reason=str(exc)))
+        except CandidateSearchLimit:
+            skipped.append(dict(id=identifier, reason="切口搜索达到上限，请单独核对。"))
     if key is None and not updates:
         return rules, changes, skipped, False, None, []
     if key is not None and key not in updates:
-        raise ValueError(next((item["reason"] for item in skipped if item["id"] == key), "无法调整当前切口。"))
+        raise InvalidInput(next((item["reason"] for item in skipped if item["id"] == key), "无法调整当前切口。"))
     draft = deepcopy(rules)
     target = next(g for g in draft["groups"] if g["name"] == group["name"])
     fork = (not linked or len(edges) != len(linked)) and len(updates) < len(group["assignments"])
     if fork:
         if draft.get("scheme") == "unique" or any(c["groups"] is not None or c["combinations"] for c in draft["claims"]):
-            raise ValueError("另组会改变单一通式或明确限定的条款，请先在高级编辑中核对。")
+            raise InvalidInput("另组会改变单一通式或明确限定的条款，请先在高级编辑中核对。")
         names = {g["name"] for g in draft["groups"]}
         name = next(f"{group['name'][:80]} · 拆分 {i}" for i in range(1, len(names)+2)
                     if f"{group['name'][:80]} · 拆分 {i}" not in names)
@@ -200,11 +203,11 @@ def _proposal(rules, group, records, prior, key, body, protections, config, frag
         draft["groups"].append({**target, "name": name, "core": new_core, "assignments": updates})
     else:
         if any(group["name"] in c["combinations"] for c in draft["claims"]):
-            raise ValueError("该通式含从属组合限定，需先在高级编辑中核对。")
+            raise InvalidInput("该通式含从属组合限定，需先在高级编辑中核对。")
         target["core"] = new_core
         target["assignments"].update(updates)
     if conflict := structure_locks.conflict(locks, draft["groups"]):
-        raise ValueError(conflict)
+        raise InvalidInput(conflict)
     draft["reason"] = f"按 {key} 的切口调整相连变量，处理 {len(updates)} 条"
     labels = core_site_labels(molecule(new_core))
     split = [dict(label=labels[int(site[1:])], value=v, atoms=block, features=features(v),
@@ -224,7 +227,7 @@ def _other_groups(draft, rules, group, records, prior, body, protections, fragme
         try:
             ports = [n for n, text in core_site_labels(molecule(candidate["core"])).items() if text == label]
             if len(ports) != 1:
-                raise ValueError("找不到唯一同名变量 " + label)
+                raise InvalidInput("找不到唯一同名变量 " + label)
             slot = "R" + str(ports[0])
             config = _connection(candidate, slot)
             demo = Chem.Mol(fragment)
@@ -238,8 +241,11 @@ def _other_groups(draft, rules, group, records, prior, body, protections, fragme
                 applied.append(dict(name=name, core=core, fork=fork, count=len(changes)))
                 changed.extend(dict(c, group=name) for c in changes)
             retained.extend(dict(s, group=name) for s in skipped)
-        except (ValueError, RuntimeError) as exc:
+        except (InvalidInput, ChainDomainError) as exc:
             retained.extend(dict(id=k, group=name, reason=str(exc)) for k in candidate["assignments"])
+        except CandidateSearchLimit:
+            retained.extend(dict(id=k, group=name, reason="切口搜索达到上限，请单独核对。")
+                            for k in candidate["assignments"])
     return draft, changed, retained, applied
 
 
@@ -253,7 +259,7 @@ def install_cuts(api, edits, current):
         group = next((g for g in rules["groups"] if g["name"] == body.group), None)
         key = next((r["id"] for r in records if r["line"] == body.line and not r["problems"]), None)
         if not group or not key or key not in group["assignments"] or key not in prior["verified_ids"]:
-            raise ValueError("请选择已验证还原的取代基。")
+            raise InvalidInput("请选择已验证还原的取代基。")
         config = _connection(group, body.slot)
         fragment, _ = single_anchor_fragment(group["assignments"][key], *config[1:])
         if isinstance(body, Cut) and body.basis is not None and body.basis != _basis(fragment, body, revision):
@@ -316,7 +322,7 @@ def install_cuts(api, edits, current):
         result = calculate(records, draft, [], lambda _: None, alignment=edit_alignment(rules, draft, prior))
         impact = summarize_change(rules, draft, prior, result, len(records), force=True, records=records)
         if impact["lost"] or any(c["id"] not in result["verified_ids"] for c in changes):
-            raise ValueError("整稿检查发现原分子无法还原，未生成可保存的预览。")
+            raise InvalidInput("整稿检查发现原分子无法还原，未生成可保存的预览。")
         # Protect every accepted cut. Only the selected row was manually confirmed,
         # and neither it nor the rows following it are implicit examples.
         history = protections[1]

@@ -12,7 +12,7 @@ from time import monotonic
 
 from rdkit import Chem, rdBase
 
-from markush.agents.ai_preview import checkpoint
+from markush.infrastructure.ai_preview import checkpoint
 from markush.chemistry import molecule, ring_atom_systems
 from .split import (
     TemplateSearchLimit, preview_fragment_split, site_fragments_in_group,

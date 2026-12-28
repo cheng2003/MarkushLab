@@ -186,7 +186,7 @@ def _cdx_node_object(element):
     if hydrogens := element.get("NumHydrogens"):
         parts.append(_cdx_prop(CDX_PROP_ATOM_NUM_HYDROGENS, struct.pack("<H", int(hydrogens))))
     if nickname := element.get("GenericNickname"):
-        parts.append(_cdx_prop(CDX_PROP_ATOM_GENERIC_NICKNAME, b"\x00\x00" + nickname.encode("ascii")))
+        parts.append(_cdx_prop(CDX_PROP_ATOM_GENERIC_NICKNAME, b"\x00\x00" + nickname.encode("utf-8")))
     if stereo := element.get("EnhancedStereoType"):
         if stereo not in CDX_ENHANCED_STEREO_TYPES:
             raise ValueError(f"无法保留 ChemDraw 立体化学类型 {stereo}。")
@@ -364,7 +364,7 @@ def verify_drawing(cdx, data):
                     node.get("EnhancedStereoGroupNum"),
                 )
             if props.get(CDX_PROP_ATOM_GENERIC_NICKNAME, b"") != (
-                b"\0\0" + node.get("GenericNickname").encode("ascii") if node.get("GenericNickname") else b""
+                b"\0\0" + node.get("GenericNickname").encode("utf-8") if node.get("GenericNickname") else b""
             ):
                 raise ValueError(error)
         elif node.tag == "b":

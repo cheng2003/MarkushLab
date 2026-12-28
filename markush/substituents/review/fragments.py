@@ -1,13 +1,14 @@
 """Bind a saved connected region to its exact reviewed terms, never to a menu of alternatives."""
 from collections import Counter
-from threading import Lock
+
+from markush.infrastructure.projections import ProjectionCache
 
 from markush.chemistry import core_site_labels, fragment_endpoint_order, linked_r_layout, molecule
 from markush.substituents.notation import _linked_figure_order
 from markush.substituents.fragments.choices import _mapped_source, _partition
 from markush.substituents.fragments.index import SCHEMA, saved_index
 from markush.substituents.fragments.projection import regions
-from markush.storage import decode, encode, fingerprint
+from markush.storage import encode, fingerprint
 from markush.revisions.mutations import term_key
 from .status import missing_fragment, summarize
 
@@ -72,25 +73,14 @@ def verify_fragments(data):
 
 
 class SavedProjection:
-    """Keep only one serialized structural projection per app, never a review or an access result."""
+    """Only structural evidence is reusable, never review decisions or access checks."""
 
     def __init__(self):
-        self.guard = Lock()
-        self.entry = None
+        self._projections = ProjectionCache()
 
     def read(self, scope, formula, records):
-        # Include the complete ordered inputs, not just the drawing key or the revision id.
         key = fingerprint(encode([SCHEMA, scope, formula, records]))
-        with self.guard:
-            entry = self.entry
-        if entry is not None and entry[0] == key:
-            return decode(entry[1])
-        projection = saved_index(formula, records)
-        data = encode(projection)
-        if len(data.encode("utf8")) <= 4 * 1024 * 1024:
-            with self.guard:
-                self.entry = (key, data)
-        return projection
+        return self._projections.read(scope, key, lambda: saved_index(formula, records))
 
 
 def bind_fragments(data, records, rules, checked, *, projection_cache=None, scope=None):
@@ -136,12 +126,18 @@ def bind_fragments(data, records, rules, checked, *, projection_cache=None, scop
                     if line in used or expected.get(line) != key:
                         raise ValueError("完整片段的来源行重复或编号不符。")
                     trace = traces[line, name]
-                    if (not reviewed[line]["rebuilt"] or fragment["kind"] != "structure"
-                            or trace.get("missing_sites")):
+                    if (not reviewed[line]["rebuilt"] or trace.get("missing_sites")
+                            or fragment["kind"] not in ("structure", "hydrogen")):
                         continue
                     try:
                         cut = _partition(fragment, row, sites, trace["terms"])
-                        if not cut or not _mapped_source(fragment, row, records_by_line[line]):
+                        if not cut:
+                            continue
+                        record = records_by_line[line]
+                        if fragment["kind"] == "hydrogen":
+                            if not _mapped_hydrogen(fragment, row, record, sites, trace["terms"]):
+                                continue
+                        elif not _mapped_source(fragment, row, record):
                             continue
                         if cut["id"] not in plans:
                             plans[cut["id"]] = dict(id=cut["id"], segments=_segments(cut, layout, labels),
@@ -183,6 +179,24 @@ def bind_fragments(data, records, rules, checked, *, projection_cache=None, scop
     verify_fragments(data)
     data["digest"] = fingerprint(encode([checked.get("source_revision"), rules.get("batch_id"),
                                          data["digest"], data["fragment_proof"]]))
+
+
+def _mapped_hydrogen(fragment, mapping, record, sites, terms):
+    """A collapsed chain ends at one real H. There are no heavy-atom indices to invert."""
+    if (mapping["state"] != "verified" or mapping["atom_map"] or mapping["bond_map"]
+            or fragment["structure"] != "[H][*:1]"):
+        return False
+    port, = mapping["ports"]
+    anchor = port["anchor"]
+    if port["slot"] not in sites or fragment["ends"] != [dict(slot=port["slot"], order="SINGLE")]:
+        return False
+    source = molecule(record.get("raw") or record["key"])
+    if not source or not 0 <= anchor < source.GetNumAtoms() or not source.GetAtomWithIdx(anchor).GetTotalNumHs():
+        return False
+    chosen = [t for t in terms if set(sites).intersection(t["slots"])]
+    return (sum(t["kind"] == "hydrogen" for t in chosen) == 1
+            and all(t["kind"] in ("hydrogen", "repeat_zero", "single_bond")
+                    and tuple(t["attachment_atoms"]) == (anchor,) for t in chosen))
 
 
 def selection(data, columns, *, definition=False):

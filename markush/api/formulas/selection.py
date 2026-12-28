@@ -1,4 +1,5 @@
 """HTTP adapter. Selection and validation are shared with offline design tools."""
+from markush.errors import InvalidInput
 from fastapi import Depends
 from rdkit import rdBase
 
@@ -15,4 +16,4 @@ def install_selection(api, current):
             with rdBase.BlockLogs():
                 return preview_selection(body)
         except (RuntimeError, OverflowError, IndexError):
-            raise ValueError("本机未能核对选区，请确认连接位置和立体标记后重试。") from None
+            raise InvalidInput("本机未能核对选区，请确认连接位置和立体标记后重试。") from None

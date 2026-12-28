@@ -3,6 +3,7 @@
 Indices are one-based in the canonical template. They are never indices of a
 target molecule, a browser selection, or a separately canonicalised variant.
 """
+from markush.errors import InvalidInput
 from base64 import b64encode
 from functools import lru_cache
 from hashlib import sha256
@@ -14,7 +15,7 @@ from xml.sax.saxutils import escape
 from rdkit import Chem, rdBase
 from rdkit.Chem.Draw import rdMolDraw2D
 
-from markush.agents.ai_preview import checkpoint
+from markush.infrastructure.ai_preview import checkpoint
 from markush.chemistry import (_svg_ring_labels, ring_labels, atom_variable_count, core_site_labels, draft_attachment_atoms,
                         draw_variable_labels, molecule, normalize_markush_smiles,
                         validated_formula_smiles)
@@ -55,7 +56,7 @@ def _component(atom):
 def _layout(group):
     core = group["core"]
     if normalize_markush_smiles(core) != core:
-        raise ValueError("请先重新识别通式，再选择连接位置。")
+        raise InvalidInput("请先重新识别通式，再选择连接位置。")
     mol = molecule(core)
     checked_atom_sites(mol, group.get("atom_choices"))
     names = core_site_labels(mol)
@@ -158,7 +159,7 @@ def scope_diagram(group):
 def validate_rule(group, rule):
     spec = PositionRule.model_validate(rule)
     if spec.basis != _identity(group):
-        raise ValueError("主图或原子变量已经变化，请重新指定可变连接位点。")
+        raise InvalidInput("主图或原子变量已经变化，请重新指定可变连接位点。")
     mol, ends = _layout(group)
     ordered, used = [], set()
     for entry in spec.ends:
@@ -166,18 +167,18 @@ def validate_rule(group, rule):
         end = ends.get(key)
         if (not end or key in used or len(set(entry.targets))!=len(entry.targets)
                 or not set(entry.targets) <= set(end["targets"])):
-            raise ValueError("连接端重复或目标位置不可用，请核对键型、占位、立体及可取代的氢。")
+            raise InvalidInput("连接端重复或目标位置不可用，请核对键型、占位、立体及可取代的氢。")
         used.add(key)
         ordered.append(end)
     if spec.pairs:
         if len({tuple(p) for p in spec.pairs}) != len(spec.pairs):
-            raise ValueError("指定的连接位置组合重复。")
+            raise InvalidInput("指定的连接位置组合重复。")
         for row in spec.pairs:
             if (len(row)!=len(ordered) or len(set(row))!=len(row)
                     or any(n not in e.targets for n,e in zip(row,spec.ends))):
-                raise ValueError("指定的位置组合不完整、重复占位或超出允许范围。")
+                raise InvalidInput("指定的位置组合不完整、重复占位或超出允许范围。")
     elif prod(len(e.targets) for e in spec.ends)>MAX_PLACEMENTS:
-        raise ValueError(f"位置组合超过 {MAX_PLACEMENTS} 种，尚未计算。请缩小范围或指定组合。")
+        raise InvalidInput(f"位置组合超过 {MAX_PLACEMENTS} 种，尚未计算。请缩小范围或指定组合。")
     return mol, ordered, spec
 
 
@@ -190,15 +191,15 @@ def _move(mol, ends, targets, count):
             clone.AddBond(end["variable"]-1, n-1, Chem.BondType.SINGLE)
     with rdBase.BlockLogs():
         if Chem.SanitizeMol(clone,catchErrors=True):
-            raise ValueError("移动连接端后价态或芳香性无效，请缩小位置范围。")
+            raise InvalidInput("移动连接端后价态或芳香性无效，请缩小位置范围。")
     if any(a.GetIsAromatic()!=b.GetIsAromatic() or a.GetChiralTag()!=b.GetChiralTag()
            for a,b in zip(mol.GetAtoms(),clone.GetAtoms())):
-        raise ValueError("新位置会改变芳香性或立体中心，请单独绘制。")
+        raise InvalidInput("新位置会改变芳香性或立体中心，请单独绘制。")
     core = validated_formula_smiles(clone,count)
     other = molecule(core)
     if (core_site_labels(other)!=core_site_labels(mol)
             or Chem.MolToSmiles(other)!=Chem.MolToSmiles(clone)):
-        raise ValueError("具体连接图无法无损读回，请单独核对。")
+        raise InvalidInput("具体连接图无法无损读回，请单独核对。")
     return core
 
 
@@ -221,13 +222,13 @@ def expand(group, rule):
         # symmetry on a ring. The full labelled graph, not just the ring, is the key.
         if core not in unique:
             if len(unique)>=MAX_VARIANTS:
-                raise ValueError("不同连接图过多，尚未完成计算。请指定组合后重试。")
+                raise InvalidInput("不同连接图过多，尚未完成计算。请指定组合后重试。")
             unique[core] = dict(core=core,landing=list(row),equivalents=[],
                                 title=describe(group,spec.model_dump(),row))
         else:
             unique[core]["equivalents"].append(list(row))
     if not unique:
-        raise ValueError("连接端会同时占用同一位置，请调整可选位置。")
+        raise InvalidInput("连接端会同时占用同一位置，请调整可选位置。")
     return list(unique.values())
 
 
@@ -247,7 +248,7 @@ def _check_saved(encoded):
             or any(v not in e.targets for v,e in zip(row,spec.ends))
             or (spec.pairs and row not in spec.pairs)
             or _move(mol,ends,row,atom_variable_count(main)) != group["core"]):
-        raise ValueError("保存的落点与具体通式不一致，请从主图重新选择位置。")
+        raise InvalidInput("保存的落点与具体通式不一致，请从主图重新选择位置。")
     return True
 
 

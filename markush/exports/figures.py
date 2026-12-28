@@ -1,5 +1,6 @@
 """Render chemical figures and place them in Word tables or inline definitions."""
 
+from markush.export import resolve_hook
 import io
 
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -112,7 +113,7 @@ def _fixed_fragment(drawer):
 
 def render_structure_png(mol, width, height, *, monochrome=False, x_sites=0, substituent=False,
                          inline_fragment=False, legend="", atom_pixels=None):
-    return _render_png(_draw_structure, mol, width, height, monochrome=monochrome, x_sites=x_sites,
+    return _render_png(resolve_hook("_draw_structure", _draw_structure), mol, width, height, monochrome=monochrome, x_sites=x_sites,
                        substituent=substituent, inline_fragment=inline_fragment, legend=legend,
                        atom_pixels=atom_pixels)
 

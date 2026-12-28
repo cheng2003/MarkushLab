@@ -5,6 +5,8 @@ from markush.chem.rebuild import ASSIGNMENT_TERM, rebuild_molecule
 from markush.chemistry import (LINKED_R_VALUE, atom_variable_count, chain_length_sites, core_site_labels,
                         custom_variable_label, identity, is_atom_variable, molecule)
 from markush.chem.input_chirality import apply_centers
+from .aromatic_boundary import cut_form
+from .direct_ports import direct_port
 
 
 def _ports(core):
@@ -94,7 +96,10 @@ def source_product(group, checked, identifier, expected):
     return product
 
 
-def _outside(core, root, neighbor):
+def _outside(core, root, neighbor, edge):
+    if direct := direct_port(core, root, edge):
+        idx, _ = direct
+        return idx, f"R{core.GetAtomWithIdx(idx).GetAtomMapNum()}"
     if neighbor.HasProp("_lock_source_index"):
         idx = neighbor.GetIntProp("_lock_source_index")
         if core.GetBondBetweenAtoms(root, idx) is not None:
@@ -119,7 +124,15 @@ def _cut_figure(product, keep, cuts, centers):
     # A cut through a fused aromatic system can leave non-ring aromatic atoms
     # in the complement. Use the same Kekulé assignment on both halves.
     if any(work.GetBondWithIdx(i).GetIsAromatic() for i in cuts):
-        Chem.Kekulize(work, clearAromaticFlags=True)
+        # Historical ring figures expose two double bonds to the aromatic
+        # complement. Keep that convention whenever both halves support it.
+        form = None
+        if len(cuts) == 2:
+            form = cut_form(work, cuts, Chem.BondType.DOUBLE) or cut_form(work, cuts)
+        if form is not None:
+            work = form
+        else:
+            Chem.Kekulize(work, clearAromaticFlags=True)
     if cuts:
         labels = [(n, n) for n in range(1, len(cuts) + 1)]
         work = Chem.FragmentOnBonds(work, cuts, dummyLabels=labels)
@@ -175,7 +188,7 @@ def adjacent_ring(core, term, pair, group, checked, identifier, expected):
         for edge in product.GetAtomWithIdx(center).GetBonds():
             neighbor = product.GetAtomWithIdx(edge.GetOtherAtomIdx(center))
             if neighbor.GetIdx() not in keep:
-                idx, element = _outside(core, root, neighbor)
+                idx, element = _outside(core, root, neighbor, edge)
                 edges.append((idx, element, edge.GetIdx()))
         for idx, element, edge in sorted(edges):
             cuts.append(edge)

@@ -1,8 +1,9 @@
 """Evaluate linked-variable suggestions against a complete, isolated copy of the saved draft."""
+from markush.errors import InvalidInput
 from collections import Counter, defaultdict
 from copy import deepcopy
 
-from markush.agents.ai_preview import checkpoint
+from markush.infrastructure.ai_preview import checkpoint
 from markush.revisions.changes import edit_alignment, normalize_evidence
 from markush.revisions.mutations import combo_key, migrate_limits
 from markush.revisions.validation import check_repair, failed_assignments, repair_issue_details, trial_summary
@@ -65,11 +66,11 @@ class RepairFeedback:
 def repair_group(rules, name):
     group = next((g for g in rules["groups"] if g["name"] == name), None)
     if group is None:
-        raise ValueError("当前草稿中没有该通式，请刷新后核对。")
+        raise InvalidInput("当前草稿中没有该通式，请刷新后核对。")
     return group
 
 
-class _RejectedRows(ValueError):
+class _RejectedRows(InvalidInput):
     def __init__(self, reason, identifiers, issues=()):
         self.identifiers = set(identifiers)
         self.issues = list(issues) or [
@@ -83,7 +84,7 @@ def evaluate_repair(rules, records, previous, name, assignments, selected):
     original = repair_group(rules, name)
     old = original["assignments"]
     if old.keys() != assignments.keys() or len(selected) != len(set(selected)) or not set(selected) <= old.keys():
-        raise ValueError("建议中的编号缺失、重复或与当前通式不符。")
+        raise InvalidInput("建议中的编号缺失、重复或与当前通式不符。")
     changed = {key for key in old if combo_key(old[key]) != combo_key(assignments[key])}
     if not selected or not set(selected) <= changed:
         raise _RejectedRows("所选编号已处理或取值未变化，请刷新后核对。", set(selected) - changed)
@@ -103,7 +104,7 @@ def evaluate_repair(rules, records, previous, name, assignments, selected):
     checkpoint()
     try:
         check_repair(previous, outcome, changed)
-    except ValueError as error:
+    except InvalidInput as error:
         failed = failed_assignments(outcome, changed)
         details = [i for i in outcome["validation"]["issues"] if i.get("id") in failed]
         explained = {i["id"] for i in details}

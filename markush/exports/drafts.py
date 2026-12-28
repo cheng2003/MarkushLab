@@ -479,8 +479,10 @@ def add_stage1_document(doc, revision, rules, result, draw):
     prefix = [p.text for p in doc.paragraphs]
     if revision.get("definition_columns"):
         from .fragment_layout import definition_graphics
+        # Use the very same public label for the cross-reference and caption.
+        names = {key: entry["label"] for key, entry in draft["structures"].items()}
         links, figures = definition_graphics(content, revision["definition_columns"],
-                                              revision["fragment_selection"][0])
+                                              revision["fragment_selection"][0], names=names)
         body = list(content["body"])
         for index, reference in links.items():
             body[index] = dict(body[index], text=reference)

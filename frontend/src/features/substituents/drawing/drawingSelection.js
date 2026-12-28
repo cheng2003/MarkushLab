@@ -74,10 +74,23 @@ function sameHistory(left,right) {
     if (!Array.isArray(picks)||!Array.isArray(others)||picks.length!==others.length) return false
     for (const [index,pick] of picks.entries()) {
       const other = others[index]
-      if (!pick||!other||Object.keys(pick).length!==3||Object.keys(other).length!==3||
-        typeof pick.fragment!=='string'||!pick.fragment||pick.fragment!==other.fragment||
-        typeof pick.cut!=='string'||!pick.cut||pick.cut!==other.cut||fragments.has(pick.fragment)||
-        !sameIds(pick.ids,other.ids)||!pick.ids.length) return false
+      if (
+        !pick ||
+        !other ||
+        pick.replace_previous !== other.replace_previous ||
+        Object.keys(pick).length !== (pick.replace_previous === true ? 4 : 3) ||
+        Object.keys(other).length !== (other.replace_previous === true ? 4 : 3) ||
+        typeof pick.fragment !== 'string' ||
+        !pick.fragment ||
+        pick.fragment !== other.fragment ||
+        typeof pick.cut !== 'string' ||
+        !pick.cut ||
+        pick.cut !== other.cut ||
+        fragments.has(pick.fragment) ||
+        !sameIds(pick.ids, other.ids) ||
+        !pick.ids.length
+      )
+        return false
       fragments.add(pick.fragment)
     }
   }

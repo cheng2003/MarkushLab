@@ -20,6 +20,7 @@ import CutDialog from './CutDialog'
 import {SavedFragments} from './SavedFragments'
 import VariableExport from './VariableExport'
 import Organize from './Organize'
+import { recoveryScope } from './recoverySelection'
 import {Recovery,StereoOptions} from './ReviewOptions'
 import RenameVariable from './RenameVariable'
 
@@ -52,7 +53,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
   const mute=preference.skip
   const locked=useMemo(()=>new Set(rows.filter(r=>r.locked).map(r=>r.line)),[rows])
   const events=useMemo(()=>data.exceptions||[],[data.exceptions])
-  const [recovery,setRecovery]=useState(null)
+  const [recovery, setRecovery] = useState(/** @type {ReturnType<typeof recoveryScope> | null} */ (null))
   const showOptions=!!events.length
   const filteredEvents=kind=>events.filter(e=>e.disposition===kind)
   const optional=rows.filter(r=>r.stereo_only).length
@@ -217,7 +218,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
           })}>批量处理待确认项</button>:
           version.assignment_decision_options?.some(o=>issueLines.has(o.line))&&
           <button className="button secondary small" onClick={()=>workspace.open('assignments')}>批量处理待确认项</button>)}
-        {priority.enabled&&mode==='matrix'&&(priority.changes.size?
+        {priority.enabled&&mode==='matrix'&&(priority.lines.size?
           <button className="ws-pill" aria-pressed={focused} title="待核对、归属或切口变化、排除与撤回记录，按原行合并"
             onClick={()=>{setKeyword('');setValueFilter('');setFilter('priority')}}>优先核对 <b>{priority.lines.size}</b></button>:
           focused&&<small>优先显示 {priority.lines.size} 条待核对</small>)}
@@ -228,7 +229,7 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
           aria-pressed={filter===k} onClick={()=>setFilter(k)}>{k==='undo'?'已撤回':'已排除'} <b>{new Set(filteredEvents(k).map(e=>e.line)).size}</b></button>)}
         {events.length>0&&!version.revision.reviewed_at&&<button className="text-button" onClick={()=>{
           const lines=new Set(visible.map(r=>r.line))
-          setRecovery(isEvent(filter)?filteredEvents(filter).filter(e=>lines.has(e.line)):events)
+                    setRecovery(recoveryScope(events, isEvent(filter) ? filter : null, lines))
         }} disabled={isEvent(filter)&&!visible.length}>{isEvent(filter)?'批量恢复筛选记录':'管理排除与撤回'}</button>}
       </div>}
       {connections>0&&<small>外接键待核对 {connections} 条{stereoChecks>0&&' · 构型待核对 '+stereoChecks+' 条'}</small>}

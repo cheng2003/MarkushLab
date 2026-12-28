@@ -327,7 +327,11 @@ def test_source_numbers_cannot_trade_places(workspace, monkeypatch, edit, phase)
             save(doc, stream)
 
         monkeypatch.setattr(DocumentClass, "save", swap)
-    assert client.post(url + "/word", json=body).status_code == 400
+    result = client.post(url + "/word", json=body)
+    # Fault injected inside the exporter. Return no document or internal detail.
+    assert result.status_code == 500
+    assert result.json() == {"detail": "内部数据校验失败，请保留当前操作并联系管理员。"}
+    assert "content-disposition" not in result.headers
 
 
 @pytest.mark.parametrize("mode", ["first", "second", "ordinary", "observe", "legacy"])
@@ -516,7 +520,10 @@ def test_variable_figure_cannot_trade_places(workspace, monkeypatch, edit, actua
     swapped = {first: second, second: first}
     monkeypatch.setattr(word, "figure_value", lambda item: swapped[original(item)])
     result = client.post(url + "/word", json=body)
-    assert result.status_code == 400
+    # Fault injected inside the exporter. Return no document or internal detail.
+    assert result.status_code == 500
+    assert result.json() == {"detail": "内部数据校验失败，请保留当前操作并联系管理员。"}
+    assert "content-disposition" not in result.headers
 
 
 @pytest.mark.parametrize("core,smiles", [("F[*:1][*:2]Cl", "FCl"), ("N[*:1][*:2]C#N", "NC#N")])

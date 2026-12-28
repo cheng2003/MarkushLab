@@ -62,6 +62,9 @@ export async function beginProvided(page,info,csv){
 }
 
 export async function recognizeFormula(page,formula){
-  await page.getByLabel('粘贴通式文本',{exact:true}).fill(formula)
+  const text=page.getByLabel('粘贴通式文本',{exact:true})
+  // Reopening can retain the preview. Filling the same value does not fire onChange.
+  if(await text.inputValue()===formula)await text.clear()
+  await text.fill(formula)
   await page.getByRole('button',{name:'识别并预览',exact:true}).click()
 }

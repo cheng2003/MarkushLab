@@ -4,7 +4,7 @@ from typing import get_args
 from markush.contracts import DesignMode, DrawingScratch
 from markush.revisions.changes import Stage1Conflict
 from markush.revisions.decisions import decisions_for
-from .catalog import catalog_version, drawing_context, history_for
+from .catalog import catalog_version, drawing_context, history_for, supports_batches
 from markush.storage import decode, encode, enqueue, fingerprint, now, uid
 
 
@@ -52,7 +52,7 @@ def job_payload(formula, head, preference, rules_digest, records, context, *, pi
         preferred = matching_assignments(formula, previous["groups"], context, records=records)
         if preferred:
             payload["matching_assignments"] = preferred
-    if previous and str(payload["version"]).endswith((".batch2",".pair2")):
+    if previous and supports_batches(formula):
         from .batch import extension_sources
         sources = extension_sources(formula, previous["groups"])
         if sources:

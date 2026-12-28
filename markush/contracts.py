@@ -99,6 +99,7 @@ class FragmentPick(Strict):
     fragment: str = Field(pattern=r"^[0-9a-f]{32}$")
     cut: str = Field(pattern=r"^[0-9a-f]{32}$")
     ids: list[str] = Field(min_length=1, max_length=1000)
+    replace_previous: bool = Field(False, strict=True, exclude_if=lambda value: not value)
 
 
 class DrawingScratch(DrawingAssist):

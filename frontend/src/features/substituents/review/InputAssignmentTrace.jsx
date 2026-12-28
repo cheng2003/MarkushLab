@@ -227,8 +227,6 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         {onHighlight && quickItems.some(item => item.atoms.length > 0) &&
           <small className="muted">点选高亮</small>}
         {quickItems.some(item => item.fragment) && <small className="muted">波浪线标示连接端</small>}
-        {onHighlight && activeAtoms?.length > 0 &&
-          <button type="button" className="text-button" onClick={()=>onHighlight(null)}>清除高亮</button>}
       </div>
       {quickItems.length > 0 && <div className="trace-chip-list">
         {quickItems.map(item => {
@@ -255,6 +253,11 @@ export default function InputAssignmentTrace({path, line, refreshKey, onHighligh
         })}
       </div>}
     </div>}
+      {result && onHighlight && activeAtoms?.length > 0 && (
+        <button type="button" className="text-button" onClick={() => onHighlight(null)}>
+          清除高亮
+        </button>
+      )}
     {error&&<p role="alert" className="field-error">暂时无法核对取代基。{error}
       <button type="button" className="text-button" onClick={()=>setRetry(n=>n+1)}>重新加载明细</button>
     </p>}

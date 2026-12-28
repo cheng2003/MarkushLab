@@ -132,6 +132,18 @@ def _adds_manual_confirmation(before: dict, after: dict) -> bool:
     return after == expected
 
 
+def _adds_fragment_reselection(before: dict, after: dict) -> bool:
+    """Only FragmentPick may opt into changing a verified previous batch."""
+    expected = deepcopy(before)
+    model = expected.get("components", {}).get("schemas", {}).get("FragmentPick", {})
+    properties = model.get("properties")
+    if (not isinstance(properties, dict) or "replace_previous" in properties
+            or "replace_previous" in model.get("required", [])):
+        return False
+    properties["replace_previous"] = {"default": False, "title": "Replace Previous", "type": "boolean"}
+    return after == expected
+
+
 def _adds_guide(before: dict, after: dict) -> bool:
     """Only mirror the original learn operation and add a default-off flag."""
     expected = deepcopy(before)
@@ -152,6 +164,7 @@ def _adds_guide(before: dict, after: dict) -> bool:
 def check(baseline: dict, current: dict) -> list[str]:
     errors = []
     if (current["api"] != baseline["api"]
+            and not _adds_fragment_reselection(baseline["api"], current["api"])
             and not _adds_manual_confirmation(baseline["api"], current["api"])
             and not _adds_guide(baseline["api"], current["api"])):
         errors.append("API contract changed")

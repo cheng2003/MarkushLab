@@ -1,11 +1,12 @@
 """Local action generation, graph constraints and full-batch validation."""
 
+from markush.errors import InvalidInput
 import json
 from time import monotonic
 
 from rdkit import Chem
 
-from markush.agents.ai_preview import checkpoint
+from markush.infrastructure.ai_preview import checkpoint
 from markush.substituents.drawing import ownership
 from markush.revisions import structure_locks
 from markush.chemistry import atom_variable_positions, core_site_labels, molecule, validated_formula_smiles
@@ -22,7 +23,7 @@ from markush.infrastructure.serialization import encode, fingerprint
 def _mark(mol, locations):
     result, choices = Chem.Mol(mol), {}
     if len(locations) > 12:
-        raise ValueError("单次最多设置 12 个 X 位。")
+        raise InvalidInput("单次最多设置 12 个 X 位。")
     for idx, i in enumerate(sorted(locations), 1):
         atom = result.GetAtomWithIdx(i)
         choices[f"X{idx}"] = _domain(atom)
@@ -33,7 +34,7 @@ def _mark(mol, locations):
 def _bridge_pin(original, body, group, removed):
     """Contract only a user-approved simple ring path. Pin the resulting two-ended site and both anchors."""
     if not removed or removed != set(body.bridge) or not removed <= set(body.lock):
-        raise ValueError("仅可变更明确指定的环内连接段。")
+        raise InvalidInput("仅可变更明确指定的环内连接段。")
     ends = [
         n.GetIdx()
         for i in removed
@@ -54,11 +55,11 @@ def _bridge_pin(original, body, group, removed):
         or any(original.GetAtomWithIdx(i).GetChiralTag() for i in ends)
         or not any(removed | set(ends) <= set(r) for r in original.GetRingInfo().AtomRings())
     ):
-        raise ValueError("请选择同一环内连续、无支化的连接段，并锁定两侧不同的连接原子。")
+        raise InvalidInput("请选择同一环内连续、无支化的连接段，并锁定两侧不同的连接原子。")
     target = molecule(group["core"])
     sites = [a for a in target.GetAtoms() if not a.GetAtomicNum()]
     if len(sites) != 1 or not sites[0].IsInRing() or sites[0].GetDegree() != 2:
-        raise ValueError("环内变量须保留原来的两个连接端。")
+        raise InvalidInput("环内变量须保留原来的两个连接端。")
     ref = Chem.RWMol(original)
     for idx in sorted(removed, reverse=True):
         ref.RemoveAtom(idx)
@@ -68,11 +69,11 @@ def _bridge_pin(original, body, group, removed):
         ref.AddBond(remap(i), center, Chem.BondType.SINGLE)
     Chem.SanitizeMol(ref)
     if Chem.MolToSmiles(ref) != Chem.MolToSmiles(target):
-        raise ValueError("环的连接顺序已变化，请重新选取。")
+        raise InvalidInput("环的连接顺序已变化，请重新选取。")
     indices = [remap(i) for i in body.lock if i not in removed] + [center]
     match = target.GetSubstructMatch(ref, useChirality=True)
     if not match:
-        raise ValueError("无法追溯环内连接方向。")
+        raise InvalidInput("无法追溯环内连接方向。")
     return [structure_locks.validate(dict(group, atoms=[match[i] for i in indices]), group)]
 
 
@@ -81,7 +82,7 @@ def _pin(original, body, positions, group):
         return []
     changing = set(body.lock) & positions
     if changing - set(body.flexible):
-        raise ValueError("X 位与完全锁定的原子冲突。原锁定已保留，可单独指定允许变化的位置。")
+        raise InvalidInput("X 位与完全锁定的原子冲突。原锁定已保留，可单独指定允许变化的位置。")
     # Project the approved X domains onto the *original* graph before testing
     # the induced subgraph. Off-lock atoms must not acquire silent exceptions.
     projected, choices = _mark(original, positions)
@@ -99,7 +100,7 @@ def _pin(original, body, positions, group):
 def _cut(mol, a, b):
     bond = mol.GetBondBetweenAtoms(a, b)
     if not bond or bond.IsInRing() or bond.GetBondType() != Chem.BondType.SINGLE:
-        raise ValueError("请点选非环单键。切分成环片段时请使用完整环系选区。")
+        raise InvalidInput("请点选非环单键。切分成环片段时请使用完整环系选区。")
     temp = Chem.RWMol(mol)
     temp.RemoveBond(a, b)
     return next(set(part) for part in Chem.GetMolFrags(temp) if a in part)
@@ -216,10 +217,10 @@ def _actions(mol, body, view, mols, maps):
     pick = set(body.selected)
     if body.operation != "suggest":
         if not pick:
-            raise ValueError("请先在基准结构上选取原子或键。")
+            raise InvalidInput("请先在基准结构上选取原子或键。")
         if body.operation == "cut":
             if len(body.selected) != 2:
-                raise ValueError("请先点一条切分键。")
+                raise InvalidInput("请先点一条切分键。")
             a, b = body.selected
             for left, right in ((a, b), (b, a)):
                 yield (
@@ -331,13 +332,13 @@ def run_trial(
     whole = set(range(mol.GetNumAtoms()))
     for indices in (body.lock, body.selected, body.flexible, body.bridge, body.omit):
         if not set(indices) <= whole or len(indices) != len(set(indices)):
-            raise ValueError("原子序号与基准图不符，请重新选择。")
+            raise InvalidInput("原子序号与基准图不符，请重新选择。")
     if not set(body.bridge) <= set(body.lock) or set(body.bridge) & set(body.flexible):
-        raise ValueError("环内可变链须在锁定范围内，且不能与 X 位重叠。")
+        raise InvalidInput("环内可变链须在锁定范围内，且不能与 X 位重叠。")
     if not set(body.flexible) <= set(body.lock):
-        raise ValueError("只允许在锁定选区内指定可变原子。")
+        raise InvalidInput("只允许在锁定选区内指定可变原子。")
     if any(atom.GetAtomMapNum() for atom in mol.GetAtoms()):
-        raise ValueError("输入含有原子映射标记，请在画布中核对后再试算。")
+        raise InvalidInput("输入含有原子映射标记，请在画布中核对后再试算。")
     constraints = constraints or {}
     protected = set(constraints.get("protected", []))
     history = constraints.get("history", {})
@@ -373,7 +374,7 @@ def run_trial(
             and set(body.selected) - keep
             and not allowed_path
         ):
-            raise ValueError("将移除本次手选的原子。请核对边界建议后再试算。")
+            raise InvalidInput("将移除本次手选的原子。请核对边界建议后再试算。")
         signature = encode(group)
         if signature in seen:
             return
@@ -424,7 +425,7 @@ def run_trial(
             option["seed"] = sorted(keep)
             option["moves"] = [dict(kind=k, atom=i) for k, i in sorted(moves)]
             if option["lost"] or option["lost_baseline"] or not option["gained"]:
-                raise ValueError("未在保留原有匹配和基准的同时增加唯一还原编号。")
+                raise InvalidInput("未在保留原有匹配和基准的同时增加唯一还原编号。")
         option["x_atoms"] = [i + 1 for i in sorted(positions)]
         option["boundary"] = [
             [b.GetBeginAtomIdx() + 1, b.GetEndAtomIdx() + 1]
@@ -468,7 +469,7 @@ def run_trial(
             break
         try:
             if set(body.lock) - keep and not (op in {"link", "length"} and whole - keep == set(body.bridge)):
-                raise ValueError("切口将移除已锁定的原子，原选区保持不变。")
+                raise InvalidInput("切口将移除已锁定的原子，原选区保持不变。")
             marked, domains = _mark(mol, positions)
             if keep == whole:
                 core = validated_formula_smiles(marked, len(domains))
@@ -578,12 +579,12 @@ def run_trial(
                 add(group, "refine", "继续试算 " + agent["next"], whole - kept | xs, xs, parent, kept)
             step = known or next((o for o in proposals if o["group"] == group), None)
             if not step:
-                raise ValueError("本轮动作未产生新的有效候选。")
+                raise InvalidInput("本轮动作未产生新的有效候选。")
             extra = set(step["matched"]) - set(parent["matched"])
             if not extra or set(parent["matched"]) - set(step["matched"]) or step["lost_baseline"]:
                 if not known:
                     proposals.pop()
-                raise ValueError("未能在保留已有还原编号的同时增加覆盖，保留前一步。")
+                raise InvalidInput("未能在保留已有还原编号的同时增加覆盖，保留前一步。")
             trace.append(
                 dict(
                     turn=turn + 1,

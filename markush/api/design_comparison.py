@@ -1,4 +1,5 @@
 """HTTP access, draft constraints and freshness checks for representative design."""
+from markush.errors import InvalidInput
 from contextlib import nullcontext
 
 from fastapi import Depends, HTTPException, Request
@@ -14,8 +15,7 @@ from .formulas.previews import preview_user
 
 
 class Selection(AlignmentInput):
-    # Preserve the published OpenAPI component name after the module move.
-    __module__ = "markush.workspace_compare"
+    pass
 
 
 # Keep isinstance(body, Selection) for HTTP callers without teaching jobs about routes.
@@ -63,7 +63,7 @@ def install_compare(api, store, current, access, scoped):
     @api.get(base)
     def representatives(project: str, batch: str, count: int = 6, user=Depends(current)):
         if not 1 <= count <= 10:
-            raise ValueError("推荐数量为 1 到 10。")
+            raise InvalidInput("推荐数量为 1 到 10。")
         rows = source(project, batch, user)
         return {"points": recommend(rows, count), "agent": can_advise("representatives")}
 
@@ -75,7 +75,7 @@ def install_compare(api, store, current, access, scoped):
 
     @api.post(base+"/try")
     def preview(request: Request, project: str, batch: str, body: Experiment, user=Depends(preview_user(current))):
-        from markush.agents import ai_preview
+        from markush.infrastructure import ai_preview
         from markush.agents.model_policy import delivery_scope
         from markush.formulas.designs import proposals
         from markush.projects.access import live_user, stable_read

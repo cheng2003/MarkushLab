@@ -6,6 +6,7 @@ from rdkit import Chem
 from ...chemistry import LINKED_R_VALUE, atom_variable_count, core_site_labels, is_atom_variable, molecule
 from markush.revisions.mutations import term_key
 from markush.substituents.matching.ring_positions import equivalent_ring
+from markush.substituents.matching.direct_ports import direct_port
 from markush.substituents.matching.adjacent_rings import adjacent_pair, adjacent_ring, orientation_key, source_product
 
 
@@ -158,6 +159,9 @@ def source_ring(core, term, group, checked, identifier, *, expected=None, alignm
             # A third, ordinary R substituent stores the fragment itself.
             # A linked site stores its own R number before the equals sign.
             def assigned_to_site(a):
+                edge = product.GetBondBetweenAtoms(center, a.GetIdx())
+                if direct := direct_port(core, anchor, edge):
+                    return direct[0] == port["index"]
                 if not a.HasProp(ASSIGNMENT_TERM):
                     return False
                 value = a.GetProp(ASSIGNMENT_TERM)
@@ -311,13 +315,12 @@ def trial_rings(group, auto, families, records, *, trace=None):
                     raise ValueError("未能唯一定位相邻环的两个端点。")
             figures, _ = verified_closures(group, parts, key, row["key"])
         except (KeyError, IndexError, RuntimeError, ValueError) as error:
-            if not paired:
-                raise
             if trace:
                 trace.error(key, "trial_rings", error)
             if automatic:
+                kind = "相邻环" if paired else "共同成环"
                 failures[key] = dict(code="calculation_failed", options=[],
-                                     reason="未能核实相邻环的连接端或构型，请单独核对该编号。")
+                                     reason=f"未能核实{kind}的连接端或构型，请单独核对该编号。")
             else:
                 # Do not borrow another row's drawing for an unresolved option.
                 target[key] = dict.fromkeys(relevant)

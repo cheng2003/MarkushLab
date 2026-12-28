@@ -63,7 +63,9 @@ class _Signal:
 
 class Worker:
     def __init__(self, store):
+        from markush.infrastructure.projections import ProjectionCache
         self.store = store
+        self.fragment_books = ProjectionCache(entries=4)
         self.layering_gateway = None
         self.wake = _Signal()
         self.ocr_wake = _Signal()
@@ -166,7 +168,21 @@ class Worker:
             return job_documents.read_verified_ocr(
                 self.store, self.stop, row, payload, progress, authorized, recognize_pages
             )
-        return job_structures.local_job(kind, payload, progress, calculate)
+        output = job_structures.local_job(kind, payload, progress, calculate)
+        if isinstance(output, DrawingResult) and len(payload["records"]) >= 64:
+            # Keep optional cold preparation out of both the HTTP request and
+            # the publication transaction. A miss always uses the checked input.
+            from markush.infrastructure.serialization import fingerprint
+            from markush.substituents.fragments.choices import build_book
+            result = output.result
+            if any(len(g["sites"]) > 1 for g in result["_fragment_index"]["groups"]):
+                progress("准备完整片段及可选切口")
+                key = fingerprint(row["payload"] + ":" + encode(result))
+                try:
+                    self.fragment_books.read(row["project_id"], key, lambda: build_book(payload, result))
+                except (ValueError, RuntimeError, KeyError, IndexError, TypeError, OverflowError):
+                    logging.getLogger(__name__).warning("Fragment menu preparation failed, recomputing on demand")
+        return output
 
     def _still_running(self, db, row):
         return db.execute(

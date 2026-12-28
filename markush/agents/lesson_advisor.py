@@ -11,7 +11,7 @@ from markush.substituents.matching.cut_preferences import (
     lesson_clauses,
     covers_lesson,
 )
-from . import ai_preview
+from markush.infrastructure import ai_preview
 from .coordinator import Stopped, Task
 from .providers import workbuddy_sdk
 

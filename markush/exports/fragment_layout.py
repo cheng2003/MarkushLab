@@ -89,7 +89,7 @@ def append_fragments(doc, draw, selection):
     return manifest
 
 
-def definition_graphics(claims, columns, fragments):
+def definition_graphics(claims, columns, fragments, *, names=None):
     """Resolve only complete, audited series in one formula. Do not match names across claims."""
     from collections import Counter
     from markush.substituents.notation import _direction_note, short_divalent_name
@@ -98,6 +98,9 @@ def definition_graphics(claims, columns, fragments):
     from markush.substituents.review.proof import display_value
 
     links, extras = {}, []
+    def public(group):
+        return group if names is None else names[group]
+
     shown = display_columns(columns)
     figures = {f["label"]: f for f in claims["fragments"]}
     for i, block in enumerate(claims["body"]):
@@ -122,7 +125,7 @@ def definition_graphics(claims, columns, fragments):
             if (not expected or expected != observed or block["text"] != literal
                     or block.get("text_fragments") or block.get("scope_terms")):
                 continue
-            links[i] = f"在一些实施方案中，连接{sites}的基团与所连母核原子共同成环，见“{group} · {col['label']}”的完整环图。"
+            links[i] = f"在一些实施方案中，连接{sites}的基团与所连母核原子共同成环，见“{public(group)} · {col['label']}”的完整环图。"
             break
 
     linked = {key for item in fragments for key in item["keys"]}
@@ -136,7 +139,7 @@ def definition_graphics(claims, columns, fragments):
             short = display_value(v) or short_divalent_name(structure)
             if not (v.get("ring") or short):
                 continue
-            extras.append(dict(key=col["key"], group=col["group"], label=col["label"], id=v["id"],
+            extras.append(dict(key=col["key"], group=public(col["group"]), label=col["label"], id=v["id"],
                                ids=v["ids"], structure=structure, direction=v["direction"], name=short))
     return links, extras
 

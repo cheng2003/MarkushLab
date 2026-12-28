@@ -4,24 +4,9 @@ from functools import lru_cache
 
 from rdkit import Chem
 
-from markush.chemistry import (ATOM_VARIABLE, LINKED_R_VALUE, MAX_COMBINATIONS, MAX_ROWS, atom_variable_count,
+from markush.chem.keys import combo_key as combo_key, term_key as term_key
+from markush.chemistry import ( LINKED_R_VALUE, MAX_COMBINATIONS, MAX_ROWS, atom_variable_count,
                         chain_length_sites, decompose, draft_attachment_atoms, linked_r_layout, molecule, rebuild)
-
-
-@lru_cache(maxsize=4096)
-def term_key(term):
-    """Normalize traversal order, retaining the variable, orientation, stereochemistry and ports."""
-    if ATOM_VARIABLE.fullmatch(term):
-        return term
-    linked = LINKED_R_VALUE.fullmatch(term)
-    part = molecule(linked[2] if linked else term)
-    if part is None:
-        return term
-    return (linked[1] + "=" if linked else "") + Chem.MolToSmiles(part, isomericSmiles=True)
-
-
-def combo_key(parts):
-    return tuple(sorted(term_key(term) for term in parts))
 
 
 def remap_ports(parts, port_map):

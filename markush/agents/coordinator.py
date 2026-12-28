@@ -6,7 +6,7 @@ import logging
 from time import monotonic
 from types import MappingProxyType
 
-from . import ai_preview
+from markush.infrastructure import ai_preview
 from .model_policy import deadline_scope
 from .providers import workbuddy_sdk
 

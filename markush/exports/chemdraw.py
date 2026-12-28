@@ -365,10 +365,6 @@ class EditableFigures:
 
     def draw(self, doc, mol, width, height, inches, *, monochrome=False, x_sites=0, substituent=False,
              paragraph=None, legend="", description=""):
-        # Our binary CDX nickname encoding is ASCII. Keep the whole document
-        # on the image path rather than substituting a number or a fixed atom.
-        if any(not atom.GetAtomicNum() and not site_display_name(atom).isascii() for atom in mol.GetAtoms()):
-            raise ValueError("含中文变量名的通式请使用图片版 Word。")
         inline_fragment = substituent and paragraph is not None
         atom_pixels = [] if inline_fragment and not legend else None
         preview_png, px_w, px_h = checked_png(

@@ -1,3 +1,4 @@
+from markush.errors import InvalidInput
 import base64
 import io
 import re
@@ -6,7 +7,7 @@ from time import monotonic
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from markush.agents.providers import workbuddy_sdk
-from markush.agents.ai_preview import checkpoint, set_stage
+from markush.infrastructure.ai_preview import checkpoint, set_stage
 from markush.chemistry import atom_variable_positions, core_site_labels, draft_smiles_molecule, validated_formula_smiles
 
 
@@ -33,18 +34,18 @@ def _normalize_x_site_tokens(smiles, x_sites):
 def recognize_formula_image(data, x_sites):
     set_stage("local")
     if not data or len(data) > IMAGE_LIMIT:
-        raise ValueError("请选择一张不超过 8 MB 的 PNG 或 JPEG 图片。")
+        raise InvalidInput("请选择一张不超过 8 MB 的 PNG 或 JPEG 图片。")
     try:
         with Image.open(io.BytesIO(data), formats=("PNG", "JPEG")) as image:
             if image.width * image.height > 20_000_000 or getattr(image, "is_animated", False):
-                raise ValueError("请裁剪为一张清晰的静态通式图后重试。")
+                raise InvalidInput("请裁剪为一张清晰的静态通式图后重试。")
             image = ImageOps.exif_transpose(image).convert("RGBA")
             white = Image.new("RGBA", image.size, "white")
             white.alpha_composite(image)
             clean = white.convert("RGB")
             clean.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError):
-        raise ValueError("无法打开图片，请使用 PNG 或 JPEG 格式。") from None
+        raise InvalidInput("无法打开图片，请使用 PNG 或 JPEG 格式。") from None
     buffer = io.BytesIO()
     clean.save(buffer, format="PNG")
     prompt = (
@@ -71,13 +72,13 @@ def recognize_formula_image(data, x_sites):
         checkpoint()
         output = workbuddy_sdk.parse_json(result)
     except workbuddy_sdk.WorkBuddySDKError as exc:
-        raise ValueError(str(exc)) from exc
+        raise InvalidInput(str(exc)) from exc
     smiles = output.get("smiles") if isinstance(output, dict) else None
     if isinstance(smiles, str) and x_sites:
         smiles = _normalize_x_site_tokens(smiles, x_sites)
     mol = draft_smiles_molecule(smiles) if isinstance(smiles, str) else None
     if mol is None or not mol.GetNumAtoms():
-        raise ValueError("未识别出可编辑的通式。请裁剪到单个通式并使用清晰图片。")
+        raise InvalidInput("未识别出可编辑的通式。请裁剪到单个通式并使用清晰图片。")
     present_x = []
     missing_x = []
     if x_sites:
@@ -86,7 +87,7 @@ def recognize_formula_image(data, x_sites):
             number = atom.GetAtomMapNum()
             if atom.GetAtomicNum() and 1 <= number <= x_sites:
                 if number in seen:
-                    raise ValueError(f"识别结果中 X{number} 重复定义，请裁剪清晰原图重试。")
+                    raise InvalidInput(f"识别结果中 X{number} 重复定义，请裁剪清晰原图重试。")
                 seen[number] = atom
         present_x = [f"X{number}" for number in range(1, x_sites + 1) if number in seen]
         missing_x = [f"X{number}" for number in range(1, x_sites + 1) if number not in seen]

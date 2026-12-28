@@ -206,6 +206,10 @@ def execute(name, command, cwd, folder, timeout=900, *, listing=False):
     code = None
     with log.open("xb") as file, TemporaryDirectory(dir=folder, prefix="tmp-") as temp:
         env = dict(offline(), TEMP=temp, TMP=temp, TMPDIR=temp)
+        if name == "quality-delta":
+            # The isolated source archive has no .git directory. Only git
+            # rev-parse and git archive need a read-only path to the source repo.
+            env["MARKUSH_QUALITY_REPOSITORY"] = str(ROOT)
         if name == "browser":
             env["PLAYWRIGHT_JSON_OUTPUT_FILE"] = str(folder / "browser.json")
         with subprocess.Popen(
@@ -278,6 +282,8 @@ def commands(info, folder, workflow_cases):
                 PY, "-m", "scripts.check_" + check, option, folder / (check + ".json"),
                 *(["--extended"] if check == "contracts" else []),
             ]
+    if info.get("base"):
+        result["quality-delta"].extend(["--source-base", info["base"]])
     result["verify"] = [PY, "-m", "scripts.verify", "--quality", "--junitxml", folder / "verify.xml"]
     result["synthetic"] = pytest_command(folder, "synthetic", *CORE)
     result["browser"] = [

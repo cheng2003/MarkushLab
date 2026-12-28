@@ -358,6 +358,25 @@ def _bridge_signature(projected, labels):
         return tuple(sorted(result))
 
 
+def _bridge_rank(parts, labels):
+    """Compare attached groups at each interchangeable site, independent of dummy numbers."""
+    by_site = {}
+    for term in parts:
+        if is_atom_variable(term):
+            continue
+        fragment = molecule(term)
+        ends = [a for a in fragment.GetAtoms() if not a.GetAtomicNum()]
+        for end in ends:
+            site = end.GetAtomMapNum()
+            if site not in labels:
+                continue
+            rooted = Chem.Mol(fragment)
+            for a in ends:
+                rooted.GetAtomWithIdx(a.GetIdx()).SetAtomMapNum(1 if a.GetIdx() == end.GetIdx() else 2)
+            by_site[site] = (fragment.GetNumHeavyAtoms(), Chem.MolToSmiles(rooted, isomericSmiles=True))
+    return tuple(by_site[k] for k in labels), combo_key(parts)
+
+
 def _bridge_choices(group, row, item, maps, preserved):
     """Prefer complete isomeric cuts to a different landing needing input-only stereo.
 
@@ -404,7 +423,7 @@ def _bridge_choices(group, row, item, maps, preserved):
             or not {tuple(a) for a in item.get("alignments", ())} <= placements | inherited
             or (preserved and not any(combo_key(p) == preserved for c in cuts.values() for p in c))):
         return None
-    chosen = [min(c, key=lambda p: (combo_key(p) != preserved, combo_key(p))) for c in cuts.values()]
+    chosen = [min(c, key=lambda p: (combo_key(p) != preserved, _bridge_rank(p, labels))) for c in cuts.values()]
     if len(chosen) == len(opts) or not all(_projected(row, group, parts) for parts in chosen):
         return None
     return chosen, sorted(placements)

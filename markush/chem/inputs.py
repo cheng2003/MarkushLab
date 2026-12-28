@@ -1,4 +1,5 @@
 """Read molecule batches and preserve identifiers, duplicates and input errors."""
+from markush.errors import InvalidInput
 import csv
 import io
 from collections import Counter
@@ -33,30 +34,30 @@ def import_csv(data, *, retain_unspecified=False):
         smiles_columns = [key for key, normalized in headers if normalized == "smiles"]
         for name, columns in (("编号", id_columns), ("SMILES", smiles_columns)):
             if len(columns) > 1:
-                raise ValueError(f"CSV 表头有重复的{name}列，请保留一列。")
+                raise InvalidInput(f"CSV 表头有重复的{name}列，请保留一列。")
         if not id_columns or not smiles_columns:
-            raise ValueError("CSV 表头需包含 no.（或 id / 编号）和 SMILES。")
+            raise InvalidInput("CSV 表头需包含 no.（或 id / 编号）和 SMILES。")
         id_key, = id_columns
         smiles_key, = smiles_columns
         def rows():
             for row in reader:
                 if None in row:
-                    raise ValueError(f"第 {reader.line_num} 行存在多余列，请检查引号和分隔符。")
+                    raise InvalidInput(f"第 {reader.line_num} 行存在多余列，请检查引号和分隔符。")
                 yield reader.line_num, row.get(id_key) or "", row.get(smiles_key) or ""
 
         return validate_molecule_rows(rows(), source="CSV", retain_unspecified=retain_unspecified)
     except (UnicodeDecodeError, csv.Error) as exc:
-        raise ValueError("请使用 UTF-8 编码的标准 CSV。") from exc
+        raise InvalidInput("请使用 UTF-8 编码的标准 CSV。") from exc
 
 
 def validate_molecule_rows(rows, *, source, retain_unspecified):
     records = []
     for line, number, raw in rows:
         if len(records) >= MAX_ROWS:
-            raise ValueError(f"单批最多 {MAX_ROWS} 行。")
+            raise InvalidInput(f"单批最多 {MAX_ROWS} 行。")
         number, raw = number.strip(), raw.strip()
         if len(number) > 100 or len(raw) > 4000:
-            raise ValueError(f"第 {line} 行编号或结构超长。")
+            raise InvalidInput(f"第 {line} 行编号或结构超长。")
         mol = molecule(raw)
         problems = []
         if not number:
@@ -77,7 +78,7 @@ def validate_molecule_rows(rows, *, source, retain_unspecified):
         records.append({"id": number, "line": line, "raw": raw,
                         "key": identity(mol) if mol else None, "problems": problems})
     if not records:
-        raise ValueError(f"{source} 中没有分子。")
+        raise InvalidInput(f"{source} 中没有分子。")
     counts = Counter(row["id"] for row in records)
     for row in records:
         if counts[row["id"]] > 1:

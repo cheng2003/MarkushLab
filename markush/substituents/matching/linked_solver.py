@@ -3,7 +3,8 @@ from collections import defaultdict
 from contextlib import contextmanager
 from functools import lru_cache
 from rdkit import Chem, rdBase
-from markush.agents.ai_preview import checkpoint
+from markush.errors import InvalidInput
+from markush.infrastructure.ai_preview import checkpoint
 from markush.chem.term_semantics import CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain
 from markush.chemistry import atom_variable_count, molecule, rebuild, serialize_draft_mol, split_linked_r_values
 from .linked_topology import linked_r_chain, hydrogen_cut_pairs, isotope_hydrogen, split_fragments
@@ -14,7 +15,7 @@ def chain_sites(edges):
     return list(dict.fromkeys(site for edge in edges for site in (edge.near_site, edge.far_site)))
 
 
-class NonIndependentFragment(ValueError):
+class NonIndependentFragment(InvalidInput):
     """The requested port cannot be isolated as a single-ended fragment."""
 
 

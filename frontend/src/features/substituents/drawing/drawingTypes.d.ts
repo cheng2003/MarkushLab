@@ -9,7 +9,7 @@ export type Family = {
 }
 export type Plan = { id: string; options_by_id: Record<string, string> }
 export type Batch = { strategy: string; ids: string[] }
-export type FragmentPick = { fragment: string; cut: string; ids: string[] }
+export type FragmentPick = { fragment: string; cut: string; ids: string[]; replace_previous?: true }
 export type DrawingChoice = { family: string; option: string; ids: string[] }
 
 type SharedChoices = {
@@ -103,6 +103,7 @@ export type SourceRow = {
   line: number
   state: 'available' | 'protected' | 'excluded' | 'previous' | 'adopted' | 'review' | 'mapping' | 'rebuild'
   previous_cut?: string
+  reselectable?: boolean
   saved?: string
 }
 export type Cut = { id: string; options_by_id: Record<string, string[]> }

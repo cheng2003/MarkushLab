@@ -6,7 +6,7 @@ inverse assignment and approval to replace an existing decision are distinct.
 
 from collections import Counter
 
-from markush.agents.ai_preview import checkpoint
+from markush.infrastructure.ai_preview import checkpoint
 from .review import batch_review, compare_outcomes
 
 

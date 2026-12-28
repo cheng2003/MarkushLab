@@ -1,4 +1,5 @@
 """Read a single supplied formula, without starting a drawing or a scaffold job."""
+from markush.errors import InvalidInput
 from base64 import b64encode
 from collections import Counter
 from pathlib import Path
@@ -24,38 +25,38 @@ def _chemdraw(data, binary):
     labels = []
     if binary:
         if not data.startswith(b"VjCD0") or not Chem.HasChemDrawCDXSupport():
-            raise ValueError("当前环境无法解析该 CDX，请在 ChemDraw 中另存为 CDXML。")
+            raise InvalidInput("当前环境无法解析该 CDX，请在 ChemDraw 中另存为 CDXML。")
     else:
         try:
             tree = ElementTree.fromstring(data)
         except (ElementTree.ParseError, DefusedXmlException) as exc:
-            raise ValueError("CDXML 文件无效或含不支持的外部引用。") from exc
+            raise InvalidInput("CDXML 文件无效或含不支持的外部引用。") from exc
         if tree.tag != "CDXML" or len(tree.findall(".//fragment")) != 1:
-            raise ValueError("请在 ChemDraw 中展开缩写，只选择一个通式另存为 CDXML。")
+            raise InvalidInput("请在 ChemDraw 中展开缩写，只选择一个通式另存为 CDXML。")
         for node in tree.iter("n"):
             if node.get("NodeType") == "VariableAttachment":
-                raise ValueError(POSITION_IMPORT_HELP)
+                raise InvalidInput(POSITION_IMPORT_HELP)
             nickname = node.get("GenericNickname")
             if node.get("NodeType") in ("GenericNickname", "Nickname") or nickname:
                 label = nickname or "".join(node.itertext()).strip()
                 if not label:
-                    raise ValueError("CDXML 中有未命名的变量，请先标注。")
+                    raise InvalidInput("CDXML 中有未命名的变量，请先标注。")
                 labels.append(label.translate(SUPERSCRIPTS))
             elif node.get("NodeType", "Element") != "Element":
-                raise ValueError("含有无法核对的查询节点，请展开后再导入。")
+                raise InvalidInput("含有无法核对的查询节点，请展开后再导入。")
         if any(tree.find(".//"+tag) is not None for tag in ("bracketedgroup", "scheme", "objecttag")):
-            raise ValueError("文件含重复括号、反应或附加标记，请只导入单一明确的通式。")
+            raise InvalidInput("文件含重复括号、反应或附加标记，请只导入单一明确的通式。")
     try:
         with rdBase.BlockLogs():
             pieces = Chem.MolsFromCDXML(data)
     except (RuntimeError, ValueError, OverflowError) as exc:
-        raise ValueError("ChemDraw 结构无法解析，请检查原文件。") from exc
+        raise InvalidInput("ChemDraw 结构无法解析，请检查原文件。") from exc
     if len(pieces) != 1:
-        raise ValueError("请只选择一个完整的 ChemDraw 通式。")
+        raise InvalidInput("请只选择一个完整的 ChemDraw 通式。")
     mol = pieces[0]
     if not binary and (mol.GetNumBonds() != len(tree.findall(".//b")) or
                        mol.GetNumAtoms() != len(tree.findall(".//n"))):
-        raise ValueError("导入前后的原子或键数量不同，请检查缩写和连接端。")
+        raise InvalidInput("导入前后的原子或键数量不同，请检查缩写和连接端。")
     return mol, labels
 
 
@@ -71,15 +72,15 @@ def inspect_formula(filename, data, atom_choices=None):
         try:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
-            raise ValueError("无法读取文本，请选择 UTF-8 编码的文件。") from exc
+            raise InvalidInput("无法读取文本，请选择 UTF-8 编码的文件。") from exc
         if ext == ".mol":
             if text.count("M  END") != 1 or "$$$$" in text:
-                raise ValueError("请选择只包含一张结构的 MOL 文件。")
+                raise InvalidInput("请选择只包含一张结构的 MOL 文件。")
             mol = read_molfile_with_custom_labels(text)
             notes.append("MOL 可能只保存了连接端号。请核对原图的自定义名称、连接顺序和手性。")
         elif ext in (".smi", ".txt", ".smiles"):
             if len(text.strip().splitlines()) != 1:
-                raise ValueError("请只输入一行通式 SMILES。")
+                raise InvalidInput("请只输入一行通式 SMILES。")
             # Convert only a displayed variable suffix, never isotope or charge notation.
             text = re.sub(r"\[(?:R|L|X|Y|Z)[⁰¹²³⁴⁵⁶⁷⁸⁹ᵃᵇᶜ]+\]",
                           lambda m: m[0].translate(SUPERSCRIPTS), text)
@@ -87,16 +88,16 @@ def inspect_formula(filename, data, atom_choices=None):
         else:
             raise HTTPException(415, "支持 CDX、CDXML、MOL 和单行 SMILES。")
     if not mol or not mol.GetNumAtoms() or mol.GetNumAtoms() > 500:
-        raise ValueError("无法完整读取通式，请检查结构与变量。单张图最多 500 个原子。")
+        raise InvalidInput("无法完整读取通式，请检查结构与变量。单张图最多 500 个原子。")
     if any(b.HasProp("_MolFileBondEndPts") for b in mol.GetBonds()):
-        raise ValueError(POSITION_IMPORT_HELP)
+        raise InvalidInput(POSITION_IMPORT_HELP)
     if mol.GetStereoGroups() or Chem.GetMolSubstanceGroups(mol):
-        raise ValueError("含增强立体组或结构括号，暂不能无损解析，请在画布中核对。")
+        raise InvalidInput("含增强立体组或结构括号，暂不能无损解析，请在画布中核对。")
     if any(b.HasQuery() for b in mol.GetBonds()):
-        raise ValueError("暂不支持查询键，请在画布中明确连接关系。")
+        raise InvalidInput("暂不支持查询键，请在画布中明确连接关系。")
     if len(Chem.GetMolFrags(mol)) != 1:
         if ext not in (".smi", ".txt", ".smiles"):
-            raise ValueError("请只选择一张完整通式。分段骨架请用带连接端的单行 SMILES 输入。")
+            raise InvalidInput("请只选择一张完整通式。分段骨架请用带连接端的单行 SMILES 输入。")
         # validated_formula_smiles enforces the existing two-component R-port rule.
         notes.append("这是分段骨架。请核对两部分是否通过同组片段连接，不能将两张独立通式合并匹配。")
     used = {a.GetAtomMapNum() for a in mol.GetAtoms() if not a.GetAtomicNum() and a.GetAtomMapNum()}
@@ -108,7 +109,7 @@ def inspect_formula(filename, data, atom_choices=None):
     for atom in mol.GetAtoms():
         if atom.GetAtomicNum():
             if atom.HasQuery() or any(atom.HasProp(key) for key in ("molFileAlias", "atomLabel")):
-                raise ValueError("检测到无法确认为普通原子的标签，请在画布上指定变量。")
+                raise InvalidInput("检测到无法确认为普通原子的标签，请在画布上指定变量。")
             if atom.GetAtomMapNum() and not atom_choices:
                 ignored[atom.GetIdx()] = atom.GetAtomMapNum()
                 atom.SetAtomMapNum(0)
@@ -120,18 +121,18 @@ def inspect_formula(filename, data, atom_choices=None):
                 atom.SetAtomMapNum(int(match[1]))
                 used.add(int(match[1]))
         if atom.HasProp("molFileAlias") and not atom.HasProp("atomLabel"):
-            raise ValueError("MOL 中的变量别名未能保留，请检查标签后重新导入。")
+            raise InvalidInput("MOL 中的变量别名未能保留，请检查标签后重新导入。")
         label = custom_variable_label(atom)
         if atom.HasProp("atomLabel") and not label and atom.GetProp("atomLabel") not in ("*", "dummyLabel"):
-            raise ValueError("存在无法识别的变量标签，请改名后再载入。")
+            raise InvalidInput("存在无法识别的变量标签，请改名后再载入。")
         if not atom.GetAtomMapNum():
             if not label:
-                raise ValueError("存在未编号的连接端，请在原图中标注 R 位。")
+                raise InvalidInput("存在未编号的连接端，请在原图中标注 R 位。")
             atom.SetAtomMapNum(next(free))
         if label == f"R{atom.GetAtomMapNum()}":
             atom.ClearProp("atomLabel")
         elif re.fullmatch(r"R\d+", label):
-            raise ValueError("R 标签与连接端编号冲突，请检查原图。")
+            raise InvalidInput("R 标签与连接端编号冲突，请检查原图。")
     if ignored:
         notes.append(f"检测到 {len(ignored)} 个普通原子映射号，尚未设为 X 位。若这些位置可变，请填写 X 位取值后重新识别。")
     checked_atom_sites(mol, atom_choices)
@@ -141,12 +142,12 @@ def inspect_formula(filename, data, atom_choices=None):
     names = core_site_labels(parsed)
     if not names and not count:
         if ignored:
-            raise ValueError("只有普通原子映射号。若这些位置为 X，请在高级设置中填写取值后重新识别。")
-        raise ValueError("未识别出取代位。请检查原图中的标签，或在画布上添加 R 位。")
+            raise InvalidInput("只有普通原子映射号。若这些位置为 X，请在高级设置中填写取值后重新识别。")
+        raise InvalidInput("未识别出取代位。请检查原图中的标签，或在画布上添加 R 位。")
     if names != core_site_labels(mol) or (labels and Counter(labels) != Counter(names.values())):
-        raise ValueError("转换前后变量标签不一致，请核对原图后重试。")
+        raise InvalidInput("转换前后变量标签不一致，请核对原图后重试。")
     if Chem.MolToSmiles(mol, isomericSmiles=True) != Chem.MolToSmiles(parsed, isomericSmiles=True):
-        raise ValueError("通式在转换后发生连接或立体信息变化。请重新检查原图。")
+        raise InvalidInput("通式在转换后发生连接或立体信息变化。请重新检查原图。")
     linked = linked_r_layout(parsed)
     drawer = rdMolDraw2D.MolDraw2DSVG(680, 350)
     drawer.drawOptions().padding = .14

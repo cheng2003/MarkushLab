@@ -187,3 +187,9 @@ def test_browser_report_requires_expected_executed_case(tmp_path, monkeypatch, f
     else:
         with pytest.raises(ValueError):
             workflow.verify_evidence(tmp_path, info, report)
+
+def test_frontend_quality_uses_plan_base_only_on_candidate(tmp_path):
+    info = {"risk": "core", "base": "b" * 40, "steps": ["quality-base", "quality-delta"]}
+    steps = workflow.commands(info, tmp_path, ["tests/engineering/test_workflow_execution.py"])
+    assert steps["quality-delta"][-2:] == ["--source-base", info["base"]]
+    assert "--source-base" not in steps["quality-base"]

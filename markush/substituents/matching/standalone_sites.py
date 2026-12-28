@@ -77,8 +77,16 @@ def _prepare_core(core, layout=None):
 
     linked_sites = {}
     anchor_ports = defaultdict(list)
+    lengths = chain_length_sites(core)
+    hydrogen_roots = set()
     for network in networks:
         site, ports = network.root, network.attachments
+        # The whole path can vanish only at an explicitly optional chain.
+        # Its split and all repeat domains are still checked by expand().
+        if (len(ports) == 1 and network.graph.edges and ports[0]["bond_type"] == "SINGLE"
+                and all(lengths.get(int(edge.near_site[1:]), (1,))[0] == 0
+                        and edge.bond_type == "SINGLE" for edge in network.graph.edges)):
+            hydrogen_roots.add(site)
         entries = []
         for entry in ports:
             anchor = core_to_bare[entry["atom_index"]]
@@ -171,6 +179,7 @@ def _prepare_core(core, layout=None):
         "bare_bonds": bare_bonds,
         "components": components,
         "linked_sites": linked_sites,
+        "hydrogen_roots": hydrogen_roots,
         "ordinary_by_anchor": dict(ordinary_by_anchor),
         "ordinary_ports": tuple(ordinary_ports),
         "anchor_ports": dict(anchor_ports),
@@ -491,6 +500,8 @@ def _solve_placement(mol, row_key, verify, order, spec, deadline, budget, *, sea
     for site in site_names:
         ports = spec["linked_sites"][site]
         opts = []
+        if site in spec["hydrogen_roots"] and mol.GetAtomWithIdx(order[ports[0][0]]).GetTotalNumHs():
+            opts.append(("hydrogen", ports[0][1]))
         if len(ports) == 2 and ports[0][2] == "SINGLE" and ports[1][2] == "SINGLE":
             pair = _bond_key(ports[0][0], ports[1][0])
             for e_idx in extra_by_pair.get(pair, ()):
@@ -619,6 +630,10 @@ def _solve_placement(mol, row_key, verify, order, spec, deadline, budget, *, sea
                 for eb_idx, port_num, req_bt in bindings:
                     _, bond_idx, _, is_arom, _ = ext_bonds[eb_idx]
                     linked_cuts.append((bond_idx, port_num, req_bt, is_arom))
+            elif opt[0] == "hydrogen":
+                direct_ownership[site] = (frozenset(), frozenset())
+                for variant in direct_variants:
+                    variant.append(f"{site}=[H][*:{opt[1]}]")
             else:
                 _, _, bond_idx, bt_options, p1, p2 = opt
                 low, high = (p1, p2) if p1 < p2 else (p2, p1)
@@ -666,7 +681,11 @@ def _solve_placement(mol, row_key, verify, order, spec, deadline, budget, *, sea
             return
         site = site_names[s_idx]
         for opt in site_options[site]:
-            if opt[0] == "direct":
+            if opt[0] == "hydrogen":
+                assigned_sites[site] = opt
+                assign_sites(s_idx + 1)
+                del assigned_sites[site]
+            elif opt[0] == "direct":
                 e_idx = opt[1]
                 if e_idx in used_extra:
                     continue

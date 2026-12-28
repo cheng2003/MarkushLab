@@ -1,4 +1,5 @@
 """HTTP endpoints and shared entry points for the saved review and its exports."""
+from markush.errors import InvalidInput
 from base64 import b64encode
 from collections import defaultdict
 from copy import deepcopy
@@ -52,8 +53,6 @@ class Rename(Strict):
 
 class Selection(Strict):
     # FastAPI qualifies this name to distinguish it from the comparison Selection.
-    # Existing clients reference the original component key in the schema.
-    __module__ = "markush.workspace_review"
 
     digest: str = Field(min_length=1, max_length=100)
     variables: list[str] = Field(min_length=1, max_length=1000)
@@ -99,7 +98,7 @@ def install_review(api, edits, current, access, scoped, word_attachment):
         try:
             choices = TypeAdapter(Choices).validate_json(atom_choices) if atom_choices else None
         except ValidationError as exc:
-            raise ValueError("X 位取值格式无效，请逐一核对原子变量。") from exc
+            raise InvalidInput("X 位取值格式无效，请逐一核对原子变量。") from exc
         return inspect_formula(file.filename or "", file.file.read(1024 * 1024 + 1), choices)
 
     def read(project, revision, user):
@@ -248,7 +247,7 @@ def install_review(api, edits, current, access, scoped, word_attachment):
         core = molecule(group["core"]) if group else None
         original = core_site_labels(core).get(port) if core else None
         if not original or original == body.label:
-            raise ValueError("请选择当前通式的取代位并输入不同的新名称。")
+            raise InvalidInput("请选择当前通式的取代位并输入不同的新名称。")
         if body.label in occupied_names(group):
             suggestion = available_r(group)
             hint = f"新增独立位置时可在画布使用 {suggestion}。" if suggestion else ""
@@ -260,10 +259,10 @@ def install_review(api, edits, current, access, scoped, word_attachment):
                                "proposed": positions.get(original), "original": original}],
             })
         if group.get("sub_definitions") or any(CHAIN_LENGTH_LABEL.fullmatch(s) for s in (body.label, original)):
-            raise ValueError("本图带有嵌套定义或碳链限定，请在画布核对后调整。")
+            raise InvalidInput("本图带有嵌套定义或碳链限定，请在画布核对后调整。")
         if (not CUSTOM_VAR_LABEL.fullmatch(body.label)
                 or (re.fullmatch(r"R\d+", body.label) and body.label != body.slot)):
-            raise ValueError("请使用 Ra、L1、环A 等名称。重编号需在画布上调整对应端点。")
+            raise InvalidInput("请使用 Ra、L1、环A 等名称。重编号需在画布上调整对应端点。")
         node = next(a for a in core.GetAtoms() if not a.GetAtomicNum() and a.GetAtomMapNum() == port)
         node.SetProp("atomLabel", body.label)
         group["core"] = validated_formula_smiles(core, atom_variable_count(group))
@@ -276,7 +275,7 @@ def install_review(api, edits, current, access, scoped, word_attachment):
         result = calculate(records, draft, [], lambda _: None, alignment=edit_alignment(rules, draft, prior))
         impact = summarize_change(rules, draft, prior, result, len(records), force=True, records=records)
         if impact["lost"] or impact["gained"] or impact["scope_lost"]:
-            raise ValueError("改名后覆盖结果变化，请改用通式画布核对。")
+            raise InvalidInput("改名后覆盖结果变化，请改用通式画布核对。")
         owner = edits.commits.owner(project, revision, user, "changes")
         preview = edits.commits.put(owner, source, "revision.workspace_rename", {
             "strict": dict(summary=impact, rules=draft, outcome=result)})

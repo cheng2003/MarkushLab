@@ -231,6 +231,7 @@ def build_book(payload, trial):
     formula = payload["formula"]
     rows = {r["id"]: r for r in payload["records"] if not r["problems"]}
     families = {i: fam for fam in trial["families"] for i in fam["ids"]}
+    previous_batches = set(trial.get("previous_batch_ids", ()))
     items, unresolved = [], []
     # All cross-site choices for a given source use the same exact evidence.
     traces = {}
@@ -303,11 +304,18 @@ def build_book(payload, trial):
                 prior = {c["id"] for c, opt, _ in candidates if key in opt.get("suggested_ids", ())}
                 if len(prior) == 1:
                     source["previous_cut"] = next(iter(prior))
+                    history = payload.get("history", {}).get(key, {})
+                    # Only offer a deliberate replacement of a proven batch.
+                    # A multi-region tie must not discard an existing full choice.
+                    if (key in previous_batches and row.get("previous_choice") and history.get("batch_source")
+                            and not any(history.get(k) for k in ("manual_confirmation", "review_only", "origin_unverified"))
+                            and not deferred and len({c["id"] for c, _, _ in candidates}) == len(candidates) > 1):
+                        source["reselectable"] = True
             for candidate, opt, parts in candidates:
                 cut = cuts.setdefault(candidate["id"], dict(candidate, options_by_id={}, prior=0, sample=parts))
-                if source["state"] == "available":
+                if source["state"] == "available" or source.get("reselectable"):
                     cut["options_by_id"].setdefault(key, []).append(opt["key"])
-                elif key in opt.get("suggested_ids", ()):
+                if source["state"] == "previous" and key in opt.get("suggested_ids", ()):
                     cut["prior"] += 1
         return dict(id=f["id"], sites=group["sites"], labels=group["labels"], structure=f["structure"],
                     rows=sources, cuts=list(cuts.values()))
@@ -329,6 +337,8 @@ def build_book(payload, trial):
                 blocked[row["id"]] = row["state"]
     for item in items:
         for row in item["rows"]:
+            if row["id"] in blocked:
+                row.pop("reselectable", None)
             if row["state"] == "available" and row["id"] in blocked:
                 row["state"] = blocked[row["id"]]
         for cut in item["cuts"]:
@@ -374,6 +384,7 @@ def resolve(book, picks):
     """Intersect only existing full options. A remaining tie is not an assignment."""
     options = {(item["id"], cut["id"]): cut["options_by_id"]
                for item in book["fragments"] for cut in item["cuts"]}
+    previous = {row["id"] for item in book["fragments"] for row in item["rows"] if row.get("reselectable")}
     seen, possible = set(), {}
     for pick in picks:
         fragment, cut, ids = pick["fragment"], pick["cut"], pick["ids"]
@@ -381,6 +392,8 @@ def resolve(book, picks):
         if (not table or fragment in seen or not ids or len(set(ids)) != len(ids)
                 or not set(ids) <= table.keys()):
             raise Stage1Conflict("片段、切口或可用编号已变化，请重新核对。")
+        if not pick.get("replace_previous") and previous.intersection(ids):
+            raise Stage1Conflict("未确认改选上次批选的编号，请核对本次应用范围。")
         seen.add(fragment)
         for key in ids:
             overlap = set(table[key])
@@ -415,7 +428,7 @@ def validate(trial, body):
 
 
 def provenance(body, applied):
-    return [dict(fragment=p.fragment, cut=p.cut, ids=[k for k in p.ids if k in applied])
+    return [dict(p.model_dump(), ids=[k for k in p.ids if k in applied])
             for p in body.fragment_picks if any(k in applied for k in p.ids)]
 
 

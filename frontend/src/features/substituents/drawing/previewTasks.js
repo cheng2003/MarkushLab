@@ -42,7 +42,9 @@ export function resolveFragments(book, picks) {
     if(!cut||chosen.has(pick.fragment)||!Array.isArray(pick.ids)||!pick.ids.length||
        new Set(pick.ids).size!==pick.ids.length)return null
     chosen.set(pick.fragment,pick)
-    for(const id of pick.ids){
+    const previous = new Set(fragment?.rows?.filter((r) => r.reselectable).map((r) => r.id))
+    for (const id of pick.ids) {
+      if (previous.has(id) && pick.replace_previous !== true) return null
       const values=Object.hasOwn(cut.options_by_id,id)&&cut.options_by_id[id]
       if(!values||!values.length)return null
       const overlap=intersection(possible.get(id),values)
@@ -71,8 +73,36 @@ export function fragmentHolds({undo,excluded,individual,originCodes,choices,rese
   }
 }
 
-// A previous choice can be edited individually. Its batch eligibility is
-// still determined by the server, even after the user clears that choice.
+// The server exposes only verified old batches. The checkbox changes the
+// proposed scope, not the individual decisions or the saved result.
+/**
+ * @param {GalleryEntry[]} original
+ * @param {Drawing.Held} held
+ * @param {Drawing.FragmentModel} model
+ * @param {boolean} enabled
+ */
+export function replacementScope(original, held, model, enabled) {
+  /** @type {Set<string>} */
+  const available = new Set()
+  if (!original.some((item) => item.rows.some((row) => row.reselectable))) {
+    return { items: original, held, available }
+  }
+  const items = original.map((item) => ({
+    ...item,
+    rows: item.rows.map((row) => {
+      if (!row.reselectable || row.state !== 'previous') return row
+      if (!model.chosen.has(item.id) && !model.possible.has(row.id) && held(row.id) === 'previous') {
+        available.add(row.id)
+      }
+      if (!model.options.has(row.id) && !(enabled && available.has(row.id))) return row
+      return { ...row, state: /** @type {const} */ ('available'), saved: undefined, previous_cut: undefined }
+    }),
+  }))
+  /** @type {Drawing.Held} */
+  const remaining = (id) => (enabled && available.has(id) ? '' : held(id))
+  return { items, held: remaining, available }
+}
+
 /**
  * @param {Drawing.SourceRow} row
  * @param {Drawing.Held} held
@@ -138,8 +168,7 @@ export function joinGallery(book){
  * @param {SourceState} [state]
  */
 export function sourceCut(item,row,choices,state=row.state){
-  // The server maps the old cut, but does not expose batch options for
-  // previous rows. Never reuse that cut to illustrate a new decision.
+  // Never reuse a prior cut to illustrate a new individual decision.
   if(revisedSource(row,state))return null
   const original=(row.saved&&item.saved?.[row.saved])||item.cuts.find(c=>c.id===row.previous_cut)
   if(original)return original
@@ -165,7 +194,15 @@ export function replayable(book,picks,restored,held){
   if(!item)return null
   const cut=item.cuts.find(c=>c.id===restored.cut)
   if(!cut||!Array.isArray(restored.ids)||new Set(restored.ids).size!==restored.ids.length)return null
-  const allowed=new Set(item.rows.filter(r=>r.state==='available'&&!held(r.id)).map(r=>r.id))
+  const allowed = new Set(
+    item.rows
+      .filter(
+        (r) =>
+          (r.state === 'available' && !held(r.id)) ||
+          (restored.replace_previous && r.reselectable && held(r.id) === 'previous'),
+      )
+      .map((r) => r.id),
+  )
   const ids=restored.ids.filter(id=>allowed.has(id))
   const next={...restored,ids}
   return ids.length&&resolveFragments(book,[...picks,next])?next:null

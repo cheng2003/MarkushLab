@@ -78,7 +78,15 @@ export function Ideas({workspace,drawing,locked,onCanvasChange}){
   }
   return <>
     <button className="v2-plain id-open" title="恢复暂存画布或比较已保存的个人备选" onClick={show}><FolderOpen size={16}/>个人备选</button>
-    {open&&createPortal(<Modal wide title="个人备选" onClose={()=>setOpen(false)}>
+    {open&&createPortal(<Modal
+            wide
+            title="个人备选"
+            pending={undefined}
+            closeDisabled={updating}
+            onClose={() => {
+              if (!updating) setOpen(false)
+            }}
+          >
       <div className="id-library">
         <p>这里仅显示你在本批次暂存的画布和另存的方案。载入方案会重新匹配，不改动项目稿，也不沿用审核结果或 AI 授权。</p>
         <button className="text-button" disabled={updating} onClick={()=>setArchived(!archived)}>

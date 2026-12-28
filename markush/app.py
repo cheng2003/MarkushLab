@@ -7,12 +7,13 @@ import time
 from threading import Lock
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import contracts as c
+from .errors import InvalidInput
 from markush.agents.providers import workbuddy_sdk
 from markush.exports.chemdraw import cdxml
 from .linked_r_batch import chain_sites, linked_r_chain, linked_r_graph
@@ -72,7 +73,8 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
                 worker.shutdown()
                 workbuddy_sdk.close_idle()
 
-    api = FastAPI(title="MarkushLab", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    from .api.schema import WorkspaceAPI
+    api = WorkspaceAPI(title="MarkushLab", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     api.state.store = store
     api.state.worker = worker
     if local_preview:
@@ -138,9 +140,14 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
     async def stage1_conflict(_, exc):
         return JSONResponse({"detail": exc.detail}, 409)
 
-    @api.exception_handler(ValueError)
-    async def invalid_value(_, exc):
+    @api.exception_handler(InvalidInput)
+    async def invalid_input(_, exc):
         return JSONResponse({"detail": str(exc)}, 400)
+
+    @api.exception_handler(ValueError)
+    async def unexpected_value(_, exc):
+        # A malformed stored value or broken invariant is never client input.
+        return JSONResponse({"detail": "内部数据校验失败，请保留当前操作并联系管理员。"}, 500)
 
     @api.get("/api/health")
     def health():

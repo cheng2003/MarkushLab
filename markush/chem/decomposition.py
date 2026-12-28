@@ -1,4 +1,5 @@
 """Scaffold matching, variable chain lengths and verified row assignments."""
+from markush.errors import InvalidInput
 from collections import Counter, defaultdict
 from itertools import product
 from math import prod
@@ -136,11 +137,11 @@ def instantiate_chain_sites(core, chain_choices, layout):
 def decompose_chain_length_core(records, core_text, *, name="系列", selected_ids=None,
                                 x_sites=0, atom_choices=None, max_trials=64, collect_choices=False, join=rebuild, search=None):
     """Keep every verified allocation until the length search proves uniqueness."""
-    from markush.revisions.mutations import combo_key
+    from .keys import combo_key
 
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:
-        raise ValueError("无法解析候选骨架 SMILES。")
+        raise InvalidInput("无法解析候选骨架 SMILES。")
     chain_sites = chain_length_sites(core)
     if not chain_sites:
         return decompose(records, core_text, name=name, selected_ids=selected_ids,
@@ -203,7 +204,8 @@ def decompose_chain_length_core(records, core_text, *, name="系列", selected_i
         # A regular substituent may absorb part of a variable carbon chain.
         # Even for a single length site, a first match is not sufficient.
         try:
-            split = decompose(rows, serialize_draft_mol(concrete), name=name, collect_choices=True, join=join)
+            split = decompose(rows, serialize_draft_mol(concrete), name=name,
+                              collect_choices=True, join=join, search=search)
         except CandidateSearchLimit:
             incomplete.update(keys)
             break
@@ -282,7 +284,7 @@ _SINGLE_PORT_BLOCK = 32
 def decompose(records, core_text, name="系列", selected_ids=None, *, collect_choices=False, join=rebuild, search=None):
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:
-        raise ValueError("无法解析候选骨架 SMILES。请检查括号配对与键型，R 位可写作 [*:1]、[R1]、R1 或 *。")
+        raise InvalidInput("无法解析候选骨架 SMILES。请检查括号配对与键型，R 位可写作 [*:1]、[R1]、R1 或 *。")
     if chain_length_sites(core):
         return decompose_chain_length_core(records, serialize_draft_mol(core), name=name, selected_ids=selected_ids,
                                            collect_choices=collect_choices, join=join, search=search)
@@ -309,7 +311,7 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
         return decompose_linked_graph(records, core, graph, name, selected_ids, collect_choices=collect_choices, search=search)
     explicit = labels(core, core=True)
     if any(count != 1 for count in explicit.values()):
-        raise ValueError("同一 R 位不可重复。")
+        raise InvalidInput("同一 R 位不可重复。")
     rows = [row for row in records if not row["problems"] and
             (selected_ids is None or row["id"] in selected_ids)]
     options = rgd.RGroupDecompositionParameters()
@@ -359,7 +361,7 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
             if restore_ring:
                 orders = mol.GetSubstructMatches(ring_query, uniquify=False, useChirality=True, maxMatches=128)
             ranks = Chem.CanonicalRankAtoms(mol, breakTies=False)
-            matches = []
+            matches, cut_forms = [], {}
             for order in orders:
                 matched = set(order)
                 available = Counter((order[index], kind) for index, kind in site_indexes)
@@ -368,6 +370,14 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
                                  if bond.GetOtherAtomIdx(index) not in matched)
                 if not actual - available:
                     matches.append(order)
+                elif any(kind == Chem.BondType.AROMATIC for _, kind in actual):
+                    from markush.substituents.matching.aromatic_boundary import fused_boundary
+                    form = fused_boundary(mol, matched, actual, available)
+                    if form is not None:
+                        matches.append(order)
+                        cut_forms[order] = form
+            # A single, verified annulation still needs the explicit cut and rejoin below.
+            restore_ring = restore_ring or bool(cut_forms)
             distinct = {(frozenset(order), tuple(ranks[order[index]] for index, _ in site_indexes))
                         for order in matches}
             if not matches and len(orders) < 128:
@@ -380,11 +390,14 @@ def decompose(records, core_text, name="系列", selected_ids=None, *, collect_c
             # Matching ranks of individual anchors cannot prove that complete
             # numbered bridge pairings coincide. Compare the full set of cuts.
             compare_cuts = len(distinct) > 1 or repeated or (len(matches) > 1 and len(site_indexes) > 1)
-            fixed = (search and not restore_ring and len(distinct) == 1
+            # The ring query changes allowed bond orders, never the identity
+            # of a uniquely landed sibling anchor. reduce() still rejects
+            # ring, stereo and non-single cuts at the anchor itself.
+            fixed = (search and len(distinct) == 1
                      and len({tuple(m[i] for i, _ in site_indexes) for m in matches}) == 1)
-            if collect_choices and len(orders) < 128 and (compare_cuts or restore_ring):
+            if len(orders) < 128 and (restore_ring or (collect_choices and compare_cuts)):
                 from markush.substituents.matching.candidates import aligned_terms
-                choices = aligned_terms(core, mol, matches, site_indexes, key=row["id"],
+                choices = aligned_terms(core, mol, matches, site_indexes, key=row["id"], forms=cut_forms,
                                         search=search if fixed else None)
             limited = len(orders) >= 128 or choices is None
             factored = fixed and row["id"] in search.reduced

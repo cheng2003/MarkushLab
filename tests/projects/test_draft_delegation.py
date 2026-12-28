@@ -273,7 +273,9 @@ def test_last_write_failure_rolls_back_and_retry_never_renews_authority(case, mo
     check_pending(client, root, task)
     with monkeypatch.context() as patch:
         patch.setattr(storage._RevisionWriter, "record_action", fail_audit)
-        assert adopt(client, root, task).status_code == 400
+        response = adopt(client, root, task)
+        assert response.status_code == 500
+        assert "synthetic audit failure" not in response.text
     check_pending(client, root, task)
     good(adopt(client, root, task))
     check_saved(store, owner)

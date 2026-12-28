@@ -1,4 +1,5 @@
 """Draft atom labels, variable sites, serialization and validation."""
+from markush.errors import InvalidInput
 import re
 from collections import Counter
 from itertools import count
@@ -31,7 +32,7 @@ def checked_atom_sites(mol, choices):
     """Bind only explicitly declared X positions. R ports have a separate numbering space."""
     count = len(choices or {})
     if count > 12 or set(choices or {}) != {f"X{i}" for i in range(1, count + 1)}:
-        raise ValueError("请从 X1 开始连续设置原子变量，最多 12 个。")
+        raise InvalidInput("请从 X1 开始连续设置原子变量，最多 12 个。")
     mapped = {a.GetAtomMapNum() for a in mol.GetAtoms() if a.GetAtomicNum() and a.GetAtomMapNum()}
     if mapped != set(range(1, count + 1)):
         missing = sorted(set(range(1, count + 1)) - mapped)
@@ -39,7 +40,7 @@ def checked_atom_sites(mol, choices):
         detail = ((" 缺少位置 " + "、".join(f"X{i}" for i in missing)) if missing else "")
         if extra:
             detail += " 未定义的原子映射号 " + "、".join(map(str, extra[:12]))
-        raise ValueError("请为每个标记的骨架原子设置对应的 X 取值。" + detail)
+        raise InvalidInput("请为每个标记的骨架原子设置对应的 X 取值。" + detail)
     return atom_variable_positions(mol, count, atom_choices=choices)
 
 
@@ -47,24 +48,24 @@ def atom_variable_positions(core, count, *, atom_choices=None, drawing=False):
     if atom_choices is not None and (set(atom_choices) != {f"X{i}" for i in range(1, count+1)}
             or any(not values or len(set(values)) != len(values)
                    or any(value not in ELEMENT_VALUES for value in values) for values in atom_choices.values())):
-        raise ValueError("原子选项须逐一对应全部 X 位，且仅含已定义的元素取值。")
+        raise InvalidInput("原子选项须逐一对应全部 X 位，且仅含已定义的元素取值。")
     positions = {}
     for atom in core.GetAtoms():
         number = atom.GetAtomMapNum()
         if not atom.GetAtomicNum() or not 1 <= number <= count:
             continue
         if number in positions:
-            raise ValueError(f"X{number} 重复定义。")
+            raise InvalidInput(f"X{number} 重复定义。")
         if atom_choices is not None:
             allowed = {ELEMENT_VALUES[value] for value in atom_choices[f"X{number}"]}
             if atom.GetAtomicNum() not in allowed or atom.GetFormalCharge() or atom.GetIsotope():
-                raise ValueError(f"X{number} 的基准原子不符合已定义的元素选项。")
+                raise InvalidInput(f"X{number} 的基准原子不符合已定义的元素选项。")
         elif not drawing and (not x1_atom(atom) or atom.GetAtomicNum() != 6):
-            raise ValueError(f"X{number} 必须对应一个独立的芳环 CH 位置。")
+            raise InvalidInput(f"X{number} 必须对应一个独立的芳环 CH 位置。")
         positions[number] = atom
     for number in range(1, count + 1):
         if number not in positions:
-            raise ValueError(f"骨架缺少 X{number} 的 [cH:{number}] 芳环位置。")
+            raise InvalidInput(f"骨架缺少 X{number} 的 [cH:{number}] 芳环位置。")
     return positions
 
 
@@ -82,7 +83,7 @@ def validate_core_components(core):
     components = Chem.GetMolFrags(core)
     if len(components) > 2 or (len(components) == 2 and not all(
             any(core.GetAtomWithIdx(index).GetAtomicNum() == 0 for index in part) for part in components)):
-        raise ValueError("骨架须连续，或由两个各有 R 位的部分组成。两个部分须通过同组片段连接。")
+        raise InvalidInput("骨架须连续，或由两个各有 R 位的部分组成。两个部分须通过同组片段连接。")
 
 
 def labels(mol, core=False):
@@ -92,11 +93,11 @@ def labels(mol, core=False):
             continue
         site = atom.GetAtomMapNum()
         if site < 1:
-            raise ValueError("连接原子缺少 R 位编号，例如 R3 对应 [*:3]。")
+            raise InvalidInput("连接原子缺少 R 位编号，例如 R3 对应 [*:3]。")
         if atom.GetDegree() != 1:
-            raise ValueError(f"R{site} 的连接尚未定义为可回拼的片段。请明确变量的联合结构和接回位置。")
+            raise InvalidInput(f"R{site} 的连接尚未定义为可回拼的片段。请明确变量的联合结构和接回位置。")
         if core and atom.GetNeighbors()[0].GetAtomicNum() == 0:
-            raise ValueError(f"R{site} 直接连接另一个变量。请明确它们的联合结构及与骨架的连接位置。")
+            raise InvalidInput(f"R{site} 直接连接另一个变量。请明确它们的联合结构及与骨架的连接位置。")
         counts[site] += 1
     return counts
 
@@ -159,7 +160,7 @@ def custom_variable_label(atom):
         if CUSTOM_VAR_LABEL.fullmatch(raw):
             return raw
         if not raw.isascii():
-            raise ValueError("中文位点名只支持环A至环Z，请检查变量名。")
+            raise InvalidInput("中文位点名只支持环A至环Z，请检查变量名。")
     return ""
 
 
@@ -190,7 +191,7 @@ def _verify_drawn_connections(source, text, *, params=None):
     failure = "通式转换后无法还原原图，已暂停预览。请核对变量编号、连接端点和环内键型。"
     if (not parsed or parsed.GetNumAtoms() != source.GetNumAtoms()
             or parsed.GetNumBonds() != source.GetNumBonds() or len(order) != source.GetNumAtoms()):
-        raise ValueError(failure)
+        raise InvalidInput(failure)
 
     def signature(a):
         return (a.GetAtomicNum(), a.GetIsotope(), a.GetAtomMapNum(), a.GetFormalCharge(),
@@ -199,11 +200,11 @@ def _verify_drawn_connections(source, text, *, params=None):
     for after, before in enumerate(order):
         atom = source.GetAtomWithIdx(before)
         if signature(atom) != signature(parsed.GetAtomWithIdx(after)):
-            raise ValueError(failure)
+            raise InvalidInput(failure)
     for b in parsed.GetBonds():
         original = source.GetBondBetweenAtoms(order[b.GetBeginAtomIdx()], order[b.GetEndAtomIdx()])
         if not original or (original.GetBondType(), original.IsInRing()) != (b.GetBondType(), b.IsInRing()):
-            raise ValueError(failure)
+            raise InvalidInput(failure)
 
 
 def serialize_draft_mol(mol, *, verify_connections=False):
@@ -244,9 +245,9 @@ def read_molfile_with_custom_labels(molfile, *, original_isotopes=None, auto_num
     if "V3000" in molfile:
         logical = re.sub(r"-\r?\nM  V30 ", "", molfile)
         if re.search(r"^M  V30 .*\b(?:ENDPTS\s*=|ATTACH\s*=\s*ANY\b)", logical, re.M | re.I):
-            raise ValueError(POSITION_IMPORT_HELP)
+            raise InvalidInput(POSITION_IMPORT_HELP)
     if re.search(r"\bRGROUPS=\(\s*(?:[2-9]|[1-9]\d+)\s", molfile):
-        raise ValueError("同一个连接位置只能指定一个 R 编号。请把相连的变量画成不同的 R 位。")
+        raise InvalidInput("同一个连接位置只能指定一个 R 编号。请把相连的变量画成不同的 R 位。")
     lines = molfile.splitlines()
     header = next((index for index, line in enumerate(lines[:4]) if "V3000" in line or "V2000" in line), -1)
     if header < 0:
@@ -268,7 +269,7 @@ def read_molfile_with_custom_labels(molfile, *, original_isotopes=None, auto_num
         if in_atom_block and (match := V3000_ATOM_LINE.match(line)):
             prefix, idx_str, token, rest = match.groups()
             if not token.isascii() and not re.fullmatch(RING_LABEL, token.strip('"')):
-                raise ValueError("中文位点名只支持环A至环Z，请检查变量名。")
+                raise InvalidInput("中文位点名只支持环A至环Z，请检查变量名。")
             custom = None
             if token.startswith('"') and token.endswith('"'):
                 inner = token[1:-1].strip()
@@ -303,7 +304,7 @@ def read_molfile_with_custom_labels(molfile, *, original_isotopes=None, auto_num
                 atom.SetProp("atomLabel", alias)
         if atom.GetAtomicNum() == 0 and (r_label := Chem.GetAtomRLabel(atom)):
             if atom.GetAtomMapNum() not in (0, r_label):
-                raise ValueError("请保留原有的 R 位编号。")
+                raise InvalidInput("请保留原有的 R 位编号。")
             atom.SetAtomMapNum(r_label)
             if atom.GetIsotope() == r_label:
                 atom.SetIsotope(isotopes.get(r_label, 0))
@@ -342,7 +343,7 @@ def draft_smiles_molecule(text, *, auto_number=True):
     cleaned = text.strip().translate(FULLWIDTH_SMILES)
     smiles_part, separator, annotations = cleaned.partition("|")
     if separator and re.search(r"(?:^|,)\s*m:\d+:", annotations):
-        raise ValueError(POSITION_IMPORT_HELP)
+        raise InvalidInput(POSITION_IMPORT_HELP)
     smiles = re.sub(r"\s+", "", smiles_part)
     if not smiles:
         return None
@@ -383,7 +384,7 @@ def draft_smiles_molecule(text, *, auto_number=True):
             if atom.GetAtomicNum() == 0 and atom.GetAtomMapNum() in custom_tokens:
                 label = custom_tokens[atom.GetAtomMapNum()]
                 if atom.HasProp("atomLabel") and atom.GetProp("atomLabel").removeprefix("_") != label:
-                    raise ValueError("同一变量位置有两个不同的名称，请核对 SMILES 和附加标签。")
+                    raise InvalidInput("同一变量位置有两个不同的名称，请核对 SMILES 和附加标签。")
                 atom.SetAtomMapNum(0)
                 atom.SetProp("atomLabel", label)
 
@@ -400,12 +401,12 @@ def draft_smiles_molecule(text, *, auto_number=True):
         raw_label = atom.GetProp("atomLabel").strip()
         if atom.GetAtomicNum():
             if not raw_label.isascii():
-                raise ValueError("环变量名只能标在通式中的变量位置，不能替换真实元素。")
+                raise InvalidInput("环变量名只能标在通式中的变量位置，不能替换真实元素。")
             continue
         if match := re.fullmatch(r"_?R([1-9]\d*)", raw_label):
             number = int(match[1])
             if number > 2_147_483_647:
-                raise ValueError("R 位编号过大。")
+                raise InvalidInput("R 位编号过大。")
             if atom.GetAtomMapNum() == 0:
                 atom.SetAtomMapNum(number)
                 atom.ClearProp("atomLabel")
@@ -435,7 +436,7 @@ def normalize_markush_smiles(text):
     """Parse any supported Markush SMILES input into canonical mapped SMILES for RDKit operations."""
     mol = draft_smiles_molecule(text, auto_number=True)
     if mol is None or not mol.GetNumAtoms():
-        raise ValueError("无法解析通式 SMILES。请检查括号配对、环编号与键型；R 位可写作 [*:1]、[R1]、R1、* 或直接粘贴 ChemDraw SMILES。")
+        raise InvalidInput("无法解析通式 SMILES。请检查括号配对、环编号与键型；R 位可写作 [*:1]、[R1]、R1、* 或直接粘贴 ChemDraw SMILES。")
     return serialize_draft_mol(mol)
 
 
@@ -446,11 +447,11 @@ def draft_attachment_atoms(mol):
             continue
         site = atom.GetAtomMapNum()
         if site < 1:
-            raise ValueError("请给每个连接原子指定 R 位编号，例如 R3 对应 [*:3]。")
+            raise InvalidInput("请给每个连接原子指定 R 位编号，例如 R3 对应 [*:3]。")
         if site in sites:
-            raise ValueError(f"R{site} 重复出现。当前通式中每个 R 编号只能对应一个位置。")
+            raise InvalidInput(f"R{site} 重复出现。当前通式中每个 R 编号只能对应一个位置。")
         if not atom.GetDegree():
-            raise ValueError(f"R{site} 尚未连接到结构上。")
+            raise InvalidInput(f"R{site} 尚未连接到结构上。")
         sites[site] = atom
     return sites
 
@@ -461,16 +462,16 @@ def validate_draft_site_names(sites, x_sites=0):
     for atom in sites.values():
         name = site_display_name(atom)
         if name in reserved_x:
-            raise ValueError(f"变量 {name} 与通式中的原子变量 {name} 重复，请改用其他变量名（例如 X{x_sites + 1}、Y1、Ra）。")
+            raise InvalidInput(f"变量 {name} 与通式中的原子变量 {name} 重复，请改用其他变量名（例如 X{x_sites + 1}、Y1、Ra）。")
         if name in names:
-            raise ValueError(f"变量 {name} 重复出现。当前通式中每个变量名只能对应一个位置。")
+            raise InvalidInput(f"变量 {name} 重复出现。当前通式中每个变量名只能对应一个位置。")
         names.add(name)
 
 
 def draft_formula_molfile_to_smiles(molfile):
     mol = read_molfile_with_custom_labels(molfile)
     if mol is None:
-        raise ValueError("请绘制有效的通式，检查原子、连接键和变量位置。")
+        raise InvalidInput("请绘制有效的通式，检查原子、连接键和变量位置。")
     return validated_formula_smiles(mol)
 
 
@@ -479,5 +480,5 @@ def validated_formula_smiles(mol, x_sites=0):
     validate_draft_site_names(draft_attachment_atoms(mol), x_sites)
     smiles = serialize_draft_mol(mol, verify_connections=True)
     if len(smiles) > 4000:
-        raise ValueError("通式超出 SMILES 长度限制。")
+        raise InvalidInput("通式超出 SMILES 长度限制。")
     return smiles

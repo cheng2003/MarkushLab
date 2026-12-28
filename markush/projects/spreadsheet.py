@@ -1,5 +1,6 @@
 """Read molecule rows from an Excel workbook without executing formulas."""
 
+from markush.errors import InvalidInput
 import io
 import re
 from zipfile import BadZipFile, ZipFile
@@ -52,7 +53,7 @@ def sheet_columns(sheet):
         smiles_columns = [i for i, value in enumerate(headers) if value == "smiles"]
         if id_columns and smiles_columns:
             if len(id_columns) > 1 or len(smiles_columns) > 1:
-                raise ValueError(f"Excel 工作表「{sheet.title}」有重复的编号或 SMILES 列，请保留一列。")
+                raise InvalidInput(f"Excel 工作表「{sheet.title}」有重复的编号或 SMILES 列，请保留一列。")
             return line, id_columns[0], smiles_columns[0]
         break
     return None
@@ -61,11 +62,11 @@ def sheet_columns(sheet):
 def cell_text(cell, line, *, identifier=False):
     value = cell.value
     if cell.data_type == "f":
-        raise ValueError(f"Excel 第 {line} 行的编号或 SMILES 是公式，请将公式单元格粘贴为值后重试。")
+        raise InvalidInput(f"Excel 第 {line} 行的编号或 SMILES 是公式，请将公式单元格粘贴为值后重试。")
     if cell.data_type == "e":
-        raise ValueError(f"Excel 第 {line} 行的编号或 SMILES 是错误值，请核对单元格。")
+        raise InvalidInput(f"Excel 第 {line} 行的编号或 SMILES 是错误值，请核对单元格。")
     if identifier and cell.data_type == "d":
-        raise ValueError(f"Excel 第 {line} 行的编号是日期格式，请核对原编号并将该列设为文本。")
+        raise InvalidInput(f"Excel 第 {line} 行的编号是日期格式，请核对原编号并将该列设为文本。")
     if identifier and (type(value) is int or type(value) is float and value.is_integer()):
         value = int(value)
         zeros = re.fullmatch(r"0{2,100}", cell.number_format.split(";", 1)[0])
@@ -77,7 +78,7 @@ def import_xlsx(data, *, retain_unspecified=False):
     try:
         with ZipFile(io.BytesIO(data)) as archive:
             if sum(item.file_size for item in archive.infolist()) > MAX_EXPANDED_BYTES:
-                raise ValueError("Excel 展开后超过 64 MB，请精简文件后重试。")
+                raise InvalidInput("Excel 展开后超过 64 MB，请精简文件后重试。")
         workbook = load_workbook(io.BytesIO(data), read_only=True, keep_links=False)
         try:
             candidates = []
@@ -85,9 +86,9 @@ def import_xlsx(data, *, retain_unspecified=False):
                 if sheet.sheet_state == "visible" and (columns := sheet_columns(sheet)):
                     candidates.append((sheet, columns))
             if not candidates:
-                raise ValueError("Excel 可见工作表的首个非空行需包含编号（或 ID / No.）和 SMILES 列。")
+                raise InvalidInput("Excel 可见工作表的首个非空行需包含编号（或 ID / No.）和 SMILES 列。")
             if len(candidates) > 1:
-                raise ValueError("Excel 有多张工作表包含编号和 SMILES 列，请只保留要导入的工作表。")
+                raise InvalidInput("Excel 有多张工作表包含编号和 SMILES 列，请只保留要导入的工作表。")
             sheet, (header_line, id_column, smiles_column) = candidates[0]
             rows = sheet.iter_rows(min_row=header_line + 1, max_col=max(id_column, smiles_column) + 1)
             values = (
@@ -100,4 +101,4 @@ def import_xlsx(data, *, retain_unspecified=False):
             workbook.close()
     except (BadZipFile, InvalidFileException, OSError, EOFError, KeyError, IndexError,
             SyntaxError, DefusedXmlException) as exc:
-        raise ValueError("无法读取 Excel 文件，请用 Excel 另存为有效的 .xlsx 后重试。") from exc
+        raise InvalidInput("无法读取 Excel 文件，请用 Excel 另存为有效的 .xlsx 后重试。") from exc

@@ -1,5 +1,6 @@
 """Manual splitting of Stage 1 substituent fragments into hierarchical sub-R variables."""
 
+from markush.errors import InvalidInput
 from collections import defaultdict
 from functools import lru_cache
 from itertools import permutations, product
@@ -8,7 +9,7 @@ from time import monotonic
 
 from rdkit import Chem, rdBase
 
-from markush.agents.ai_preview import checkpoint
+from markush.infrastructure.ai_preview import checkpoint
 from markush.chem.branches import UPPER_PORT, canonical, normalized_fragment
 from markush.chemistry import (
     LINKED_R_VALUE,
@@ -67,7 +68,7 @@ def merge_split_sources(options, *, verify_ids=False):
     for fragment in fragments.values():
         ids = fragment["input_ids"]
         if verify_ids and len(ids) != len(set(ids)):
-            raise ValueError("同一片段的来源编号重复，请核对拆分定义。")
+            raise InvalidInput("同一片段的来源编号重复，请核对拆分定义。")
         fragment["input_ids"] = sorted(set(ids))
     return list(groups.values())
 
@@ -78,7 +79,7 @@ def _unique_values(options):
         values = _value_keys(option_values(option))
         for fragment in option["fragments"]:
             if seen.setdefault(term_key(fragment["smiles"]), values) != values:
-                raise ValueError("同一个完整片段对应了不同的子 R 位组合，请先核对拆分定义。")
+                raise InvalidInput("同一个完整片段对应了不同的子 R 位组合，请先核对拆分定义。")
 
 
 def _rewrite_sub_definition(definition, endpoint, transform_values, scaffold_override=None):
@@ -99,11 +100,11 @@ def _rewrite_sub_definition(definition, endpoint, transform_values, scaffold_ove
                 full = None
             ports = draft_attachment_atoms(full) if full is not None else {}
             if ports.keys() != {1} or ports[1].GetDegree() != 1:
-                raise ValueError("修改后的子 R 位结构无法拼成单一完整片段，请检查连接方向和键型。")
+                raise InvalidInput("修改后的子 R 位结构无法拼成单一完整片段，请检查连接方向和键型。")
             ports[1].SetAtomMapNum(endpoint)
             assembled = canonical(full)
             if len(assembled) > 4000:
-                raise ValueError("拼接后的完整片段超出 SMILES 长度限制。")
+                raise InvalidInput("拼接后的完整片段超出 SMILES 长度限制。")
         for fragment in option["fragments"]:
             old = fragment["smiles"]
             updated = assembled if changed else old
@@ -129,7 +130,7 @@ def replace_sub_definition_structure(group, definition, original, replacement):
     def propagate(current, transform, scaffold=None):
         identifier = current["id"]
         if identifier in pending:
-            raise ValueError("子变量定义存在循环，请核对父子关系。")
+            raise InvalidInput("子变量定义存在循环，请核对父子关系。")
         current = pending[identifier] = dict(current)
         parent_id = current.get("parent_id")
         if not parent_id:
@@ -138,7 +139,7 @@ def replace_sub_definition_structure(group, definition, original, replacement):
         index = current.get("parent_index")
         if (not parent or index is None or not 0 <= index < len(parent["variables"])
                 or parent["site"] != current["site"]):
-            raise ValueError("当前子变量的父定义或连接端点已失效，请刷新后核对。")
+            raise InvalidInput("当前子变量的父定义或连接端点已失效，请刷新后核对。")
         replacements = _rewrite_sub_definition(current, UPPER_PORT + index, transform, scaffold)
 
         by_key = {term_key(old): new for old, new in replacements.items()}
@@ -531,7 +532,7 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
             matches = [(index, sources) for index in range(len(parent["variables"]))
                        if source_alias((sources := sub_definition_sources(parent, index)), original_smiles)]
             if len(matches) != 1:
-                raise ValueError("请从父定义中的一个明确子变量取值继续拆分。")
+                raise InvalidInput("请从父定义中的一个明确子变量取值继续拆分。")
             (parent_index, site_frags), = matches
             site = parent["site"]
         else:
@@ -542,15 +543,15 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
                 other is not group and source_alias(site_fragments_in_group(other, site), original_smiles)
                 for other in rules["groups"]
             ):
-                raise ValueError("多个通式使用此片段，请指定要拆分的通式。")
+                raise InvalidInput("多个通式使用此片段，请指定要拆分的通式。")
             target_group = group
             break
     if target_group is None:
-        raise ValueError("当前基础草稿中未找到该片段所属的通式系列。")
+        raise InvalidInput("当前基础草稿中未找到该片段所属的通式系列。")
 
     all_at_site = [item for item in target_group.get("sub_definitions", ()) if item["site"] == site]
     if len(target_group.get("sub_definitions", ())) >= 40:
-        raise ValueError("当前通式已有 40 条子 R 位定义，请先核对已有拆分。")
+        raise InvalidInput("当前通式已有 40 条子 R 位定义，请先核对已有拆分。")
     existing = [item for item in all_at_site if item.get("parent_id") == parent_id
                 and item.get("parent_index") == parent_index]
     already_covered = {
@@ -560,7 +561,7 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
         for frag in opt["fragments"]
     }
     if term_key(original_smiles) in already_covered:
-        raise ValueError("该片段已被现有的子 R 位拆分覆盖，请先撤销对应拆分后再重新拆。")
+        raise InvalidInput("该片段已被现有的子 R 位拆分覆盖，请先撤销对应拆分后再重新拆。")
 
     offset = sum(len(item["variables"]) for item in all_at_site)
     # Ketcher numbers on a split template designate temporary outlets, not
@@ -585,7 +586,7 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
         if name in taken or default in taken:
             conflict = name if name in taken else default
             if conflict in changes:
-                raise ValueError(f"新位置的变量名 {conflict} 重复，请分别命名后再预览。")
+                raise InvalidInput(f"新位置的变量名 {conflict} 重复，请分别命名后再预览。")
             changes[conflict] = suggested
 
     template_mol = molecule(scaffold)
@@ -615,13 +616,13 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
         matched_fragments.append({"smiles": smiles, "values": list(branches), "input_ids": input_ids})
 
     if not matched_fragments:
-        raise ValueError("当前模板未能回拼匹配该位点的任何片段，请检查保留的骨架、立体构型或连接键型。")
+        raise InvalidInput("当前模板未能回拼匹配该位点的任何片段，请检查保留的骨架、立体构型或连接键型。")
     if not any(row["smiles"] == original_smiles for row in matched_fragments):
         if parent_id:
-            raise ValueError("所选取值未得到唯一的可回拼拆分，请核对骨架和子位点位置。")
-        raise ValueError("当前模板未能回拼匹配你正在编辑的原片段，请检查是否在原片段上改动了骨架原子或键型。")
+            raise InvalidInput("所选取值未得到唯一的可回拼拆分，请核对骨架和子位点位置。")
+        raise InvalidInput("当前模板未能回拼匹配你正在编辑的原片段，请检查是否在原片段上改动了骨架原子或键型。")
     if parent_id and not any(any(row["values"]) for row in matched_fragments if row["smiles"] == original_smiles):
-        raise ValueError("请从所选子变量取值中拆出实际片段。")
+        raise InvalidInput("请从所选子变量取值中拆出实际片段。")
 
     options = []
     for branches in sorted(grouped, key=lambda item: (any(item), tuple(b or "" for b in item))):
@@ -638,7 +639,7 @@ def preview_fragment_split(rules, original_smiles, template_input, *, replacemen
     variables = definition["variables"]
     proposed = {**target_group, "sub_definitions": [*target_group.get("sub_definitions", ()), definition]}
     if conflict := next(group_name_issues(proposed), None):
-        raise ValueError(conflict["reason"])
+        raise InvalidInput(conflict["reason"])
     site_name = parent["variables"][parent_index] if parent else core_site_labels(target_group["core"]).get(site, f"R{site}")
     per_variable_values = []
     for index, var_name in enumerate(variables):

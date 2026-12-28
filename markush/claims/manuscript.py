@@ -1,4 +1,5 @@
 """Revision-bound writing projections. Text edits never mutate chemical rules or assignments."""
+from markush.errors import InvalidInput
 import re
 import unicodedata
 from collections import Counter
@@ -278,7 +279,7 @@ def compose(view, revision, serial, saved):
 def check_text(block, text):
     value = (text or "").strip()
     if not value or any(ord(c) < 32 or 0xd800 <= ord(c) <= 0xdfff or ord(c) in (65534, 65535) for c in value):
-        raise ValueError("请输入单段文字，不可包含控制字符或换行。")
+        raise InvalidInput("请输入单段文字，不可包含控制字符或换行。")
     if block["section"] == "definition" and value != block["system"]:
         def anchors(raw):
             normal = unicodedata.normalize("NFKC", raw)
@@ -287,15 +288,15 @@ def check_text(block, text):
                                    r"排除|除外|以外|除去|不含有|非选自|不得选|≠", re.sub(r"\s+", "", normal))
             return positions, negatives
         if anchors(block["system"]) != anchors(value):
-            raise ValueError("变量引用或排除条件发生变化，请先在通式和变量定义中核对。")
+            raise InvalidInput("变量引用或排除条件发生变化，请先在通式和变量定义中核对。")
     if FRAGMENT.findall(block["system"]) != FRAGMENT.findall(value):
-        raise ValueError("结构图引用的名称、数量或顺序有变化。请保留片段标记，或返回取代基核对修改。")
+        raise InvalidInput("结构图引用的名称、数量或顺序有变化。请保留片段标记，或返回取代基核对修改。")
     guarded = sorted(set(filter(None, block["guarded"])), key=lambda name: (-len(name), name))
     if guarded:
         markers = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(map(re.escape, guarded)) + r")(?![A-Za-z0-9])")
         expected, actual = markers.findall(block["system"]), markers.findall(value)
         if (expected != actual if block["section"] == "definition" else not set(expected) <= set(actual)):
-            raise ValueError("变量或已列取值的名称、数量或顺序发生变化，请在取代基核对中修改对应结构。")
+            raise InvalidInput("变量或已列取值的名称、数量或顺序发生变化，请在取代基核对中修改对应结构。")
     return value
 
 
@@ -305,7 +306,7 @@ def adjusted(view, saved, body):
     if body.action == "discard" and any(o["key"] == body.key for o in view["orphans"]):
         del edits[body.key]
     elif not block:
-        raise ValueError("找不到当前段落，请重新读取。")
+        raise InvalidInput("找不到当前段落，请重新读取。")
     elif body.action == "reset":
         edits.pop(body.key, None)
     else:
@@ -314,7 +315,7 @@ def adjusted(view, saved, body):
         elif body.action == "write":
             value = body.text
         else:
-            raise ValueError("请选择有效的冲突处理方式。")
+            raise InvalidInput("请选择有效的冲突处理方式。")
         value = check_text(block, value)
         if value == block["system"]:
             edits.pop(body.key, None)
@@ -328,17 +329,17 @@ def selected_content(view, request):
     columns = [c for c in view["variables"] if c["key"] in keys]
     if (len(sections) != len(request.sections) or not sections <= set(SECTIONS)
             or len(keys) != len(request.variables) or len(keys) != len(columns)):
-        raise ValueError("导出范围包含重复或失效的选项。")
+        raise InvalidInput("导出范围包含重复或失效的选项。")
     if not columns and (sections & {"layers", "actual", "preferred", "maximum"} or
                         ("audit" in sections and view["variables"])):
-        raise ValueError("请勾选要导出的变量。")
+        raise InvalidInput("请勾选要导出的变量。")
     blocks = [b for b in view["blocks"] if b["section"] in sections and
               (b["section"] == "definition" or set(b["columns"]) <= keys)]
     if any("conflict" in b for b in blocks) or (blocks and view["orphans"]):
         raise HTTPException(409, "有尚未处理的人工段落，请先比较并选择保留方式。")
     for section in sections & {"layers", "preferred", "maximum", "definition"}:
         if not any(b["section"] == section for b in blocks):
-            raise ValueError("所选范围没有对应的正文内容，请调整选项。")
+            raise InvalidInput("所选范围没有对应的正文内容，请调整选项。")
     for block in blocks:
         if block.get("manual"):
             check_text(block, block["text"])
@@ -349,7 +350,7 @@ def selected_content(view, request):
 def advise(column, before_send):
     choices = column["additions"][:32]
     if not choices:
-        raise ValueError("这一位暂无规则库支持的扩展示例，可以自行调整范围段落。")
+        raise InvalidInput("这一位暂无规则库支持的扩展示例，可以自行调整范围段落。")
     if not can_advise("examples"):
         raise HTTPException(409, "模型服务未接入。可继续使用规则概括。")
     facts = dict(categories=column["categories"], candidates=dict(enumerate(choices)))
@@ -455,7 +456,7 @@ def install_manuscript(api, edits, current, access, scoped, word_attachment):
         view, _ = read(project, revision, user, body)
         column = next((c for c in view["variables"] if c["key"] == body.variable), None)
         if not column:
-            raise ValueError("请选择本稿的变量。")
+            raise InvalidInput("请选择本稿的变量。")
 
         def authorized():
             with store.connection() as db:

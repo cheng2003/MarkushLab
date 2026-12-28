@@ -4,6 +4,7 @@ Locks follow input IDs through regrouping, never a mutable group name or drawing
 index. Each child inherits its current parent, including restores. Every edit and
 approval must continue to satisfy the graph constraints at the write boundary.
 """
+from markush.errors import InvalidInput
 import json
 
 from rdkit import Chem
@@ -26,7 +27,7 @@ def for_revision(db, revision):
 def _marked(group):
     mol = molecule(group["core"])
     if mol is None:
-        raise ValueError("锁定的结构无法解析，请重新框选。")
+        raise InvalidInput("锁定的结构无法解析，请重新框选。")
     choices = group.get("atom_choices") or {}
     count = atom_variable_count(group)
     atom_variable_positions(mol, count, atom_choices=choices or None)
@@ -48,24 +49,24 @@ def _query(reference):
     mol = _marked(reference)
     keep = set(reference["atoms"])
     if not keep or len(keep) != len(reference["atoms"]) or not keep <= set(range(mol.GetNumAtoms())):
-        raise ValueError("请框选有效的骨架原子。")
+        raise InvalidInput("请框选有效的骨架原子。")
     if not any(mol.GetAtomWithIdx(i).GetAtomicNum() > 1 for i in keep):
-        raise ValueError("请把变量和连接它的骨架原子一起选中。")
+        raise InvalidInput("请把变量和连接它的骨架原子一起选中。")
     for i in keep:
         atom = mol.GetAtomWithIdx(i)
         if (atom.GetChiralTag() or not atom.GetAtomicNum()) and any(
                 n.GetIdx() not in keep for n in atom.GetNeighbors()):
-            raise ValueError("请一起框选立体中心或变量及其直接相邻的原子，以保留连接方向。")
+            raise InvalidInput("请一起框选立体中心或变量及其直接相邻的原子，以保留连接方向。")
     for bond in mol.GetBonds():
         ends = {bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()}
         if bond.GetStereo() and keep & ends and not (ends | set(bond.GetStereoAtoms())) <= keep:
-            raise ValueError("请一起框选立体双键和标明其构型的相邻原子。")
+            raise InvalidInput("请一起框选立体双键和标明其构型的相邻原子。")
     part = Chem.RWMol(mol)
     for i in sorted(set(range(mol.GetNumAtoms())) - keep, reverse=True):
         part.RemoveAtom(i)
     query = part.GetMol()
     if len(Chem.GetMolFrags(query)) != 1:
-        raise ValueError("请框选一段连通的结构。多个区域可以依次锁定。")
+        raise InvalidInput("请框选一段连通的结构。多个区域可以依次锁定。")
     return query
 
 
@@ -92,7 +93,7 @@ def validate(reference, formula):
     """A selection must already be unambiguous before it can become a constraint."""
     query = _query(reference)
     if _location(query, _marked(reference)) != sorted(reference["atoms"]):
-        raise ValueError("图中有多处相同片段。请扩大选区，包含一个能区分位置的连接点。")
+        raise InvalidInput("图中有多处相同片段。请扩大选区，包含一个能区分位置的连接点。")
     atoms = _location(query, _marked(formula))
     if not atoms:
         raise Stage1Conflict("当前通式改变了锁定的选区，或该位置已无法唯一确定。请保留选区或取消本次锁定。")
@@ -162,7 +163,7 @@ def _projection(group, core, indices, key):
         else:
             atom.SetAtomMapNum(0)
     if seen != roles.keys():
-        raise ValueError("无法追溯选区在原分子中的位置。")
+        raise InvalidInput("无法追溯选区在原分子中的位置。")
     return [Chem.MolToSmiles(Chem.RemoveHs(product), canonical=True, isomericSmiles=True),
             _selected_values(core, indices, group["assignments"][key])]
 

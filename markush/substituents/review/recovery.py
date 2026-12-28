@@ -62,12 +62,31 @@ def _token(*parts):
     return fingerprint(encode(parts))
 
 
+def _same_withdrawal(event, parent, previous, rules, unchanged):
+    """Require an uninterrupted chain of matching owners, drawing and restrictions."""
+    if (event["disposition"] != "undo" or not event.get("source") or not event.get("group")
+            or event.get("verified_through", event["revision"]) != parent
+            or event["group"] != event.get("edited_group") or event["group"] not in unchanged
+            or len(event.get("previous") or ()) != 1 or event["previous"][0]["name"] != event["group"]):
+        return False
+    # Check each edge, including revisions which only changed claim text.
+    # A missing or changed context must leave verified_through behind.
+    for field in ("batch_id", "scope", "claims", "write_combination_limits"):
+        if previous.get(field) is None or previous[field] != rules.get(field):
+            return False
+    key = event["id"]
+    return (event["retained"] == _owners(previous, key) == _owners(rules, key)
+            and all(owner["name"] in unchanged for owner in event["retained"]))
+
+
 def carry(db, project, revision, rules, outcome, source, action, change):
     """Called inside save_revision. Do not infer an operation time from a later edit."""
     batch = rules["batch_id"]
     parent = source or rules["parent_id"]
     state = _payload(db, project, batch, parent)
-    summary = (outcome or {}).get("drawing_summary", {})
+    # Decision-only revisions share the previous calculation. Its drawing
+    # summary describes an earlier action, never another withdrawal.
+    summary = {} if action.startswith(("assignment.", "structure.")) else (outcome or {}).get("drawing_summary", {})
     if not (state or summary or change or action == "revision.workspace_organize"):
         return {}
     history = history_for(db, revision)
@@ -84,8 +103,14 @@ def carry(db, project, revision, rules, outcome, source, action, change):
         # display name cannot reconnect an exception to another scaffold.
         old, new = ({g["name"]: g for g in data["groups"]} for data in (previous, rules))
         paired = {g["name"]: name for name, g in pair_groups(old, new).items()}
+        unchanged = {name for name in old.keys() & new.keys()
+                     if paired.get(name) == name and
+                     {k: v for k, v in old[name].items() if k != "assignments"} ==
+                     {k: v for k, v in new[name].items() if k != "assignments"}}
         for e in events:
             e["edited_group"] = paired.get(e.get("edited_group", e["group"]))
+            if not source and _same_withdrawal(e, parent, previous, rules, unchanged):
+                e["verified_through"] = revision
     if action == "revision.workspace_organize":
         keep = {g["name"] for g in rules["groups"]}
         for index, g in enumerate(previous["groups"]):
@@ -163,8 +188,8 @@ def evidence(db, project, revision, rules, records, history=None):
         # revision, and only its own recorded parent, may bring it back.
         e["bring_back"] = bool(e["disposition"] == "undo" and e["revision"] == revision
                                and e.get("source") and e["group"] and e["group"] not in signatures and not targets)
-        e["same"] = e["bring_back"] or bool(e["target"] and signatures[e["target"]] == e["formula"]
-                                          and e["revision"] == revision)
+        current = e.pop("verified_through", e["revision"]) == revision
+        e["same"] = e["bring_back"] or bool(current and e["target"] and signatures[e["target"]] == e["formula"])
     return dict(exceptions=sorted(events, key=lambda e: e["line"]), removed_formulas=state.get("removed", []))
 
 

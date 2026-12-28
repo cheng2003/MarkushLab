@@ -106,16 +106,34 @@ class PortSearch:
             other = exchange_targets(group, prior, include_closures=True).get(tuple(self.keep_pair))
             if other:
                 targets.add(other)
+        from markush.linked_r_batch import chain_sites, linked_r_chain, verified_cut
+        from markush.chemistry import rebuild
+        from .candidates import inner_recuts
+
         missing = targets.difference(candidates)
+        if not missing:
+            return
+        edges = linked_r_chain(molecule(group["core"]))
         for target in sorted(missing):
             ordinary = combo_key(split_linked_r_values(target)[1])
-            source = next((parts for parts in candidates.values()
-                           if combo_key(split_linked_r_values(parts)[1]) == ordinary), None)
-            if source:
-                for option in reviewed_cuts(group, source, row["key"], trace=self.trace, key=key, stage="candidates"):
-                    if combo_key(option) == target:
-                        yield option
+            sources = [parts for parts in candidates.values()
+                       if combo_key(split_linked_r_values(parts)[1]) == ordinary]
+            for source in sources:
+                # Each prefix can produce a distinct legitimate direct inner
+                # link. The two-site terminal recipe cannot reproduce it.
+                try:
+                    options = (inner_recuts(source, edges, chain_sites(edges)) if len(edges) > 1
+                               else reviewed_cuts(group, source, row["key"], trace=self.trace,
+                                                  key=key, stage="candidates"))
+                    match = next((v for v in options if combo_key(v) == target), None)
+                    if match and verified_cut(group, match, row["key"], rebuild):
+                        yield match
                         break
+                except (ValueError, RuntimeError) as error:
+                    if self.trace:
+                        self.trace.error(key, "recover", error, stage="candidates")
+                    # A failed proof must not substitute another current cut.
+                    break
 
     def check(self, group, row, options):
         """A locally ordered branch still needs complete, row-specific projection."""
@@ -150,6 +168,10 @@ def port_search(group, *, protected=(), preferred=None, trace=None, keep_pair=()
     saved = dict(preferred or {})
     if isinstance(protected, dict):
         for key, item in protected.items():
+            # Exclusion is a decision about application, not a requested
+            # ordering of equivalent arms. Preserve it in resolve_choices.
+            if item and item.get("excluded") and not item.get("chosen") and key not in saved:
+                blocked.discard(key)
             if item and item.get("chosen") and not item.get("excluded"):
                 saved[key] = item["chosen"]
                 blocked.discard(key)

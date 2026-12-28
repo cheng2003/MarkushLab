@@ -1,3 +1,4 @@
+import { initialRecoverySelection, recoverySelection } from './recoverySelection'
 import React,{useState} from 'react'
 import {api} from '../../../services/api'
 import {atomList} from './reviewReason'
@@ -108,12 +109,13 @@ export function ExceptionNote({item}){
 
 export function Recovery({workspace,events,onClose}){
   const [plan,setPlan]=useState(null)
-  const [picked,setPicked]=useState(()=>new Set(events.length===1?[events[0].token]:[]))
+  const [picked, setPicked] = useState(() => initialRecoverySelection(events))
   const {preview,save,busy,error,cancel}=useReviewChange(workspace,onClose,plan?.preview_id)
   const path=workspace.root+'/revisions/'+workspace.state.version.revision.id+'/workspace/assignments/recover'
   const rows=new Map(workspace.state.batch.records.map(r=>[r.line,r]))
   const [query,setQuery]=useState('')
   const listed=events.filter(e=>!query.trim()||e.id===query.trim())
+  const bulk = recoverySelection(events, listed, picked)
   const hidden=events.filter(e=>picked.has(e.token)&&!listed.includes(e))
   const duplicate=new Set(events.filter(e=>picked.has(e.token)).map(e=>e.line)).size!==picked.size
   return <Modal title="取消排除与恢复拆分示例" pending={!!busy} onClose={cancel} wide>
@@ -124,10 +126,21 @@ export function Recovery({workspace,events,onClose}){
       {!plan?<><div className="ws-buttons">
         {events.length>1&&<input type="search" aria-label="筛选恢复编号" placeholder="精确查恢复编号"
           value={query} disabled={!!busy} onChange={e=>setQuery(e.target.value)}/>}
-        <button className="text-button" disabled={!!busy||!listed.length} onClick={()=>setPicked(new Set(listed.map(e=>e.token)))}>全选当前列表</button>
+              <button
+                className="text-button"
+                disabled={!!busy || !bulk.tokens.size}
+                onClick={() => setPicked(bulk.tokens)}
+              >
+                {bulk.conflicts ? '全选无冲突行' : '全选当前列表'}
+              </button>
         <button className="text-button" disabled={!!busy} onClick={()=>setPicked(new Set())}>清空选择</button>
         <span>已选 {picked.size} / {events.length} 条</span></div>
         {hidden.length>0&&<p className="v2-warn">本次还选中了筛选外的 {hidden.length} 条 · {hidden.map(e=>e.id).join('、')}</p>}
+            {bulk.conflicts > 0 && (
+              <p className="v2-warn">
+                有 {bulk.conflicts} 行对应多张通式，请逐行选一张。全选会保留已单选的通式。
+              </p>
+            )}
         {!listed.length&&<p>没有符合编号的记录。</p>}
         <div className="ws-recovery-list">{listed.map(e=>{
           const row=rows.get(e.line)

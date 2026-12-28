@@ -1,4 +1,5 @@
 """Validate attachment ports and parse linked substituent values."""
+from markush.errors import InvalidInput
 from collections import defaultdict
 from itertools import count
 from .term_semantics import vacant_endpoint
@@ -24,7 +25,7 @@ def cut_form(core):
     try:
         Chem.Kekulize(explicit, clearAromaticFlags=True)
     except (ValueError, RuntimeError) as exc:
-        raise ValueError("无法为环内变量确定单、双键，请检查环内键型及杂原子。") from exc
+        raise InvalidInput("无法为环内变量确定单、双键，请检查环内键型及杂原子。") from exc
     return explicit
 
 
@@ -36,7 +37,7 @@ def linked_r_layout(core):
         return {}
     draft_attachment_atoms(core)
     if not any(atom.GetAtomicNum() for atom in core.GetAtoms()):
-        raise ValueError("相连 R 位的通式须包含接回的骨架原子。")
+        raise InvalidInput("相连 R 位的通式须包含接回的骨架原子。")
     core = cut_form(core)
     reserved = {atom.GetAtomMapNum() for atom in core.GetAtoms()}
     unused = (number for number in count(1) if number not in reserved)
@@ -182,7 +183,7 @@ def validate_draft_structure(original, replacement, *, core=False, x_sites=0, at
     else:
         after = draft_smiles_molecule(replacement, auto_number=core)
     if not before or not after or not after.GetNumAtoms():
-        raise ValueError("请绘制有效的结构。")
+        raise InvalidInput("请绘制有效的结构。")
     effective_x_sites = x_sites
     if core:
         validate_core_components(after)
@@ -191,19 +192,19 @@ def validate_draft_structure(original, replacement, *, core=False, x_sites=0, at
             effective_x_sites = 0
         elif sorted(mapped) != list(range(1, x_sites + 1)):
             if allow_drop_x and x_sites:
-                raise ValueError("请保留全部原有骨架 X 位，或清除全部 X 标记以改用普通通式。")
-            raise ValueError("请保留原有的 X 位编号。")
+                raise InvalidInput("请保留全部原有骨架 X 位，或清除全部 X 标记以改用普通通式。")
+            raise InvalidInput("请保留原有的 X 位编号。")
         if effective_x_sites:
             atom_variable_positions(after, effective_x_sites, atom_choices=atom_choices)
     elif len(Chem.GetMolFrags(after)) != 1:
-        raise ValueError("取代基须为一个连续的片段。")
+        raise InvalidInput("取代基须为一个连续的片段。")
     sites = draft_attachment_atoms(before)
     updated_sites = draft_attachment_atoms(after)
     if not core and not sites:
-        raise ValueError("取代基缺少与原通式连接的 R 位。")
+        raise InvalidInput("取代基缺少与原通式连接的 R 位。")
     if not core and (missing := sites.keys() - updated_sites.keys()):
         names = "、".join(f"R{site}" for site in sorted(missing))
-        raise ValueError(f"修改后的结构必须保留原有的连接端点编号。当前缺少 {names}。")
+        raise InvalidInput(f"修改后的结构必须保留原有的连接端点编号。当前缺少 {names}。")
     if core:
         validate_draft_site_names(updated_sites, effective_x_sites)
     for site, atom in sites.items():
@@ -211,11 +212,11 @@ def validate_draft_structure(original, replacement, *, core=False, x_sites=0, at
             continue
         if not core and atom.GetDegree() == 1 and atom.GetBonds()[0].GetBondType() not in {
                 bond.GetBondType() for bond in updated_sites[site].GetBonds()}:
-            raise ValueError(f"请保留 {site_display_name(atom)} 原有连接端点的键型。")
+            raise InvalidInput(f"请保留 {site_display_name(atom)} 原有连接端点的键型。")
     edited = serialize_draft_mol(after) if core else Chem.MolToSmiles(after)
     if len(edited) > 4000:
-        raise ValueError("修改后的结构超出 SMILES 长度限制。")
+        raise InvalidInput("修改后的结构超出 SMILES 长度限制。")
     before_text = serialize_draft_mol(before) if core else Chem.MolToSmiles(before)
     if before_text == edited:
-        raise ValueError("修改前后是同一个结构。")
+        raise InvalidInput("修改前后是同一个结构。")
     return edited

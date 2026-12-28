@@ -4,7 +4,7 @@ import io
 import json
 import re
 import time
-from pathlib import Path
+from tests.support.offline_cases import historical_input
 from threading import Event
 
 import pytest
@@ -1043,7 +1043,7 @@ def test_consecutive_optional_linkers_preserve_chirality_and_reject_double_bond_
 
 def test_hzx_146_position_split_covers_all_146_in_one_click_and_rewrites_draft(tmp_path, monkeypatch):
     """On real datasets/HZX_146.csv, position-based splitting covers 146/146 with heterogeneous rings unified in 1 click."""
-    csv_path = Path(__file__).resolve().parents[2] / "datasets" / "HZX_146.csv"
+    csv_path = historical_input("HZX_146.csv")
     with csv_path.open(encoding="utf-8-sig") as handle:
         raw_rows = list(csv.DictReader(handle))
     assert len(raw_rows) == 146
@@ -1111,9 +1111,18 @@ def test_hzx_146_position_split_covers_all_146_in_one_click_and_rewrites_draft(t
         pending = good(client.post(pending_path + "/linked-r-splits", json={"group": "式 I"}))
         assert pending["preserved"] == 4 and pending["remaining"] == 142
         assert {key for row in pending["pending_groups"] for key in row["ids"]} == set(initial["missing_ids"])
-        assert {"after_unit_1", "before_last_unit"} <= {
-            row["id"] for row in pending["position_strategies"] if row["matching"] == 142
-        }
+        by_strategy = {r["id"]: r["matching"] for r in pending["position_strategies"]}
+        assert by_strategy["after_unit_1"] == by_strategy["after_first_ring"] == 142
+        # Exactly one equal-weight fork has two distinct distal cuts. It must
+        # remain undecided, while the proximal cut below stays unambiguous.
+        assert by_strategy["before_last_unit"] == 141
+        distal = good(client.post(pending_path + "/linked-r-splits", json={
+            "group": "式 I", "strategy": "before_last_unit",
+        }))
+        unresolved, = distal["pending"]
+        assert "等重" in unresolved["reason"]
+        assert unresolved["id"] not in distal["assignments"]
+        assert set(distal["assignments"]) | {unresolved["id"]} == set(initial["missing_ids"])
         selected = good(client.post(pending_path + "/linked-r-splits", json={
             "group": "式 I", "strategy": "after_unit_1",
         }))

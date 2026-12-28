@@ -1,31 +1,18 @@
-"""Stable entry point for the system draft and legacy claim helpers."""
-import sys
-from types import ModuleType
-
-from .claims import body as _body, fragment_sources as _sources
-from .exports import drafts as _implementation, figures as _figures
+"""Legacy draft entry point. Look up old overrides only at the supported call sites."""
 
 
-# The same public hooks drive the readback audit, Word images and ChemDraw previews.
-# Forward only these names, including restoration after a temporary replacement.
-_HOOK_OWNERS = {
-    "_draw_structure": _figures,
-    "claim_display_parts": _sources,
-    "claim_fragment_size_class": _sources,
-    "stage1_formula_content": _body,
-    "linked_formula_content": _body,
-    "site_definition_paragraphs": _body,
-    "combination_limit_content": _body,
-    "audit_formula_text": _body,
-}
+def resolve_hook(name, default):
+    # No imports of the renderer during a pure claim audit. A restored legacy
+    # alias must not shadow a replacement of the canonical dependency.
+    value = globals().get(name)
+    if value is None:
+        return default
+    from .exports import drafts
+    return default if value is getattr(drafts, name) else value
 
 
-class _LegacyDrafts(ModuleType):
-    def __setattr__(self, name, value):
-        if owner := _HOOK_OWNERS.get(name):
-            setattr(owner, name, value)
-        super().__setattr__(name, value)
-
-
-_implementation.__class__ = _LegacyDrafts
-sys.modules[__name__] = _implementation
+def __getattr__(name):
+    if name.startswith("__"):
+        raise AttributeError(name)
+    from .exports import drafts
+    return getattr(drafts, name)

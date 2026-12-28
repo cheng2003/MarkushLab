@@ -1,4 +1,5 @@
 """Public linked R API, model budgets, proposals and batch orchestration."""
+from markush.errors import InvalidInput
 from markush.substituents.matching import linked_solver
 import json
 from collections import Counter, defaultdict
@@ -8,7 +9,7 @@ from time import monotonic
 from typing import NamedTuple
 from rdkit import Chem, rdBase
 from markush.agents.model_policy import check_delivery, deepseek_key
-from markush.agents.ai_preview import checkpoint, set_stage
+from markush.infrastructure.ai_preview import checkpoint, set_stage
 from markush.revisions.mutations import apply_linked_edit, combo_key
 from markush.chem.term_semantics import CandidateSearchLimit, ChemicalExclusion, ReconstructionUncertain
 from .chemistry import (
@@ -375,7 +376,7 @@ def batch_split(group, records, retained_fragment=None):
         }
 
     if retained_fragment not in options:
-        raise ValueError("当前草稿没有这个拆法，请重新查找。")
+        raise InvalidInput("当前草稿没有这个拆法，请重新查找。")
     assignments = {}
     for identifier, (ordinary, candidates) in originals.items():
         possible = candidates.get(retained_fragment, ())
@@ -457,9 +458,9 @@ def classify_chain_cuts(group, records, edges, instruction="", *, progress=None,
             )
             parsed = workbuddy_sdk.parse_json(output)
         except workbuddy_sdk.WorkBuddySDKError as exc:
-            raise ValueError(str(exc)) from exc
+            raise InvalidInput(str(exc)) from exc
         if not isinstance(parsed, dict) or not isinstance(parsed.get("classes"), list):
-            raise ValueError("WorkBuddy 未返回可核对的类别，请重试。")
+            raise InvalidInput("WorkBuddy 未返回可核对的类别，请重试。")
         proposals = parsed["classes"]
 
     return verify_chain_families(group, records, edges, pending, submitted, proposals, progress=progress,
@@ -541,7 +542,7 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
     set_stage("local")
     workbuddy_sdk = _advice_sdk()
     if not workbuddy_sdk.available():
-        raise ValueError("当前工作台尚未配置 WorkBuddy，仍可在分组中选择切法。")
+        raise InvalidInput("当前工作台尚未配置 WorkBuddy，仍可在分组中选择切法。")
     max_rounds = max(1, min(int(max_rounds), 3))
     single_edge = len(edges) == 1
     if graph is not None:
@@ -696,17 +697,17 @@ def suggest_chain_cuts(group, records, edges, instruction="", *, exceptions=Fals
             parsed = workbuddy_sdk.parse_json(response)
         except workbuddy_sdk.WorkBuddySDKError as exc:
             if rounds_used == 1:
-                raise ValueError(str(exc)) from exc
+                raise InvalidInput(str(exc)) from exc
             break
         if not isinstance(parsed, dict):
             if rounds_used == 1:
-                raise ValueError("WorkBuddy 未返回可核对的候选编号，请重新生成建议。")
+                raise InvalidInput("WorkBuddy 未返回可核对的候选编号，请重新生成建议。")
             break
         selected = parsed.get("choices", {} if allow_new_rules and "rules" in parsed else None)
         rules = parsed.get("rules", {})
         if not isinstance(selected, dict) or not isinstance(rules, dict):
             if rounds_used == 1:
-                raise ValueError("WorkBuddy 未返回可核对的候选或位点，请重新生成建议。")
+                raise InvalidInput("WorkBuddy 未返回可核对的候选或位点，请重新生成建议。")
             break
         if isinstance(parsed.get("summary"), str) and parsed["summary"].strip():
             summary = parsed["summary"].strip()[:300]

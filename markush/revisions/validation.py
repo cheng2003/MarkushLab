@@ -1,4 +1,5 @@
 """Stage 1 review policy. A finite product-set match alone is not a release decision."""
+from markush.errors import InvalidInput
 from collections import defaultdict
 
 from rdkit import rdBase
@@ -328,10 +329,10 @@ def check_repair(before, after, identifiers):
     verified = set(before["verified_ids"])
     changed = set(identifiers)
     if not changed or verified & changed:
-        raise ValueError("建议包含已回拼的编号或未选中待修正编号，请刷新后核对。")
+        raise InvalidInput("建议包含已回拼的编号或未选中待修正编号，请刷新后核对。")
     if not (verified | changed).issubset(after["verified_ids"]):
         failed = sorted((verified | changed).difference(after["verified_ids"]))
-        raise ValueError("建议无法保持原有正确结果或未能修复所选编号。请核对编号 " + "、".join(failed[:8]) + "。")
+        raise InvalidInput("建议无法保持原有正确结果或未能修复所选编号。请核对编号 " + "、".join(failed[:8]) + "。")
 
     def key(item):
         return (item.get("id"), item.get("line"), item["group"], item["code"], tuple(item["sites"]))
@@ -340,10 +341,10 @@ def check_repair(before, after, identifiers):
     blocking = [item for item in after["validation"]["issues"]
                 if item.get("id") in changed or key(item) not in prior]
     if blocking:
-        raise ValueError("建议仍有变量分配或片段完整性问题。" + repair_issue_details(blocking))
+        raise InvalidInput("建议仍有变量分配或片段完整性问题。" + repair_issue_details(blocking))
     if any(issue not in before["claim_issues"] for issue in after["claim_issues"]):
-        raise ValueError("建议引入新的条款范围问题，请核对组合限定。")
+        raise InvalidInput("建议引入新的条款范围问题，请核对组合限定。")
     old_scope, new_scope = before["draft_scope"], after["draft_scope"]
     if (set(old_scope["covered_ids"]) - set(new_scope["covered_ids"])
             or changed.intersection(new_scope["missing_ids"])):
-        raise ValueError("建议导致成文范围漏掉原有或本次修复的化合物，请核对关联限定。")
+        raise InvalidInput("建议导致成文范围漏掉原有或本次修复的化合物，请核对关联限定。")

@@ -1,4 +1,5 @@
 """Re-use the hierarchy search, while preserving all groups outside the selected frontier."""
+from markush.errors import InvalidInput
 from collections import Counter
 from time import monotonic
 
@@ -28,7 +29,7 @@ def _frontier(rules, records, prior, protected):
     eligible, skipped = [], []
     if (rules["scope"] != "finite" or len(rules["claims"]) != 1 or
             any(c.get("text") or c.get("groups") is not None or c.get("combinations") for c in rules["claims"])):
-        raise ValueError("本稿含单独的条款限定，请在高级设置中逐条核对。")
+        raise InvalidInput("本稿含单独的条款限定，请在高级设置中逐条核对。")
     for g in rules["groups"]:
         keys = set(g["assignments"])
         if keys & protected:
@@ -64,7 +65,7 @@ def _draft(rules, revision, option):
         replacements[parents[0]["name"]] = dict(proposed, name=label)
         replaced.update(g["name"] for g in parents)
     if not replacements:
-        raise ValueError("没有可合并的系列。")
+        raise InvalidInput("没有可合并的系列。")
     groups = [replacements.get(g["name"], g) for g in original
               if g["name"] not in replaced or g["name"] in replacements]
     draft = Revision.model_validate(dict(rules, groups=groups, parent_id=revision,
