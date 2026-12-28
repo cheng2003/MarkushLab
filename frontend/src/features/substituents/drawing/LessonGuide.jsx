@@ -29,7 +29,17 @@ export default function LessonGuide({ path, token, families, active, anchor, onR
   }, [path, token])
 
   const q = currentQuestion(report, families, active)
-  if (!q) return null
+  if (!q) {
+    const hint = report?.length_question
+    if (!hint || report.partial || !active.has(hint.first)) return null
+    return (
+      <p>
+        这些位置都只留一个重原子吗？如果符合你的要求，可在上方输入
+        <code>{hint.instruction}</code> 后点“本机核对”。预计可核对 {hint.count} 条，先看 {hint.first}
+        。还需核对切口与范围。
+      </p>
+    )
+  }
   const range = q.low === q.high ? q.high : q.low + '–' + q.high
   const options = families.find((f) => f.key === q.family).options
   const estimate = (
@@ -56,7 +66,10 @@ export default function LessonGuide({ path, token, families, active, anchor, onR
       {anchor.current ? createPortal(link, anchor.current) : link}
       <details>
         <summary>为什么建议先看 {q.id}</summary>
-        <p>{q.reason} 可先手选或暂缓，勾选后才作为示范。</p>
+        <p>
+          {q.reason} {q.menu_count > 0 && <>单个回答最多涉及 {q.menu_count} 种候选特征。</>}{' '}
+          可先手选或暂缓，勾选后才作为示范。
+        </p>
         {options.map(({ key }, i) => {
           const { count, ids } = q.choices.find((c) => c.option === key)
           return (

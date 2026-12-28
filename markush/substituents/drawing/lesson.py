@@ -10,6 +10,7 @@ from markush.substituents.matching.cut_preferences import (
 )
 from markush.substituents.matching.cut_rules import lesson_boundary
 from .rules import measure_options
+from .conditional import parse_request, compile_rule
 from .lesson_evidence import local_report, mismatch
 from markush.revisions.changes import Stage1Conflict
 from .catalog import batch_sources, resolve_choices, trial_plan
@@ -154,7 +155,11 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
     resolved = site_instruction(text, labels)
     if not targets or not (examples or text):
         raise Stage1Conflict("请填写要求或先手选示范，并保留待选编号。")
-    if resolved is None or needs_separate_choices(resolved):
+    try:
+        explicit = parse_request(resolved or "")
+    except ValueError as exc:
+        return {"warning": str(exc)}
+    if resolved is None or (not explicit and needs_separate_choices(resolved)):
         return {"warning":"要求含未知位置、例外或分情况条件，请先分开处理。"}
     eligible = set(trial["cut_ids"]) | set(trial.get("reviewed_cut_ids", ()))
     rows, timed_out = _measure(trial, (targets | examples) & eligible)
@@ -180,9 +185,16 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
         return signatures[values]
 
     references = {signature(k,o) for k,o in lessons.items()}
-    if examples and (None in references or len(references) > 1 or not conditions):
+    if explicit:
+        try:
+            accepts, description = compile_rule(explicit, rows, lessons, labels, signature,
+                                                demonstrated_conditions, matches_lesson)
+        except ValueError as exc:
+            return {"warning": str(exc)}
+        conditions = {}
+    elif examples and (None in references or len(references) > 1 or not conditions):
         return {"warning":"示范切口的化学环境不一致或重复出现，请分开示范或单独按文字要求分析。"}
-    if body.use_model and not body.refine:
+    if not explicit and body.use_model and not body.refine:
         ai_preview.checkpoint()
         advice = _interpret(rows, lessons, resolved, fresh)
         if "warning" in advice:
@@ -211,6 +223,8 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
 
     def evaluate(conditions, model, compare=False):
         def matches(key, option, facts):
+            if explicit:
+                return accepts(key, option, facts)
             if not matches_lesson(conditions, facts) or (references and signature(key,option) not in references):
                 return False
             if not text:
@@ -250,7 +264,8 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
             elif len(valid)==1:
                 matches_by_id[family,valid[0]].append(key)
             else:
-                groups[mismatch(options, conditions, labels, valid)].append(key)
+                reason = ("符合多种切法" if valid else "不满足本轮分组或排除条件") if explicit else mismatch(options, conditions, labels, valid)
+                groups[reason].append(key)
                 reasons["仍有多种切法" if valid else "没有符合规则的切法"].append(key)
 
         picks = [DrawingChoice(family=f, option=o, ids=ids) for (f,o),ids in matches_by_id.items()]
@@ -259,6 +274,8 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
         result = dict(ids=ids, examples=sorted(lessons), remaining=len(targets)-len(ids),
                       reasons=dict(reasons), used_model=model,
                       conditions={labels[s]:sorted(conditions[s]) for s in order if s in conditions})
+        if explicit:
+            result["rule_description"] = description
         if compare:
             return {"unique":len(ids), "ambiguous":len(reasons.get("仍有多种切法",[])),
                     "unmatched":len(reasons.get("没有符合规则的切法",[]))}
@@ -278,6 +295,8 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
                       ownership_changes=sorted(changed.intersection(ids)))
         return local_report(result, groups)
 
+    if explicit:
+        return evaluate({}, False)
     if not body.refine:
         return evaluate(conditions, body.use_model)
 

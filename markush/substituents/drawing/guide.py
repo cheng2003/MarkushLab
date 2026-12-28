@@ -12,6 +12,7 @@ from markush.substituents.matching.cut_preferences import (
 from markush.substituents.matching.cut_rules import lesson_boundary
 from .lesson import demonstrated_conditions, matches_lesson, lesson_inputs
 from .rules import measure_options
+from .conditional import decision_shapes, length_question
 
 MAX_OPTIONS = 2800
 MAX_SECONDS = 8
@@ -128,7 +129,7 @@ def _projector(rows, evidence, lessons):
     return project
 
 
-def _score(key, rows, project, baseline, pending):
+def _score(key, rows, project, baseline, pending, shapes):
     choices, effects = [], defaultdict(set)
     for option in sorted(rows[key][1]):
         ai_preview.checkpoint()
@@ -149,7 +150,8 @@ def _score(key, rows, project, baseline, pending):
     distinct = sum(len(options) > 1 for options in effects.values())
     if not distinct and min(counts) == len(effects):
         return None  # No answer changes another row's eligibility or cut.
-    score = min(counts), distinct, max(counts), -len(choices)
+    menus = [len({shapes[k] for k in c["ids"]}) for c in choices]
+    score = min(menus), min(counts), distinct, max(menus), max(counts), -len(choices)
     reason = f"不同回答会改变其他 {distinct} 条的建议切法。" if distinct else "不同回答能推广到的编号不同。"
     return score, dict(
         id=key,
@@ -158,6 +160,7 @@ def _score(key, rows, project, baseline, pending):
         high=max(counts),
         affected=sorted(effects),
         choices=choices,
+        menu_count=max(menus),
         reason=reason + "范围为本机估算，仍需核验。",
     )
 
@@ -195,13 +198,18 @@ def guide(batch, previous, records, prior, history, decisions, trial, body):
     pending = measured - baseline.keys()
     result["checked"] = len(measured)
     result["partial"] = len(measured) < len(targets)
+    shapes = decision_shapes(rows)
     best_score = None
     for key in sorted(pending):
         ai_preview.checkpoint()
         if monotonic() >= started + MAX_SECONDS:
             result["partial"] = True
             break
-        candidate = _score(key, rows, project, baseline, pending)
+        candidate = _score(key, rows, project, baseline, pending, shapes)
         if candidate and (best_score is None or candidate[0] > best_score):
             best_score, result["question"] = candidate
+    if not best_score and not lessons and not text and not result["partial"] and rows:
+        hint = length_question(rows, shapes, trial["site_labels"])
+        if hint and monotonic() < started + MAX_SECONDS:
+            result["length_question"] = hint
     return result

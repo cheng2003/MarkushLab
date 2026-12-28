@@ -117,7 +117,7 @@ def refine(text, core, order, vocabulary, examples, total, baseline, evaluate, f
                 return finish("比较没有新增证据，停止试算。")
             counts = result
         else:
-            trials += 1
+            trials += int("scope_complete" in result and "after" in result)
             impact = step(f"第 {turn} 轮整批复验", best, result)
             steps.append(impact)
             if impact["lost"] or impact["changed"]:

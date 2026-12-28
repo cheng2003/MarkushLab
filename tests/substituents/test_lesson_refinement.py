@@ -96,6 +96,7 @@ def test_repeat_and_no_gain_end_the_loop(inputs, monkeypatch):
         inputs, monkeypatch, {"tool": "trial", "conditions": {"R17": ["仅醚氧"]}}, instruction="R17为醚氧"
     )
     assert len(sent) == 1 and not r.get("picks") and r["remaining"] == 6
+    assert r["analysis"]["trials"] == 0
 
 
 def test_separate_exception_causes_no_relaxation(inputs, monkeypatch):

@@ -78,6 +78,10 @@ export default function DrawingLesson({onReport,onInspect,path,base,context,exam
       {back}
       <p>{examples.length?'手选示范 · '+examples.join('、'):
         '填写要求，或手选拆分方式后勾选要用作示范的编号。'} 只分析未选编号。建议先用本机核对。</p>
+      <details>
+        <summary>怎样用一条要求处理不同片段？</summary>
+        <p>例如“R1、R2各留一个重原子，R2不含氮”。已勾选至少两条手选示范时，可写“R1、R2按示范的重原子数”，或写“按示范分组”分别核对不同切口环境。请换成本图的位置名称。明确规则由本机直接核对。</p>
+      </details>
       <div className="form-strip">
         <input aria-label="本次批量拆分要求" maxLength={300} value={text}
           placeholder="例如，靠母核的醚氧单列，中间碳链归一段，芳环连同取代基归末段"
@@ -103,6 +107,7 @@ export default function DrawingLesson({onReport,onInspect,path,base,context,exam
             {report.examples.length>0&&<p>同时核对示范中每个切口两侧的原子和键型。</p>}
           </details>
         </>}
+        {report.rule_description&&<p>{report.rule_description}</p>}
         <LessonAnalysis {...{report,onInspect,busy}}/>
         <button type="button" className="text-button" onClick={()=>setResponse(null)}>取消本次建议</button>
         {report.ids.length>0&&<VerifiedPicks context={context} plan={report} onPick={onApply}>
