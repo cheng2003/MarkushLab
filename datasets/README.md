@@ -21,7 +21,8 @@ or account data.
 
 ## Colleague project exports
 
-`colleague_projects/` contains six per-project input workbooks exported from the
-live workbench on 2026-12-17. They contain raw `编号` and `SMILES` inputs only.
-See [`colleague_projects/README.md`](colleague_projects/README.md) for the file
-list and notes.
+`colleague_projects/` contains per-project input workbooks exported from the live
+workbench on 2026-12-17 and 2026-12-28. They contain raw `编号` and `SMILES`
+inputs only. Some files are retained snapshots from projects that are no longer
+active. See [`colleague_projects/README.md`](colleague_projects/README.md) for the
+file list and notes.
