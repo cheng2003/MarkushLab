@@ -110,6 +110,9 @@ def test_length_question_only_asks_about_distinct_menus():
         "R17、R4各留一个重原子，R1 7不含氮",
         "R 17、R4各留一个重原子",
         "按示范分组，R1 7不含氮",
+        "按 示范分组，R1 7不含氮",
+        "R1 7、R4各留一个重 原子",
+        "R17、R4各留1 2个重　原子",
     ],
 )
 def test_split_numbers_are_not_repaired(text):
