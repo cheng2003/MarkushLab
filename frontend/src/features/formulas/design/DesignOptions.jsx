@@ -4,7 +4,7 @@ import {Busy, Modal, Mol} from '../../../components/WorkbenchUi'
 import BatchReview from '../../../components/BatchReview'
 import {formulaStatus,pending,poll,requestFormula,readFormula} from '../../../services/workspaceRequests'
 import {DesignTargets} from './DesignTargets'
-import {compareDesigns} from './designGoals'
+import {compareDesigns,otherCutsHint} from './designGoals'
 import {DesignTransfer,transferPlan} from './DesignTransfer'
 import {hasVariables} from '../ruleModel'
 import './options.css'
@@ -105,7 +105,6 @@ export function DesignList({workspace,groups,index,choices,switcher}) {
   const {state:{batch,design}}=workspace
   const {choice,options,choose,single,setIndex}=choices
   const remaining=options.filter(item=>item!==choice)
-  const better=Math.max(0,...remaining.map(item=>item.matched.length))
   const shelf=design.result.shelf
   return <aside className="v2-panel v2-side ds-list">
     {switcher}
@@ -113,7 +112,7 @@ export function DesignList({workspace,groups,index,choices,switcher}) {
     {single?<>{choice?<SingleCard item={choice} selected choose={choose} valid={batch.valid}/>:
       <small>本轮暂无单一通式候选。</small>}
       {!!remaining.length&&<details className="ds-more">
-        <summary>其他候选（{remaining.length}）{better>(choice?.matched.length||0)&&' · 可匹配 '+better+' 条'}</summary>
+        <summary>其他候选（{remaining.length}）{otherCutsHint(choice,remaining)}</summary>
         {remaining.map(item=><SingleCard key={item.id} item={item} selected={false} improves={item.matched.length>(choice?.matched.length||0)} choose={choose} valid={batch.valid}/>)}
       </details>}
       {shelf?.notes?.map((note,i)=><small key={i}>{note}</small>)}

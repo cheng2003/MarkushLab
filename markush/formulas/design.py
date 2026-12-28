@@ -435,8 +435,20 @@ def design_formulas(records, progress, *, time_limit, deep, groups, limits, prev
             collect(old["kind"], checked_total_candidate(records, old["groups"][0], old["alignment"]))
     progress("核对完整环系、连接原子和链长", completed=0, total=3)
     topology = trace["topology"] = {}
-    top_deadline = min(deadline, start + budget * (.12 if preview else .36))
-    for kind, group, alignment in discover_topologies(records, deadline=top_deadline, deep=deep, trace=topology):
+    topology_budget = budget * (.12 if preview else .36)
+    if preview:
+        # Short previews otherwise often stop in the middle of the independent
+        # per-row verification of an intact ring system. Borrow only from this
+        # same soft budget, retaining time for the direct-template search.
+        topology_budget = max(topology_budget, min(budget * .5, 6.0))
+    top_deadline = min(deadline, start + topology_budget)
+    # If an intact scaffold is already drawn, let its one in-flight check
+    # borrow from template fitting, never from the final audit or next run.
+    finish_by = min(deadline, top_deadline + 6) if preview else None
+    for kind, group, alignment in discover_topologies(
+        records, deadline=top_deadline, deep=deep, trace=topology,
+        include_conserved=preview, finish_by=finish_by,
+    ):
         collect(kind, checked_total_candidate(records, group, alignment))
     if topology.get("calculation_failed"):
         trace["calculation_failed"] = trace.get("calculation_failed", 0) + topology["calculation_failed"]

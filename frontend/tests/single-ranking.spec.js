@@ -126,3 +126,13 @@ test('same drawing with equal inverse coverage retains a late complete proof acr
     expect(designView(goal,{balanced,[goal]:run}).design.result.shelf.options).toEqual([more])
   }
 })
+
+test('a more informative alternative reports its own matched count without hiding a broader one',async()=>{
+  const {otherCutsHint}=await import('../src/features/formulas/design/designGoals.js')
+  const common={fixed:8,matched:['a','b','c']}
+  const substantial={fixed:15,matched:['b','c']}
+  expect(otherCutsHint(common,[substantial])).toBe(' · 更大母核可匹配 2 条')
+  expect(otherCutsHint(substantial,[common])).toBe(' · 可匹配 3 条')
+  expect(otherCutsHint(common,[{fixed:16,matched:[]}])).toBe('')
+  expect(otherCutsHint(common,[{fixed:8,matched:['a']}])).toBe('')
+})

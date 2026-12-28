@@ -67,8 +67,8 @@ export function DesignTargets({workspace,choice}){
     </small>}
     {!running&&!design?.legacy&&more&&<button className="button secondary small" disabled={busy} onClick={()=>compute('single')}>继续寻找单一通式</button>}
     {!running&&supplement&&<button className="text-button" disabled={busy} onClick={()=>compute('balanced')}>补充比较其他切分</button>}
-    {slot==='single'&&shelf&&!unnecessary&&!running&&!more&&shelf.status!=='equivalent'&&
+    {slot==='single'&&shelf&&!unnecessary&&!running&&!more&&(shelf.status!=='equivalent'||shelf.series_search_limited)&&
       <button className="text-button" disabled={busy} onClick={()=>hasExtension?switchDesign('extended'):compute('extended')}>
-        {hasExtension?'查看延长搜索任务':'延长本批单一通式搜索'}</button>}
+        {hasExtension?'查看延长搜索任务':shelf.series_search_limited?'继续比较母核':'延长本批单一通式搜索'}</button>}
   </div>
 }

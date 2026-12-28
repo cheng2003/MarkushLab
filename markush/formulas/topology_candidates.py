@@ -16,6 +16,7 @@ from markush.substituents.review.assignment_trace import input_assignment_trace
 from markush.chemistry import MAX_ROWS, chain_length_sites, molecule, ring_atom_systems, validated_formula_smiles
 from markush.substituents.matching.candidates import solve_rows
 from markush.chem.term_semantics import CandidateSearchLimit
+from .conserved_rings import conserved_backbone
 from .total_formula import MAX_SITES
 
 
@@ -145,7 +146,7 @@ def _oxo_linkers(mol, keep):
     return units
 
 
-def _frame(mol, mode, main_ring, labels, exposed=(), *, retained=None):
+def _frame_parts(mol, mode, main_ring, retained):
     keep = _backbone(mol, main_ring) if retained is None else set(retained[mol])
     if len(keep) < 5:
         return None
@@ -154,7 +155,16 @@ def _frame(mol, mode, main_ring, labels, exposed=(), *, retained=None):
     keep -= ignored
     branches = _branches(mol, keep, ignored)
     inner = {i for i in keep if not branches[i] and (i in units or _compressible(mol.GetAtomWithIdx(i), mode))}
-    inner.difference_update(exposed)
+    return keep, units, branches, inner
+
+
+def _frame(mol, mode, labels, parts, exposed=()):
+    if not parts:
+        return None
+    keep, units, branches, compressible = parts
+    # Exposure varies by hypothesis. The intact backbone and side chains
+    # are specific to one molecule and mode and do not depend on exposure.
+    inner = compressible.difference(exposed)
     if mode == "length":
         # A macrocycle with a single fixed anchor would collapse to a loop.
         # Retain the two flanking atoms, so both ends remain in the drawing.
@@ -212,7 +222,7 @@ def _frame(mol, mode, main_ring, labels, exposed=(), *, retained=None):
     return _Frame(mol, graph.GetMol(), fixed, paths, branches, values, starts)
 
 
-def _anchor_choices(mols, main_ring, deadline, limit):
+def _anchor_choices(mols, main_ring, deadline, limit, retained=None):
     # A methylene replacing a heteroatom can vanish inside an alkylene run.
     # Start with the most informative rows, including ties at different lengths.
     # Reserve a separate cap for combinations that do not match the reference.
@@ -220,7 +230,7 @@ def _anchor_choices(mols, main_ring, deadline, limit):
     candidates = {}
     for mol in mols:
         _tick(deadline)
-        keep = _backbone(mol, main_ring)
+        keep = _backbone(mol, main_ring) if retained is None else retained[mol]
         candidates[mol] = [i for i in sorted(keep) if _compressible(mol.GetAtomWithIdx(i), "length")]
         sizes[mol] = len(keep) - len(candidates[mol])
     largest = max(sizes.values())
@@ -239,9 +249,9 @@ def _anchor_choices(mols, main_ring, deadline, limit):
 def _columns(mols, mode, main_ring, limit, deadline, expose=False, *, retained=None):
     anchors = {}
     if expose and mode == "length":
-        mols, anchors = _anchor_choices(mols, main_ring, deadline, limit)
+        mols, anchors = _anchor_choices(mols, main_ring, deadline, limit, retained)
     labels = {}
-    ref = _frame(mols[0], mode, main_ring, labels, retained=retained)
+    ref = _frame(mols[0], mode, labels, _frame_parts(mols[0], mode, main_ring, retained))
     if not ref:
         return None
     symbols = [{s} for s, _ in ref.values]
@@ -273,11 +283,13 @@ def _columns(mols, mode, main_ring, limit, deadline, expose=False, *, retained=N
         # and cumulative bounds: two missing columns may have O(n²) placements.
         remaining = limit * (8 if mol in anchors else 1)
         best = None
+        _tick(deadline)
+        parts = _frame_parts(mol, mode, main_ring, retained)
         for trial, anchor in enumerate(anchors.get(mol, ((),))):
             _tick(deadline)
             if trial >= limit:
                 raise _TrialLimit("anchor_limit")
-            frame = _frame(mol, mode, main_ring, labels, anchor, retained=retained)
+            frame = _frame(mol, mode, labels, parts, anchor)
             if (not frame or frame.graph.GetNumAtoms() != ref.graph.GetNumAtoms()
                     or frame.graph.GetNumBonds() != ref.graph.GetNumBonds()):
                 continue
@@ -483,7 +495,7 @@ def _validate(group, records, deadline, stats, reference_id):
             "unassessed_ids": unassessed, "message": message[status]}
 
 
-def _search(records, deadline, deep, trace):
+def _search(records, deadline, deep, trace, include_conserved, finish_by):
     if (not 2 <= len(records) <= MAX_ROWS or any(row["problems"] or not row["key"] for row in records)
             or len({r["id"] for r in records}) != len(records)):
         return
@@ -509,11 +521,19 @@ def _search(records, deadline, deep, trace):
     mols = list(references)
     seen = set()
     limit = 512 if deep else 128
-    for main_ring in ((False, True) if deep else (False,)):
+    retained = conserved_backbone(mols, lambda: _tick(deadline)) if include_conserved else None
+    # A change in peripheral ring count can consume the entire length-search
+    # budget trying to align incompatible graphs. Test the shared frame first.
+    plans = [(False, retained)] if retained else []
+    plans.append((False, None))
+    if deep:
+        plans.append((True, None))
+    for main_ring, frame in plans:
         for mode in ("atoms", "length", "linker"):
             _tick(deadline)
             try:
-                cols = _columns(mols, mode, main_ring, limit, deadline, expose=deep or len(mols) <= 64)
+                cols = _columns(mols, mode, main_ring, limit, deadline,
+                                expose=frame is not None or deep or len(mols) <= 64, retained=frame)
                 with rdBase.BlockLogs():
                     proposal = cols and _draw(*cols, mode)
                 if not proposal:
@@ -523,7 +543,11 @@ def _search(records, deadline, deep, trace):
                 if signature in seen:
                     continue
                 seen.add(signature)
-                alignment = _validate(group, ordered, deadline, trace, references[cols[0].mol])
+                _tick(deadline)
+                # Only the current whole-batch check may finish in the reserved
+                # window. No new hypotheses start after the search deadline.
+                check_end = finish_by if include_conserved and finish_by is not None else deadline
+                alignment = _validate(group, ordered, check_end, trace, references[cols[0].mol])
             except _TrialLimit as exc:
                 _record(trace, str(exc))
                 continue
@@ -534,18 +558,20 @@ def _search(records, deadline, deep, trace):
                 _record(trace, "calculation_failed")
                 continue
             if alignment:
-                _tick(deadline)
+                _tick(check_end)
                 yield kind, group, alignment
     _tick(deadline)
 
 
-def discover_topologies(records, *, deadline, deep=False, trace=None):
+def discover_topologies(records, *, deadline, deep=False, trace=None, include_conserved=False, finish_by=None):
     """Yield (kind, group, alignment) proposals; the caller still audits the full draft.
 
     No external calls, no persistence. 'deadline' is an absolute monotonic time.
     Optional trace counts only actual limits/failures, with no input structures.
+    The workspace preview can try conserved masks without changing the
+    independent deep-search and hierarchy trials used on existing drafts.
     """
     try:
-        yield from _search(records, deadline, deep, trace)
+        yield from _search(records, deadline, deep, trace, include_conserved, finish_by)
     except TimeoutError:
         _record(trace, "timeout")

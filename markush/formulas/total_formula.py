@@ -21,7 +21,7 @@ from .formula_identity import formula_metrics, same_formula as same_formula
 MAX_SITES = 12
 MAX_MATCHES = 256
 MAX_TEMPLATES = 32
-ALIGNMENT_VERSION = 13
+ALIGNMENT_VERSION = 14
 SINGLE = Chem.BondType.SINGLE
 BOND_TYPES = {str(kind): kind for kind in (SINGLE, Chem.BondType.DOUBLE, Chem.BondType.TRIPLE)}
 

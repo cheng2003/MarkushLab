@@ -9,6 +9,7 @@ from markush.infrastructure.serialization import encode, fingerprint
 from markush.formulas.total_formula import propose_total_formula
 from .representatives import AlignmentInput, TrialInput, align, recommend, valid_rows
 from .proposals import experiment, evaluate
+from .series_search import challengers, needs_comparison
 from .candidate_review import grouped_review, review_candidates
 
 
@@ -87,6 +88,14 @@ def _checked(item):
     return len(set(item["verified"]) - _unfinished(item))
 
 
+def _outside(item, formula, heavy):
+    """Measure all checked inputs, including those awaiting an orientation."""
+    checked = set(item["verified"]) - _unfinished(item)
+    backbone = molecule(formula["core"]).GetNumHeavyAtoms()
+    tail = [max(0, heavy[key] - backbone) for key in checked if key in heavy]
+    return dict(outside_max=max(tail, default=0), outside_mean=round(sum(tail) / max(1, len(tail)), 1))
+
+
 def rank_option(item, valid):
     """All keys sort ascending. Only actual reconstructible IDs count."""
     n = _checked(item)
@@ -95,7 +104,7 @@ def rank_option(item, valid):
     tier = 0 if determined == valid else 1 if n == valid else 2 if n else 3
     # Compare writing effort only at equal reconstruction and ownership.
     # Missing measurements must not beat a measured zero.
-    fragments = item.get("fragments") or {}
+    fragments = (item.get("review_cost") if n > determined else item.get("fragments")) or {}
     # Preserve full coverage and the normal broad-cut order on small panels.
     # Only give a partial option priority for a substantial ready-to-review set.
     ready = determined if tier == 2 and determined >= 32 else 0
@@ -174,9 +183,15 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
         return output
     single = goal == "single"
     allowance = search_budget(valid, groups, single=single, extended=extended)
-    spent = (previous or {}).get("search", {}).get("cumulative_ms", 0)
+    previous_search = (previous or {}).get("search", {})
+    spent = previous_search.get("cumulative_ms", 0)
+    # Supplemental comparisons use a separate allowance. Charging their
+    # discovery and full inverse checks to a later cross-group run can
+    # crowd out an otherwise successful standard or extended search.
+    series_ms = previous_search.get("series_ms", 0)
+    excluded = previous_search.get("excluded_ms", series_ms)
     # Reserve a useful final pass even if an indivisible verification overran.
-    seconds = max(min(allowance, 5), allowance - spent // 1000)
+    seconds = max(min(allowance, 5), allowance - max(0, spent - excluded) // 1000)
     seen, pool = set(), []
     targets = [molecule(r["key"]) for r in valid]
     heavy = {r["id"]: mol.GetNumHeavyAtoms() for r, mol in zip(valid, targets, strict=True)}
@@ -188,11 +203,12 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
             # Having one group is not proof that each input has one assignment.
             existing, evidence[None], _ = evaluate(_labels(groups[0]), valid)
             existing["review_count"] = len(valid)-len(existing["matched"])
+            existing.update(_outside(existing, groups[0], heavy))
             existing["rank"] = rank_option({**existing, **geometry(groups[0]), "group": groups[0]}, len(valid))
             output["existing"] = existing
             if len(existing["matched"])==len(valid):
                 output["status"] = "equivalent"
-                if single:
+                if single and not needs_comparison(len(valid), [existing]):
                     return output
 
     def collect(group, origin, summary=None, *, witness=None, trial_terms=None):
@@ -229,15 +245,12 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
         option = {k: summary[k] for k in ("matched", "ambiguous", "unresolved")}
         option.update(verified=verified, equivalent=summary.get("equivalent", []),
                       fragments=summary.get("fragments"), review_count=len(valid)-len(ids))
+        if "review_cost" in summary:
+            option["review_cost"] = summary["review_cost"]
         if forward:
             option = _with_forward_proof(option, heavy)
-        sizes = [heavy[key] for key in ids if key in heavy]
-        backbone = molecule(formula["core"]).GetNumHeavyAtoms()
-        # Compare the size of the portion outside the core, not the SMILES string length.
-        tail = [max(0, size-backbone) for size in sizes]
         pool.append(dict(option, id=identifier, group=formula, origin=origin,
-                         outside_max=max(tail,default=0), outside_mean=round(sum(tail)/max(1,len(tail)),1),
-                         **geometry(formula)))
+                         **_outside(option, formula, heavy), **geometry(formula)))
         if trial_terms is not None:
             pool[-1]["source"] = "representatives"
         pool[-1]["rank"] = rank_option(pool[-1], len(valid))
@@ -256,10 +269,27 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
             output["_search"] = total
             if total.get("group"):
                 collect(total["group"], "跨组共同骨架", witness=total.get("check"))
+            # A slow inverse check of the direct winner can hide a better
+            # already reconstructed topology. Reserve one independent re-fit,
+            # never a transfer of its assignments or a new topology search.
+            reserved = False
             for extra in total.get("designs", []):
                 if monotonic() >= start + .94 * seconds:
+                    # Only full design searches load revision validation.
+                    # Keep drawing-only trials independent of storage.
+                    from markush.revisions.validation import consistent_reference
+
                     output["limited"] = True
-                    break
+                    if reserved:
+                        break
+                    group = extra["groups"][0]
+                    if (not consistent_reference(extra.get("alignment"))
+                            or set(group.get("assignments", {})) != set(heavy)
+                            or signature(group) in seen
+                            or geometry(group)["fixed"] <= max(
+                                (p["fixed"] for p in pool if _checked(p) == len(valid)), default=0)):
+                        continue
+                    reserved = True
                 collect(extra["groups"][0], "跨组骨架备选")
             output["limited"] |= total.get("status") == "search_limited" or bool(trace.get("limited"))
         except (RuntimeError, ValueError):
@@ -318,9 +348,37 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
         output["limited"] = True
         output["notes"].append("局部试算未完成，保留已核对的方案。")
 
-    if "search" in output:
-        output["search"].update(cumulative_ms=spent + round((monotonic()-start)*1000),
-                                target_seconds=allowance, reused_options=reused)
+    known = pool + prior + ([output["existing"]] if "existing" in output else [])
+    extra_ms = 0
+    if needs_comparison(len(valid), known):
+        progress("核对跨系列的环系、连接段和实际取代位置")
+        # This is a bounded optional comparison, like the reserved primary
+        # series check. Only collect() can publish verified input IDs.
+        series_trace = {}
+        series_start = monotonic()
+        try:
+            deadline = series_start + (18 if extended else 10)
+            additions = challengers(valid, targets, known, signature, deadline, seen=seen, trace=series_trace)
+        except (TimeoutError, ValueError, RuntimeError, OverflowError):
+            additions = []
+            series_trace["limited"] = True
+        for challenger in additions:
+            try:
+                collect(challenger, "跨系列共同片段")
+            except (ValueError, RuntimeError, OverflowError):
+                series_trace["limited"] = True
+        if series_trace.get("limited"):
+            output["limited"] = output["series_search_limited"] = True
+        extra_ms = round((monotonic()-series_start)*1000)
+
+    # A balanced single group can skip the cross-group search entirely.
+    # Preserve diagnostics without charging this local-only round to a retry.
+    if "search" in output or extra_ms or previous_search:
+        elapsed = round((monotonic()-start)*1000)
+        excluded += extra_ms if "search" in output else elapsed
+        output.setdefault("search", {}).update(
+            cumulative_ms=spent + elapsed, series_ms=series_ms + extra_ms, excluded_ms=excluded,
+            target_seconds=allowance, reused_options=reused)
     # An extension augments the previous verified shortlist even if a new
     # strategy times out. Its source is checked by workspace_runs.previous_run.
     for old in prior:
@@ -365,17 +423,38 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
         broadest = max(pool, key=_checked)
         if _checked(broadest) > _checked(selected[0]) and broadest not in selected:
             selected.append(broadest)
-    # When two partial cuts cover exactly the same inputs, keep room for
-    # a complementary series. Full-batch candidates retain their priority.
+    # A tiny, fully determined cut keeps first place. Preserve one useful
+    # full-batch alternative if it demonstrably reduces the largest fragment
+    # at the cost of a choice. Forward-only and unfinished cuts cannot qualify.
+    first = selected[0]
+    if len(selected) < 3 and len(first["matched"]) == len(valid) and first.get("fragments"):
+        alternative = next((p for p in pool if p.get("review_cost") and p["fixed"] > first["fixed"]
+                            and p["review_cost"]["largest"] < first["fragments"]["largest"]
+                            and _checked(p) == len(valid)), None)
+        if alternative:
+            selected.append(alternative)
+    # Keep an informative near-complete drawing accessible beside a smaller
+    # full cut and a more specialised family. Never displace the actual winner.
+    if len(selected) < 3 and len(first["matched"]) == len(valid):
+        broad = next((p for p in larger if p.get("origin") == "跨系列共同片段"
+                      and len(p["matched"]) > len(valid) / 2 and p not in selected), None)
+        if broad:
+            selected.append(broad)
+    # Reserve a free slot for a complementary partial drawing only when
+    # neither a verified ID nor an automatic assignment would be lost.
+    # The winner, larger-core choice and full proofs above stay in place.
     remaining = [p for p in pool if p not in selected]
     while remaining and len(selected) < 3:
         pick = remaining[0]
-        if len(pick["verified"]) < len(valid) and any(
-                set(pick["verified"]) == set(p["verified"]) for p in selected):
-            represented = {k for p in selected if len(p["verified"]) < len(valid) for k in p["verified"]}
-            extra = [p for p in remaining if set(p["matched"]) - represented]
+        partials = [p for p in selected if len(p["verified"]) < len(valid)]
+        verified = {k for p in partials for k in p["verified"]}
+        automatic = {k for p in partials for k in p["matched"]}
+        if (len(pick["verified"]) < len(valid)
+                and any(p["fixed"] >= pick["fixed"] for p in partials)
+                and set(pick["verified"]) <= verified and set(pick["matched"]) <= automatic):
+            extra = [p for p in remaining if set(p["matched"]) - automatic]
             if extra:
-                pick = min(extra, key=lambda p: (-len(set(p["matched"]) - represented), p["rank"]))
+                pick = min(extra, key=lambda p: (-len(set(p["matched"]) - automatic), p["rank"]))
         selected.append(pick)
         remaining.remove(pick)
     selected.sort(key=lambda item: item["rank"])
