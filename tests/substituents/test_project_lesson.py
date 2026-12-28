@@ -213,3 +213,21 @@ def test_history_requires_unchanged_saved_choices_and_exclusions(batch, monkeypa
     assert not replay(picks, position_pick=dict(strategy="position", ids=["M1"])).get("picks")
     del history["M1"]["before"]
     assert not replay(picks).get("picks")
+
+
+def test_numeric_ids_do_not_match_digits_in_a_valid_site(batch, monkeypatch):
+    trial, records = batch
+    calls = []
+
+    def answer(prompt, **options):
+        calls.append(prompt)
+        return '{"choice":0}', {}
+
+    monkeypatch.setattr(workbuddy_sdk, "complete", answer)
+    for identifier in ["1", "17", "R17"]:
+        source = (trial, [*records, {"id": identifier}])
+        result = request(source, "归纳示范，优先保留R17", ["M0", "M4"], True)
+        assert bool(result.get("analysis", {}).get("question")) == (identifier != "R17")
+        rejected = request(source, "归纳示范，优先保留R17和" + identifier, ["M0", "M4"], True)
+        assert not rejected.get("analysis", {}).get("question")
+    assert len(calls) == 2
