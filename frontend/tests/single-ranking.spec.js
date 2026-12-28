@@ -135,4 +135,7 @@ test('a more informative alternative reports its own matched count without hidin
   expect(otherCutsHint(substantial,[common])).toBe(' · 可匹配 3 条')
   expect(otherCutsHint(common,[{fixed:16,matched:[]}])).toBe('')
   expect(otherCutsHint(common,[{fixed:8,matched:['a']}])).toBe('')
+  expect(otherCutsHint({matched:common.matched},[substantial])).toBe('')
+  expect(otherCutsHint(null,[substantial])).toBe(' · 可匹配 2 条')
+  expect(otherCutsHint(undefined,[])).toBe('')
 })

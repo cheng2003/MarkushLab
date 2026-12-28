@@ -6,12 +6,16 @@ export function activeGoal(value){
   return ['series','extended'].includes(value)?value:'single'
 }
 
-export function otherCutsHint(choice,remaining){
-  const better=Math.max(0,...remaining.map(item=>item.matched.length))
-  if(better>(choice?.matched.length||0))return ' · 可匹配 '+better+' 条'
-  const larger=remaining.filter(item=>item.fixed>choice?.fixed)
-  const count=Math.max(0,...larger.map(item=>item.matched.length))
-  return count?' · 更大母核可匹配 '+count+' 条':''
+/**
+ * @param {{ matched: { length: number }, fixed?: number } | null | undefined} choice
+ * @param {ReadonlyArray<{ matched: { length: number }, fixed: number }>} remaining
+ */
+export function otherCutsHint(choice, remaining) {
+  const better = Math.max(0, ...remaining.map((item) => item.matched.length))
+  if (better > (choice?.matched.length || 0)) return ' · 可匹配 ' + better + ' 条'
+  const larger = remaining.filter((item) => item.fixed > (choice?.fixed ?? Infinity))
+  const count = Math.max(0, ...larger.map((item) => item.matched.length))
+  return count ? ' · 更大母核可匹配 ' + count + ' 条' : ''
 }
 
 function fullMatch(shelf){
