@@ -7,6 +7,7 @@ import { DecisionDialog } from '../../revisions/RevisionSave'
 import { atomChoices, atomText, groupAtoms } from './drawingInput'
 import { simpleFragmentName } from '../../formulas/FormulaSubstituents'
 import { DrawingResults } from './DrawingResults'
+import { ProbeEnabled, TrialImpact } from './MatchDiagnosis'
 import { AttachmentEditor } from '../../structure-editor/AttachmentEditor'
 import { choiceSummary } from './choiceSummary'
 
@@ -366,12 +367,20 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
           change(setCore,original.core)
           setAtoms(original.atoms)
           setTrial(original.trial)
-        })}>返回原通式</button> 补位仅在本机预览，返回将放弃本次补位选择。
+        })}>
+                  返回原通式
+                </button>{' '}
+                本机试算尚未保存，返回将放弃本次试算中的选择。
+                {trial && <TrialImpact original={original} trial={trial} />}
       </div>}
       {!trial&&error&&<div role="alert" className="alert error">{error}</div>}
+            <ProbeEnabled.Provider
+              value={!needsMatch && !original && !positions && !pins.length && !structureLocks?.length}
+            >
       {trial&&<DrawingResults key={trial.jobId} root={root} previous={previous} onEdit={actor?()=>draw():undefined} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore}
         retryNetwork={!needsMatch ? strategy=>rematch(()=>run(core,true,atoms,pins,false,null,strategy)) : null}
         {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError,actor,formulas}}/>}
+            </ProbeEnabled.Provider>
       </div>
     </fieldset>
     {closing&&<DecisionDialog title="还有未暂存的选择" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setClosing(null)}>

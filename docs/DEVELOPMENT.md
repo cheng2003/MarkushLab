@@ -91,6 +91,12 @@ try {
 
 修改切口归并或旧稿重画时，运行[归属竞争用例](../tests/substituents/test_assignment_competition.py)及[重画和整理浏览器用例](../frontend/tests/workspace-assignment-competition.spec.js)。分别交换组序和输入写法，检查未确认时的稿头、原子与锚点、重切后的撤销依据、锁定行和重开后的待核原因。
 
+### 已有通式的匹配预览
+
+运行 [匹配合成回归](../tests/substituents/test_provided_match_review.py)、[分组单测](../frontend/unit/matchDiagnosis.test.js) 和 [预览浏览器用例](../frontend/tests/workspace-match-review.spec.js)。对照不同环大小、标签、原子顺序及明确构型冲突。另核对 Excel 中重复结构的不同编号，保留逐号保护。整批试算须核对新增与失去的编号、返回原图、保存前的状态及小屏对照。
+
+新增历史工作簿在仓库外建立私有清单。按编号、顺序和结构比对旧输入，重复批次只统计一次，批内重复结构保留每行。同一系列或骨架有交集的批次分开记录，不用作相互独立的留出对照。冻结同一通式，离线比较新旧版本，单列建议试算的变化。
+
 ### 分层许可
 
 涉及 DeepSeek 分层许可时，另跑 `python -m pytest -q -ra tests/agents/test_layering_approval.py`。用临时许可文件分别验证字段异常、读取时替换和合法摘要。对照交付测试中的同步和后台结果，核实批准的案例仍可用、未获准的支持材料没有进入提示或证据包，核对意见、生成审计和项目头。
