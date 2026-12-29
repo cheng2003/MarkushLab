@@ -9,7 +9,7 @@ has one sheet (`分子清单`) with two text columns:
 Row order is preserved. Values are not rewritten or cleaned, so an import may
 still report invalid or unspecified-stereo inputs.
 
-## Current project exports (as of 2026-12-28)
+## Current project exports (as of 2026-12-29)
 
 | File | Source project | Rows | Exported |
 | --- | --- | ---: | --- |
@@ -19,6 +19,8 @@ still report invalid or unspecified-stereo inputs.
 | `1_30.xlsx` | 1 | 30 | 2026-12-17 |
 | `EGFR_434.xlsx` | EGFR | 434 | 2026-12-28 |
 | `L_Patent_72.xlsx` | L Patent | 72 | 2026-12-28 |
+| `测试105_105.xlsx` | 测试105 | 105 | 2026-12-29 |
+| `测试化合物-RAD51-H2_48.xlsx` | 测试化合物-RAD51-H2 | 48 | 2026-12-29 |
 
 HZX, HZX2, hzx2, and project 146 share the 146-row dataset already stored as
 `datasets/HZX_146.csv`. test1 and project 66 share the 66-row dataset stored as
