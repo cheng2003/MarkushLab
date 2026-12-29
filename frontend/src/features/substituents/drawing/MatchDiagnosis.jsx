@@ -360,6 +360,7 @@ export function PendingList({ reasonFocus, items, retained, anchor, onBack, ...c
               onClick={() => {
                 setSearch('')
                 filter('')
+                select('all')
               }}
             >
               查看全部异常

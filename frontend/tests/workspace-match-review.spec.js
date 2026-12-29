@@ -124,6 +124,31 @@ test('同一未匹配状态下保留全部编号，键型与固定部分可单�
   expect(issues).toEqual([])
 })
 
+test('编号搜索无结果后可以从单一原因恢复到全部异常', async ({ page }, info) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => route.abort())
+  const inputs = [csv, 'B02,NCO', 'B03,NCC', 'B04,CCC'].join('\n')
+  const { head, issues } = await beginProvided(page, info, inputs)
+  await recognizeFormula(page, formula)
+  await button(page, '预览匹配结果').click()
+  const reasons = page.getByRole('region', { name: '按原因核对' })
+  await button(reasons, /碳链条件不符/).click()
+  await reasons.getByRole('searchbox', { name: '定位异常编号' }).fill('absent')
+  await button(reasons, '查看全部异常').click()
+  await expect(button(reasons, /全部编号.*7 条/)).toHaveAttribute('aria-pressed', 'true')
+  await button(reasons, /继续查看/).click()
+  await expect(reasons.locator('.network-grid b')).toHaveText([
+    'A01',
+    'B01',
+    'A02',
+    'C01',
+    'B02',
+    'B03',
+    'B04',
+  ])
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
 test('只有片段核对信息时先看未匹配原因，仍可展开核对来源', async ({ page }, info) => {
   await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => route.abort())
   const { head, issues } = await beginProvided(page, info, 'ID,SMILES\n001,CCC\n002,FCC#N')
