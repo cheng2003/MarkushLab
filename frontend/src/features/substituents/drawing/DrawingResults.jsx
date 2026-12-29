@@ -21,7 +21,7 @@ import ComparisonControls, { useCutComparison } from './CutComparison'
 import { AutomaticMatches, DrawingFamily, FamilyReview } from './DrawingFamilies'
 import { AttachmentResults } from '../../structure-editor/AttachmentEditor'
 import { NetworkCheck } from './NetworkCheck'
-import { PendingList } from './MatchDiagnosis'
+import { EquivalentPathNotice, PendingList } from './MatchDiagnosis'
 
 function Destinations({rows,origins,counts,reselected}) {
   const [filter,setFilter]=useState('')
@@ -521,6 +521,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
             )}
           <Destinations {...{rows,origins,counts}} reselected={new Set(result.previous_batch_ids?.filter(id=>
             originCodes.get(id)==='manual'&&taught.get(id)===choices.get(id)))}/>
+            <EquivalentPathNotice ids={result.equivalent_path_ids} remaining={remaining} />
           {unchanged&&trial.report?.drawing_summary&&<DrawingSummary summary={trial.report.drawing_summary} combined={retainedOnly}/>}
           {compact&&review&&focused&&!advice&&!trial.report?.preflight?.preference_review&&!trial.report?.preflight?.blocked_reasons?.length?
             <details className="preview-check"><summary>自动检查与覆盖范围

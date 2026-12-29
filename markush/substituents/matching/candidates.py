@@ -8,6 +8,7 @@ from time import monotonic
 from rdkit import Chem, rdBase
 
 from markush.substituents.review.assignment_trace import input_assignment_trace
+from markush.chem.equivalent_paths import respect_search_policy
 from markush.chemistry import (DUMMY_ATOM, ELEMENT_VALUES, atom_variable_count,
                         atom_variable_positions, chain_length_sites, core_site_labels, decompose,
                         draft_attachment_atoms, linked_r_layout, molecule, normalize_markush_smiles, rebuild,
@@ -430,6 +431,7 @@ def scaffold_query(group):
     return query
 
 
+@respect_search_policy
 def solve_rows(group, records, *, trace=None, search=None):
     """Keep ambiguous alignments separate from unique solutions, even across X choices."""
     core, positions, domains = _scaffold_parts(group)

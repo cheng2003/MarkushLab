@@ -747,6 +747,34 @@ def _connected_placements(mol, placements, spec, deadline, budget):
     return result
 
 
+def _same_paths(canonical, candidate, target, mol, signatures):
+    from markush.chem.equivalent_paths import path_search
+    if not path_search.get() or len(signatures) != 2 or target.count("@") < 2:
+        return False
+    proof = {}
+    try:
+        if rebuild(canonical, candidate, input_key=target, evidence=proof) != target:
+            return False
+    except (ValueError, RuntimeError):
+        return False
+    path = proof.get("equivalent_path")
+    if not path or not path["site"]:
+        return False
+    (first, a), (second, b) = signatures
+    left, right = dict(a), dict(b)
+    site = path["site"]
+    if site not in left or site not in right:
+        return False
+    x, y = left.pop(site), right.pop(site)
+    # Exactly these atoms must cross the boundary; no other port or cut may move.
+    if left != right or x[0] != second - first or y[0] != first - second:
+        return False
+    if {x[0], y[0]} != {frozenset(arm) for arm in path["arms"]}:
+        return False
+    return all(bonds == {b.GetIdx() for i in atoms for b in mol.GetAtomWithIdx(i).GetBonds()}
+               for atoms, bonds in (x, y))
+
+
 def decompose_on_scaffold(records, canonical, core, layout, verify, *, name="系列", selected_ids=None, search=None):
     """Match a projected scaffold while verifying complete cuts on the original drawing."""
     spec = _prepare_core(core, layout)
@@ -813,7 +841,8 @@ def decompose_on_scaffold(records, canonical, core, layout, verify, *, name="系
 
         if not search_limited and len(solutions) == 1:
             sol_key, candidate = next(iter(solutions.items()))
-            if len(ownerships[sol_key]) == 1:
+            if len(ownerships[sol_key]) == 1 or _same_paths(
+                    canonical, candidate, row["key"], mol, ownerships[sol_key]):
                 assignments[row["id"]] = candidate
                 continue
             pending.append({

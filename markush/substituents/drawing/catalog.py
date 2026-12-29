@@ -383,6 +383,19 @@ def catalog_version(formula):
 
 
 def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=()):
+    from markush.chem.equivalent_paths import path_policy
+    enabled = (payload.get("equivalent_paths") == 1 and payload.get("match_review") == 1
+               and not payload.get("pins") and not payload["formula"].get("positions"))
+    with path_policy(enabled):
+        result = _catalog(payload, keep_equivalent_choices=keep_equivalent_choices, trace=trace, swap_pair=swap_pair)
+        if enabled:
+            from .stereo_paths import confirmed_paths
+            if ids := confirmed_paths(payload["records"], result):
+                result["equivalent_path_ids"] = ids
+        return result
+
+
+def _catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=()):
     group = payload["formula"]
     if group.get("positions"):
         from markush.substituents.matching.position_matching import position_catalog

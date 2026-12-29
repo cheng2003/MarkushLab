@@ -9,8 +9,31 @@ from rdkit import Chem
 from markush.chem import input_chirality as centers
 from markush.chem.rebuild import ASSIGNMENT_TERM
 from markush.chem.term_semantics import CandidateSearchLimit
-from markush.chemistry import identity, molecule, rebuild_molecule, serialize_draft_mol
+from markush.chemistry import atom_variable_count, identity, molecule, rebuild, rebuild_molecule, serialize_draft_mol
 from markush.substituents.matching.candidates import is_stereo_extension
+
+
+def confirmed_paths(records, trial):
+    """Label only final candidates, never rejected placements or prior decisions."""
+    candidates = defaultdict(list)
+    for key, parts in trial["auto"].items():
+        candidates[key].append(parts)
+    for family in trial["families"]:
+        for option in family["options"]:
+            for key, parts in option["assignments"].items():
+                candidates[key].append(parts)
+
+    def proven(target, parts):
+        proof = {}
+        try:
+            actual = rebuild(trial["core"], parts, x_sites=atom_variable_count(trial),
+                             atom_choices=trial.get("atom_choices"), input_key=target, evidence=proof)
+        except (ValueError, RuntimeError):
+            return False
+        return actual == target and "equivalent_path" in proof
+
+    return [r["id"] for r in records if r["id"] in candidates and r["key"].count("@") >= 2
+            and all(proven(r["key"], parts) for parts in candidates[r["id"]])]
 
 
 def _orders(source, stripped):

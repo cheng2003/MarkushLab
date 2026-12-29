@@ -20,13 +20,15 @@ TARGET = "F[C@H]1CC[C@@H](Cl)CC1"
 
 
 def batch(core, targets, protected=()):
+    """Replay the previous job version with its original per-arm diagnosis."""
     rows = import_csv(
         ("id,smiles\n" + "".join(f"u{i},{v}\n" for i, v in enumerate(targets))).encode(),
         retain_unspecified=True,
     )
     assert not any(r["problems"] for r in rows)
     formula = dict(core=normalize_markush_smiles(core))
-    return job_payload(formula, None, False, "", rows, {"history": {}, "protected": list(protected)})
+    return job_payload(formula, None, False, "", rows, {"history": {}, "protected": list(protected)},
+                       equivalent_paths=False)
 
 
 def diagnostic(trial, key="u0"):
@@ -179,6 +181,7 @@ def test_workbook_keeps_duplicate_structures_and_per_id_decisions(reverse):
         "",
         records,
         {"history": {}, "protected": ["gamma"]},
+        equivalent_paths=False,
     )
     trial = catalog(data)
     assert trial["protected_ids"] == ["gamma"]

@@ -13,6 +13,7 @@ from .sites import (
 )
 from .links import linked_r_layout, cut_linked_r_sites
 from .rebuild import rebuild
+from .equivalent_paths import respect_search_policy
 
 
 def fold_constant_substituents(group):
@@ -134,6 +135,7 @@ def instantiate_chain_sites(core, chain_choices, layout):
     return combined, assigned_parts
 
 
+@respect_search_policy
 def decompose_chain_length_core(records, core_text, *, name="系列", selected_ids=None,
                                 x_sites=0, atom_choices=None, max_trials=64, collect_choices=False, join=rebuild, search=None):
     """Keep every verified allocation until the length search proves uniqueness."""
@@ -281,6 +283,7 @@ def _ring_query(bare, sites):
 _SINGLE_PORT_BLOCK = 32
 
 
+@respect_search_policy
 def decompose(records, core_text, name="系列", selected_ids=None, *, collect_choices=False, join=rebuild, search=None):
     core = draft_smiles_molecule(core_text, auto_number=True)
     if not core:

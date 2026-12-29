@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { beginProvided, recognizeFormula } from './fixtures/workspace-import.js'
 
-const csv = [
+const equivalent = [
   'ID,SMILES',
   'A01,F[C@H]1CC[C@@H](Cl)CC1',
   'B01,BrC1CCC(Cl)CC1',
@@ -9,25 +9,70 @@ const csv = [
   'D01,F[C@H]1C[C@@H](Cl)CC1',
   'C01,FC1COC(Cl)CC1',
 ].join('\n')
-const formula = 'FC1[C1-C3]C(Cl)CC1'
+// The N-methyl branches leave both ring mappings open for review.
+// The separate chain leading to Br supplies the C1-C3 control.
+const csv = [
+  'ID,SMILES',
+  'A01,F[C@H]1N(C)[C@@](Cl)(CBr)N1C',
+  'B01,IC1N(C)C(Cl)(CBr)N1C',
+  'A02,Cl[C@]1(CBr)N(C)[C@@H](F)N1C',
+  'D01,F[C@H]1C[C@@](Cl)(CBr)N1C',
+  'C01,FC1N(C)C(Cl)(COBr)N1C',
+].join('\n')
+const formula = 'FC1[*:8]C(Cl)([C1-C3]Br)N1C'
 const button = (scope, name) => scope.getByRole('button', { name, exact: typeof name === 'string' })
 const masks = (target) =>
   target
     .locator('.ws-overlay circle')
     .evaluateAll((nodes) => nodes.map((node) => Number(node.dataset.atom)).sort())
 
-async function start(page, info) {
+async function start(page, info, input = csv, core = formula) {
   await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => route.abort())
-  const ctx = await beginProvided(page, info, csv)
-  await recognizeFormula(page, formula)
+  const ctx = await beginProvided(page, info, input)
+  await recognizeFormula(page, core)
   await button(page, '预览匹配结果').click()
   const reasons = page.getByRole('region', { name: '按原因核对' })
   await expect(reasons).toBeVisible()
   return { ...ctx, reasons }
 }
 
+test('等价环路径不再要求二选一，可查编号并保留其他失败原因', async ({ page }, info) => {
+  const { reasons, head, issues } = await start(page, info, equivalent, 'FC1[C1-C3]C(Cl)CC1')
+  await expect(page.locator('.drawing-footer')).toContainText('本图拟采用 3 / 5')
+  await expect(button(reasons, /可还原，归属待核/)).toHaveCount(0)
+  await expect(button(reasons, /固定结构不符.*1 条/)).toBeVisible()
+  await expect(button(reasons, /碳链条件不符.*1 条/)).toBeVisible()
+  const summary = page.locator('summary').filter({ hasText: '环上两种对应方式等价' })
+  await expect(summary).toBeVisible()
+  await expect(summary).toContainText('2 条')
+  await summary.click()
+  const notice = summary.locator('..')
+  await expect(notice).toContainText('已按原分子保留构型')
+  await expect(notice).toContainText('A01、A02')
+  await expect(notice).not.toContainText('D01')
+  await expect(notice).not.toContainText('请继续选择')
+  await page.screenshot({ path: info.outputPath('equivalent.png') })
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
+test('合并等价环路径后，其他位点有不同的拆分方式仍需选择', async ({ page }, info) => {
+  const input = 'ID,SMILES\nA03,F[C@H]1CC[C@@H](OCCN)CC1\nB02,IC1CCC(Cl)CC1'
+  const { reasons, head, issues } = await start(page, info, input, 'FC1CCC([*:9]C[*:8])CC1')
+  await expect(button(reasons, /固定结构不符.*1 条/)).toBeVisible()
+  await expect(page.locator('.drawing-totals')).toContainText('待选拆分方式 1 条')
+  const notice = page.locator('.match-equivalent')
+  await notice.locator('summary').click()
+  await expect(notice).toContainText('A03 还有不同的拆分方式，请继续选择')
+  await expect(notice).not.toContainText('B02')
+  await page.screenshot({ path: info.outputPath('choose.png') })
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
 test('已有通式按未采用原因直接对照，两种原子来源只切换高亮', async ({ page }, info) => {
   const { reasons, head, issues } = await start(page, info)
+  await expect(page.getByText(/环上两种对应方式等价/)).toHaveCount(0)
   await expect(button(reasons, /可还原，归属待核.*2 条/)).toHaveAttribute('aria-pressed', 'true')
   await expect(button(reasons, /固定结构不符.*1 条/)).toBeVisible()
   await expect(button(reasons, /碳链条件不符.*1 条/)).toBeVisible()

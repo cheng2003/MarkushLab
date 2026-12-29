@@ -163,6 +163,16 @@
 .match-impact p {
   margin: 0;
 }
+.match-equivalent {
+  max-height: 12rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.match-equivalent summary {
+  color: #11665a;
+  cursor: pointer;
+  font-weight: 600;
+}
 .drawing-overview:has(.drawing-core[hidden]) {
   display: block;
 }

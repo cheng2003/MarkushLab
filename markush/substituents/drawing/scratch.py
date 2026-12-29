@@ -9,7 +9,7 @@ from markush.storage import decode, encode, enqueue, fingerprint, now, uid
 
 
 def job_payload(formula, head, preference, rules_digest, records, context, *, pins=None, previous=None,
-                local_retry=True, match_review=True):
+                local_retry=True, match_review=True, equivalent_paths=True):
     """Use the exact same cache identity on a fresh trial and on a verified rebind."""
     payload = dict(version=catalog_version(formula), formula=formula, expected_head=head,
                    check_cut_preference=preference, rules_digest=rules_digest, records=records, **context)
@@ -30,6 +30,8 @@ def job_payload(formula, head, preference, rules_digest, records, context, *, pi
         payload["ring_search"] = 1
     if any("@" in (r.get("key") or "") for r in records):
         payload["input_chirality"] = 1
+        if equivalent_paths and not pins and payload.get("match_review") == 1:
+            payload["equivalent_paths"] = 1
     if pins:
         payload["pins"] = pins
         # Distinguish a fresh trial from a pre-existing private selection.
@@ -199,14 +201,15 @@ def _inherit_slot(db, project, actor, batch, parent, revision, records, mode, re
         # A title change must preserve the original search and candidate numbers.
         retry = payload.get("local_retry") == 1
         review = payload.get("match_review") == 1
+        paths = payload.get("equivalent_paths") == 1
         expected = job_payload(formula, parent, preference, fingerprint(rows[parent]), records, previous,
-                               pins=pins, previous=before, local_retry=retry, match_review=review)
+                               pins=pins, previous=before, local_retry=retry, match_review=review, equivalent_paths=paths)
         strategy = {k:payload[k] for k in ("network_strategy", "network_focus") if k in payload}
         expected.update(strategy)
         if payload!=expected or job["request_key"]!=job_key(batch,expected):
             return
         rebound = job_payload(formula, revision, preference, fingerprint(rows[revision]), records, current,
-                              pins=pins, previous=after, local_retry=retry, match_review=review)
+                              pins=pins, previous=after, local_retry=retry, match_review=review, equivalent_paths=paths)
         rebound.update(strategy)
         trial = decode(job["result"])
         if trial.get("pins") != pins or any(trial[k]!=v for k,v in formula.items()):

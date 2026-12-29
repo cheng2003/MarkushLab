@@ -27,6 +27,19 @@ import './MatchDiagnosis.css'
 
 export const ProbeEnabled = createContext(false)
 
+/** @param {{ids?:string[],remaining:Set<string>}} props */
+export function EquivalentPathNotice({ ids, remaining }) {
+  if (!ids?.length) return null
+  const undecided = ids.filter((id) => remaining.has(id))
+  return (
+    <details className="match-equivalent">
+      <summary>环上两种对应方式等价，已合并（{ids.length} 条）</summary>
+      <p>已按原分子保留构型，无需选择环的方向。涉及编号为 {ids.join('、')}。</p>
+      {!!undecided.length && <p>{undecided.join('、')} 还有不同的拆分方式，请继续选择。</p>}
+    </details>
+  )
+}
+
 /** @param {{value:string,mode:'source'|'formula',alt:string,xSites?:number,atoms?:number[],site:string}} props */
 function ComparisonMap({ value, mode, alt, xSites, atoms, site }) {
   /** @param {{points:number[][]}} catalog */
