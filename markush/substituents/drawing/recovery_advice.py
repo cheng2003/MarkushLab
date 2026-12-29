@@ -244,14 +244,18 @@ def recovery_advice(batch, trial, records, *, eligible, proposals=(), seconds=3)
     """Preserve existing hints when an additional comparison is unavailable."""
     deadline = monotonic() + seconds
     protected = set().union(*(trial.get(k, ()) for k in ("excluded_ids", "undoable_ids", "protected_ids")))
+    # Exact alternate mappings are decisions, not unfinished computations.
+    paths = {p["id"] for p in trial["pending"] if p.get("diagnosis", {}).get("kind") == "stereo_mapping"}
     report = batch_review(
         records,
         matched=trial["auto_ids"],
-        ambiguous=[i for family in trial["families"] for i in family["ids"]],
-        pending=trial["pending"],
+        ambiguous=paths.union(i for family in trial["families"] for i in family["ids"]),
+        pending=[p for p in trial["pending"] if p["id"] not in paths],
         protected=protected,
     )
     report["options"] = []
+    if paths and report["next"] == "choose":
+        report["summary"] = f"{len(paths)} 条有多种可还原的手性对应，请先核对位置。"
     missed = {p["id"] for p in trial["pending"] if p["code"] == "template_mismatch"} - protected
     families = []
     if (

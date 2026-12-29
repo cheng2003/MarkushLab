@@ -106,12 +106,12 @@ def _common_chain(formula, base, options):
     return len(distinct)
 
 
-def _one(row, formula, base, options, reason):
+def _one(row, formula, base, options, reason, *, review_paths=False):
     source = molecule(row.get("raw") or row["key"])
     if not source or identity(source) != row["key"]:
         raise Unresolved("source_mismatch")
     if not options:
-        recovered = outer_regions(source, formula, base) if reason in {
+        recovered = outer_regions(source, formula, base) if review_paths or reason in {
             "search_limited", "ambiguous_assignment", "template_mismatch", "unsplit", "no_cut"
         } else {}
         for region in base:
@@ -186,6 +186,7 @@ def fragment_index(payload, trial):
     key = drawing_key(formula)
     options = _choices(trial)
     pending = {r["id"]: r["code"] for r in trial["pending"]}
+    review_paths = {p["id"] for p in trial["pending"] if p.get("diagnosis", {}).get("kind") == "stereo_mapping"}
     protected = set(trial["protected_ids"])
     excluded = set(trial["excluded_ids"])
     groups, catalog, counts = {}, {}, Counter()
@@ -217,7 +218,7 @@ def fragment_index(payload, trial):
                 source["landing"] = landing
                 records = list(_one(row, concrete, regions(concrete), choices, failure))
             else:
-                records = list(_one(row, formula, base, choices, failure))
+                records = list(_one(row, formula, base, choices, failure, review_paths=identifier in review_paths))
         except (ValueError, RuntimeError, IndexError, KeyError, TypeError) as error:
             reason = str(error) if isinstance(error, Unresolved) else "projection_failed"
             state = BOUNDARY if reason in ("multiple_landings", "alignment_limit") else REVIEW

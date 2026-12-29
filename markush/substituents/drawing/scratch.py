@@ -9,10 +9,12 @@ from markush.storage import decode, encode, enqueue, fingerprint, now, uid
 
 
 def job_payload(formula, head, preference, rules_digest, records, context, *, pins=None, previous=None,
-                local_retry=True):
+                local_retry=True, match_review=True):
     """Use the exact same cache identity on a fresh trial and on a verified rebind."""
     payload = dict(version=catalog_version(formula), formula=formula, expected_head=head,
                    check_cut_preference=preference, rules_digest=rules_digest, records=records, **context)
+    if match_review and not formula.get("positions"):
+        payload["match_review"] = 1
     # Invalidate only the affected calculation keys. Existing private drafts
     # still refer to their exact original job and candidate numbering.
     from markush.chemistry import molecule
@@ -196,14 +198,15 @@ def _inherit_slot(db, project, actor, batch, parent, revision, records, mode, re
         pins = payload.get("pins")
         # A title change must preserve the original search and candidate numbers.
         retry = payload.get("local_retry") == 1
+        review = payload.get("match_review") == 1
         expected = job_payload(formula, parent, preference, fingerprint(rows[parent]), records, previous,
-                               pins=pins, previous=before, local_retry=retry)
+                               pins=pins, previous=before, local_retry=retry, match_review=review)
         strategy = {k:payload[k] for k in ("network_strategy", "network_focus") if k in payload}
         expected.update(strategy)
         if payload!=expected or job["request_key"]!=job_key(batch,expected):
             return
         rebound = job_payload(formula, revision, preference, fingerprint(rows[revision]), records, current,
-                              pins=pins, previous=after, local_retry=retry)
+                              pins=pins, previous=after, local_retry=retry, match_review=review)
         rebound.update(strategy)
         trial = decode(job["result"])
         if trial.get("pins") != pins or any(trial[k]!=v for k,v in formula.items()):

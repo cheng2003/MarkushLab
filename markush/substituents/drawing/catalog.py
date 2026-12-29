@@ -512,6 +512,9 @@ def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=())
     available = set(auto) | {k for family in families for k in family["ids"]}
     excluded = [k for k,v in history.items() if k in available and v.get("excluded")]
     labels = site_names(group["core"])
+    if payload.get("match_review") == 1 and not keep_equivalent_choices and not swap_pair:
+        from .match_review import review_misses
+        review_misses(payload, active, undecided)
     summarize(network, undecided)
     if retry:
         retry["resolved"] = len(recovered.intersection(auto))
@@ -526,7 +529,8 @@ def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=())
             "reviewed_cut_ids":[k for k,item in undecided.items() if item.get("reviewed_cut")],
             "protected_ids":[r["id"] for r in rows if r["id"] in protected and not r["problems"]],
             "undoable_ids":undoable, "pending":[dict(id=k, reason=v["reason"],
-                    code=v.get("code","template_mismatch"), suggested_core=v.get("suggested_core"))
+                    code=v.get("code","template_mismatch"), suggested_core=v.get("suggested_core"),
+                    **({"diagnosis": v["diagnosis"]} if v.get("diagnosis") else {}))
                     for k,v in undecided.items() if not v["options"]] + [
                 dict(id=r["id"], code="invalid_input", reason="、".join(r["problems"])) for r in rows if r["problems"]]}
 
