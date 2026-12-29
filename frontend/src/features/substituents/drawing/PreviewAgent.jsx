@@ -7,16 +7,16 @@ import './PreviewAgent.css'
 
 /**
  * @typedef {import('./drawingTypes').DrawingChoice} Pick
- * @typedef {{picks:Pick[],extras:number|null,menu?:number|null}} Plan
- * @typedef {Plan & {label:string,values:number,largest:number,reused:number,support:number,linker:number}} Option
- * @typedef {{ids:string[],options:Option[],recommended:number,total:number,ai?:boolean}} Group
+ * @typedef {{picks:Pick[],extras:number|null,menu?:number|null,sampled_extras?:number|null}} Plan
+ * @typedef {Plan & {label:string,values:number,largest:number,reused:number,support:number,linker:number,profile?:{path:number,side:number,aligned:number,divergent:number}}} Option
+ * @typedef {{ids:string[],options:Option[],recommended:number,total:number,ai?:boolean,compared_by_model?:boolean,model_eligible?:boolean,blocked?:boolean}} Group
  * @typedef {{core:string,x_sites?:number}} Formula
  * @typedef {Formula & {reason:string, gained:string[],lost:string[],changed:string[],before:number,after:number,pending:{id:string}[],before_extras:number|null,extra_count:number|null,preserved:boolean,atom_choices:Record<string,string[]>|null}} RepairOption
- * @typedef {{groups:Group[],repairs:RepairOption[],combined?:Plan,warning?:string,used_model?:boolean,limited?:boolean,review_needed?:boolean}} Report
+ * @typedef {{groups:Group[],repairs:RepairOption[],combined?:Plan,warning?:string,used_model?:boolean,uncompared_ids?:string[],limited?:boolean,review_needed?:boolean}} Report
  * @typedef {{id:string,structure?:string,labels:string[],rows:{id:string,ring_pending?:boolean,ring?:object}[],cuts:{options_by_id:Record<string,string[]>,segments:object[],bonds:object[]}[]}} Piece
  * @typedef {{records:Map<string,{key:string}>,book?:{fragments:Piece[]}|null,rings?:object}} Context
  * @typedef {(core:string,probe:boolean,atoms:RepairOption['atom_choices'])=>void} Retry
- * @typedef {{path:string,trial:{jobId:string,result:Formula,report?:{preview_ai?:boolean}},expectedHead:string|null,context:Context,busy:boolean,canRepair:boolean,unchanged:boolean,untouched:(id:string)=>boolean,onApply:(plan:Plan)=>void,retryCore:Retry,show:boolean,enabled:boolean}} Props
+ * @typedef {{path:string,trial:{jobId:string,result:Formula,report?:{preview_ai?:boolean,preview_grant?:string}},expectedHead:string|null,context:Context,busy:boolean,canRepair:boolean,unchanged:boolean,untouched:(id:string)=>boolean,onApply:(plan:Plan)=>void,retryCore:Retry,show:boolean,enabled:boolean}} Props
  */
 const idleImage = { atoms: undefined, ownership: undefined, onEdit: undefined, editLabel: undefined }
 /** @param {number|null} value */
@@ -134,6 +134,17 @@ function reason(picked, all) {
   if (others.every((o) => picked.support > o.support)) return '相同位置的这些取值在其他分子的候选中更常见。'
   if (others.every((o) => picked.largest < o.largest)) return '这样拆可以避免单个取代基过大。'
   if (others.every((o) => picked.linker < o.linker)) return '这样拆可以让两端相连的片段更短。'
+  if (
+    picked.profile &&
+    others.every(
+      (o) =>
+        o.profile &&
+        picked.profile &&
+        (o.profile.divergent > picked.profile.divergent ||
+          (o.profile.divergent === picked.profile.divergent && o.profile.aligned < picked.profile.aligned)),
+    )
+  )
+    return '改变的连接段与已匹配分子在相同位置的长度更一致。'
   return '请核对相同位置的取值和连接方式，确认符合你的意图。'
 }
 
@@ -152,7 +163,11 @@ function Recommendation({ group, context, disabled, onApply, index, unchanged })
         第 {index + 1} 组 · {group.ids.length} 条　
         {group.recommended
           ? (group.ai ? 'AI 推荐' : '建议') + group.options[group.recommended - 1].label
-          : '两种以上拆法得分相同，请看差别后再选'}
+          : group.blocked
+            ? '整批核对未通过，请单独检查'
+            : group.compared_by_model
+              ? 'AI 比较后仍需你选'
+              : '两种以上拆法得分相同，请看差别后再选'}
       </summary>
       {open && (
         <>
@@ -177,13 +192,19 @@ function Recommendation({ group, context, disabled, onApply, index, unchanged })
                 {selection !== group.recommended && !!group.recommended && '整批填入仍按原推荐。'}取值{' '}
                 {picked.values} 种 · 最大片段 {picked.largest} 个重原子 · 同位复用 {picked.reused} 种 ·
                 其他分子候选中出现 {picked.support} 次 ·{' '}
+                {picked.profile && (picked.profile.path > 0 || picked.profile.side > 0) && (
+                  <>
+                    变化的双端片段中，连接路径共 {picked.profile.path} 个重原子，路径外 {picked.profile.side}{' '}
+                    个 ·{' '}
+                  </>
+                )}
                 {unchanged && picked.menu != null && '本次需查 ' + picked.menu + ' 种取值组合 · '}
                 {unchanged ? scope(picked.extras) : '已改选，组合范围待重核'}
               </p>
               <button
                 type="button"
                 className="button secondary small"
-                disabled={disabled}
+                disabled={disabled || group.blocked}
                 onClick={() => onApply(picked)}
               >
                 将此拆法填入 {group.ids.length} 条
@@ -214,11 +235,12 @@ export function usePreviewAgent({
   enabled,
 }) {
   const allowed = trial.report?.preview_ai === true
+  const grant = trial.report?.preview_grant
   const [output, setOutput] = useState(/** @type {{current:object,data:Report}|null} */ (null))
   const [stopped, stop] = useState(false)
   const current = useMemo(
-    () => ({ path, id: trial.jobId, expectedHead, allowed }),
-    [path, trial.jobId, expectedHead, allowed],
+    () => ({ path, id: trial.jobId, expectedHead, allowed, grant }),
+    [path, trial.jobId, expectedHead, allowed, grant],
   )
   const report = current === output?.current ? output.data : null
   const sent = React.useRef(new WeakSet())
@@ -237,7 +259,7 @@ export function usePreviewAgent({
         consent: false,
       }
       try {
-        const data = await previewRequest(current.path + '/agent', body, signal, () => {})
+        const data = await previewRequest(current.path + '/agent', body, signal, () => {}, current.grant)
         if (current.allowed && !external) data.warning = '前次分析已中止，现仅显示本机结果。'
         if (!signal.aborted) setOutput({ current, data })
       } catch (error) {
@@ -279,11 +301,14 @@ export function usePreviewAgent({
   const combined = unchanged && groups.length === report.groups.length ? report.combined : null
   const remaining = groups.reduce((sum, g) => sum + g.ids.length, 0)
   const suggested = groups.reduce((sum, g) => sum + (g.recommended ? g.ids.length : 0), 0)
-  const ai = groups.some((g) => g.ai)
+  const ai = groups.reduce((n, g) => n + (g.ai && g.recommended ? g.ids.length : 0), 0)
+  const compared = groups.reduce((n, g) => n + (g.compared_by_model ? g.ids.length : 0), 0)
+  const skipped = report.uncompared_ids?.filter(untouched).length || 0
+  const incomplete = groups.some((g) => g.total > g.options.length)
   if (
     !groups.length &&
     !repairs.length &&
-    (!unchanged || (!report.warning && !report.limited && !report.review_needed))
+    (!unchanged || (!report.warning && !skipped && !report.review_needed))
   )
     return null
   return (
@@ -317,10 +342,14 @@ export function usePreviewAgent({
                 {remaining} 条可按 {groups.length} 组确认
               </strong>
               <small>
-                {ai ? 'AI 推荐 · 本机核过回拼' : '本机建议'} ·{' '}
-                {suggested ? '已预选 ' + suggested + ' 条。' : ''}
-                {remaining > suggested ? '组内还有 ' + (remaining - suggested) + ' 条需要你选。' : ''}
-                展开可看每个位置怎么拆
+                {compared
+                  ? 'AI 已比较 ' + compared + ' 条，推荐 ' + ai + ' 条。'
+                  : suggested
+                    ? '本机建议。'
+                    : '本机已分组。'}
+                {suggested ? '已预选 ' + suggested + ' 条。' : '没有可直接填入的推荐。'}
+                {remaining > suggested && '还需按组选择 ' + (remaining - suggested) + ' 条。'}
+                {!combined && !!suggested && '展开对照，逐组填入后再核对范围。'}
               </small>
             </div>
             {combined && (
@@ -346,11 +375,18 @@ export function usePreviewAgent({
             ))}
           </details>
           {!!combined && (
-            <small>整批试算 · {scope(combined.extras)}。填入后可改选、可撤销，确认保存后才会建稿。</small>
+            <small>
+              整批试算 · {scope(combined.extras)}
+              {combined.extras == null &&
+                !!combined.sampled_extras &&
+                '，已发现至少 ' + combined.sampled_extras + ' 个清单外组合'}
+              。{combined.extras !== 0 && '保存前请核对取值搭配。'}填入后可改选、可撤销，确认保存后才会建稿。
+            </small>
           )}
         </>
       )}
-      {report.limited && <small>本轮只比较了部分拆法，其余编号仍可单独核对。</small>}
+      {!!skipped && <small>另有 {skipped} 条未完成比较，请在下方核对。</small>}
+      {incomplete && <small>部分组仍有其他拆法，可在单条核对时查看。</small>}
     </section>
   )
 }

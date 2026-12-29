@@ -10,12 +10,11 @@ from markush.chemistry import atom_variable_count, rebuild
 from markush.infrastructure.ai_preview import checkpoint
 from markush.contracts import DrawingPreview
 from markush.revisions.changes import Stage1Conflict
-from markush.revisions.validation import verified_cut_plan
+from markush.revisions.validation import failed_assignments, verified_cut_plan
 from markush.substituents.drawing.catalog import trial_plan
 from markush.workspace_advice import request_advice
 
 ACTIONS = ("atom", "site", "length")
-GROUP_LIMIT = 16
 MAX_VISITS = 36
 
 
@@ -188,6 +187,8 @@ def _rank(o):
         o["largest"],
         o["values"],
         o["linker"],
+        o.get("profile", {}).get("divergent", 0),
+        -o.get("profile", {}).get("aligned", 0),
     )
 
 
@@ -195,25 +196,165 @@ def _unique(options, index):
     return sum(_rank(o) == _rank(options[index]) for o in options) == 1
 
 
+def _fair_visits(pools):
+    """Try two choices per group before a third in any group."""
+    for start, stop in [(0, 2), *((i, i + 1) for i in range(2, max(map(len, pools), default=0)))]:
+        for index, pool in enumerate(pools):
+            for option in pool[start:stop]:
+                yield index, option
+
+
+def _bridge(part, cache):
+    if part in cache:
+        return cache[part]
+    cache[part] = None
+    if not part.startswith("R") or "=" not in part or part.count("*:") != 2:
+        return None
+    label, raw = part.split("=", 1)
+    if not label[1:].isdigit() or "." in raw or raw.startswith(("<", "{")):
+        return None
+    mol = Chem.MolFromSmiles(raw, sanitize=False)
+    if mol is None:
+        return None
+    ports = [a for a in mol.GetAtoms() if a.GetAtomicNum() == 0]
+    if len(ports) != 2 or any(a.GetDegree() != 1 for a in ports):
+        return None
+    names = tuple(sorted(a.GetAtomMapNum() for a in ports))
+    if not names[0] or names[0] == names[1]:
+        return None
+    path = Chem.GetShortestPath(mol, *(a.GetIdx() for a in ports))
+    if len(path) < 2:
+        return None
+    length = sum(mol.GetAtomWithIdx(i).GetAtomicNum() > 1 for i in path)
+    cache[part] = ((label, names), length, mol.GetNumHeavyAtoms() - length)
+    return cache[part]
+
+
+def _reference_paths(automatic, cache):
+    """Only a consistent span observed at the same ports on independent rows is evidence."""
+    observations = defaultdict(dict)
+    for row, parts in automatic.items():
+        for part in parts:
+            bridge = _bridge(part, cache)
+            if bridge is not None:
+                key, length, _ = bridge
+                observations[key].setdefault(length, set()).add(row)
+    return {
+        key: next(iter(values))
+        for key, values in observations.items()
+        if len(values) == 1 and len(next(iter(values.values()))) >= 2
+    }
+
+
+def _profiles(group, lookup, cache, anchors):
+    # Drop values shared by every choice for a given row. Otherwise a large
+    # unrelated fragment can mask every difference that actually matters.
+    rows = [
+        {key: set(lookup[p["family"], p["option"]][key]) for p in op["picks"] for key in p["ids"]}
+        for op in group["options"]
+    ]
+    common = {key: set.intersection(*(row[key] for row in rows)) for key in group["ids"]}
+    for op, row in zip(group["options"], rows, strict=True):
+        changing = {v for k, parts in row.items() for v in parts - common[k]}
+        links = [link for part in changing if (link := _bridge(part, cache)) is not None]
+        op["profile"] = dict(
+            path=sum(n for _, n, _ in links),
+            side=sum(n for _, _, n in links),
+            aligned=sum(anchors.get(k) == n for k, n, _ in links),
+            divergent=sum(k in anchors and anchors[k] != n for k, n, _ in links),
+        )
+
+
+def _distinguishable(choices, index):
+    def key(o):
+        return _rank(o), tuple(sorted(o.get("profile", {}).items()))
+
+    target = key(choices[index])
+    return sum(key(o) == target for o in choices) == 1
+
+
+def _compare_groups(report, issues, model, fresh):
+    order = ACTIONS
+    menus = []
+    for group in report["groups"]:
+        options = group["options"]
+        # A tie on top cannot justify choosing a worse, unrelated candidate.
+        allowed = [o for o in options if group["recommended"] or _rank(o) == _rank(options[0])]
+        group["model_eligible"] = any(_distinguishable(allowed, i) for i in range(len(allowed)))
+        if group["model_eligible"]:
+            menus.append((group, allowed))
+    report.update(model_rows=0, model_eligible_rows=sum(len(g["ids"]) for g, _ in menus))
+    if not model or not (menus or issues):
+        return order
+    # One bounded request. Give genuinely undecided groups first place.
+    menus.sort(key=lambda item: (bool(item[0]["recommended"]), -len(item[0]["ids"])))
+    sent = []
+    remaining = 256
+    for group, choices in menus:
+        if len(choices) <= remaining:
+            sent.append((group, choices))
+            remaining -= len(choices)
+        else:
+            report["limited"] = True
+    fresh()
+    reply = _advise([{"options": options} for _, options in sent], issues, fresh)
+    fresh()
+    if "choices" not in reply:
+        report["warning"] = reply["warning"]
+        return order
+    report["used_model"] = True
+    for (group, options), choice in zip(sent, reply["choices"], strict=True):
+        report["model_rows"] += len(group["ids"])
+        group["compared_by_model"] = True
+        if not choice or not _distinguishable(options, choice - 1):
+            continue
+        selected = options[choice - 1]
+        best = options[0]
+        if best["extras"] is not None and (selected["extras"] is None or selected["extras"] > best["extras"]):
+            continue
+        group["recommended"] = choice
+        group["ai"] = True
+    if reply["first"] in ACTIONS:
+        order = tuple(sorted(ACTIONS, key=lambda a: a != reply["first"]))
+    return order
+
+
 def _advise(groups, issues, fresh):
     # Never interpolate job/row IDs, labels, text, structures or model-supplied explanations.
-    menu = dict(
-        groups=[
-            [
-                {k: o[k] for k in ("values", "largest", "extras", "reused", "support", "linker", "menu")}
-                for o in g["options"]
-            ]
-            for g in groups
-        ],
-        issues=issues,
-    )
+    fields = ("values", "largest", "extras", "reused", "support", "linker", "menu")
+    geometry = ("aligned", "divergent", "path", "side")
+    options = [
+        [{**{k: o[k] for k in fields}, **{k: o["profile"][k] for k in geometry}} for o in g["options"]]
+        for g in groups
+    ]
+    menu = dict(groups=options, issues=issues)
+    # Repeating keys thousands of times makes group boundaries easy to lose.
+    # With larger menus give each group an explicit task-local ordinal.
+    if sum(map(len, options)) > 12:
+        menu.update(
+            columns=[*fields, *geometry],
+            groups=[
+                dict(group=i, options=[list(row.values()) for row in entries])
+                for i, entries in enumerate(options, 1)
+            ],
+        )
+    size = len(groups)
+    template = json.dumps(dict(choices=[0] * size, first="none"), separators=(",", ":"))
     prompt = (
-        "为已核过的取代基候选排序，每组只选一项。优先避免清单外组合 extras（null 未知），"
-        "同组 menu 较小表示本次需查的有限取值组合少，不能据此推断完整范围或清单外结构数。"
-        "优先复用已确定的同位取值 reused，其次考虑相同位置的取值在组外候选中复现次数 support，这仅是参考。"
-        "其余条件相近时，兼顾较小的最大取代基 largest、不同取值数 values 和双端连接段最大长度 linker。"
-        "有失配时另选优先试的本机工具 atom 环内换原子、site 增补位置、length 链长调整，否则 none。"
-        '仅返回 JSON {"choices":[每组一个从1开始的整数],"first":"none"}。组数为零时 choices 为 []。\n'
+        f"一共有{size}组。只返回如下 JSON，把 choices 的每个 0 换成对应组的最佳选项序号（从1开始），"
+        f"无法区分的组保留0。必须恰好{size}个整数。模板 {template}。"
+        "groups 按输入顺序排列，一组只对应一个整数。若出现 columns，每个 options 数组内的每一行是一项，按列名解释数值。"
+        "只比较同一组内的选项，不按列表顺序猜。null 代表未知。先避免多余组合 extras，"
+        "优先同位取值复用 reused 多、连接长度符合已确定分子 aligned 多、偏离 divergent 少的方案。"
+        "其次参考其他分子中同位置的候选复现次数 support 较多，待检组合 menu 较少。"
+        "再考虑最大片段 largest、取值种数 values、双端段长 linker、变化连接段的总主路径长度 path 和支链总大小 side 较小。"
+        "以上都是匿名统计。组合数不能证明范围正确。"
+        + (
+            "另给 first 指定优先尝试的工具 atom、site、length 或 none。"
+            if issues
+            else 'first 固定为 "none"。'
+        )
+        + "\n"
         + json.dumps(menu, separators=(",", ":"))
     )
 
@@ -223,7 +364,7 @@ def _advise(groups, issues, fresh):
         order = reply["choices"]
         if not isinstance(order, list) or len(order) != len(groups):
             return None
-        if not all(type(i) is int and 1 <= i <= len(g["options"]) for i, g in zip(order, groups)):
+        if not all(type(i) is int and 0 <= i <= len(g["options"]) for i, g in zip(order, groups)):
             return None
         if reply["first"] not in (*ACTIONS, "none") or (not issues and reply["first"] != "none"):
             return None
@@ -254,6 +395,41 @@ def _repair_issues(trial):
     return dict(counts)
 
 
+def _joint(groups, check, fresh, grouped):
+    """Never infer that a subset passed. Every offered set has its own trial."""
+    active = [g for g in groups if g["recommended"]]
+    if not active:
+        return None
+    deadline = monotonic() + 12
+    # With row-level evidence a single extra pass usually suffices. Missing
+    # evidence about a global conflict must not be attributed to any one row.
+    for attempt in range(4):
+        if attempt and monotonic() >= deadline:
+            break
+        fresh()
+        picks = [p for g in active for p in g["options"][g["recommended"] - 1]["picks"]]
+        failed = set()
+        plan = check(picks, failed)
+        if plan is not None:
+            return plan
+        if not grouped:
+            return None
+        if not failed:
+            break
+        remaining = []
+        for g in active:
+            if failed.intersection(g["ids"]):
+                g.update(recommended=0, ai=False, blocked=True)
+            else:
+                remaining.append(g)
+        if not remaining or len(remaining) == len(active):
+            break
+        active = remaining
+    for g in active:
+        g.update(recommended=0, ai=False, blocked=True)
+    return None
+
+
 def analyze(batch, previous, records, prior, history, decisions, trial, body, *, model, fresh):
     result = dict(groups=[], repairs=[], combined=None, used_model=False, warning="", limited=False)
     if (
@@ -272,7 +448,7 @@ def analyze(batch, previous, records, prior, history, decisions, trial, body, *,
     ):
         return result
 
-    def check(picks):
+    def check(picks, failed=None):
         ids = [k for p in picks for k in p["ids"]]
         try:
             spec = DrawingPreview(
@@ -285,12 +461,18 @@ def analyze(batch, previous, records, prior, history, decisions, trial, body, *,
             plan = trial_plan(batch, previous, records, prior, history, decisions, trial, spec)
             summary = plan["summary"]
             if not verified_cut_plan(plan, ids) or summary.get("preference_review"):
+                if failed is not None:
+                    failed.update(failed_assignments(plan["outcome"], ids))
+                    failed.update(set(ids).difference(summary["applied_ids"]))
                 return None
             return dict(
                 ids=ids,
                 picks=picks,
                 extras=summary["extra_count"] if summary["scope_complete"] else None,
                 menu=_menu_size(plan["outcome"]["draft_scope"]),
+                sampled_extras=plan["outcome"]["draft_scope"].get("extra_count")
+                if not summary["scope_complete"]
+                else None,
             )
         except (Stage1Conflict, ValueError, RuntimeError):
             return None
@@ -334,32 +516,51 @@ def analyze(batch, previous, records, prior, history, decisions, trial, body, *,
         except (ValueError, RuntimeError, IndexError, OverflowError):
             return None
 
+    shape_cache = {}
+    anchors = _reference_paths(trial.get("auto", {}), shape_cache)
+    active = []
+    pools = []
+    # Per-row checks cost much less than a whole draft expansion. A large
+    # batch shares the time budget across groups, not the first few rows.
+    budget = min(1024, max(96, 4 * len(cases))) if grouped else max(MAX_VISITS, 2 * len(cases))
+    depth = 8 if grouped else 3
     for case in cases:
-        if len(groups) >= GROUP_LIMIT or visits >= MAX_VISITS or monotonic() >= deadline:
+        if monotonic() >= deadline:
             result["limited"] = True
             break
         checkpoint()
         for o in case["options"]:
             o.update(_metrics(o, lookup, cache, evidence))
         proposals = sorted(case["options"], key=lambda o: _rank(dict(o, extras=None)))
-        checked = []
-        for o in proposals[:3]:
-            if visits >= MAX_VISITS or monotonic() >= deadline:
-                result["limited"] = True
-                break
-            visits += 1
-            proof = verify_rows(o["picks"]) if grouped else check(o["picks"])
-            if proof:
-                checked.append(dict(o, extras=proof["extras"], menu=proof.get("menu")))
-        if len(checked) >= 2:
-            _compare_menus(checked)
-            checked.sort(key=_rank)
-            # Ties are comparisons only. Neither row order nor a model token
-            # distinguishes two options with identical disclosed evidence.
-            recommended = 1 if _unique(checked, 0) else 0
-            groups.append(
-                dict(ids=case["ids"], options=checked, total=len(proposals), recommended=recommended)
-            )
+        active.append(case)
+        pools.append(proposals[:depth])
+    checked_by_group = [[] for _ in active]
+    for index, o in _fair_visits(pools):
+        if visits >= budget or monotonic() >= deadline:
+            result["limited"] = True
+            break
+        visits += 1
+        proof = verify_rows(o["picks"]) if grouped else check(o["picks"])
+        if proof:
+            checked_by_group[index].append(dict(o, extras=proof["extras"], menu=proof.get("menu")))
+    for case, checked in zip(active, checked_by_group, strict=True):
+        if len(checked) < 2:
+            continue
+        _compare_menus(checked)
+        group = dict(ids=case["ids"], options=checked, total=len(case["options"]))
+        _profiles(group, lookup, shape_cache, anchors)
+        checked.sort(key=_rank)
+        group["recommended"] = 1 if _unique(checked, 0) else 0
+        groups.append(group)
+    result["uncompared_ids"] = [
+        key
+        for case, checked in zip(cases, checked_by_group, strict=False)
+        if len(checked) < 2
+        for key in case["ids"]
+    ]
+    result["uncompared_ids"].extend(key for case in cases[len(active) :] for key in case["ids"])
+    if any(g["total"] > len(g["options"]) for g in groups) or result["uncompared_ids"]:
+        result["limited"] = True
     issues = {}
     if (
         previous is None
@@ -372,29 +573,13 @@ def analyze(batch, previous, records, prior, history, decisions, trial, body, *,
         and not trial.get("undoable_ids")
     ):
         issues = _repair_issues(trial)
-    order = ACTIONS
-    ranked = [g for g in groups if g["recommended"]]
-    if model and (ranked or issues):
-        fresh()
-        reply = _advise(ranked, issues, fresh)
-        fresh()
-        if "choices" in reply:
-            result["used_model"] = True
-            for group, choice in zip(ranked, reply["choices"], strict=True):
-                if _unique(group["options"], choice - 1):
-                    group["recommended"] = choice
-                    group["ai"] = True
-            if reply["first"] in ACTIONS:
-                order = tuple(sorted(ACTIONS, key=lambda a: a != reply["first"]))
-        else:
-            result["warning"] = reply["warning"]
-    if ranked:
-        picks = [p for g in ranked for p in g["options"][g["recommended"] - 1]["picks"]]
-        fresh()
-        result["combined"] = check(picks)
-        if grouped and not result["combined"]:
-            result["groups"] = []
-            result["warning"] = "整批联合核对未通过，未填入建议。请按片段核对。"
+    order = _compare_groups(result, issues, model, fresh)
+    result["combined"] = _joint(groups, check, fresh, grouped)
+    if any(g.get("blocked") for g in groups):
+        blocked = sum(len(g["ids"]) for g in groups if g.get("blocked"))
+        result["warning"] = (
+            result["warning"] + f" 已排除联合核对未通过的 {blocked} 条，请按片段核对。"
+        ).strip()
     if issues:
         from markush.substituents.drawing.repair_tools import repair_options
 

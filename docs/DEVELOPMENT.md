@@ -339,3 +339,5 @@ Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分�
 预览界面不显示批次勾选框和模型服务商说明。核对未批准、不匹配、失效、已批准的合成批次，确认页面不会代为声明用户同意。
 
 新增契约仅允许从原 drawing/assist 复制出只读 drawing/agent，新增 PreviewAdvice 和 ProjectPreference 两个严格请求结构，并允许 DrawingLesson 新增可选 coach 和 project_rule。执行 tests/engineering/test_preview_agent_contract.py 检查缺字段、默认值、范围和其他路由变化。另跑 workspace-fragment-continuity.spec.js 核对位置批选与片段重做交叉场景、撤销前后编号及整批建议入口。
+
+项目范围控制复核 tests/projects/test_project_preview_permission.py、tests/engineering/test_project_preview_contract.py 和 frontend/tests/workspace-project-preview-permission.spec.js。新增接口限 GET 和 PUT /api/projects/{project}/preview-permission。另跑 tests/substituents/test_preview_comparison.py，至少覆盖候选改序、不同端口编号、同分、弃权、预算、局部失败及整批重验。将未选、无法比较、未通过核对和超时区分开，记录范围核完状态及清单外组合，不将预选量当作正确数。
