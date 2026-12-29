@@ -18,6 +18,7 @@ import {AccountMenu,ProjectMenu,ProjectPicker} from '../features/projects/Projec
 import StageNavigation,{StageTabs,draftNames,useStageNavigation} from './StageNavigation'
 import './workspace.css'
 import '../features/projects/project.css'
+import './stageOneActions.css'
 
 const ProjectTools=React.lazy(()=>import('../features/projects/ProjectTools'))
 
@@ -170,6 +171,7 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
   const locked=busy||!batch?.valid||!!(revision&&(
     state.version.job.status!=='done'||revision.reviewed_at||revision.stage!==1))
   const manual=basic&&!tool&&step==='design'&&designMode==='provided'
+  const onManualCheck = manual && !locked && !revision ? () => open('scaffold') : null
   useEffect(()=>{setDesignDialog('')},[user.id,id,batch?.id,manual])
   const viewing=basic&&!!draftId&&!tool&&draftId===revision?.id&&!!state?.version?.stage1_draft
   function open(...args){setDraftId(null);route.open(...args)}
@@ -232,7 +234,7 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
   </div>
   if(workspace.savedDrawing)return <>
     <WorkspaceHeader {...{header,user,route}} problem state={null} refresh={workspace.retryDrawing}/>
-    <main className="v2-main">
+        <main className="v2-main" data-stage-one={(basic && !route.preparing) || undefined}>
       {children}
       <div role="alert" className="alert error">
         新版本已提交，无需重复保存。工作区刷新失败：{workspace.savedDrawing.readError}{' '}
@@ -244,8 +246,15 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
   return <>
     <WorkspaceHeader {...{header,user,state,route,open,onDelete,onLogout,manager,refresh,busy,problem}}
       onStage={next=>{setDraftId(null);route.switchStage(next)}}/>
-    <main className="v2-main">
-    {!loading&&<StageNavigation {...{state,route,visited}} onStep={changeStep} onOpenApproval={route.openApproval}/>}
+      <main className="v2-main" data-stage-one={(basic && !route.preparing) || undefined}>
+        {!loading && (
+          <StageNavigation
+            {...{ state, visited }}
+            route={{ ...route, onManualCheck }}
+            onStep={changeStep}
+            onOpenApproval={route.openApproval}
+          />
+        )}
     {children}
     {loading&&!header.error&&<Busy>正在读取项目…</Busy>}
     {problem&&<div role="alert" className="alert error">{problem} <button className="text-button" onClick={()=>refresh()}>重新读取</button></div>}

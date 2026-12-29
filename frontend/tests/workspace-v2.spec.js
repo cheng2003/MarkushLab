@@ -283,8 +283,7 @@ test('多分子对齐、锁环、拒绝冲突与整批试算',async({page},info)
 
 test('全自动预览只在明确采用后写稿',async({page},info)=>{
   const {issues,head}=await start(page,info)
-  await page.getByText('高级设置',{exact:true}).click()
-  await button(page,'指定骨架拆分').click()
+  await step(page,'手动核对取代基').click()
   await expect(page.getByText(/请先采用整套分组或保存基础稿/)).toBeVisible()
   await expect(button(page,'生成单一通式')).toHaveCount(0)
   expect(await head()).toBeNull()

@@ -272,9 +272,6 @@ export function Bench({workspace,actions,summary,drawing,locked,onImportFormula,
                 <button className="text-button" disabled={locked} onClick={()=>drawing.current.openFormula({...saved,pickPositions:true})}>查看主图和可变连接位点</button>
               </div>}
               {currentView&&saved&&<button className="button secondary" disabled={locked} onClick={()=>drawing.current.openFormula(saved,true)}>按原图重新匹配</button>}
-              {!version&&<details className="v2-replace"><summary>高级设置</summary>
-                <button className="text-button" disabled={locked} onClick={()=>workspace.open('scaffold')}>指定骨架拆分</button>
-              </details>}
             </>}
           {version?.revision.reviewed_at&&<p>已审核版本只读。另存可编辑基础稿后可继续调整。</p>}
           {!batch.valid&&<p role="alert">请检查清单，当前没有可计算的输入。</p>}

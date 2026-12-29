@@ -84,9 +84,11 @@ export async function openAdvanced(page) {
 }
 
 export async function openScaffold(page) {
-  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await openAdvanced(page)
-  await button(page,'指定骨架拆分').click()
+  const steps=page.getByRole('navigation',{name:'工作步骤'})
+  await steps.getByRole('button',{name:/通式设计/}).click()
+  await button(page,'我已有通式').click()
+  await steps.getByRole('button',{name:/手动核对取代基/}).click()
+  await expect(page.getByRole('region',{name:'手动核对取代基'})).toBeVisible()
 }
 
 export async function waitJob(page,root,id) {

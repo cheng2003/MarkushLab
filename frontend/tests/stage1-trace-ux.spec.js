@@ -1,4 +1,4 @@
-import {openDraftAction,openProject,importDraft} from './fixtures/project.js'
+import {openDraftAction,openProject,importDraft,openScaffold} from './fixtures/project.js'
 import {test, expect} from '@playwright/test'
 
 const headers = {'X-Markush-Request':'1'}
@@ -126,9 +126,7 @@ test('候选骨架的多处对齐沿用规范 SMILES，定位后可回到失败�
   const job=await page.request.post(root+'/batches/'+batch_id+'/decompose',{headers,data:{core:'c1ccccc1'}})
   expect(job.ok()).toBe(true)
   await page.reload()
-  await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await page.getByText('高级设置',{exact:true}).click()
-  await button(page,'指定骨架拆分').click()
+  await openScaffold(page)
   await page.getByText('查看失败结构或对齐位置',{exact:true}).click()
   const origin=button(page,'查看对齐 1')
   await origin.click()

@@ -278,6 +278,8 @@ Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分�
 
 ## 第一步的任务管理与核对
 
+在隔离项目运行 `frontend/tests/workspace-action-style.spec.js`、`workspace-layout.spec.js` 和 `workspace-position-return.spec.js`。核对三种模式的操作按钮、窄屏换行、正常和异常批次的核对栏。分别从导入、画布、结果预览、保存主图取消选位，另测提交被拒和重做确认取消。结合 `workspace-design-tools.spec.js` 检查首稿入口与保存后导航。
+
 [任务边界测试](../tests/engineering/test_task_coordinator.py)注入时钟、模拟回包和授权变化，核对所有预算、取消和晚到回复。联测示范、连接诊断、候选排序和旧选择恢复。
 
 [旧调用约定](../tests/projects/test_stage1_transactions.py)覆盖授权撤回、迟到回复、无效结果与仅限内容错误的重试。
