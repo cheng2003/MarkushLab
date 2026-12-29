@@ -10,7 +10,7 @@ from markush.chem import input_chirality as centers
 from markush.chem.rebuild import ASSIGNMENT_TERM
 from markush.chem.term_semantics import CandidateSearchLimit
 from markush.chemistry import identity, molecule, rebuild_molecule, serialize_draft_mol
-from markush.substituents.matching.candidates import _stereo_extension
+from markush.substituents.matching.candidates import is_stereo_extension
 
 
 def _orders(source, stripped):
@@ -89,7 +89,7 @@ def _explicit_drawings(core, indices, parts, source, key, name, deadline):
             draft.GetAtomWithIdx(index).SetChiralTag(tag)
         try:
             text = serialize_draft_mol(draft, verify_connections=True)
-            if not _stereo_extension(core, molecule(text)):
+            if not is_stereo_extension(core, molecule(text)):
                 continue
             # Check without input_key: the drawing and these terms must stand alone.
             built = rebuild_molecule(text, parts, trace=True)

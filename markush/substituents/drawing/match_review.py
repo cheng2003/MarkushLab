@@ -24,37 +24,57 @@ ROW_SECONDS = 0.6
 MAX_CUTS = 32
 
 
-def _fixed_queries(core, spec, x_count):
+def _fixed_queries(core, x_count):
     fixed = [
         atom.GetIdx()
         for atom in core.GetAtoms()
         if atom.GetAtomicNum() and not 1 <= atom.GetAtomMapNum() <= x_count
     ]
-    if spec:
-        # Reuse the multi-port solver's exact fixed bonds. Omit chirality
-        # here, so an opposite stereocentre is never labelled as absent.
-        return [
-            (component["mol"], [fixed[j] for j in component["atom_map"]]) for component in spec["components"]
-        ]
-    # Require only elements and fixed connectivity. Do not diagnose a missing
-    # atom on account of stereo, bond-order resonance or a wildcard's valence.
+    # Closing a variable path can change aromaticity in either direction.
+    # A strict placement query can therefore fail even for an exact rebuild.
+    # Only require elements, connectivity and unambiguous fixed bond orders.
     rw = Chem.RWMol(core)
     for atom in reversed(list(core.GetAtoms())):
         if atom.GetIdx() not in fixed:
             rw.RemoveAtom(atom.GetIdx())
     for i, origin in enumerate(fixed):
         rw.ReplaceAtom(i, Chem.AtomFromSmarts(f"[#{core.GetAtomWithIdx(origin).GetAtomicNum()}]"))
+    exact = Chem.RWMol(rw)
+    orders = {
+        Chem.BondType.SINGLE: "-",
+        Chem.BondType.DOUBLE: "=",
+        Chem.BondType.AROMATIC: ":",
+        Chem.BondType.TRIPLE: "#",
+    }
     for i in range(rw.GetNumBonds()):
-        rw.ReplaceBond(i, Chem.BondFromSmarts("~"))
-    maps = []
-    pieces = Chem.GetMolFrags(rw, asMols=True, sanitizeFrags=False, fragsMolAtomMapping=maps)
-    return [(part, [fixed[j] for j in indexes]) for part, indexes in zip(pieces, maps, strict=True)]
+        bond = rw.GetBondWithIdx(i)
+        initial = core.GetBondBetweenAtoms(fixed[bond.GetBeginAtomIdx()], fixed[bond.GetEndAtomIdx()])
+        order = initial.GetBondType()
+        exact.ReplaceBond(i, Chem.BondFromSmarts(orders.get(order, "~")))
+        if order == Chem.BondType.TRIPLE:
+            pattern = "#"
+        elif initial.GetIsAromatic() or initial.IsInRing():
+            pattern = "~"
+        elif order in (Chem.BondType.SINGLE, Chem.BondType.DOUBLE):
+            # Also allow ring bonds in the product, including either Kekulé form.
+            pattern = "-,@" if order == Chem.BondType.SINGLE else "=,@"
+        else:
+            pattern = "~"
+        rw.ReplaceBond(i, Chem.BondFromSmarts(pattern))
+    queries = []
+    for query, kind in [(rw, "fixed_part"), (exact, "bond_review")]:
+        maps = []
+        pieces = Chem.GetMolFrags(query, asMols=True, sanitizeFrags=False, fragsMolAtomMapping=maps)
+        queries.extend(
+            (part, [fixed[j] for j in indexes], kind) for part, indexes in zip(pieces, maps, strict=True)
+        )
+    return queries
 
 
 def _missing_piece(queries, source):
-    for part, indices in queries:
+    for part, indices, kind in queries:
         if not source.HasSubstructMatch(part):
-            return dict(kind="fixed_part", sites=[], core_atoms=indices)
+            return dict(kind=kind, sites=[], core_atoms=indices)
     return None
 
 
@@ -95,13 +115,13 @@ def _review_one(group, core, queries, spec, lengths, row, deadline):
     if not source or identity(source) != row["key"]:
         return None
     missing = _missing_piece(queries, source)
-    if missing:
+    if missing and missing["kind"] == "fixed_part":
         return missing
     if not spec or ("@" not in row["key"] and not lengths):
-        return None
+        return missing
     cuts = _review_cuts(spec, source, deadline)
     if not cuts:
-        return None
+        return missing
     common = set(lengths)
     for terms in cuts:
         invalid = _chain_failures(core, terms, lengths)
@@ -141,6 +161,8 @@ def _annotate(issue, detail):
         issue.update(code="search_limited", reason="位置对应未核完，请保留原图并单独核对。")
     elif kind == "fixed_part":
         issue["reason"] = "原分子中找不到高亮部分要求的固定原子及连接关系。"
+    elif kind == "bond_review":
+        issue["reason"] = "固定部分有相同的原子连接，但按图中键型未找到对应。请检查闭环前后的芳香性。"
     elif kind == "chain_domain":
         issue["reason"] = "连接片段不符合当前碳链的长度、组成或连接要求。"
     issue["diagnosis"] = detail
@@ -172,7 +194,7 @@ def review_misses(payload, active, undecided):
         x_count = atom_variable_count(group)
         layout = linked_r_layout(core) if not x_count else None
         spec = solver._prepare_core(core, layout) if layout else None
-        queries = _fixed_queries(core, spec, x_count)
+        queries = _fixed_queries(core, x_count)
         lengths = {f"R{n}" for n in chain_length_sites(core)}
     except (ValueError, RuntimeError):
         return

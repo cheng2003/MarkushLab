@@ -59,8 +59,15 @@ def pin_trial(plan, trial):
 
 
 @contextmanager
-def drawing_read(store, project, user, check_access):
+def drawing_read(store, project, user, check_access, *, connection=None):
     """Keep the grant, source and drawing result on one SQLite snapshot."""
+    if connection is not None:
+        # stable_read owns the transaction and rechecks the data version.
+        # Opening a second reader here can deadlock against a waiting writer.
+        if not connection.in_transaction:
+            raise RuntimeError("Drawing snapshot requires an active read transaction")
+        yield connection, check_access(connection, project, user)
+        return
     with store.connection() as db:
         db.execute("BEGIN")
         current = check_access(db, project, user)
@@ -78,8 +85,8 @@ def drawing_router(edits, worker, current, local_trials):
         from markush.substituents.fragments.choices import build_book
         return worker.fragment_books.read(project, source.drawing_digest, lambda: build_book(payload, trial))
 
-    def drawing_source(project, batch, head, user, *, job_id=None):
-        with drawing_read(store, project, user, access) as (db, current_project):
+    def drawing_source(project, batch, head, user, *, job_id=None, connection=None):
+        with drawing_read(store, project, user, access, connection=connection) as (db, current_project):
             if current_project["head_id"] != head or current_project["batch_id"] != batch:
                 raise HTTPException(409, "当前批次或基础稿已更新，请重新预览。")
             if head is None:
@@ -163,9 +170,9 @@ def drawing_router(edits, worker, current, local_trials):
     def draw_owner(project, batch, head, user):
         return commits.owner(project,head,user,"drawing" if head else "drawing_first",batch)
 
-    def drawing_snapshot(project,batch,body,user, *, fragments=False):
+    def drawing_snapshot(project,batch,body,user, *, fragments=False, connection=None):
         source, previous, records, prior, history, decisions, job = drawing_source(
-            project, batch, body.expected_head, user, job_id=body.job_id)
+            project, batch, body.expected_head, user, job_id=body.job_id, connection=connection)
         if job["kind"] != "stage1_draw" or job["target"] != batch or job["status"] != "done":
             raise HTTPException(409, "请等待本批次手绘拆分完成。")
         payload = decode(job["payload"])
@@ -239,7 +246,7 @@ def drawing_router(edits, worker, current, local_trials):
         session = digest(request.cookies.get(request.app.state.session_cookie, "").encode())
 
         def read(db):
-            snapshot = drawing_snapshot(project, batch, body, live_user(db, user["id"]))[0]
+            snapshot = drawing_snapshot(project, batch, body, live_user(db, user["id"]), connection=db)[0]
             # A second login by the same actor does not renew this request.
             if not user.get("local_preview") and not db.execute(
                     "SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?",

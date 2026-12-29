@@ -96,7 +96,8 @@ def _without_stereo(mol):
     return serialize_draft_mol(copy)
 
 
-def _stereo_extension(before, after):
+def is_stereo_extension(before, after):
+    """A labelled drawing with extra stereo and all prior constraints intact."""
     if after is None or _without_stereo(before) != _without_stereo(after):
         return False
     if sum(_stereo_count(after)) <= sum(_stereo_count(before)):
@@ -111,7 +112,7 @@ def _stereo_extension(before, after):
 def _stereo_gap(original, completed, parts, target, *, can_suggest):
     """A subcore inferred during decomposition is never authority to edit the drawing."""
     before, after = molecule(original), molecule(completed)
-    if not _stereo_extension(before, after):
+    if not is_stereo_extension(before, after):
         return None
     observed = rebuild(original, parts, input_key=target)
     if observed == target or _without_stereo(molecule(observed)) != _without_stereo(molecule(target)):

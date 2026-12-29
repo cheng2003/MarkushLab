@@ -62,6 +62,8 @@ sequenceDiagram
 
 [手性对应](../markush/substituents/drawing/stereo_paths.py) 按原输入顺序定位，验证同一切法的不同手性映射能否各自完整还原。试算图另验原位点标签、已有构型和独立回拼。结果只附在 `pending[].diagnosis`，不注册为可选切法。片段索引可保留无歧义的外围来源。预览试算沿用已有的整批重算和保存校验。
 
+核对当前手绘预览的示范或分析请求时，`preview_guard` 在 `stable_read` 的同一读事务里读取会话、权限、基础稿和拆分任务，事务结束后复核数据版本。等待提交的写入可能阻止第二个读连接进入，该路径不得在读事务内再打开连接。
+
 ## 归属证据与竞争位置
 
 [归属计算](../markush/substituents/drawing/ownership.py) 按编号定位原稿取值，与目标组的命名分开。候选和保存影响使用同一份原子投影，原子索引来自该行原始输入。位置匹配和整理共用[竞争项分类](../markush/substituents/matching/uncertainty.py)。未决原因随绘图摘要或整理预案的待分配记录进入当前版本，核对表分别读取有旧归属和无归属的情况。[待核记录](../markush/substituents/review/deferred.py) 在同批原始行上比较通式与逐号取值。恢复按所选历史版本取证，不用当前稿替代恢复来源。

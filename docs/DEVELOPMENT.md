@@ -97,6 +97,8 @@ try {
 
 新增历史工作簿在仓库外建立私有清单。按编号、顺序和结构比对旧输入，重复批次只统计一次，批内重复结构保留每行。同一系列或骨架有交集的批次分开记录，不用作相互独立的留出对照。冻结同一通式，离线比较新旧版本，单列建议试算的变化。
 
+另跑[闭环与读事务反例](../tests/substituents/test_match_review_controls.py)、[示范选择](../tests/substituents/test_fragment_choices_api.py) 和[成员权限复核](../tests/projects/test_drawing_membership.py)。核对芳香性变化的双向反例、固定三键缺失、示范请求复核中无嵌套读连接、权限失效后旧任务不可使用。浏览器验收同时检查临时服务的数据库错误日志。
+
 ### 分层许可
 
 涉及 DeepSeek 分层许可时，另跑 `python -m pytest -q -ra tests/agents/test_layering_approval.py`。用临时许可文件分别验证字段异常、读取时替换和合法摘要。对照交付测试中的同步和后台结果，核实批准的案例仍可用、未获准的支持材料没有进入提示或证据包，核对意见、生成审计和项目头。

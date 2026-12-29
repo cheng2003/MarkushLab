@@ -27,6 +27,13 @@ export function diagnosisGuide(item) {
         next: '原分子中找不到这段完整的固定结构。请核对哪些位置应当允许变化，或将这类分子另列通式。',
       }
     }
+    if (item.diagnosis?.kind === 'bond_review') {
+      return {
+        key: 'bond_review',
+        title: '需核对键型',
+        next: '原子连接能对上，按图中键型未找到对应。闭环可能改变芳香性，请核对高亮部分的单双键和芳香环。',
+      }
+    }
     if (item.diagnosis?.kind === 'chain_domain') {
       return {
         key: 'chain_domain',
