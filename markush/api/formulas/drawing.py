@@ -344,7 +344,7 @@ def drawing_router(edits, worker, current, local_trials):
 
         def current_source(db):
             actor = live_user(db, user["id"])
-            current = drawing_snapshot(project,batch,body,actor)[0]
+            current = drawing_snapshot(project,batch,body,actor,connection=db)[0]
             if body.interpret and body.use_model and not (store.root / CHAIN_AI_SETTING).is_file():
                 raise HTTPException(409, "自动建议已关闭，请继续使用本机核对。")
             return current

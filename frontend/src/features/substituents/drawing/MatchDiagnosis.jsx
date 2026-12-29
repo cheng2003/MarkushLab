@@ -2,7 +2,13 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { Mol } from '../../../components/WorkbenchUi'
 import { Diagram, Highlight } from './CutDiagram'
 import { pendingCode, rowLabels } from './drawingStatus'
-import { candidateImpact, diagnosisGroups, distinctPaths, validAtoms } from './diagnosisGroups'
+import {
+  candidateImpact,
+  diagnosisGroups,
+  diagnosisGuide,
+  distinctPaths,
+  validAtoms,
+} from './diagnosisGroups'
 import { EvidenceSites } from './NetworkCheck'
 import './MatchDiagnosis.css'
 
@@ -134,6 +140,7 @@ function Examples({ group, records, summary, evidence, blocked, ...actions }) {
   const panel = useRef(/** @type {HTMLDivElement|null} */ (null))
   const items = group.items
   const current = items[index] || items[0]
+  const guide = diagnosisGuide(current)
   const source = records.get(current.id)
   const kept = new Map(summary?.rows.map((row) => [row.id, row.retained]))
   return (
@@ -141,7 +148,10 @@ function Examples({ group, records, summary, evidence, blocked, ...actions }) {
       {!blocked && (
         <div className="preview-comparison" ref={panel} tabIndex={-1}>
           <div className="match-instructions">
-            <p>{group.next}</p>
+            <p>
+              {group.key === 'all' && <strong>{guide.title} · </strong>}
+              {guide.next}
+            </p>
             {items.length > 1 && (
               <div className="match-pages">
                 <button
@@ -269,12 +279,17 @@ export function PendingList({ reasonFocus, items, retained, anchor, onBack, ...c
     }
   }, [reasonFocus])
   const categories = [...new Set(items.map((item) => pendingCode(item.code)))]
-  const groups = diagnosisGroups(
-    items.filter(
-      (item) =>
-        (!category || category === pendingCode(item.code)) && (!search.trim() || search.trim() === item.id),
-    ),
+  const filtered = items.filter(
+    (item) =>
+      (!category || category === pendingCode(item.code)) && (!search.trim() || search.trim() === item.id),
   )
+  const groups = diagnosisGroups(filtered)
+  // Preserve input order across subtypes until the user narrows a status.
+  if (groups.length > 1) {
+    const all = { key: 'all', title: '全部编号', items: filtered, next: '' }
+    if (context.blocked || category || categories.length === 1) groups.unshift(all)
+    else groups.push(all)
+  }
   const group = groups.find((g) => g.key === selected) || groups[0]
   const title = context.blocked
     ? '受通式影响的编号'

@@ -35,9 +35,10 @@ def test_unchanged_fixed_triple_bond_must_still_be_present():
     assert diagnostic(trial)["diagnosis"]["kind"] == "fixed_part"
 
 
-def test_guard_reuses_read_transaction_for_source_and_session(lab, monkeypatch):
+@pytest.mark.parametrize("endpoint", ["guide", "compare"])
+def test_guard_reuses_read_transaction_for_source_and_session(lab, monkeypatch, endpoint):
     client, _, path, draw = start(lab)
-    body, _, _ = draw(None)
+    body, trial, _ = draw(None)
     store = client.app.state.store
     original, connect = drawing.stable_read, store.connection
     active = ContextVar("guard_read", default=False)
@@ -64,6 +65,10 @@ def test_guard_reuses_read_transaction_for_source_and_session(lab, monkeypatch):
 
     monkeypatch.setattr(drawing, "stable_read", checked)
     monkeypatch.setattr(store, "connection", watched)
-    reply = client.post(path + "/guide", json=body)
+    if endpoint == "compare":
+        # Exercise the post-comparison check without dispatching any model or data.
+        monkeypatch.setattr(drawing, "compare_tools", lambda *args, **kwargs: {"trials": [], "timing": {}})
+        body = dict(body, family=trial["families"][0]["key"], use_model=True)
+    reply = client.post(path + "/" + endpoint, json=body)
     assert reply.status_code == 200, reply.text
     assert seen

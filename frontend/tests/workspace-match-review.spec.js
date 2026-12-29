@@ -105,6 +105,25 @@ test('限定构型留在本机整批试算，可核对新增、失去、仍待�
   expect(issues).toEqual([])
 })
 
+test('同一未匹配状态下保留全部编号，键型与固定部分可单独核对', async ({ page }, info) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => route.abort())
+  const { head, issues } = await beginProvided(page, info, 'ID,SMILES\nfirst,c1ccccc1\nsecond,NCO\nthird,OCN')
+  await recognizeFormula(page, 'C1=C[*:1]1')
+  await button(page, '预览匹配结果').click()
+  const reasons = page.getByRole('region', { name: '按原因核对' })
+  const labels = reasons.locator('.network-grid b')
+  await expect(labels).toHaveText(['first', 'second', 'third'])
+  await expect(reasons).toContainText('芳香性')
+  await button(reasons, '下一条').click()
+  await expect(reasons).toContainText('找不到这段完整的固定结构')
+  await button(reasons, /需核对键型.*1 条/).click()
+  await expect(labels).toHaveText(['first'])
+  await button(reasons, /全部编号.*3 条/).click()
+  await expect(labels).toHaveText(['first', 'second', 'third'])
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
 test('只有片段核对信息时先看未匹配原因，仍可展开核对来源', async ({ page }, info) => {
   await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => route.abort())
   const { head, issues } = await beginProvided(page, info, 'ID,SMILES\n001,CCC\n002,FCC#N')
