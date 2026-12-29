@@ -44,6 +44,21 @@ def _state(db, project):
     return row["id"], bool(row["manager"] and row["target"] == ALLOW)
 
 
+def retire_admin_grants(db, actor):
+    """A subsequent promotion must not revive permission lost upon demotion."""
+    rows = db.execute(
+        """SELECT a.project_id FROM audit a JOIN projects p ON p.id=a.project_id
+           LEFT JOIN members m ON m.project_id=p.id AND m.user_id=a.user_id
+           WHERE a.user_id=? AND a.action=? AND a.target=?
+             AND (p.created_by IS NOT a.user_id OR m.user_id IS NULL)
+             AND NOT EXISTS (SELECT 1 FROM audit newer WHERE newer.project_id=a.project_id
+                             AND newer.action=a.action AND newer.id>a.id)""",
+        (actor, ACTION, ALLOW),
+    ).fetchall()
+    for row in rows:
+        audit(db, row["project_id"], actor, ACTION, "off")
+
+
 def grant(db, project, batch, user):
     """The caller checks the actor's current membership and batch on the same connection."""
     if user.get("local_preview"):

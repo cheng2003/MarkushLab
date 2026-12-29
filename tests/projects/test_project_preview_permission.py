@@ -142,3 +142,39 @@ def test_offline_disable_blocks_legacy_and_restored_projects(request, tmp_path, 
             assert not post(recovered, path + "/assist", json=spec).get("preview_ai")
             assert recovered.post(path + "/agent", json=dict(spec, use_model=True)).status_code == 403
         assert recovered.get(root + PATH).json()["version"] > grant["version"]
+
+
+def test_mailbox_demotion_retires_only_grants_which_lose_management(tmp_path, monkeypatch):
+    mailbox = {"domains": ("example.com",), "admins": {"admin@example.com"}}
+    monkeypatch.setattr(workspace_advice, "can_advise", lambda feature: True)
+    with TestClient(create_app(tmp_path / "app", run_worker=False, mailbox=mailbox), headers=HEADERS) as client:
+        def login(name):
+            client.headers.pop(HEADER, None)
+            post(client, "/api/mailbox-login", json={"email": name + "@example.com"})
+            bind(client)
+
+        def project(name):
+            return "/api/projects/" + post(client, "/api/projects", json={"name": name})["id"]
+
+        login("owner")
+        other = project("Other")
+        replaced = project("Reapproved")
+        login("admin")
+        own = project("Owned")
+        granted = change(client, other, True, 0).json()
+        mine = change(client, own, True, 0).json()
+        old = change(client, replaced, True, 0).json()
+        login("owner")
+        latest = change(client, replaced, True, old["version"]).json()
+        mailbox["admins"].clear()
+        login("admin")
+        assert client.get(own + PATH).json() == mine
+        login("owner")
+        off = client.get(other + PATH).json()
+        assert off["mode"] == "off" and off["version"] > granted["version"]
+        assert client.get(replaced + PATH).json() == latest
+        mailbox["admins"].add("admin@example.com")
+        login("admin")
+        assert client.get(other + PATH).json() == off
+        assert change(client, other, True, granted["version"]).status_code == 409
+        assert change(client, other, True, off["version"]).json()["mode"] == "project"
