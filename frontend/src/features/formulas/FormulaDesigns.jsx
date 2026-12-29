@@ -25,7 +25,7 @@ function SearchDetails({result}) {
     {trace.rescue?.timeout&&<p>补查共同环系达到时限，已保留其他画法。</p>}
     {trace.rescue?.size_limit&&<p>部分结构过大，未补查共同环系，仍保留常规候选。</p>}
     {trace.rescue?.calculation_failed&&<p>补查的环系未通过本机计算，未参与推荐。</p>}
-    {limited&&<p>可继续搜索其他骨架，或从已有分子中选取母核。</p>}
+    {limited&&<p>可继续搜索其他骨架，或在「从代表分子开始」模式中选择母核。</p>}
     {rows.map(([label,ids])=><details key={label}><summary>{label} · {ids.length} 条</summary><p>{ids.join('、')}</p></details>)}
     {result.alignment?.provisional_ids?.length>0&&result.alignment.status==='consistent'&&<p>{result.alignment.message}</p>}
     {trace.scaffold_timeout&&<p>共同结构搜索达到时限，保留已发现的候选。</p>}

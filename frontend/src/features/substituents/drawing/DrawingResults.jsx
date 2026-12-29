@@ -159,10 +159,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const plans = useMemo(()=>new Map(result.batch_cuts?.plans.map(p=>[p.id,p])),[result])
   const [lookup,setLookup]=useState(false)
   const [expanded,setExpanded] = useState(false)
-  const [classic,setClassic]=useState(false)
   const [formulaOpen,setFormulaOpen]=useState(false)
-  const switchable=!!fragments.book?.fragments.length
-  const focused=switchable&&!classic&&fragments.open
+  const focused=fragments.open&&!!fragments.book?.fragments.length
   const byId = useMemo(()=>new Map(records.map(row=>[row.id,row])),[records])
   const rule = positions.find(p=>p.id===position)
   const { available, matching, excludedIds, resolvePosition } = drawingSelection({
@@ -409,14 +407,13 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const tools=focused&&<>
     {positionCount>0&&<button type="button" className="preview-position" onClick={()=>visitTool('position')}>
       {affected.length?'查看位置批选 · 已选 '+affected.length+' 条':'按位置统一选择 · 预览 '+positionCount+' 条'}</button>}
-    <MoreActions label="更多拆分工具">
+    {(families.length>0||canLearn||canBatch)&&<MoreActions label="更多拆分工具">
       {useToolMenu&&network&&<button type="button" onClick={()=>reveal(networkSection)}>检查通式连接</button>}
       {canLearn&&<button type="button" onClick={()=>visitTool('lesson')}>用示范或要求批量拆分</button>}
       {canBatch&&<button type="button" onClick={()=>visitTool('batch')}>比较整批切法</button>}
       {!!families.length&&<button type="button" onClick={()=>visitTool('family')}>逐类比较整套取值</button>}
       {compact&&batchActions&&<button type="button" onClick={()=>visitTool('extra')}>{batchActions}</button>}
-      <button type="button" onClick={()=>setClassic(true)}>切换原布局</button>
-    </MoreActions>
+    </MoreActions>}
   </>
   const positionChoices=positions.length>0&&<div ref={positionAnchor} tabIndex={-1} className={positionPanel?'drawing-position-panel':'drawing-family'}>
         {returnLink('position')}
@@ -641,8 +638,6 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         </label>}
       </div>
       <div className="chips">
-        {switchable&&!focused&&<button type="button" className="text-button" title="只切换布局，保留本轮选择"
-          onClick={()=>setClassic(!classic)}>{classic?'使用紧凑布局':'切换原布局'}</button>}
         {scratch&&<button type="button" className="button secondary" onClick={()=>saveProgress(progress.current)}
           title="只暂存到当前账号和基础稿，不提交版本，不锁定分配结果或保存模型授权">暂存并退出</button>}
 

@@ -59,6 +59,23 @@ test('八条同批从六条唯一还原补入 X，保留待确认编号并完成
   expect(issues).toEqual([])
 })
 
+test('筛选后从原表选中编号继续核对，不自动跳到第一行',async({page},info)=>{
+  const {issues}=await begin(page,info,'ID,SMILES\nS1,COc1ccc(F)cc1\nS2,CCOc1ccc(F)cc1\n')
+  await supply(page,'[*:1]Oc1ccc(F)cc1')
+  await match(page)
+  await button(matrix(page),'S1').click()
+  const query=page.getByRole('searchbox',{name:'核对编号'})
+  await query.fill('S2')
+  await expect(page.getByText(/已选编号不在当前筛选结果中/)).toBeVisible()
+  await expect(button(page,'核对第一条结果')).toHaveCount(0)
+  await button(matrix(page),'S2').click()
+  await expect(matrix(page).locator('tr[aria-selected=true]')).toContainText('S2')
+  await query.fill('S1')
+  await query.press('Enter')
+  await expect(matrix(page).locator('tr[aria-selected=true]')).toContainText('S1')
+  expect(issues).toEqual([])
+})
+
 test('从正文查看原编号、改名回到来源段落，手改定义独立复核与导出',async({page},info)=>{
   const {issues}=await begin(page,info,'ID,SMILES\nS1,COc1ccc(F)cc1\nS2,CCOc1ccc(F)cc1\n')
   await supply(page,'[*:1]Oc1ccc(F)cc1')
@@ -86,13 +103,26 @@ test('从正文查看原编号、改名回到来源段落，手改定义独立�
   await input(page,'核对结果及结构对应表').check()
   await expect(page.locator('.wd-appendix tbody tr')).toHaveCount(2)
   await page.screenshot({path:info.outputPath('writing.png')})
-  for(const name of ['导出正文核对表','只导出正文，不含核对表']){
-    const waiting=page.waitForEvent('download')
-    await button(page,name).click()
-    const file=await waiting
+  await expect(button(page,'导出正文核对表')).toHaveCount(0)
+  await expect(button(page,'只导出正文，不含核对表')).toHaveCount(0)
+  const sections=['通式结构图','完整通式定义','指定变量的实际取值']
+  async function exportSelected(name,expected) {
+    const [file,request]=await Promise.all([
+      page.waitForEvent('download'),
+      page.waitForRequest(r=>r.method()==='POST'&&r.url().endsWith('/word')),
+      page.getByRole('link',{name:/^导出.*Word$/}).click(),
+    ])
+    expect(request.postDataJSON().sections.sort()).toEqual(expected)
     expect((await readFile(await file.path())).subarray(0,2).toString()).toBe('PK')
     await file.saveAs(info.outputPath(name+'.docx'))
   }
+  await exportSelected('正文含核对表',['actual','audit','definition','figures'])
+  for(const label of sections)await input(page,label).uncheck()
+  await exportSelected('导出正文核对表',['audit'])
+  for(const label of sections)await input(page,label).check()
+  await input(page,'核对结果及结构对应表').uncheck()
+  await expect(page.locator('.wd-appendix')).toHaveCount(0)
+  await exportSelected('只导出正文，不含核对表',['actual','definition','figures'])
   expect(issues).toEqual([])
 })
 

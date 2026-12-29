@@ -129,25 +129,25 @@ function WorkspaceContent({actions,workspace,path,view,setView,scopeView,inspect
     setError('');setNotice('');setBusy(true)
     try{await task()}catch(e){setError(e.message)}finally{setBusy(false)}
   }
-  function download(e,requested=sections){
+  function download(e){
     e.preventDefault()
     execute(async()=>{
-      if(!requested.length)throw new Error('请先选择导出内容。')
-      if(view.variables.length&&!variables.length&&requested.some(s=>scoped.has(s)||s==='audit'))throw new Error('请至少选择一个变量以生成取值索引。')
-      const auditOnly=requested.length===1&&requested[0]==='audit'
-      const edited=includedBlocks(view,requested,variables).some(b=>b.manual)
+      if(!sections.length)throw new Error('请先选择导出内容。')
+      if(view.variables.length&&!variables.length&&sections.some(s=>scoped.has(s)||s==='audit'))throw new Error('请至少选择一个变量以生成取值索引。')
+      const auditOnly=sections.length===1&&sections[0]==='audit'
+      const edited=includedBlocks(view,sections,variables).some(b=>b.manual)
       const mode=await downloadWordFile('/api'+path+'/word',{
-        body:{digest:view.digest,sections:requested,variables,editable:format==='chemdraw'},
-        filename:()=>((auditOnly||requested.some(s=>scoped.has(s)))&&selected.length===1?
+        body:{digest:view.digest,sections,variables,editable:format==='chemdraw'},
+        filename:()=>((auditOnly||sections.some(s=>scoped.has(s)))&&selected.length===1?
           (view.engine.structures[selected[0].group].label+'-'+selected[0].label).replace(/[\\/:*?"<>|]/g,'_')+'-':'')+(auditOnly?'核对表-':edited?'编辑稿-待核对-':'通式及实施方案-待核对稿-')+view.revision.slice(0,8)+'-文字'+view.serial+'.docx',
         failure:'未能生成文件，请重新核对选项。',missingFormat:'无法确认 Word 结构格式。',
       })
       const kind=auditOnly?'核对表':edited?'编辑稿':'所选内容'
-      setNotice(kind+'已导出 · '+requested.map(k=>labels[k]).join('、')+
+      setNotice(kind+'已导出 · '+sections.map(k=>labels[k]).join('、')+
         (mode==='chemdraw'?' · ChemDraw 对象请在桌面端验证编辑保存。':' · 结构图为图片。'))
     })
   }
-  const desk={workspace,canEdit,available,variableName,view,path,scopeView,hasEdits,active,busy,download,anchor:target.anchor,locate,trace,settings,setSettings,paper,format,setFormat,
+  const desk={workspace,canEdit,available,variableName,view,path,scopeView,hasEdits,active,busy,anchor:target.anchor,locate,trace,settings,setSettings,paper,format,setFormat,
     variables,selected,sections,selectSections,selectVariables:keys=>{setPicks(keys);setNotice('')},save,
     edit:(block,initial)=>setDialog({block,initial}),rename:column=>setDialog({column})}
   return <>

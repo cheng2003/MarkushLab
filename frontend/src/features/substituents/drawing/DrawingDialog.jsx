@@ -1,5 +1,5 @@
 import { localSelection, useDrawingMatch, useDrawingScratch } from './drawingSession'
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Pencil } from 'lucide-react'
 import { api } from '../../../services/api'
 import { Field, Modal, Mol } from '../../../components/WorkbenchUi'
@@ -9,32 +9,6 @@ import { simpleFragmentName } from '../../formulas/FormulaSubstituents'
 import { DrawingResults } from './DrawingResults'
 import { AttachmentEditor } from '../../structure-editor/AttachmentEditor'
 import { choiceSummary } from './choiceSummary'
-
-function RepresentativeInput({records, onDraw, replacing}) {
-  const [expanded, setExpanded] = useState(false)
-  const [selected, setSelected] = useState(null)
-  const choices = useMemo(()=>records.filter(row=>row.key&&!row.problems?.length),[records])
-  const sample = choices.find(row=>row.id===selected) || choices[0]
-  if (!sample) return null
-  return <details onToggle={event=>setExpanded(event.currentTarget.open)}>
-    <summary>从已有分子中选取母核</summary>
-    {expanded&&<div className="drawing-sample">
-      <Mol compact monochrome smiles={sample.key} alt={'代表分子 '+sample.id}/>
-      <div>
-        <div className="drawing-filters">
-          <Field label="选择代表分子"><select value={sample.id} onChange={e=>setSelected(e.target.value)}>
-            {choices.map(row=><option key={row.id} value={row.id}>{row.id}</option>)}
-          </select></Field>
-          <button type="button" className="button secondary" onClick={()=>onDraw(sample)}>
-            <Pencil size={15}/>从该分子选母核
-          </button>
-        </div>
-        <p>在画布上框选希望保留的结构，或点选一条键切分。
-          {replacing&&'点击「预览匹配结果」后才会替换当前通式和 X 位取值。'}</p>
-      </div>
-    </div>}
-  </details>
-}
 
 // A physical cut need not determine which branch (or implicit H) belongs to a site.
 // Use the same plan order and one-based fragment atom numbers as the comparison view.
@@ -357,7 +331,6 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
           {positions?'修改可变连接位点':'设置可变连接位点'}</button>}
         <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或在画布中绘制':undefined} onClick={()=>rematch(()=>run(core,!!original))}>预览匹配结果</button>
       </div>
-      <RepresentativeInput records={records} onDraw={draw} replacing={!!(core||atoms)}/>
       {trial&&!!progress.current?.draft.fragment_redo?.length&&<p role="status">
         修改设置后，可撤销修改并恢复选择。重新匹配前请先暂存，放弃原预览将清除片段重做记录。
       </p>}

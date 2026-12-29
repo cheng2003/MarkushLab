@@ -270,6 +270,7 @@ test('串联多轮分析弃权后可人工选择并排除整类，预览期间�
 
   await dialog.getByRole('button', { name: 'AI 多轮分析', exact: true }).click()
   await expect(results).toContainText('请确认切口')
+  await expect(results.getByText('查看模型调用记录',{exact:true})).toHaveCount(0)
   expect(comparisons).toEqual([expect.objectContaining({ use_model: true, model_mode: 'multi' })])
   const first = results.getByRole('button', { name: /方案 1/ })
   const second = results.getByRole('button', { name: /方案 2/ })
