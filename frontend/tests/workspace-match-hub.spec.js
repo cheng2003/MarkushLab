@@ -20,6 +20,50 @@ async function start(page, info, input = csv, singleTask = false) {
   return { ...ctx, hub }
 }
 
+test('剩下的编号需联选时从部分稿检查回到片段，保留已经填入的行', async ({ page }, info) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => route.abort())
+  const { head, issues } = await beginProvided(page, info, 'ID,SMILES\nA,FC(CCO)C(CCN)N\nB,FC(CCO)C(CCO)N')
+  await recognizeFormula(page, 'FC([*:1][*:2])C([*:3][*:4])N')
+  await button(page, '预览匹配结果').click()
+  const panel = page.getByRole('region', { name: '按完整片段选择' })
+  for (const name of [/R1 2 个原子/, /R3 1 个原子/]) {
+    await panel.locator('.fc-plan').and(button(panel, name)).click()
+    await button(panel, /^(应用|选择)此切口/).click()
+  }
+  await expect(panel).toContainText('已填入 1 条 · 需联选 1 条')
+  await button(page, '查看总览').click()
+  const hub = page.getByRole('region', { name: '匹配总览' })
+  await expect(hub).toContainText('需联选 1 个')
+  await expect(hub).toContainText('已选拆法 1 个')
+  await button(page, '检查保存影响').click()
+  await button(page, /继续选择拆分方式/).click()
+  await expect(panel).toBeVisible()
+  await expect(panel).toContainText('已填入 1 条 · 需联选 1 条')
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
+test('往返总览不清空还没用来比较的拆分要求', async ({ page }, info) => {
+  const { head, issues } = await beginProvided(
+    page,
+    info,
+    'ID,SMILES\nA,F[C@H]1CC[C@@H](OCCN)CC1\nB,IC1CCC(Cl)CC1',
+  )
+  await recognizeFormula(page, 'FC1CCC([*:9]C[*:8])CC1')
+  await button(page, '预览匹配结果').click()
+  await button(page, '全部工具').click()
+  const text = page.getByLabel('希望如何拆分')
+  await page.locator('summary').filter({ hasText: '比较取代基提取方式' }).first().click()
+  await text.fill('先比较两个连接位置')
+  await button(page, '查看总览').click()
+  await expect(text).toBeHidden()
+  await button(page, '全部工具').click()
+  await expect(text).toBeVisible()
+  await expect(text).toHaveValue('先比较两个连接位置')
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
 test('只有自动匹配时可直接核对，排除后不算作结构失败', async ({ page }, info) => {
   const { hub, head, issues } = await start(page, info, 'ID,SMILES\np1,F[C@H]1CC[C@@H](OCN)CC1', true)
   await expect(hub).toContainText('自动匹配 1 个')
@@ -59,6 +103,7 @@ test('混合结果先看总览，查原因和看结果均不改稿，逐个选�
   await expect(hub).toContainText('自动匹配 1 个')
   await expect(hub).toContainText('待选拆法 2 个')
   await expect(hub).toContainText('未匹配 1 个')
+  await expect(hub).toContainText('已为 3 个分子找到拆法')
   await page.setViewportSize({ width: 1080, height: 610 })
   await expect(button(hub, '开始核对')).toBeInViewport({ ratio: 1 })
   await page.screenshot({ path: info.outputPath('home.png') })

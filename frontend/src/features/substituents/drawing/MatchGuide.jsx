@@ -22,7 +22,7 @@ export const GuideAvailable = React.createContext(false)
  * @typedef {import('./drawingTypes').Family} Family
  * @typedef {{families:Family[],pending:import('./diagnosisGroups').Pending[],equivalent_path_ids?:string[],core:string,x_sites?:number,auto:Record<string,string[]>,stereo_rings?:object}} Result
  * @typedef {Omit<React.ComponentProps<typeof DrawingFamily>, 'family'|'index'|'compact'|'singleOnly'|'initialSample'|'initiallyOpen'>} Controls
- * @typedef {{go:(route:string)=>void, result:Result, expectedHead?:string|null, retained?:number, canCheck:boolean,onCheck:()=>void}} Summary
+ * @typedef {{go:(route:string)=>void, result:Result, expectedHead?:string|null, retained?:number, canCheck:boolean,onCheck:()=>void,onLinked:()=>void}} Summary
  * @typedef {Record<'automatic'|'pending'|'selected'|'issues'|'other',Row[]>} Groups
  * @typedef {[Row[],string,typeof Info,string,string,string,string]} Bucket
  * @typedef {[string,string,string,()=>void]} Action
@@ -51,12 +51,13 @@ function notices(rows) {
 }
 
 /** @param {Summary & {groups:Groups,total:number}} props */
-function Overview({ groups, total, result, go, canCheck, onCheck, expectedHead, retained = 0 }) {
+function Overview({ groups, total, result, go, canCheck, onCheck, onLinked, expectedHead, retained = 0 }) {
   const { automatic, pending, selected, issues, other } = groups
   const reasons = diagnosisGroups(result.pending.filter((item) => item.code !== 'invalid_input'))
   const missed = issues.every((row) => row.code === 'unmatched')
-  const waiting = new Set(pending.map((row) => row.id))
-  const split = result.families.some((f) => f.options.length > 1 && f.ids.some((id) => waiting.has(id)))
+  const linked = other.filter((row) => row.code === 'linked').length
+  const multiple = new Set(result.families.filter((f) => f.options.length > 1).flatMap((f) => f.ids))
+  const split = pending.every((row) => multiple.has(row.id))
   /** @type {Bucket[]} */
   const buckets = [
     [automatic, '自动匹配', CheckCircle2, '系统已确定拆法，可以直接查看结果', '查看结果', 'auto', '#188266'],
@@ -97,20 +98,29 @@ function Overview({ groups, total, result, go, canCheck, onCheck, expectedHead, 
   const next = pending.length
     ? [
         '先确认 ' + pending.length + ' 个分子的拆法',
-        '一次看一个分子，选好后自动进入下一个。',
+        (!other.length && automatic.length + selected.length
+          ? '已为 ' + (automatic.length + selected.length + pending.length) + ' 个分子找到拆法。'
+          : '') + '一次核对一个，选好后自动继续。',
         '开始核对',
         () => go('choose'),
       ]
-    : issues.length
+    : linked
       ? [
-          '还有 ' + issues.length + ' 个分子需要核对原因',
-          '对照原分子和通式，再决定是否需要修改通式。',
-          '核对原因',
-          () => go('reasons'),
+          '还有 ' + linked + ' 个分子需要联选',
+          '同一个分子有多处需要选择，请在片段中继续确认。',
+          '继续联选',
+          onLinked,
         ]
-      : other.length || !canCheck
-        ? ['请核对其他状态', '在全部工具中查看编号和处理方式。', '查看全部去向', () => go('full')]
-        : ['拆法已确定', '先检查保存会影响哪些编号，再决定是否保存。', '检查保存影响', onCheck]
+      : issues.length
+        ? [
+            '还有 ' + issues.length + ' 个分子需要核对原因',
+            '对照原分子和通式，再决定是否需要修改通式。',
+            '核对原因',
+            () => go('reasons'),
+          ]
+        : other.length || !canCheck
+          ? ['请核对其他状态', '在全部工具中查看编号和处理方式。', '查看全部去向', () => go('full')]
+          : ['拆法已确定', '先检查保存会影响哪些编号，再决定是否保存。', '检查保存影响', onCheck]
   const equivalent = result.equivalent_path_ids?.length
   return (
     <section className="match-hub" aria-label="匹配总览">

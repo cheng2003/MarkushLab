@@ -279,9 +279,10 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     })
   }
   function continueChoices(){
-    if (route !== 'full' && rows.some((row) => row.code === 'pending')) {
+    if (route !== 'full') {
       closePreview()
-      go('choose')
+      if (rows.some((row) => row.code === 'pending')) go('choose')
+      else openLinked()
       return
     }
     setTool('family')
@@ -499,10 +500,31 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   )
   const provided = React.useContext(GuideAvailable)
   const hasGuide = actor && provided && !network?.blocked
-  const [route, go] = useState(() =>
+  const [route, setRoute] = useState(() =>
     hasGuide && unmatched.length && remaining.size && !resume ? 'home' : 'full',
   )
   const full = route === 'full'
+  // Mount the tools on first use. Keep local instructions and comparison state
+  // when navigating back, still keyed to the original trial and selection.
+  const [toolsMounted, setToolsMounted] = useState(full)
+  const toolsRoot = useRef(/** @type {HTMLDivElement|null} */ (null))
+  /** @param {string} next */
+  function go(next) {
+    if (next === 'full') setToolsMounted(true)
+    setRoute(next)
+  }
+  function openLinked() {
+    go('full')
+    setSingleId('')
+    setTool('')
+    setResumeAt(null)
+    fragments.setOpen(true)
+    requestAnimationFrame(() => {
+      const heading = toolsRoot.current?.querySelector('.fc-heading button')
+      if (heading) focusSection({ current: heading }, 'start')
+      else backToPreview()
+    })
+  }
   const canCheck =
     !fragments.invalid && !!(count || undo.size || (expectedHead && (excludedIds.length || released.length)))
   const pendingList = unmatched.length > 0 && (
@@ -534,6 +556,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     <MapCache.Provider value={mapCache}>
       <MatchGuide
         {...{ route, go, rows, familyProps, result, pendingList, expectedHead, count, canCheck }}
+        onLinked={openLinked}
         retained={reportSummary?.retained}
         onCheck={() => check()}
         onStash={scratch ? () => saveProgress(progress.current) : null}
@@ -565,8 +588,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       />
     </MapCache.Provider>
   )
-  const toolsView = full && (
-    <>
+  const toolsView = toolsMounted && (
+    <div ref={toolsRoot} hidden={!full} style={{ display: full ? 'contents' : 'none' }}>
     <section className={'drawing-results'+(compact?' drawing-many':'')+(focused?' preview-tasks':'')+(useToolMenu?' preview-tool-menu':'')} aria-label="匹配结果">
         {hasGuide && (
           <button type="button" className="text-button match-overview-link" onClick={() => go('home')}>
@@ -629,7 +652,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         excluded={excluded} undo={undo} onExclude={exclude}/>}
       {positionPanel&&expectedHead&&positionChoices}
       <MapCache.Provider value={mapCache}>
-          {pendingList}
+          {full && pendingList}
         <FragmentChoices tools={tools} issues={evidence.other} onProblems={unmatched.length?()=>openPending():null} focused={focused} remaining={remaining} records={byId} choices={choices} site={site} onSite={filterSite} focusGroup={focusGroup} model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
           setSingleId('');setError('');closePreview();setShowCompleted(false)
         }} held={fragmentHolds({undo,excluded,individual,originCodes,choices,reserved:fragments.reserved})}
@@ -804,7 +827,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           {firstDraft?draftLabel:actor?'确认保存新版本':'确认保存拆分结果'}</button>}
       </div>
     </div>
-    </>
+    </div>
   )
   return (
     <>

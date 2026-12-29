@@ -283,7 +283,9 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
               {(!compact||option.scope_label||chosen.length>0||pending.length<available.length)&&
                 <strong>拆分方式 {n+1}{option.scope_label&&" · "+option.scope_label}</strong>}
               {!!selected.length && <Badge tone="good">已选 {selected.length} 条</Badge>}
-              {!!previous.length && <span>上次的拆分示例 {previous.length} 条</span>}
+                      {guided
+                        ? previous.includes(sample) && <span>该分子上次采用</span>
+                        : !!previous.length && <span>上次的拆分示例 {previous.length} 条</span>}
               {!!references.length && <details>
                 <summary>同批参照 {references.length} 条，仍需确认</summary>
                 {references.join('、')}

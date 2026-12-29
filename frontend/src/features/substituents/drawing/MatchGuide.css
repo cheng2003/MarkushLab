@@ -278,3 +278,28 @@
     font-size: 16px;
   }
 }
+/* With many sites, put each option on a row so the same sites line up. */
+@media (min-width: 1000px) and (max-height: 820px) {
+  .match-choice .drawing-options:has(> :nth-child(3)):has(.drawing-terms > :nth-child(4)) {
+    grid-template-columns: 1fr;
+    gap: 6px;
+    & > .drawing-option {
+      grid-template-columns: 126px minmax(0, 1fr);
+      align-items: center;
+      padding: 5px;
+      gap: 5px;
+    }
+    & > .drawing-option > :not(.form-strip, .drawing-terms) {
+      grid-column: 1 / -1;
+    }
+    & .drawing-terms {
+      grid-column: 2;
+      grid-row: 1;
+      grid-template-columns: repeat(auto-fit, minmax(min(84px, 100%), 1fr));
+    }
+    & .drawing-term .mol.compact {
+      min-height: 58px;
+      height: clamp(58px, 9vh, 76px);
+    }
+  }
+}
