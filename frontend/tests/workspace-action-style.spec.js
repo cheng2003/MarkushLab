@@ -1,5 +1,12 @@
 import { expect, test } from '@playwright/test'
-import { beginProvided, formulas, importBatch, recognizeFormula } from './fixtures/workspace-import.js'
+import {
+  beginProvided,
+  compounds,
+  csvFile,
+  formulas,
+  importBatch,
+  recognizeFormula,
+} from './fixtures/workspace-import.js'
 import { openSavedDraft, openSavedDefinitions } from './fixtures/saved-draft.js'
 
 test.skip(process.env.MARKUSH_LOCAL_ONLY !== '1', 'Only use temporary local projects')
@@ -86,6 +93,24 @@ test('三种设计模式和核对导出使用常规按钮，切到分层后样�
   await expect(page.locator('[data-stage-one] .wd-paper')).toBeVisible()
   await openSavedDefinitions(page)
   await expect(page.locator('[data-stage-one]')).toHaveCount(0)
+  expect(issues).toEqual([])
+})
+
+test('鼠标悬停时主操作白字可读，异常提示保留警示色', async ({ page }, info) => {
+  // A repeated structure with a separate ID, one rejected input, and one non-match.
+  const rows = [...compounds.long.slice(0, 40), compounds.long[0], 'C1(CC', 'CCC(C)CO']
+  const { issues, head } = await beginProvided(page, info, csvFile(rows).buffer)
+  await recognizeFormula(page, formulas.single)
+  const preview = button(page, '预览匹配结果')
+  await preview.hover()
+  await expect.soft(preview).toHaveCSS('color', 'rgb(255, 255, 255)', { timeout: 1500 })
+  await expect(preview).toHaveCSS('background-color', 'rgb(10, 81, 67)')
+  await preview.click()
+  const warning = button(page, '导入异常 1 条')
+  await warning.hover()
+  await expect(warning).toHaveCSS('color', 'rgb(147, 72, 23)', { timeout: 1500 })
+  await expect(warning).toHaveCSS('background-color', 'rgb(255, 249, 236)')
+  expect(await head()).toBeNull()
   expect(issues).toEqual([])
 })
 

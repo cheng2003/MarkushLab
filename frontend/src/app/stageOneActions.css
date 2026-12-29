@@ -40,7 +40,8 @@
   white-space: normal;
   overflow-wrap: anywhere;
 
-  &:hover:not(:disabled) {
+  /* Keep generic hover below primary, pressed, warning and danger colors. */
+  &:where(:hover:not(:disabled)) {
     background: var(--brand-hover);
     border-color: #74b19b;
     color: var(--brand-dark);

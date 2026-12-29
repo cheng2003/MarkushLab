@@ -106,9 +106,24 @@ export const drawingResumeKey = (root,batchId,expectedHead,actor,mode) =>
 
 export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,records,selectedFormula,canvas,setBusy,setError,actor,mode}) {
   const [instruction,setInstruction] = useState(selectedFormula?.instruction||'')
-  const pendingAdvice = useRef(null)
-  useEffect(()=>()=>pendingAdvice.current?.abort(),[])
-  const [allowAdvice,setAllowAdvice] = useState(false)
+  const pendingAdvice = useRef(/** @type {AbortController | null} */ (null))
+  // The editor keeps its original submit callback when a preview is rejected.
+  // Consume a specific grant synchronously, even if React has not rendered yet.
+  const [grant, setGrant] = useState(/** @type {symbol | null} */ (null))
+  const activeGrant = useRef(grant)
+  const allowAdvice = grant !== null
+  /** @param {boolean} enabled */
+  function setAllowAdvice(enabled) {
+    activeGrant.current = enabled ? Symbol() : null
+    setGrant(activeGrant.current)
+  }
+  useEffect(
+    () => () => {
+      activeGrant.current = null
+      pendingAdvice.current?.abort()
+    },
+    [],
+  )
   const adviceJob=useRef(null)
   // Persist an opaque job reference for this tab. Do not cache structures, free text or transfer consent.
   const resumeKey = drawingResumeKey(root,batchId,expectedHead,actor,mode)
@@ -232,7 +247,7 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
 
   async function run(value=core,probe=false,atomText=atoms,pending=pins,fromEditor=false,rule=positions,strategy) {
     remember()
-    const consent=!rule&&!probe&&autoAdvice&&allowAdvice
+    const consent = !rule && !probe && autoAdvice && allowAdvice && activeGrant.current === grant
     setAllowAdvice(false)
     adviceJob.current=null
     setError('')

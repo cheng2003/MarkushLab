@@ -204,3 +204,70 @@ test('预览取消选位保留原结果，已保存主图取消选位回通式�
   expect(await head()).toBe(current)
   expect(issues).toEqual([])
 })
+
+test('画布选位提交失败后固定原位重试不沿用授权，重新勾选才可请求一次建议', async ({ page }, info) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => route.abort())
+  for (const [url, key] of [
+    ['**/api/projects/*/workspace', 'chain_ai_auto'],
+    ['**/drawing', 'ai_available'],
+  ]) {
+    await page.route(url, async (route) => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...(await response.json()), [key]: true } })
+    })
+  }
+  const calls = []
+  await page.route('**/drawing/compare', async (route) => {
+    calls.push(route.request().postDataJSON())
+    await route.fulfill({ json: { note: '本地模拟建议', trials: [], rounds: 1 } })
+  })
+  const { issues, head } = await beginProvided(
+    page,
+    info,
+    'ID,SMILES\nA,N#Cc1cc(Cl)cc(CO)c1\nB,N#Cc1cc(Cl)cc(CN)c1\n',
+  )
+  await recognizeFormula(page, 'N#Cc1cc(Cl)cc([*:17][*:26][*:32])c1')
+  await btn(page, '预览匹配结果').click()
+  await btn(page, '拆分设置').click()
+  const permission = page.getByLabel(/本机无法判定时允许/)
+  await page.getByLabel('拆分要求（选填）').fill('靠近母核只留一小段，第二段不占原子')
+  await permission.check()
+  await btn(page.getByRole('dialog', { name: '自定义通式并批量提取取代基' }), '绘制通式').click()
+  const canvas = page.getByRole('dialog', { name: '绘制整批通式' })
+  await expect(btn(canvas, '设置可变连接位点')).toBeEnabled({ timeout: 35000 })
+  await btn(canvas, '设置可变连接位点').click()
+  const picker = page.getByRole('region', { name: '设置可变连接位点' })
+  await picker.locator('.attachment-point:not(.origin)').first().click({ timeout: 6000 })
+  await page.route(
+    '**/drawing',
+    (route) => route.fulfill({ status: 409, json: { detail: '模拟版本冲突' } }),
+    { times: 1 },
+  )
+  const first = page.waitForRequest('**/drawing')
+  await btn(picker, '按所选位置匹配全部化合物').click()
+  expect((await first).postDataJSON().positions.ends[0].targets.length).toBeGreaterThan(1)
+  await expect(canvas).toContainText('模拟版本冲突')
+  await btn(picker, '取消选位').click()
+  const retried = page.waitForRequest('**/drawing')
+  const report = page.waitForResponse('**/drawing/assist')
+  await btn(canvas, '预览匹配结果').click()
+  expect((await retried).postDataJSON().positions).toBeUndefined()
+  expect((await (await report).json()).follow_up).toBeTruthy()
+  await btn(page, '拆分设置').click()
+  await expect(permission).not.toBeChecked()
+  expect.soft(calls, '重试时不得使用上一次预览的授权').toHaveLength(0)
+  const previous = calls.length
+  await permission.check()
+  const renewed = page.waitForResponse('**/drawing')
+  await btn(page, '预览匹配结果').click()
+  const job = await (await renewed).json()
+  await expect.poll(() => calls.length).toBe(previous + 1)
+  expect(calls.at(-1)).toMatchObject({
+    job_id: job.job_id,
+    use_model: true,
+    interpret: true,
+    include_structures: false,
+  })
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
