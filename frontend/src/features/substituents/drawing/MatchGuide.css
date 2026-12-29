@@ -297,6 +297,19 @@
       grid-row: 1;
       grid-template-columns: repeat(auto-fit, minmax(min(84px, 100%), 1fr));
     }
+    & .drawing-term:has(> span) {
+      grid-template-columns: 1fr 1fr;
+      column-gap: 4px;
+    }
+    & .drawing-term:has(> span) > strong {
+      justify-self: end;
+    }
+    & .drawing-term:has(> span) > span {
+      justify-self: start;
+    }
+    & .drawing-term:has(> span) > .mol {
+      grid-column: 1 / -1;
+    }
     & .drawing-term .mol.compact {
       min-height: 58px;
       height: clamp(58px, 9vh, 76px);
