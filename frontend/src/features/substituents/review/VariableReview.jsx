@@ -297,7 +297,11 @@ function ReviewBody({workspace,data,setData,path,openEditor,actions}) {
         peers={peers.length<=8?peers:[]} nextIssue={nextIssue} onRename={()=>setDialog('rename')}/>:
         <aside className="ws-inspector v2-panel">
           <h2>取代基与来源</h2>
-          <p>{visible.length?'已选编号不在当前筛选结果中。点击左侧编号或片段继续核对。':'当前筛选没有输入需要核对。'}</p>
+            <p>
+              {visible.length
+                ? '已选编号不在当前筛选结果中。点击左侧编号或片段继续核对。'
+                : '当前筛选没有输入需要核对。'}
+            </p>
         </aside>}
     </div>
     {dialog==='stereo'&&<StereoOptions {...{rows,preference}} busy={savingStereo} error={stereoError} submit={setStereo}

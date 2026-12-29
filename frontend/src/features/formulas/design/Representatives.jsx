@@ -256,7 +256,8 @@ function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
   const parent=result.proposals.find(o=>o.id===current?.parent)
   const visible=all?options:options.slice(0,3)
   if(current&&!visible.includes(current))visible.push(current)
-  const choose=(id,origin=null)=>remember({picked:id,tip:origin})
+  /** @param {string} id */
+  const choose = (id, origin = null) => remember({ picked: id, tip: origin })
   const revisit=id=>choose(id,tip||current)
   return <section className="rv-review" aria-label="整批变量试算">
     <div className="v2-row"><h3>整批试算 · {total} 条输入</h3>

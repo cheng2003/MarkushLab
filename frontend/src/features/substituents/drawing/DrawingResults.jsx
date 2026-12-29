@@ -160,7 +160,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const [lookup,setLookup]=useState(false)
   const [expanded,setExpanded] = useState(false)
   const [formulaOpen,setFormulaOpen]=useState(false)
-  const focused=fragments.open&&!!fragments.book?.fragments.length
+  const fragmentBook = /** @type {import('./drawingTypes').FragmentBook | null} */ (fragments.book)
+  const focused = fragments.open && !!fragmentBook?.fragments.length
   const byId = useMemo(()=>new Map(records.map(row=>[row.id,row])),[records])
   const rule = positions.find(p=>p.id===position)
   const { available, matching, excludedIds, resolvePosition } = drawingSelection({
@@ -404,17 +405,46 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     !invalid.length&&!network?.blocked&&!network?.strategy&&!trial.instruction&&!lessonIds.length&&
     !sharedCount&&!positionCount&&!affected.length&&!error
   const showFamilies=complete?showCompleted:!useToolMenu||singleFamily||tool==='family'
-  const tools=focused&&<>
-    {positionCount>0&&<button type="button" className="preview-position" onClick={()=>visitTool('position')}>
-      {affected.length?'查看位置批选 · 已选 '+affected.length+' 条':'按位置统一选择 · 预览 '+positionCount+' 条'}</button>}
-    {(families.length>0||canLearn||canBatch)&&<MoreActions label="更多拆分工具">
-      {useToolMenu&&network&&<button type="button" onClick={()=>reveal(networkSection)}>检查通式连接</button>}
-      {canLearn&&<button type="button" onClick={()=>visitTool('lesson')}>用示范或要求批量拆分</button>}
-      {canBatch&&<button type="button" onClick={()=>visitTool('batch')}>比较整批切法</button>}
-      {!!families.length&&<button type="button" onClick={()=>visitTool('family')}>逐类比较整套取值</button>}
-      {compact&&batchActions&&<button type="button" onClick={()=>visitTool('extra')}>{batchActions}</button>}
-    </MoreActions>}
-  </>
+  const tools = focused && (
+    <>
+      {positionCount > 0 && (
+        <button type="button" className="preview-position" onClick={() => visitTool('position')}>
+          {affected.length
+            ? '查看位置批选 · 已选 ' + affected.length + ' 条'
+            : '按位置统一选择 · 预览 ' + positionCount + ' 条'}
+        </button>
+      )}
+      {(families.length > 0 || canLearn || canBatch) && (
+        <MoreActions label="更多拆分工具">
+          {useToolMenu && network && (
+            <button type="button" onClick={() => reveal(networkSection)}>
+              检查通式连接
+            </button>
+          )}
+          {canLearn && (
+            <button type="button" onClick={() => visitTool('lesson')}>
+              用示范或要求批量拆分
+            </button>
+          )}
+          {canBatch && (
+            <button type="button" onClick={() => visitTool('batch')}>
+              比较整批切法
+            </button>
+          )}
+          {!!families.length && (
+            <button type="button" onClick={() => visitTool('family')}>
+              逐类比较整套取值
+            </button>
+          )}
+          {compact && batchActions && (
+            <button type="button" onClick={() => visitTool('extra')}>
+              {batchActions}
+            </button>
+          )}
+        </MoreActions>
+      )}
+    </>
+  )
   const positionChoices=positions.length>0&&<div ref={positionAnchor} tabIndex={-1} className={positionPanel?'drawing-position-panel':'drawing-family'}>
         {returnLink('position')}
         <PositionChoices {...{positions,position,individual,available,demonstrations}} matching={plan=>plan.id===position?affected:matching(plan)}
