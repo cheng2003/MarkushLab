@@ -6,7 +6,7 @@ import { coachExamples, parseRule, projectKey, proposePreference } from './coach
 /** @import * as Coach from './coachPreview.js' */
 /**
  * @typedef {{root:string,actor:string,path:string,trial:Coach.Trial,base:Coach.Base,manual:[string,string][],targets:Set<string>,context:object,busy:unknown,allowAI?:boolean,onApply:(plan:Coach.Plan)=>void}} Props
- * @typedef {{base:Coach.Base,examples:string[],targets:string[],saved:Coach.ProjectRule|null,allowAI:boolean}} Attempt
+ * @typedef {{base:Coach.Base,examples:string[],targets:string[],saved:Coach.ProjectRule|null,allowAI:boolean,grant?:string}} Attempt
  */
 
 /** @param {string|null} key */
@@ -64,7 +64,7 @@ function AttemptPreview({ snapshot, path, sent, context, onApply, remembered, on
   useLayoutEffect(() => {
     if (stopped) return
     /** @type {Attempt} */
-    const { base, examples, targets, saved, allowAI } = JSON.parse(snapshot)
+    const { base, examples, targets, saved, allowAI, grant } = JSON.parse(snapshot)
     const key = JSON.stringify([base.job_id, examples, base.selections])
     const controller = new AbortController()
     const { signal } = controller
@@ -82,7 +82,7 @@ function AttemptPreview({ snapshot, path, sent, context, onApply, remembered, on
               sent.add(key)
               setStage('AI 正在比较匿名规则和汇总计数…')
             } else setStage('正在本机核对完整切口…')
-            return previewRequest(path + '/learn', body, signal, () => {})
+            return previewRequest(path + '/learn', body, signal, () => {}, grant)
           },
         })
         if (!signal.aborted) setResult(answer)
@@ -159,7 +159,14 @@ function ScopedCoach({ storageKey, path, trial, base, manual, targets, context, 
   const rememberable = storageKey && examples.length >= 2
   if (busy || (!saved && examples.length < 2 && !status)) return null
   const ai = !!storageKey && !saved && !trial.restored && allowAI === true && trial.report?.lesson_ai === true
-  const snapshot = JSON.stringify({ base, examples, targets: [...targets], saved, allowAI: ai })
+  const snapshot = JSON.stringify({
+    base,
+    examples,
+    targets: [...targets],
+    saved,
+    allowAI: ai,
+    grant: trial.report?.preview_grant,
+  })
   return (
     <section className="drawing-review" aria-label="拆分偏好建议">
       {(saved || examples.length >= 2) && (

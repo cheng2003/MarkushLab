@@ -2,7 +2,7 @@
 /**
  * @typedef {{basis:string,sites:string[],groups:string[][]}} ProjectRule
  * @typedef {Omit<Drawing.PreviewSelection,'instruction'|'lock'> & {expected_head:string|null,job_id:string,held_ids:string[]}} Base
- * @typedef {{result: {cut_ids?:string[],reviewed_cut_ids?:string[],protected_ids?:string[],undoable_ids?:string[],excluded_ids?:string[]}, restored?: Drawing.DecisionDraft|null,report?:{lesson_ai?:boolean}}} Trial
+ * @typedef {{result: {cut_ids?:string[],reviewed_cut_ids?:string[],protected_ids?:string[],undoable_ids?:string[],excluded_ids?:string[]}, restored?: Drawing.DecisionDraft|null,report?:{lesson_ai?:boolean,preview_grant?:string}}} Trial
  * @typedef {{ids:string[],picks:Drawing.DrawingChoice[],examples:string[],conditions:Record<string,string[]>,used_model:boolean,after:number,remaining:number,scope_complete:boolean,extra_count:number,project_rule?:ProjectRule,rule_description?:string,ownership_changes?:string[],reasons?:Record<string,string[]>}} Plan
  * @typedef {Partial<Plan> & {warning?:string, analysis?: {summary?:string,question?:{instruction:string,count:number}}}} Report
  * @typedef {{message:string,plan?:Plan}} Suggestion
@@ -124,7 +124,7 @@ function verified(report, examples, targets) {
 /**
  * All proposals come from the local endpoint. The optional intermediate
  * model request only ranks the server's pre-measured candidate summaries.
- * @param {{base:Base,examples:string[],targets:Set<string>,saved:ProjectRule|null,allowAI:boolean,signal:AbortSignal,send:(body:object)=>Promise<Report>}} options
+ * @param {{base:Base,examples:string[],targets:Set<string>,saved:ProjectRule|null,allowAI:boolean,signal:AbortSignal,send:(body:Record<string, unknown>)=>Promise<Report>}} options
  * @returns {Promise<Suggestion>}
  */
 export async function proposePreference({ base, examples, targets, saved, allowAI, signal, send }) {
@@ -136,7 +136,7 @@ export async function proposePreference({ base, examples, targets, saved, allowA
     consent: false,
     coach: true,
   }
-  /** @param {object} body */
+  /** @param {Record<string, unknown>} body */
   async function request(body) {
     signal.throwIfAborted()
     const report = await send(body)

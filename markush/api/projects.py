@@ -1,7 +1,7 @@
 """Projects, membership and project snapshots."""
 from unicodedata import normalize
 
-from fastapi import Depends, HTTPException, Response
+from fastapi import Depends, HTTPException, Request, Response
 from markush import contracts as c
 from markush.agents.providers import layering_models
 from markush.documents import pdf_vision
@@ -13,6 +13,7 @@ from markush.linked_r_batch import chain_advice_enabled
 from markush.revisions.validation import RENDER_VERSION, VERSION as VALIDATION_VERSION
 from markush.claims.generalization_rules import upper_opinion_basis
 from markush.storage import audit, decode, now, uid
+from markush.projects.preview_permission import permission
 from markush.projects.access import (
     missing, access, action_access, scoped, evidence_rows, layering_enabled_for, live_user, stable_read, visible_projects,
 )
@@ -58,6 +59,16 @@ def install_projects(api, store, current, workbuddy_api_available):
                           WHERE project_id=? AND status IN ('queued','running')""", (project,))
             audit(db, project, user["id"], "project.delete", project)
         return Response(status_code=204)
+
+    @api.get("/api/projects/{project}/preview-permission")
+    def preview_permission(project: str, request: Request, user=Depends(current)):
+        return stable_read(store, lambda db: permission(db, project, user, request))
+
+    @api.put("/api/projects/{project}/preview-permission")
+    def set_preview_permission(project: str, request: Request, body: c.ProjectPreviewPermission,
+                               user=Depends(current)):
+        with store.connection(write=True) as db:
+            return permission(db, project, user, request, body)
 
     @api.get("/api/projects/{project}/members")
     def members(project: str, user=Depends(current)):

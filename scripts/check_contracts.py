@@ -217,13 +217,56 @@ def _adds_preview_agent(before: dict, after: dict) -> bool:
     return json.dumps(after, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
 
+def _adds_preview_permission(before: dict, after: dict) -> bool:
+    """Only a version-checked manager action may change the project grant."""
+    expected = deepcopy(before)
+    paths = expected.get("paths", {})
+    schemas = expected.get("components", {}).get("schemas", {})
+    root = "/api/projects/{project}/"
+    name = "ProjectPreviewPermission"
+    endpoint = root + "preview-permission"
+    operations = deepcopy(paths.get(root + "members", {}))
+    if endpoint in paths or name in schemas or set(operations) != {"get", "put"}:
+        return False
+    operations["get"].update(
+        summary="Preview Permission",
+        operationId="preview_permission_api_projects__project__preview_permission_get",
+    )
+    operations["put"].update(
+        summary="Set Preview Permission",
+        operationId="set_preview_permission_api_projects__project__preview_permission_put",
+    )
+    content = operations["put"].get("requestBody", {}).get("content", {}).get("application/json", {})
+    if content.get("schema") != {"$ref": "#/components/schemas/Member"}:
+        return False
+    content["schema"] = {"$ref": "#/components/schemas/" + name}
+    paths[endpoint] = operations
+    schemas[name] = {
+        "title": name,
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["allow_anonymous", "expected_version"],
+        "properties": {
+            "allow_anonymous": {"title": "Allow Anonymous", "type": "boolean"},
+            "expected_version": {
+                "title": "Expected Version",
+                "type": "integer",
+                "minimum": 0.0,
+                "maximum": 9_007_199_254_740_991.0,
+            },
+        },
+    }
+    return json.dumps(after, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
 def check(baseline: dict, current: dict) -> list[str]:
     errors = []
     if (current["api"] != baseline["api"]
             and not _adds_fragment_reselection(baseline["api"], current["api"])
             and not _adds_manual_confirmation(baseline["api"], current["api"])
             and not _adds_guide(baseline["api"], current["api"])
-            and not _adds_preview_agent(baseline["api"], current["api"])):
+            and not _adds_preview_agent(baseline["api"], current["api"])
+            and not _adds_preview_permission(baseline["api"], current["api"])):
         errors.append("API contract changed")
     if "schema" in baseline and current.get("schema") != baseline["schema"]:
         previous = baseline["schema"]

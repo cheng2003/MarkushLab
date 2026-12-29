@@ -24,6 +24,7 @@ from markush.agents.chain_advisor import compare_tools
 from markush.agents.drawing_advisor import DrawingTools
 from markush.substituents.drawing.scratch import job_key, job_payload
 from markush.projects.access import access, live_user, scoped, stable_read
+from markush.projects.preview_permission import grant
 from markush.agents.model_policy import delivery_scope
 from .previews import preview_user
 from .selection import StructurePin
@@ -246,24 +247,33 @@ def drawing_router(edits, worker, current, local_trials):
         return illustrate(trial,records,body)
 
     def approved_preview(user, project, batch):
-        """Only an explicit server-side scope allows unattended anonymous delivery."""
-        import json
-        import os
-
         from markush.workspace_advice import can_advise
 
-        try:
-            approvals = json.loads(os.getenv("MARKUSH_APPROVED_PREVIEWS", "[]"))
-        except (ValueError, RecursionError):
-            return False
-        return (isinstance(approvals, list) and [user["id"], project, batch] in approvals
-                and can_advise("assignments"))
+        if not can_advise("assignments"):
+            return None
 
-    def preview_guard(request, project, batch, body, user, source, *, model, automatic=False):
+        def read(db):
+            access(db, project, user)
+            return grant(db, project, batch, user)
+
+        return stable_read(store, read)
+
+    def grant_tag(request, project, batch, body, approval):
+        # Veto stale views, including a revocation followed by an immediate
+        # re-approval. This tag is never sufficient to authorize a request.
+        session = digest(request.cookies.get(request.app.state.session_cookie, "").encode())
+        return digest(encode(["preview-grant-v1", session, project, batch, body.job_id,
+                              body.expected_head, approval]).encode())
+
+    def preview_guard(request, project, batch, body, user, source, *, model, approval=None):
         from markush.workspace_advice import can_advise
 
-        if automatic and not request.headers.get("X-Markush-Preview-Session"):
+        if approval is not None and not request.headers.get("X-Markush-Preview-Session"):
             raise HTTPException(409, "登录状态已变化，请刷新页面。")
+        if approval is not None:
+            expected = [grant_tag(request, project, batch, body, approval)] if approval else []
+            if request.headers.getlist("X-Markush-Preview-Grant") != expected:
+                raise HTTPException(409, "自动预览权限已变化，请重新预览。")
         session = digest(request.cookies.get(request.app.state.session_cookie, "").encode())
 
         def read(db):
@@ -273,13 +283,14 @@ def drawing_router(edits, worker, current, local_trials):
                     "SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?",
                     (session, user["id"], now())).fetchone():
                 raise HTTPException(401, "会话已过期，请重新登录。")
+            if approval is not None and grant(db, project, batch, user) != approval:
+                raise HTTPException(409, "自动预览权限已变化，请重新预览。")
             return snapshot
 
         def check():
             if ai_preview.stop_before_turn():
                 raise ai_preview.PreviewCancelled()
-            if (stable_read(store, read) != source or (model and not can_advise("assignments"))
-                    or (automatic and not approved_preview(user, project, batch))):
+            if stable_read(store, read) != source or (model and not can_advise("assignments")):
                 raise HTTPException(409, "通式或授权已更新，请重新预览。")
             ai_preview.checkpoint()
             return True
@@ -291,11 +302,12 @@ def drawing_router(edits, worker, current, local_trials):
                        user=Depends(preview_user(current))):
         from markush.agents.preview_agent import analyze
 
-        if body.use_model and not approved_preview(user, project, batch):
+        approval = approved_preview(user, project, batch) if body.use_model else None
+        if body.use_model and approval is None:
             raise HTTPException(403, "自动分析未获授权或已关闭。")
         source, *snapshot = drawing_snapshot(project, batch, body, user)
         fresh = preview_guard(request, project, batch, body, user, source,
-                              model=body.use_model, automatic=body.use_model)
+                              model=body.use_model, approval=approval)
         spec = c.DrawingPreview(**body.model_dump(exclude={"use_model", "consent"}))
         with delivery_scope(fresh):
             result = analyze(batch, *snapshot, spec, model=body.use_model, fresh=fresh)
@@ -317,7 +329,7 @@ def drawing_router(edits, worker, current, local_trials):
         return result
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/assist")
-    def assist_drawing(project: str, batch: str, body: c.DrawingAssist, user=Depends(current)):
+    def assist_drawing(request: Request, project: str, batch: str, body: c.DrawingAssist, user=Depends(current)):
         from markush.agents.drawing_assist import assist
 
         source, previous, records, prior, history, decisions, trial = drawing_snapshot(project,batch,body,user)
@@ -332,8 +344,11 @@ def drawing_router(edits, worker, current, local_trials):
         def compare(request):
             return drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,request)
         report = assist(batch,previous,records,prior,history,decisions,trial,body,compare)
-        if approved_preview(user, project, batch):
+        approval = approved_preview(user, project, batch)
+        if approval is not None:
             report["preview_ai"] = True
+            if approval:
+                report["preview_grant"] = grant_tag(request, project, batch, body, approval)
         if trial.get("pending") or trial.get("families"):
             from markush.substituents.drawing.recovery_advice import recovery_advice
 
@@ -420,15 +435,16 @@ def drawing_router(edits, worker, current, local_trials):
         from markush.substituents.drawing.lesson import learn
         from markush.workspace_advice import can_advise
         automatic = body.use_model and not body.consent
+        approval = approved_preview(user, project, batch) if automatic else None
         if automatic:
             if (not body.refine or body.instruction != "归纳示范" or len(set(body.example_ids)) < 2
                     or not set(body.example_ids).issubset(body.manual_ids)
-                    or not approved_preview(user, project, batch)):
+                    or approval is None):
                 raise HTTPException(403, "本次未获准自动归纳。")
         elif (body.use_model or body.refine) and not (body.use_model and body.consent and can_advise("assignments")):
             raise HTTPException(403, "未授权本次 AI 分析，请使用本机核对。")
         source, *snapshot = drawing_snapshot(project,batch,body,user)
-        fresh = preview_guard(request, project, batch, body, user, source, model=body.use_model, automatic=automatic)
+        fresh = preview_guard(request, project, batch, body, user, source, model=body.use_model, approval=approval)
         if body.use_model:
             with delivery_scope(fresh):
                 result = learn(batch, *snapshot, body, fresh, approved=automatic)
