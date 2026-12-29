@@ -2,6 +2,7 @@ import OwnershipChange from './OwnershipChange'
 import React, { useState } from 'react'
 import { Badge, Field, Mol } from '../../../components/WorkbenchUi'
 import Fragment from '../review/AssignmentFragment'
+import { Diagram, Highlight } from './CutDiagram'
 
 function Exception({id,excluded,undo,onExclude,previous}) {
   if(undo.has(id))return null
@@ -32,7 +33,7 @@ export function AutomaticMatches({labels,rings,variants,assignments,records,ids,
             {assignments?.[sample]?.map((term,i)=><Fragment {...{labels,rings,term}} ring={variants?.[sample]?.[term]} key={i}/>)}
           </div></div>
         </div>
-        <Exception id={sample} {...{excluded,undo,onExclude,previous}}/>
+          {onExclude && <Exception id={sample} {...{ excluded, undo, onExclude, previous }} />}
       </>}
   </section>
 }
@@ -163,6 +164,8 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
     }
   }
   const alignments = family.alignments?.[sample]
+  const guided = family.guideFormula
+  const [showFormula, setShowFormula] = useState(false)
   const available = family.ids.filter(id=>!excluded.has(id)&&!undo.has(id))
   const editable = available.includes(sample)
   const chosen = available.filter(id=>choices.has(id))
@@ -197,15 +200,54 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
     </summary>
     {open&&<div className="drawing-family-body">
       <div className="drawing-sample">
-        <Mol compact monochrome smiles={records.get(sample)?.key} atoms={alignments?.[highlight]} alt={'分子 '+sample}/>
+            {guided && (
+              <div className="match-toggle">
+                <strong>{showFormula ? '当前通式' : '原分子 ' + sample}</strong>
+                <button className="text-button" type="button" onClick={() => setShowFormula(!showFormula)}>
+                  {showFormula ? '看原分子' : '看通式位置'}
+                </button>
+              </div>
+            )}
+            {showFormula ? (
+              <Diagram
+                mode="formula"
+                value={guided.core}
+                xSites={guided.x_sites || 0}
+                alt="拆分对照通式"
+                zoom
+                onStatus={undefined}
+                onMap={undefined}
+                onInspect={undefined}
+              >
+                {(/** @type {{sites: Record<string, number>}} */ map) => (
+                  <Highlight
+                    catalog={map}
+                    parts={[{ atoms: [...changedSites].map((site) => map.sites[site]) }]}
+                  />
+                )}
+              </Diagram>
+            ) : (
+              <Mol
+                compact
+                monochrome
+                smiles={records.get(sample)?.key}
+                atoms={alignments?.[highlight]}
+                alt={'分子 ' + sample}
+                ownership={undefined}
+                onEdit={undefined}
+                editLabel={undefined}
+              />
+            )}
         <div>
           <p>{family.reason==='有多种可回拼的归属，请确认各位置的取值。'
             ?'多种拆分都能还原，请核对取代基位置。':family.reason}</p>
-          {alignments?.length>1 && <div>
+              {!showFormula && alignments?.length > 1 && (
+                <div>
             <div className="form-strip">{alignments.map((_,i)=><button type="button" className="text-button" key={i}
               aria-pressed={highlight===i} onClick={()=>setHighlight(i)}>骨架位置示例 {i+1}</button>)}</div>
             <p>高亮部分为可能的骨架位置。采用取值后仍需核对原子位置。</p>
-          </div>}
+                </div>
+              )}
           {(!compact||family.ids.length>1)&&<Field label="查看本类分子"><select value={sample} onChange={e=>viewSample(e.target.value)}>
             {family.ids.map(id=><option key={id} value={id}>{id}{undo.has(id)?'（撤回）':excluded.has(id)?'（已排除）':''}</option>)}
           </select></Field>}
@@ -218,14 +260,17 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
           </Field>}
         </div>
       </div>
-      <Exception id={sample} previous={hasPrevious} {...{excluded,undo,onExclude}}/>
+          {!guided && <Exception id={sample} previous={hasPrevious} {...{ excluded, undo, onExclude }} />}
       {!editable&&available.length>0&&<p role="status">
         {sample} 已{undo.has(sample)?'撤回':'排除'}，请切换分子后再调整拆分方式。
         <button type="button" className="text-button" onClick={()=>viewSample(available[0])}>切换到 {available[0]}</button>
       </p>}
-      {editable&&!!changedSites.size&&<strong className="drawing-site-diff">
-        编号 {sample} 的差异位点　{[...changedSites].map(k=>labels?.[k]||k).join('、')}
-      </strong>}
+          {editable && !!changedSites.size && (
+            <strong className="drawing-site-diff">
+              {guided ? '请比较这些位置的取值　' : '编号 ' + sample + ' 的差异位点　'}
+              {[...changedSites].map((k) => labels?.[k] || k).join('、')}
+            </strong>
+          )}
       {editable&&<div className="drawing-options">
         {family.options.map((option,n)=>{
           const selected = chosen.filter(id=>choices.get(id)===option.key)
@@ -258,7 +303,8 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
                 : (pending.length===available.length||!pending.length)&&
                   <button type="button" className="button secondary small"
                     aria-pressed={applied} onClick={e=>{if(e.detail<2)onChoose(available,option.key)}}>
-                    {bridges[n]?'连接 '+bridges[n]:'采用拆分方式 '+(n+1)}（{available.length} 条）
+                            {bridges[n] ? '连接 ' + bridges[n] : '采用拆分方式 ' + (n + 1)}
+                            {!guided && '（' + available.length + ' 条）'}
                   </button>}
             </div>
             {option.retained_ids?.includes(sample)&&<strong>编号 {sample} · 沿用原稿切口</strong>}
@@ -276,7 +322,15 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
           </div>
         })}
       </div>}
-      {editable&&(chosen.length>0||singleOnly&&remaining.has(sample)) && <button type="button" className="text-button" onClick={()=>onChoose(singleOnly?[sample]:chosen,null)}>{singleOnly?'本轮暂缓 '+sample:compact?'本类已选项暂不采用':'取消本类选择'}</button>}
+          {!guided && editable && (chosen.length > 0 || (singleOnly && remaining.has(sample))) && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => onChoose(singleOnly ? [sample] : chosen, null)}
+            >
+              {singleOnly ? '本轮暂缓 ' + sample : compact ? '本类已选项暂不采用' : '取消本类选择'}
+            </button>
+          )}
     </div>}
   </details>
 }

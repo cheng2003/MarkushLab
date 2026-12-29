@@ -21,7 +21,7 @@ import './MatchDiagnosis.css'
  * @typedef {{sites?:string[],position?:number}} Entry
  * @typedef {{id:string,retained:string[]}} Row
  * @typedef {{formula:Formula,onProbe:((core:string)=>void)|null,onEdit?:()=>void,onNetwork:(()=>void)|null}} Actions
- * @typedef {Actions & {records:Map<string,Source>,evidence:Map<Pending,Entry[]>,summary?:{rows:Row[]}|null,blocked?:string}} Context
+ * @typedef {Actions & {records:Map<string,Source>,evidence:Map<Pending,Entry[]>,summary?:{rows:Row[]}|null,blocked?:string,simple?:boolean}} Context
  * @typedef {Context & {items:Pending[],retained?:boolean,reasonFocus:{category:string}|null,anchor:React.RefObject<HTMLDetailsElement|null>,onBack:()=>void}} ListProps
  */
 
@@ -147,7 +147,7 @@ function Comparison({ item, source, entries, kept, formula, onProbe, onEdit, onN
 }
 
 /** @param {Context & {group:Group}} props */
-function Examples({ group, records, summary, evidence, blocked, ...actions }) {
+function Examples({ group, records, summary, evidence, blocked, simple, ...actions }) {
   const [index, select] = useState(0)
   const [limit, more] = useState(6)
   const panel = useRef(/** @type {HTMLDivElement|null} */ (null))
@@ -167,6 +167,19 @@ function Examples({ group, records, summary, evidence, blocked, ...actions }) {
             </p>
             {items.length > 1 && (
               <div className="match-pages">
+                {simple && (
+                  <select
+                    aria-label="选择对照分子"
+                    value={index}
+                    onChange={(e) => select(Number(e.target.value))}
+                  >
+                    {items.map((item, i) => (
+                      <option key={item.id} value={i}>
+                        编号 {item.id}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   className="text-button"
@@ -204,48 +217,50 @@ function Examples({ group, records, summary, evidence, blocked, ...actions }) {
           )}
         </div>
       )}
-      <div className="network-grid">
-        {items.slice(0, limit).map((item, i) => {
-          const row = records.get(item.id)
-          const retained = kept.get(item.id)
-          const entries = evidence.get(item) || []
-          return (
-            <div key={item.id} data-current={!blocked && index === i}>
-              <b>{item.id}</b>
-              <small>原表第 {row?.line} 行</small>
-              {row?.key ? (
-                <Mol
-                  compact
-                  smiles={row.raw || row.key}
-                  alt={rowLabels[pendingCode(item.code)] + '结构 ' + item.id}
-                  atoms={undefined}
-                  ownership={undefined}
-                  onEdit={undefined}
-                  editLabel={undefined}
-                />
-              ) : (
-                <small>无可用结构</small>
-              )}
-              {!!retained?.length && <small>沿用 {retained.join('、')}</small>}
-              {!blocked && !!row?.key && !row.problems?.length && (
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => {
-                    select(i)
-                    panel.current?.focus({ preventScroll: true })
-                    panel.current?.scrollIntoView({ block: 'nearest' })
-                  }}
-                >
-                  对照原分子与通式 {item.id}
-                  {!!entries.length && ' · ' + entries.length + ' 组证据'}
-                </button>
-              )}
-            </div>
-          )
-        })}
-      </div>
-      {items.length > limit && (
+      {!simple && (
+        <div className="network-grid">
+          {items.slice(0, limit).map((item, i) => {
+            const row = records.get(item.id)
+            const retained = kept.get(item.id)
+            const entries = evidence.get(item) || []
+            return (
+              <div key={item.id} data-current={!blocked && index === i}>
+                <b>{item.id}</b>
+                <small>原表第 {row?.line} 行</small>
+                {row?.key ? (
+                  <Mol
+                    compact
+                    smiles={row.raw || row.key}
+                    alt={rowLabels[pendingCode(item.code)] + '结构 ' + item.id}
+                    atoms={undefined}
+                    ownership={undefined}
+                    onEdit={undefined}
+                    editLabel={undefined}
+                  />
+                ) : (
+                  <small>无可用结构</small>
+                )}
+                {!!retained?.length && <small>沿用 {retained.join('、')}</small>}
+                {!blocked && !!row?.key && !row.problems?.length && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      select(i)
+                      panel.current?.focus({ preventScroll: true })
+                      panel.current?.scrollIntoView({ block: 'nearest' })
+                    }}
+                  >
+                    对照原分子与通式 {item.id}
+                    {!!entries.length && ' · ' + entries.length + ' 组证据'}
+                  </button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {!simple && items.length > limit && (
         <button type="button" className="text-button" onClick={() => more(limit + 12)}>
           继续查看 · 还有 {items.length - limit} 条
         </button>
@@ -380,9 +395,11 @@ export function PendingList({ reasonFocus, items, retained, anchor, onBack, ...c
             </button>
           </p>
         )}
-        <button type="button" className="text-button" onClick={onBack}>
-          返回匹配预览
-        </button>
+        {!context.simple && (
+          <button type="button" className="text-button" onClick={onBack}>
+            返回匹配预览
+          </button>
+        )}
       </section>
     </details>
   )

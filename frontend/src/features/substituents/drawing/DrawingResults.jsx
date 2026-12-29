@@ -22,6 +22,7 @@ import { AutomaticMatches, DrawingFamily, FamilyReview } from './DrawingFamilies
 import { AttachmentResults } from '../../structure-editor/AttachmentEditor'
 import { NetworkCheck } from './NetworkCheck'
 import { EquivalentPathNotice, PendingList } from './MatchDiagnosis'
+import MatchGuide, { GuideAvailable } from './MatchGuide'
 
 function Destinations({rows,origins,counts,reselected}) {
   const [filter,setFilter]=useState('')
@@ -278,6 +279,11 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     })
   }
   function continueChoices(){
+    if (route !== 'full' && rows.some((row) => row.code === 'pending')) {
+      closePreview()
+      go('choose')
+      return
+    }
     setTool('family')
     setSingleId('')
     closePreview()
@@ -479,10 +485,94 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       {!!menu.length&&<DrawingComparison key={JSON.stringify(base)} records={byId} {...{path,trial,base,menu,busy,setBusy}}
         onPick={applyCompared}/>}
   </>
-  const review=unchanged&&<DrawingReview compact={compact} context={context} report={trial.report} advice={busy&&advice?.pending?null:advice} single={single} anchor={adviceAnchor}
-        onPick={applyCompared} onScope={check}/>
-  return <>
+  const review = unchanged && (
+    <DrawingReview
+      compact={compact}
+      context={context}
+      report={trial.report}
+      advice={busy && advice?.pending ? null : advice}
+      single={single}
+      anchor={adviceAnchor}
+      onPick={applyCompared}
+      onScope={check}
+    />
+  )
+  const provided = React.useContext(GuideAvailable)
+  const hasGuide = actor && provided && !network?.blocked
+  const [route, go] = useState(() =>
+    hasGuide && unmatched.length && remaining.size && !resume ? 'home' : 'full',
+  )
+  const full = route === 'full'
+  const canCheck =
+    !fragments.invalid && !!(count || undo.size || (expectedHead && (excludedIds.length || released.length)))
+  const pendingList = unmatched.length > 0 && (
+    <PendingList
+      simple={!full}
+      reasonFocus={full ? reasonFocus : null}
+      anchor={unmatchedSection}
+      formula={result}
+      evidence={evidence.attached}
+      onBack={full ? backToPreview : () => go('home')}
+      onEdit={onEdit}
+      onNetwork={
+        network
+          ? () => {
+              go('full')
+              requestAnimationFrame(() => reveal(networkSection))
+            }
+          : null
+      }
+      onProbe={allowProbe ? (core) => retryCore(core, true) : null}
+      records={byId}
+      summary={reportSummary || null}
+      items={unmatched}
+      retained={retainedOnly}
+      blocked={network?.blocked}
+    />
+  )
+  const guide = !full && (
+    <MapCache.Provider value={mapCache}>
+      <MatchGuide
+        {...{ route, go, rows, familyProps, result, pendingList, expectedHead, count, canCheck }}
+        retained={reportSummary?.retained}
+        onCheck={() => check()}
+        onStash={scratch ? () => saveProgress(progress.current) : null}
+        warnings={
+          <>
+            {error && (
+              <div role="alert" className="alert error">
+                {error}
+                {conflict && <div>{conflict}</div>}
+              </div>
+            )}
+            {fragments.invalid && <p role="alert">片段选择需要核对，请打开全部工具处理。</p>}
+            {!!result.pins?.length && <p>保存时将锁定 {result.pins.length} 处骨架。</p>}
+            {manual > 0 && (
+              <label className="check-inline">
+                <input
+                  type="checkbox"
+                  checked={lock}
+                  onChange={(e) => {
+                    dispatch({ type: 'lock', checked: e.target.checked })
+                    setError('')
+                  }}
+                />
+                锁定本次选择的 {manual} 条分配结果
+              </label>
+            )}
+          </>
+        }
+      />
+    </MapCache.Provider>
+  )
+  const toolsView = full && (
+    <>
     <section className={'drawing-results'+(compact?' drawing-many':'')+(focused?' preview-tasks':'')+(useToolMenu?' preview-tool-menu':'')} aria-label="匹配结果">
+        {hasGuide && (
+          <button type="button" className="text-button match-overview-link" onClick={() => go('home')}>
+            查看总览
+          </button>
+        )}
       {!!result.pins?.length&&<p role="status">确认保存时，将为本次采用的分子锁定 {result.pins.length} 处骨架。</p>}
       <div ref={overview} tabIndex={-1} className={'drawing-sample drawing-overview'+(expanded?' expanded':'')}>
           <div className="drawing-core" hidden={compactOverview && !formulaOpen}>
@@ -539,23 +629,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         excluded={excluded} undo={undo} onExclude={exclude}/>}
       {positionPanel&&expectedHead&&positionChoices}
       <MapCache.Provider value={mapCache}>
-          {unmatched.length > 0 && (
-            <PendingList
-              reasonFocus={reasonFocus}
-              anchor={unmatchedSection}
-              formula={result}
-              evidence={evidence.attached}
-              onBack={backToPreview}
-              onEdit={onEdit}
-              onNetwork={network ? () => reveal(networkSection) : null}
-              onProbe={allowProbe ? (core) => retryCore(core, true) : null}
-              records={byId}
-              summary={reportSummary || null}
-              items={unmatched}
-              retained={retainedOnly}
-              blocked={network?.blocked}
-            />
-          )}
+          {pendingList}
         <FragmentChoices tools={tools} issues={evidence.other} onProblems={unmatched.length?()=>openPending():null} focused={focused} remaining={remaining} records={byId} choices={choices} site={site} onSite={filterSite} focusGroup={focusGroup} model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
           setSingleId('');setError('');closePreview();setShowCompleted(false)
         }} held={fragmentHolds({undo,excluded,individual,originCodes,choices,reserved:fragments.reserved})}
@@ -721,11 +795,21 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
 
         <button type="button" className={'button '+((ready||focused&&remaining.size)&&!error?'secondary':'primary')}
           title={focused&&remaining.size?'检查部分稿，未选行不会按本通式采用':undefined}
-          disabled={fragments.invalid||(!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length)))} onClick={()=>check()}>{inspectLabel}</button>
+          disabled={!canCheck}
+            onClick={() => check()}
+          >
+            {inspectLabel}
+          </button>
         {ready&&!preview&&!error&&<button type="button" className="button primary" onClick={()=>save(true)}>
           {firstDraft?draftLabel:actor?'确认保存新版本':'确认保存拆分结果'}</button>}
       </div>
     </div>
+    </>
+  )
+  return (
+    <>
+      {guide}
+      {toolsView}
     {preview&&<DecisionDialog title="批量提取取代基" className="drawing-confirm" busy={!!busy} pending={busy} onBack={()=>closePreview()}>
       <div className="core-options"><section>
         {actor&&<strong className="drawing-intent">{partial||firstDraft&&count<records.length
@@ -769,5 +853,6 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           onClick={continueChoices}>继续选择拆分方式（{remaining.size} 条）</button>}
       </div>
     </DecisionDialog>}
-  </>
+    </>
+  )
 }

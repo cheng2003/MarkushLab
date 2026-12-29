@@ -26,11 +26,12 @@ const masks = (target) =>
     .locator('.ws-overlay circle')
     .evaluateAll((nodes) => nodes.map((node) => Number(node.dataset.atom)).sort())
 
-async function start(page, info, input = csv, core = formula) {
+async function start(page, info, input = csv, core = formula, mixed = false) {
   await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => route.abort())
   const ctx = await beginProvided(page, info, input)
   await recognizeFormula(page, core)
   await button(page, '预览匹配结果').click()
+  if (mixed) await button(page, '全部工具').click()
   const reasons = page.getByRole('region', { name: '按原因核对' })
   await expect(reasons).toBeVisible()
   return { ...ctx, reasons }
@@ -58,7 +59,7 @@ test('等价环路径不再要求二选一，可查编号并保留其他失败�
 
 test('合并等价环路径后，其他位点有不同的拆分方式仍需选择', async ({ page }, info) => {
   const input = 'ID,SMILES\nA03,F[C@H]1CC[C@@H](OCCN)CC1\nB02,IC1CCC(Cl)CC1'
-  const { reasons, head, issues } = await start(page, info, input, 'FC1CCC([*:9]C[*:8])CC1')
+  const { reasons, head, issues } = await start(page, info, input, 'FC1CCC([*:9]C[*:8])CC1', true)
   await expect(button(reasons, /固定结构不符.*1 条/)).toBeVisible()
   await expect(page.locator('.drawing-totals')).toContainText('待选拆分方式 1 条')
   const notice = page.locator('.match-equivalent')

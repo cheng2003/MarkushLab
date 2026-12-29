@@ -17,6 +17,10 @@ test('没有可定位片段时，569 条待选与未匹配编号仍可核对',as
     gallery:[],fragments:[],layout:{},issues:[],unresolved:[],
   }}))
   await page.getByRole('button',{name:'预览匹配结果',exact:true}).click()
+  const hub=page.getByRole('region',{name:'匹配总览'})
+  await expect(hub).toContainText('待选拆法 569 个',{timeout:155000})
+  await expect(hub).toContainText('未匹配 58 个')
+  await hub.locator('..').getByRole('button',{name:'全部工具'}).click()
   const fallback=page.getByRole('button',{name:/逐类比较整套取值 · 569 条/})
   await expect(fallback).toBeVisible({timeout:155000})
   await expect(page.locator('.drawing-totals')).toContainText('待选拆分方式 569 条')

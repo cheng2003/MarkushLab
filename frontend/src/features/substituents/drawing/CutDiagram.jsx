@@ -3,7 +3,7 @@ import {Minus,Plus,RotateCcw} from 'lucide-react'
 import {api} from '../../../services/api'
 
 export const palette=['#008577','#6354b7','#b46613','#2578b1','#b43868','#68751b']
-export const MapCache=createContext(null)
+export const MapCache = createContext(/** @type {Map<string, any> | null} */ (null))
 export const bondNames={SINGLE:'单键',DOUBLE:'双键',TRIPLE:'三键',AROMATIC:'芳香键'}
 
 // Both the saved-draft dialog and the first preview draw in RDKit's 840 × 340 frame.

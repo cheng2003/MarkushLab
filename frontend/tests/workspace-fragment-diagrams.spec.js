@@ -488,7 +488,7 @@ test('芳香氮条件下 R1 不适用，保留氮所在原图且不生成假氢'
   await absent.locator('button').click()
   await expect(panel.locator('.fc-whole')).toContainText('X1 为芳香氮')
   await expect(panel.locator('.fc-whole')).not.toContainText('接母核')
-  await expect(btn(panel,'返回待处理（0 种）')).toBeVisible()
+  await expect(btn(panel,'返回待处理（0 种片段）')).toBeVisible()
   await expect(panel.locator('.fc-whole img')).toHaveCount(0)
   await btn(panel,'对照原分子 001').click()
   await expect(panel.getByAltText('原分子 001')).toBeVisible()

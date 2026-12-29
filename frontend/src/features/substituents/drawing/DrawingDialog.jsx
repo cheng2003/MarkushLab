@@ -6,6 +6,7 @@ import { Field, Modal, Mol } from '../../../components/WorkbenchUi'
 import { DecisionDialog } from '../../revisions/RevisionSave'
 import { atomChoices, atomText, groupAtoms } from './drawingInput'
 import { simpleFragmentName } from '../../formulas/FormulaSubstituents'
+import { GuideAvailable } from './MatchGuide'
 import { DrawingResults } from './DrawingResults'
 import { ProbeEnabled, TrialImpact } from './MatchDiagnosis'
 import { AttachmentEditor } from '../../structure-editor/AttachmentEditor'
@@ -377,9 +378,11 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
             <ProbeEnabled.Provider
               value={!needsMatch && !original && !positions && !pins.length && !structureLocks?.length}
             >
+              <GuideAvailable.Provider value={mode === 'provided' && !editing}>
       {trial&&<DrawingResults key={trial.jobId} root={root} previous={previous} onEdit={actor?()=>draw():undefined} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore}
         retryNetwork={!needsMatch ? strategy=>rematch(()=>run(core,true,atoms,pins,false,null,strategy)) : null}
         {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError,actor,formulas}}/>}
+              </GuideAvailable.Provider>
             </ProbeEnabled.Provider>
       </div>
     </fieldset>
