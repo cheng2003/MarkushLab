@@ -213,7 +213,8 @@ def _adds_preview_agent(before: dict, after: dict) -> bool:
     }
     props["coach"] = {"type": "boolean", "default": False, "title": "Coach"}
     props["project_rule"] = {"anyOf": [{"$ref": "#/components/schemas/ProjectPreference"}, {"type": "null"}]}
-    return after == expected
+    # JSON booleans and numbers are distinct even when Python treats them as equal.
+    return json.dumps(after, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
 
 def check(baseline: dict, current: dict) -> list[str]:

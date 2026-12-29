@@ -22,6 +22,8 @@ def test_preview_api_delta_is_narrow(tmp_path, monkeypatch):
     for name, field, change in (
         ("DrawingLesson", "coach", {"default": True}),
         ("PreviewAdvice", "consent", {"default": True}),
+        ("PreviewAdvice", "consent", {"default": 0}),
+        ("ProjectPreference", "groups", {"minItems": True}),
         ("PreviewAdvice", "use_model", {"type": "integer"}),
         ("ProjectPreference", "sites", {"maxItems": 8}),
         ("ProjectPreference", "basis", {"pattern": ".*"}),
