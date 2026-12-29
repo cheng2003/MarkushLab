@@ -20,7 +20,11 @@ import DrawingReview, { ComparedFragments, DrawingSummary, PositionChoices, Shar
 import ComparisonControls, { useCutComparison } from './CutComparison'
 import { AutomaticMatches, DrawingFamily, FamilyReview } from './DrawingFamilies'
 import { AttachmentResults } from '../../structure-editor/AttachmentEditor'
-import { NetworkCheck, PendingList } from './NetworkCheck'
+import { NetworkCheck } from './NetworkCheck'
+import PreferenceCoach from './PreferenceCoach'
+import { usePreviewAgent } from './PreviewAgent'
+import { EquivalentPathNotice, PendingList, ProbeEnabled } from './MatchDiagnosis'
+import MatchGuide, { GuideAvailable } from './MatchGuide'
 
 function Destinations({rows,origins,counts,reselected}) {
   const [filter,setFilter]=useState('')
@@ -132,9 +136,16 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     reveal(unmatchedSection)
   }
   const pendingCounts=new Map()
+  let stereoPending = 0
   for(const item of unmatched){
     const kind=pendingCode(item.code)
+    if (kind === 'ownership' && item.diagnosis?.kind === 'stereo_mapping') stereoPending++
     pendingCounts.set(kind,(pendingCounts.get(kind)||0)+1)
+  }
+  /** @type {Record<string,string>} */
+  const reasons = {
+    ...rowLabels,
+    ownership: stereoPending === pendingCounts.get('ownership') ? '可还原，归属待核' : rowLabels.ownership,
   }
   function reveal(ref){
     if(!ref.current)return
@@ -159,10 +170,9 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const plans = useMemo(()=>new Map(result.batch_cuts?.plans.map(p=>[p.id,p])),[result])
   const [lookup,setLookup]=useState(false)
   const [expanded,setExpanded] = useState(false)
-  const [classic,setClassic]=useState(false)
   const [formulaOpen,setFormulaOpen]=useState(false)
-  const switchable=!!fragments.book?.fragments.length
-  const focused=switchable&&!classic&&fragments.open
+  const fragmentBook = /** @type {import('./drawingTypes').FragmentBook | null} */ (fragments.book)
+  const focused = fragments.open && !!fragmentBook?.fragments.length
   const byId = useMemo(()=>new Map(records.map(row=>[row.id,row])),[records])
   const rule = positions.find(p=>p.id===position)
   const { available, matching, excludedIds, resolvePosition } = drawingSelection({
@@ -200,9 +210,24 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       menu.push({key:f.key,label:'第 '+(i+1)+' 类 · '+f.ids.filter(untouched).length+' 条未选'})
     }
   })
-  const base = {expected_head:expectedHead,job_id:jobId,selections,excluded_ids:excludedIds,
-    undo_ids:[...undo],held_ids:[...new Set([...heldBack,...fragments.reserved])],manual_ids:selection.manual_ids,
-    batches:selection.batches,learned_ids:selection.learned_ids,position_pick:selection.position_pick,fragment_picks:selection.fragment_picks}
+  // Do not let a suggestion consume any redo reservation. Without it a
+  // position selection would silently grow when the suggestion is undone.
+  const pendingRedo = new Set(decisions.fragments.redo.flatMap((pick) => pick.ids))
+  /** @param {string} id */
+  const canSuggest = (id) => untouched(id) && !pendingRedo.has(id)
+  const base = {
+    expected_head: expectedHead,
+    job_id: jobId,
+    selections,
+    excluded_ids: excludedIds,
+    undo_ids: [...undo],
+    held_ids: [...new Set([...heldBack, ...fragments.reserved, ...pendingRedo])],
+    manual_ids: selection.manual_ids,
+    batches: selection.batches,
+    learned_ids: selection.learned_ids,
+    position_pick: selection.position_pick,
+    fragment_picks: selection.fragment_picks,
+  }
   const unchanged = !fragments.active&&!resume&&individual===initial&&!position&&!batches.length&&!undo.size&&!lock&&
     excluded.size===result.excluded_ids.length&&result.excluded_ids.every(k=>excluded.has(k))
   const reportSummary=unchanged&&trial.report?.drawing_summary
@@ -217,6 +242,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const retainedOnly=reportSummary&&unmatched.length>0&&reportSummary.retained===unmatched.length&&
     reportSummary.applied+reportSummary.retained===records.length&&
     reportSummary.rows.filter(r=>r.status==='unmatched'&&r.retained.length).length===unmatched.length
+  const probeEnabled = React.useContext(ProbeEnabled)
+  const [singleActions, setSingleActions] = useState(() => new Map())
   const candidates = [...samples].filter(([id])=>originCodes.get(id)==='manual')
   const demonstrations = candidates.filter(([id])=>examples.get(id)?.demonstrate)
   const demonstrated = manual>0 && demonstrations.length===manual
@@ -227,7 +254,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const batchAnchor = useRef(null)
   const eligible = new Set([...(result.cut_ids||[]),...(result.reviewed_cut_ids||[])])
   const lessonIds=demonstrations.map(([id])=>id)
-  const lessonTargets = new Set([...remaining].filter(id=>eligible.has(id)&&untouched(id)))
+  const lessonTargets = new Set([...remaining].filter((id) => eligible.has(id) && canSuggest(id)))
   const canLearn = !result.positions&&!lock&&lessonTargets.size>0
   const hasBatchExamples = demonstrations.length>0 && [...plans.values()].some(p=>
     demonstrations.every(([id,key])=>p.options_by_id[id]===key)&&Object.keys(p.options_by_id).some(untouched))
@@ -259,7 +286,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     setResumeAt({id})
   }
   function chooseSingle(_,option){
-    choose([singleId],option)
+    choose([singleId], option, true)
     if(tool!=='guide')return
     // Only a direct click in the guided review can move focus, never a reply.
     requestAnimationFrame(()=>{
@@ -271,6 +298,12 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     })
   }
   function continueChoices(){
+    if (route !== 'full') {
+      closePreview()
+      if (rows.some((row) => row.code === 'pending')) go('choose')
+      else openLinked()
+      return
+    }
     setTool('family')
     setSingleId('')
     closePreview()
@@ -282,6 +315,32 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     individual:[...initial],position:'',excluded_ids:result.excluded_ids,undo_ids:[],learned_ids:trial.report?.learned_ids,
   }
   const dirty = (lock && manual>0) || !sameChoices(draft,baseline)
+  const pristineAdvice =
+    unchanged ||
+    (!dirty &&
+      !initial.size &&
+      !individual.size &&
+      !examples.size &&
+      !learned.size &&
+      !lock &&
+      !position &&
+      !resume &&
+      !batches.length &&
+      !redo.length &&
+      !undo.size &&
+      !pendingRedo.size &&
+      !fragments.active)
+  const safeProbe =
+    !trial.advice?.pending &&
+    !dirty &&
+    !busy &&
+    !protectedIds.length &&
+    !result.positions &&
+    !result.pins?.length &&
+    !fragments.invalid
+  const allowProbe = unchanged && safeProbe
+  const compactOverview =
+    (focused && compact) || (!network?.blocked && unmatched.length > 0 && !remaining.size && !group.length)
   useLayoutEffect(()=>{
     progress.current = {draft,book:fragments.book,fromScratch,dirty,changed:!unchanged||!!draft.fragment_redo?.length,waiting:remaining.size,selectedCount:count,
       waitingIds:[...remaining],chosenIds:[...choices.keys()]}
@@ -321,11 +380,20 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     setError('')
   }
 
-  function choose(ids,option) {
+  /** @param {string[]} ids @param {string|null} option */
+  function choose(ids, option, single = false) {
     if(ids.length>1&&fragments.active&&ids.some(id=>fragments.reserved.has(id)||individual.has(id))) {
       setError('已有片段选择或单独调整。请按编号单独改选，或仅应用于未选的编号。')
       return
     }
+    setSingleActions((last) => {
+      const next = new Map(last)
+      for (const id of ids) {
+        if (single && ids.length === 1 && option) next.set(id, option)
+        else next.delete(id)
+      }
+      return next
+    })
     dispatch({type: 'choose', ids, option})
     setError('')
   }
@@ -406,18 +474,46 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     !invalid.length&&!network?.blocked&&!network?.strategy&&!trial.instruction&&!lessonIds.length&&
     !sharedCount&&!positionCount&&!affected.length&&!error
   const showFamilies=complete?showCompleted:!useToolMenu||singleFamily||tool==='family'
-  const tools=focused&&<>
-    {positionCount>0&&<button type="button" className="preview-position" onClick={()=>visitTool('position')}>
-      {affected.length?'查看位置批选 · 已选 '+affected.length+' 条':'按位置统一选择 · 预览 '+positionCount+' 条'}</button>}
-    <MoreActions label="更多拆分工具">
-      {useToolMenu&&network&&<button type="button" onClick={()=>reveal(networkSection)}>检查通式连接</button>}
-      {canLearn&&<button type="button" onClick={()=>visitTool('lesson')}>用示范或要求批量拆分</button>}
-      {canBatch&&<button type="button" onClick={()=>visitTool('batch')}>比较整批切法</button>}
-      {!!families.length&&<button type="button" onClick={()=>visitTool('family')}>逐类比较整套取值</button>}
-      {compact&&batchActions&&<button type="button" onClick={()=>visitTool('extra')}>{batchActions}</button>}
-      <button type="button" onClick={()=>setClassic(true)}>切换原布局</button>
-    </MoreActions>
-  </>
+  const tools = focused && (
+    <>
+      {positionCount > 0 && (
+        <button type="button" className="preview-position" onClick={() => visitTool('position')}>
+          {affected.length
+            ? '查看位置批选 · 已选 ' + affected.length + ' 条'
+            : '按位置统一选择 · 预览 ' + positionCount + ' 条'}
+        </button>
+      )}
+      {(families.length > 0 || canLearn || canBatch) && (
+        <MoreActions label="更多拆分工具">
+          {useToolMenu && network && (
+            <button type="button" onClick={() => reveal(networkSection)}>
+              检查通式连接
+            </button>
+          )}
+          {canLearn && (
+            <button type="button" onClick={() => visitTool('lesson')}>
+              用示范或要求批量拆分
+            </button>
+          )}
+          {canBatch && (
+            <button type="button" onClick={() => visitTool('batch')}>
+              比较整批切法
+            </button>
+          )}
+          {!!families.length && (
+            <button type="button" onClick={() => visitTool('family')}>
+              逐类比较整套取值
+            </button>
+          )}
+          {compact && batchActions && (
+            <button type="button" onClick={() => visitTool('extra')}>
+              {batchActions}
+            </button>
+          )}
+        </MoreActions>
+      )}
+    </>
+  )
   const positionChoices=positions.length>0&&<div ref={positionAnchor} tabIndex={-1} className={positionPanel?'drawing-position-panel':'drawing-family'}>
         {returnLink('position')}
         <PositionChoices {...{positions,position,individual,available,demonstrations}} matching={plan=>plan.id===position?affected:matching(plan)}
@@ -433,13 +529,150 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       {!!menu.length&&<DrawingComparison key={JSON.stringify(base)} records={byId} {...{path,trial,base,menu,busy,setBusy}}
         onPick={applyCompared}/>}
   </>
-  const review=unchanged&&<DrawingReview compact={compact} context={context} report={trial.report} advice={busy&&advice?.pending?null:advice} single={single} anchor={adviceAnchor}
-        onPick={applyCompared} onScope={check}/>
-  return <>
+  const review = unchanged && (
+    <DrawingReview
+      compact={compact}
+      context={context}
+      report={trial.report}
+      advice={busy && advice?.pending ? null : advice}
+      single={single}
+      anchor={adviceAnchor}
+      onPick={applyCompared}
+      onScope={check}
+    />
+  )
+  const provided = React.useContext(GuideAvailable)
+  const hasGuide = actor && provided && !network?.blocked
+  const [route, setRoute] = useState(() =>
+    hasGuide && unmatched.length && remaining.size && !resume ? 'home' : 'full',
+  )
+  const full = route === 'full'
+  // Mount the tools on first use. Keep local instructions and comparison state
+  // when navigating back, still keyed to the original trial and selection.
+  const [toolsMounted, setToolsMounted] = useState(full)
+  const toolsRoot = useRef(/** @type {HTMLDivElement|null} */ (null))
+  /** @param {string} next */
+  function go(next) {
+    if (next === 'full') setToolsMounted(true)
+    setRoute(next)
+  }
+  function openLinked() {
+    go('full')
+    setSingleId('')
+    setTool('')
+    setResumeAt(null)
+    fragments.setOpen(true)
+    requestAnimationFrame(() => {
+      const heading = toolsRoot.current?.querySelector('.fc-heading button')
+      if (heading) focusSection({ current: heading }, 'start')
+      else backToPreview()
+    })
+  }
+  const canCheck =
+    !fragments.invalid && !!(count || undo.size || (expectedHead && (excludedIds.length || released.length)))
+  const pendingList = unmatched.length > 0 && (
+    <PendingList
+      simple={!full}
+      reasonFocus={full ? reasonFocus : null}
+      anchor={unmatchedSection}
+      formula={result}
+      evidence={evidence.attached}
+      onBack={full ? backToPreview : () => go('home')}
+      onEdit={onEdit}
+      onNetwork={
+        network
+          ? () => {
+              go('full')
+              requestAnimationFrame(() => reveal(networkSection))
+            }
+          : null
+      }
+      onProbe={allowProbe ? (core) => retryCore(core, true) : null}
+      records={byId}
+      summary={reportSummary || null}
+      items={unmatched}
+      retained={retainedOnly}
+      blocked={network?.blocked}
+    />
+  )
+  const agentPanel = usePreviewAgent({
+    path,
+    trial,
+    expectedHead,
+    context: { ...context, book: fragments.book, rings: result.rings },
+    unchanged: pristineAdvice,
+    untouched: canSuggest,
+    retryCore,
+    enabled:
+      !!actor &&
+      !resume &&
+      !network?.blocked &&
+      !result.positions &&
+      !lock &&
+      !trial.instruction &&
+      !trial.report?.selections?.length &&
+      !trial.advice &&
+      !!(families.length || unmatched.length) &&
+      !fragments.invalid &&
+      !previous,
+    busy: !!busy || !!preview,
+    show: full || route === 'home' || route === 'reasons',
+    canRepair: probeEnabled && safeProbe && !expectedHead,
+    onApply: (plan) => {
+      if (plan.picks.every((p) => p.ids.every(canSuggest)) && applyCompared(plan)) {
+        setShowCompleted(false)
+        if (!full) go('home')
+      }
+    },
+  })
+  const guide = !full && (
+    <MapCache.Provider value={mapCache}>
+      <MatchGuide
+        {...{ route, go, rows, familyProps, result, pendingList, expectedHead, count, canCheck }}
+        suggestions={agentPanel}
+        onLinked={openLinked}
+        retained={reportSummary?.retained}
+        onCheck={() => check()}
+        onStash={scratch ? () => saveProgress(progress.current) : null}
+        warnings={
+          <>
+            {error && (
+              <div role="alert" className="alert error">
+                {error}
+                {conflict && <div>{conflict}</div>}
+              </div>
+            )}
+            {fragments.invalid && <p role="alert">片段选择需要核对，请打开全部工具处理。</p>}
+            {!!result.pins?.length && <p>保存时将锁定 {result.pins.length} 处骨架。</p>}
+            {manual > 0 && (
+              <label className="check-inline">
+                <input
+                  type="checkbox"
+                  checked={lock}
+                  onChange={(e) => {
+                    dispatch({ type: 'lock', checked: e.target.checked })
+                    setError('')
+                  }}
+                />
+                锁定本次选择的 {manual} 条分配结果
+              </label>
+            )}
+          </>
+        }
+      />
+    </MapCache.Provider>
+  )
+  const toolsView = toolsMounted && (
+    <div ref={toolsRoot} hidden={!full} style={{ display: full ? 'contents' : 'none' }}>
     <section className={'drawing-results'+(compact?' drawing-many':'')+(focused?' preview-tasks':'')+(useToolMenu?' preview-tool-menu':'')} aria-label="匹配结果">
+        {hasGuide && (
+          <button type="button" className="text-button match-overview-link" onClick={() => go('home')}>
+            查看总览
+          </button>
+        )}
       {!!result.pins?.length&&<p role="status">确认保存时，将为本次采用的分子锁定 {result.pins.length} 处骨架。</p>}
       <div ref={overview} tabIndex={-1} className={'drawing-sample drawing-overview'+(expanded?' expanded':'')}>
-        <div className="drawing-core" hidden={focused&&compact&&!formulaOpen}>
+          <div className="drawing-core" hidden={compactOverview && !formulaOpen}>
           <MapCache.Provider value={mapCache}>
             <FormulaMap formula={result} active={network?.groups[networkFocus]?.sites||(fragments.open&&group.length?group:site?[site]:[])}
               onSelect={filterSite} expanded={expanded} onExpand={()=>setExpanded(!expanded)}/>
@@ -452,7 +685,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
               通式待检查 · 影响 {unmatched.length} 条</button>:retainedOnly?
               <button type="button" className="text-button" onClick={()=>reveal(unmatchedSection)}>{reportSummary.applied} 条用新式 · {reportSummary.retained} 条沿用原式</button>:
               [...pendingCounts].map(([code,n])=><button key={code} type="button" className="text-button preview-risk"
-                onClick={()=>openPending(code)}>{rowLabels[code]} {n} 条</button>)}
+                onClick={()=>openPending(code)}>{reasons[code]} {n} 条</button>)}
             {invalid.length>0&&<button type="button" className="text-button preview-risk" onClick={()=>reveal(invalidSection)}>导入异常 {invalid.length} 条</button>}
             {count>0&&!(unchanged&&trial.report?.drawing_summary)&&<strong>本图已选 {count} / {records.length} 条{complete&&!ready&&'，待核验'}</strong>}
             {batchCount>0&&<span>批选 {batchCount} 条{reused>0&&' · 沿用 '+reused+' 条'}{adjusted>0&&' · 单独调整 '+adjusted+' 条'}</span>}
@@ -463,10 +696,19 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
             {!!heldBack.length&&<span>暂不采用 {heldBack.length} 条</span>}
             <span className="lesson-guide" ref={guideAnchor}/>
           </div>
-          {focused&&compact&&<button type="button" className="text-button" aria-expanded={formulaOpen}
-            onClick={()=>setFormulaOpen(!formulaOpen)}>{formulaOpen?'收起通式':'查看通式'}</button>}
+            {compactOverview && (
+              <button
+                type="button"
+                className="text-button"
+                aria-expanded={formulaOpen}
+                onClick={() => setFormulaOpen(!formulaOpen)}
+              >
+                {formulaOpen ? '收起通式' : '查看通式'}
+              </button>
+            )}
           <Destinations {...{rows,origins,counts}} reselected={new Set(result.previous_batch_ids?.filter(id=>
             originCodes.get(id)==='manual'&&taught.get(id)===choices.get(id)))}/>
+            <EquivalentPathNotice ids={result.equivalent_path_ids} remaining={remaining} />
           {unchanged&&trial.report?.drawing_summary&&<DrawingSummary summary={trial.report.drawing_summary} combined={retainedOnly}/>}
           {compact&&review&&focused&&!advice&&!trial.report?.preflight?.preference_review&&!trial.report?.preflight?.blocked_reasons?.length?
             <details className="preview-check"><summary>自动检查与覆盖范围
@@ -484,6 +726,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         excluded={excluded} undo={undo} onExclude={exclude}/>}
       {positionPanel&&expectedHead&&positionChoices}
       <MapCache.Provider value={mapCache}>
+          {full && pendingList}
         <FragmentChoices tools={tools} issues={evidence.other} onProblems={unmatched.length?()=>openPending():null} focused={focused} remaining={remaining} records={byId} choices={choices} site={site} onSite={filterSite} focusGroup={focusGroup} model={fragments} busy={!!busy} canReview={id=>families.some(f=>f.ids.includes(id))} changed={()=>{
           setSingleId('');setError('');closePreview();setShowCompleted(false)
         }} held={fragmentHolds({undo,excluded,individual,originCodes,choices,reserved:fragments.reserved})}
@@ -498,7 +741,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         <button type="button" className="text-button" onClick={undoLesson}>撤销批填，保留手选</button>
       </div>}
       {!lock&&(canLearn||canBatch||sharedCount>0)&&candidates.length>0&&<section className="drawing-review" aria-label="选择本轮示范">
-        <p>手选只确认当前编号。勾选后才用作本轮示范，暂存或换稿后需重新勾选。</p>
+        <p>单独调整两条后可自动试算。勾选只用于本轮自定义分析。</p>
         <div className="drawing-checks">{candidates.map(([id])=><label key={id}>
           <input type="checkbox" ref={singleId===id?singleCheck:null} checked={!!examples.get(id)?.demonstrate}
             onChange={e=>dispatch({type:'demonstrate',id,checked:e.target.checked})}/>
@@ -577,8 +820,6 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         {protectedIds.join('、')}
         <p>已锁定的编号如需修改，请先在分子追溯中解锁。</p>
       </details>}
-      {unmatched.length>0&&<MapCache.Provider value={mapCache}><PendingList reasonFocus={reasonFocus} anchor={unmatchedSection} formula={result} evidence={evidence.attached}
-        onBack={backToPreview} onEdit={onEdit} onNetwork={network?()=>reveal(networkSection):null} records={byId} summary={trial.report?.drawing_summary} items={unmatched} retained={retainedOnly} blocked={network?.blocked}/></MapCache.Provider>}
       {invalid.length>0&&<details className="drawing-list" ref={invalidSection}>
         <summary>导入异常（{invalid.length}）</summary>
         <p>当前项目不能替换清单。请先保留已有决定，在原表修正后，关闭预览，选择“切换项目”中的“新建项目”重新导入。原项目和已保存稿件会保留。</p>
@@ -627,6 +868,11 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     <div className="drawing-footer">
       {error&&<div role="alert" className="alert error">{error}{conflict&&<div>{conflict}</div>}</div>}
       <div>
+          {count > 0 && unmatched.length > 0 && reportSummary && !undo.size && (
+            <span className="match-save">
+              本图拟采用 {count} / {records.length} 条{expectedHead ? ' · 核对原稿沿用情况' : ' · 仅为部分稿'}
+            </span>
+          )}
         {count+undo.size>0&&(!unchanged||!trial.report?.drawing_summary||undo.size>0)&&<strong>拟采用 {count} 条{undo.size>0&&' · 撤回 '+undo.size+' 条'}</strong>}
         {count>0&&remaining.size>0&&<span className="drawing-pending">{remaining.size} 条待选，未计入本次采用{focused&&firstDraft?' · 现在保存将只建立部分稿':''}</span>}
         {!!suggestedCount&&<button type="button" className="text-button" onClick={()=>focusSection(adviceAnchor)}>
@@ -641,18 +887,56 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         </label>}
       </div>
       <div className="chips">
-        {switchable&&!focused&&<button type="button" className="text-button" title="只切换布局，保留本轮选择"
-          onClick={()=>setClassic(!classic)}>{classic?'使用紧凑布局':'切换原布局'}</button>}
         {scratch&&<button type="button" className="button secondary" onClick={()=>saveProgress(progress.current)}
           title="只暂存到当前账号和基础稿，不提交版本，不锁定分配结果或保存模型授权">暂存并退出</button>}
 
         <button type="button" className={'button '+((ready||focused&&remaining.size)&&!error?'secondary':'primary')}
           title={focused&&remaining.size?'检查部分稿，未选行不会按本通式采用':undefined}
-          disabled={fragments.invalid||(!count&&!undo.size&&(!expectedHead||(!excludedIds.length&&!released.length)))} onClick={()=>check()}>{inspectLabel}</button>
+          disabled={!canCheck}
+            onClick={() => check()}
+          >
+            {inspectLabel}
+          </button>
         {ready&&!preview&&!error&&<button type="button" className="button primary" onClick={()=>save(true)}>
           {firstDraft?draftLabel:actor?'确认保存新版本':'确认保存拆分结果'}</button>}
       </div>
     </div>
+    </div>
+  )
+  return (
+    <>
+      {!!actor && !resume && !network?.blocked && !result.positions && (
+        <MapCache.Provider value={mapCache}>
+          {route !== 'home' && agentPanel}
+          {canLearn && !trial.instruction && !lessonIds.length && (
+            <PreferenceCoach
+              {...{ root, actor, path, base, context, trial }}
+              busy={busy || preview}
+              allowAI={trial.report?.preview_ai === true}
+              manual={candidates.filter(([id, option]) => singleActions.get(id) === option)}
+              targets={lessonTargets}
+              onApply={(plan) => {
+                if (plan.ids.every(canSuggest) && applyCompared(plan) && !full) go('home')
+              }}
+            />
+          )}
+          {!full && !!learned.size && (
+            <div className="agent-progress">
+              <strong>本轮批量填入 {selection.learned_ids?.length || 0} 条</strong>
+              <button
+                type="button"
+                className="text-button"
+                disabled={!!busy || !!preview}
+                onClick={undoLesson}
+              >
+                撤销批填，保留手选
+              </button>
+            </div>
+          )}
+        </MapCache.Provider>
+      )}
+      {guide}
+      {toolsView}
     {preview&&<DecisionDialog title="批量提取取代基" className="drawing-confirm" busy={!!busy} pending={busy} onBack={()=>closePreview()}>
       <div className="core-options"><section>
         {actor&&<strong className="drawing-intent">{partial||firstDraft&&count<records.length
@@ -696,5 +980,6 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           onClick={continueChoices}>继续选择拆分方式（{remaining.size} 条）</button>}
       </div>
     </DecisionDialog>}
-  </>
+    </>
+  )
 }

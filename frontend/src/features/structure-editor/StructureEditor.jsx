@@ -22,12 +22,16 @@ import { useCanvasLoader } from './useCanvasLoader'
 import { drawingBody, isScaffoldXAtom, showScaffoldXLabels, formatAtomLabels, exportMolfileWithAliases, showFragmentAttachments } from './ketcherCanvas'
 import { useFragmentSplit } from './useFragmentSplit'
 import { CoreDecision } from '../formulas/CoreDecision'
+import { AttachmentEditor } from './AttachmentEditor'
+import { atomText } from '../substituents/drawing/drawingInput'
 
 const provider = new StandaloneStructServiceProvider()
 
+/** @typedef {{path:string, expectedHead:string|null, core:string, atoms:string, rule:object|null}} CanvasPositions */
 export default function StructureEditor({ value, previewCore, retrySavedCore, onSave, onClose, title = 'Ketcher 结构编辑',
                                           hint, submitLabel = '使用此结构', direct = false, cdxmlUrl,
                                           formulaXSites: initialXSites = null, batchChoices, representativeId,
+  batchPositions = /** @type {CanvasPositions | null} */ (null),
                                           batchPins = [], lockGroup = null, lockChoices,
                                           fragmentSites = null, fragmentConnectionNote, splitConfig = null,
                                           outputMolfile = false, formulaInput = false, initialMode = 'replace', canvasDraft }) {
@@ -40,6 +44,9 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
   const isBatch = batchChoices !== undefined
   const [cleared,setCleared]=useState(null)
   const [pins, setPins] = useState(batchPins)
+  const [positionDraft, setPositionDraft] = useState(
+    /** @type {{version:number, core:string, atoms:string}|null} */ (null),
+  )
   const [confirmExit,setConfirmExit] = useState(false)
   const [selection, setSelection] = useState(null)
   const [restore, setRestore] = useState(null)
@@ -348,6 +355,32 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
     finally { setSaving(false) }
   }
 
+  function cancelPositions() {
+    setError('')
+    setPositionDraft(null)
+  }
+
+  /**
+   * @param {string} smiles
+   * @param {object | null} positionRule
+   */
+  async function applyPositions(smiles, positionRule) {
+    if (saving || !positionDraft) return
+    setSaving(true)
+    setError('')
+    try {
+      const check = () => checkCanvas(positionDraft.version)
+      check()
+      await onSave({ smiles, choices, pins, positionRule }, check)
+    } catch (err) {
+      if (!(err instanceof Error && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : '请返回画布重新核对。')
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function save(pickPositions=false) {
     if (!ready || saving || previewing || corePlan || selection) return
     if (!isBatch && pins.length) {
@@ -389,7 +422,18 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
             throw new Error('画布的 X 位和取值数量不一致。请重新标记缺少的 X 位，或移除多余的取值。')
           }
         }
-        await onSave(isBatch ? {smiles:result.smiles,choices,pins,...(pickPositions===true?{pickPositions:true}:{})} : result?.smiles ?? structure, ()=>checkCanvas(version))
+        // Keep the actual Ketcher instance, undo stack and unsaved labels until the user applies the sites.
+        if (isBatch && batchPositions) {
+          const atoms = atomText(choices)
+          const changed = result.smiles !== batchPositions.core || atoms !== batchPositions.atoms
+          if (pickPositions === true || (batchPositions.rule && changed)) {
+            setPositionDraft({ version, core: result.smiles, atoms })
+            return
+          }
+        }
+        await onSave(isBatch ? { smiles: result.smiles, choices, pins } : (result?.smiles ?? structure), () =>
+          checkCanvas(version),
+        )
       }
     } catch (error) {
       if(['fragment_name_conflict','split_name_conflict'].includes(error.detail?.code)&&shellRef.current&&
@@ -646,6 +690,31 @@ export default function StructureEditor({ value, previewCore, retrySavedCore, on
       onResolve={()=>resolveNames(switchMode, previewSplit)}/>}
     {corePlan && <CoreDecision plan={corePlan} busy={saving} error={error} onBack={backToCanvas}
       onApply={approveCore} onPosition={choosePosition}/>}
+      {positionDraft && batchPositions && (
+        <DecisionDialog
+          title="设置可变连接位点"
+          busy={saving}
+          pending="正在提交匹配预览…"
+          onBack={cancelPositions}
+        >
+          <fieldset className="batch-drawing" disabled={saving}>
+            <AttachmentEditor
+              path={batchPositions.path}
+              expectedHead={batchPositions.expectedHead}
+              rule={batchPositions.rule}
+              core={positionDraft.core}
+              atoms={positionDraft.atoms}
+              cancel={cancelPositions}
+              apply={applyPositions}
+            />
+            {error && (
+              <p className="field-error" role="alert">
+                {error}
+              </p>
+            )}
+          </fieldset>
+        </DecisionDialog>
+      )}
     {confirmExit&&<DecisionDialog title="关闭画布？" onBack={()=>setConfirmExit(false)}>
       <p>{!hasUnsavedDrawing()?'画布已暂存，可在「个人备选」继续编辑。':
         '最新修改尚未成功暂存，立即关闭可能丢失本次修改。'}</p>

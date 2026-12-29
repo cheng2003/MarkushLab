@@ -20,14 +20,12 @@
 .batch-drawing details[open] > summary { margin-bottom: 8px; }
 .drawing-inputs:not([hidden]) { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
 .drawing-inputs > button { justify-self: start; }
-.drawing-edit-bar, .drawing-filters, .drawing-apply {
+.drawing-edit-bar, .drawing-apply {
   display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap;
 }
 .drawing-edit-bar, .drawing-apply { justify-content: space-between; }
 .drawing-edit-bar { color: var(--muted); }
 .drawing-edit-bar .text-button { display: inline-flex; align-items: center; gap: 6px; }
-.drawing-filters .field { flex: 1 1 220px; }
-.drawing-filters { align-items: flex-end; }
 .drawing-exit.core-decision { width: min(510px,95vw); }
 .drawing-exit .modal-footer .text-button { margin-right: auto; }
 .batch-drawing .core-decision .modal-footer { position: sticky; bottom: -22px; background: #fff; padding: 10px 0; }

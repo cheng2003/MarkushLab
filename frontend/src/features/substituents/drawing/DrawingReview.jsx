@@ -231,21 +231,41 @@ export function ComparedFragments({context,plans,selected,choose}) {
           {ids.map(k=><option key={k}>{k}</option>)}
         </select></Field>
         {choose&&count>1&&id===example&&<p>此编号可对照 {count} 种不同拆分方式。</p>}
-        {choose&&<p>下方对照同一分子在各方案中的相连变量。选择方案将同时作用于本次比较的 {ids.length} 条。</p>}
+          {choose && (
+            <p>
+              下方对照同一分子在各方案中的取值。
+              {context.cutPreview
+                ? '查看不会改选，点填入后生效。'
+                : '选择方案将同时作用于本次比较的 ' + ids.length + ' 条。'}
+            </p>
+          )}
       </div>
     </div>
     <div className="drawing-options">
       {plans.map(plan=>{
         const pick = plan.proposal.picks.find(p=>p.ids.includes(id))
-        const parts = pick&&family.options.find(o=>o.key===pick.option)?.assignments[id]
+          const option =
+            pick && family.options.find(/** @param {{key:string}} o */ (o) => o.key === pick.option)
+          const parts = option?.assignments[id]
         if (!parts) return null
         const active = choose&&plan.trial===selected
         return <div key={plan.trial||id} className={'drawing-option'+(active?' selected':'')}>
           {choose?<button type="button" className="button secondary small" aria-pressed={active}
             onClick={()=>choose(plan)}>查看方案 {plan.trial} 的分配结果</button>:<strong>第 {pick.family.slice(1)} 类 · 拆分方式 {pick.option.slice(1)}</strong>}
-          <div className="drawing-terms">
-            {parts.filter(s=>/^R\d+=/.test(s)).map(term=><Fragment labels={labels} key={term} term={term}/>)}
-          </div>
+              {context.cutPreview?.(id, pick.option)}
+              <div className="drawing-terms">
+                {parts.map(
+                  /** @param {string} term @param {number} index */ (term, index) => (
+                    <Fragment
+                      labels={labels}
+                      key={index}
+                      term={term}
+                      rings={context.rings}
+                      ring={option.ring_variants?.[id]?.[term]}
+                    />
+                  ),
+                )}
+              </div>
         </div>
       })}
     </div>

@@ -5,9 +5,10 @@ const tickets = new Map()
 // Per document, never shared between tabs. The server authenticates the cookie
 // and uses this optional header only to reject a changed account.
 let workspaceSession = null
-export function bindWorkspaceActor(actor) {
+/** @param {string|null} actor @param {string|null} [generation] */
+export function bindWorkspaceActor(actor, generation = null) {
   // A second login by the same person is still a new editing session.
-  workspaceSession = actor ? { actor } : null
+  workspaceSession = actor ? { actor, generation } : null
 }
 
 export function captureWorkspaceSession() {
@@ -46,6 +47,9 @@ export async function api(path, { method = 'GET', body, signal, previewId, keepa
   const headers = workspaceHeaders()
   if (method !== 'GET') headers['X-Markush-Request'] = '1'
   if (previewId) headers['X-Markush-Preview'] = previewId
+  if (body?.use_model && /\/drawing\/(agent|learn)$/.test(path)) {
+    Object.assign(headers, { 'X-Markush-Preview-Session': session?.generation || 'missing' })
+  }
   if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json'
   const response = await fetch('/api' + path, {
     method, headers, signal, keepalive, cache, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
@@ -61,6 +65,11 @@ export async function api(path, { method = 'GET', body, signal, previewId, keepa
     error.detail = detail
     if (detail?.code==='stage1_confirmation_required') rememberTicket(path, detail.preview_id)
     throw error
+  }
+  if (['/me', '/login', '/mailbox-login', '/register'].includes(path) && data?.id) {
+    Object.defineProperty(data, 'previewSession', {
+      value: response.headers?.get?.('X-Markush-Preview-Session'),
+    })
   }
   if (data?.preview_id) rememberTicket(path, data.preview_id)
   // A merge preview issues a separate ticket for every usable choice.

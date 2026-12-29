@@ -35,6 +35,11 @@ class NetworkRequest(c.Strict):
     consent: bool = Field(strict=True)
 
 
+class PreviewAdvice(c.DrawingAssist):
+    use_model: bool = Field(False, strict=True)
+    consent: bool = Field(False, strict=True)
+
+
 class PinnedDrawing(c.Drawing):
     network_strategy: Literal["anchors", "rings"] | None = None
     network_focus: int | None = Field(default=None, ge=0, le=63, strict=True)
@@ -59,8 +64,15 @@ def pin_trial(plan, trial):
 
 
 @contextmanager
-def drawing_read(store, project, user, check_access):
+def drawing_read(store, project, user, check_access, *, connection=None):
     """Keep the grant, source and drawing result on one SQLite snapshot."""
+    if connection is not None:
+        # stable_read owns the transaction and rechecks the data version.
+        # Opening a second reader here can deadlock against a waiting writer.
+        if not connection.in_transaction:
+            raise RuntimeError("Drawing snapshot requires an active read transaction")
+        yield connection, check_access(connection, project, user)
+        return
     with store.connection() as db:
         db.execute("BEGIN")
         current = check_access(db, project, user)
@@ -78,8 +90,8 @@ def drawing_router(edits, worker, current, local_trials):
         from markush.substituents.fragments.choices import build_book
         return worker.fragment_books.read(project, source.drawing_digest, lambda: build_book(payload, trial))
 
-    def drawing_source(project, batch, head, user, *, job_id=None):
-        with drawing_read(store, project, user, access) as (db, current_project):
+    def drawing_source(project, batch, head, user, *, job_id=None, connection=None):
+        with drawing_read(store, project, user, access, connection=connection) as (db, current_project):
             if current_project["head_id"] != head or current_project["batch_id"] != batch:
                 raise HTTPException(409, "当前批次或基础稿已更新，请重新预览。")
             if head is None:
@@ -163,9 +175,9 @@ def drawing_router(edits, worker, current, local_trials):
     def draw_owner(project, batch, head, user):
         return commits.owner(project,head,user,"drawing" if head else "drawing_first",batch)
 
-    def drawing_snapshot(project,batch,body,user, *, fragments=False):
+    def drawing_snapshot(project,batch,body,user, *, fragments=False, connection=None):
         source, previous, records, prior, history, decisions, job = drawing_source(
-            project, batch, body.expected_head, user, job_id=body.job_id)
+            project, batch, body.expected_head, user, job_id=body.job_id, connection=connection)
         if job["kind"] != "stage1_draw" or job["target"] != batch or job["status"] != "done":
             raise HTTPException(409, "请等待本批次手绘拆分完成。")
         payload = decode(job["payload"])
@@ -233,13 +245,29 @@ def drawing_router(edits, worker, current, local_trials):
         _, _, records, _, _, _, trial = drawing_snapshot(project,batch,body,user)
         return illustrate(trial,records,body)
 
-    def preview_guard(request, project, batch, body, user, source, *, model):
+    def approved_preview(user, project, batch):
+        """Only an explicit server-side scope allows unattended anonymous delivery."""
+        import json
+        import os
+
         from markush.workspace_advice import can_advise
 
+        try:
+            approvals = json.loads(os.getenv("MARKUSH_APPROVED_PREVIEWS", "[]"))
+        except (ValueError, RecursionError):
+            return False
+        return (isinstance(approvals, list) and [user["id"], project, batch] in approvals
+                and can_advise("assignments"))
+
+    def preview_guard(request, project, batch, body, user, source, *, model, automatic=False):
+        from markush.workspace_advice import can_advise
+
+        if automatic and not request.headers.get("X-Markush-Preview-Session"):
+            raise HTTPException(409, "登录状态已变化，请刷新页面。")
         session = digest(request.cookies.get(request.app.state.session_cookie, "").encode())
 
         def read(db):
-            snapshot = drawing_snapshot(project, batch, body, live_user(db, user["id"]))[0]
+            snapshot = drawing_snapshot(project, batch, body, live_user(db, user["id"]), connection=db)[0]
             # A second login by the same actor does not renew this request.
             if not user.get("local_preview") and not db.execute(
                     "SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?",
@@ -250,12 +278,29 @@ def drawing_router(edits, worker, current, local_trials):
         def check():
             if ai_preview.stop_before_turn():
                 raise ai_preview.PreviewCancelled()
-            if (stable_read(store, read) != source or (model and not can_advise("assignments"))):
+            if (stable_read(store, read) != source or (model and not can_advise("assignments"))
+                    or (automatic and not approved_preview(user, project, batch))):
                 raise HTTPException(409, "通式或授权已更新，请重新预览。")
             ai_preview.checkpoint()
             return True
 
         return check
+
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/agent")
+    def advise_preview(request: Request, project: str, batch: str, body: PreviewAdvice,
+                       user=Depends(preview_user(current))):
+        from markush.agents.preview_agent import analyze
+
+        if body.use_model and not approved_preview(user, project, batch):
+            raise HTTPException(403, "自动分析未获授权或已关闭。")
+        source, *snapshot = drawing_snapshot(project, batch, body, user)
+        fresh = preview_guard(request, project, batch, body, user, source,
+                              model=body.use_model, automatic=body.use_model)
+        spec = c.DrawingPreview(**body.model_dump(exclude={"use_model", "consent"}))
+        with delivery_scope(fresh):
+            result = analyze(batch, *snapshot, spec, model=body.use_model, fresh=fresh)
+        fresh()
+        return result
 
     @api.post("/api/projects/{project}/batches/{batch}/drawing/network")
     def check_network(request: Request, project: str, batch: str, body: NetworkRequest, user=Depends(preview_user(current))):
@@ -287,6 +332,8 @@ def drawing_router(edits, worker, current, local_trials):
         def compare(request):
             return drawing_comparison(project,batch,user,source,previous,records,prior,history,decisions,trial,request)
         report = assist(batch,previous,records,prior,history,decisions,trial,body,compare)
+        if approved_preview(user, project, batch):
+            report["preview_ai"] = True
         if trial.get("pending") or trial.get("families"):
             from markush.substituents.drawing.recovery_advice import recovery_advice
 
@@ -337,7 +384,7 @@ def drawing_router(edits, worker, current, local_trials):
 
         def current_source(db):
             actor = live_user(db, user["id"])
-            current = drawing_snapshot(project,batch,body,actor)[0]
+            current = drawing_snapshot(project,batch,body,actor,connection=db)[0]
             if body.interpret and body.use_model and not (store.root / CHAIN_AI_SETTING).is_file():
                 raise HTTPException(409, "自动建议已关闭，请继续使用本机核对。")
             return current
@@ -361,7 +408,7 @@ def drawing_router(edits, worker, current, local_trials):
     @api.post("/api/projects/{project}/batches/{batch}/drawing/guide")
     def guide_drawing(request: Request, project: str, batch: str, body: c.DrawingLesson, user=Depends(preview_user(current))):
         from markush.substituents.drawing.guide import guide
-        if body.refine or body.use_model or body.consent:
+        if body.refine or body.use_model or body.consent or body.coach:
             raise HTTPException(400, "挑选示范只在本机进行。")
         source, *snapshot = drawing_snapshot(project, batch, body, user)
         result = guide(batch, *snapshot, body)
@@ -372,15 +419,21 @@ def drawing_router(edits, worker, current, local_trials):
     def learn_drawing(request: Request, project: str, batch: str, body: c.DrawingLesson, user=Depends(preview_user(current))):
         from markush.substituents.drawing.lesson import learn
         from markush.workspace_advice import can_advise
-        if (body.use_model or body.refine) and not (body.use_model and body.consent and can_advise("assignments")):
+        automatic = body.use_model and not body.consent
+        if automatic:
+            if (not body.refine or body.instruction != "归纳示范" or len(set(body.example_ids)) < 2
+                    or not set(body.example_ids).issubset(body.manual_ids)
+                    or not approved_preview(user, project, batch)):
+                raise HTTPException(403, "本次未获准自动归纳。")
+        elif (body.use_model or body.refine) and not (body.use_model and body.consent and can_advise("assignments")):
             raise HTTPException(403, "未授权本次 AI 分析，请使用本机核对。")
         source, *snapshot = drawing_snapshot(project,batch,body,user)
-        fresh = preview_guard(request, project, batch, body, user, source, model=body.use_model)
+        fresh = preview_guard(request, project, batch, body, user, source, model=body.use_model, automatic=automatic)
         if body.use_model:
             with delivery_scope(fresh):
-                result = learn(batch, *snapshot, body, fresh)
+                result = learn(batch, *snapshot, body, fresh, approved=automatic)
         else:
-            result = learn(batch, *snapshot, body, fresh)
+            result = learn(batch, *snapshot, body, fresh, scope=(project, user["id"]))
         fresh()
         return result
 

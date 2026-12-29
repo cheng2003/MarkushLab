@@ -91,6 +91,22 @@ try {
 
 修改切口归并或旧稿重画时，运行[归属竞争用例](../tests/substituents/test_assignment_competition.py)及[重画和整理浏览器用例](../frontend/tests/workspace-assignment-competition.spec.js)。分别交换组序和输入写法，检查未确认时的稿头、原子与锚点、重切后的撤销依据、锁定行和重开后的待核原因。
 
+### 已有通式的匹配预览
+
+运行 [匹配合成回归](../tests/substituents/test_provided_match_review.py)、[分组单测](../frontend/unit/matchDiagnosis.test.js) 和 [预览浏览器用例](../frontend/tests/workspace-match-review.spec.js)。对照不同环大小、标签、原子顺序及明确构型冲突。另核对 Excel 中重复结构的不同编号，保留逐号保护。整批试算须核对新增与失去的编号、返回原图、保存前的状态及小屏对照。
+
+新增历史工作簿在仓库外建立私有清单。按编号、顺序和结构比对旧输入，重复批次只统计一次，批内重复结构保留每行。同一系列或骨架有交集的批次分开记录，不用作相互独立的留出对照。冻结同一通式，离线比较新旧版本，单列建议试算的变化。
+
+另跑[闭环与读事务反例](../tests/substituents/test_match_review_controls.py)、[示范选择](../tests/substituents/test_fragment_choices_api.py) 和[成员权限复核](../tests/projects/test_drawing_membership.py)。核对芳香性变化的双向反例、固定三键缺失、示范请求复核中无嵌套读连接、权限失效后旧任务不可使用。浏览器验收同时检查临时服务的数据库错误日志。
+
+补跑[环路径正反例](../tests/substituents/test_equivalent_path_matching.py)。覆盖固定环、双端变量、链长范围、异元素、顺反构型、原子重排、搜索截断、固定位置与其他候选。新旧任务分开复测。分别统计可精确回拼、自动采用、需选择、仍无候选的编号，复核每个保留切口。不得将回拼数量直接作为逐位归属正确数。
+
+用[保存重开与改名测试](../tests/substituents/test_equivalent_path_replay.py)确认首次手绘后的纯改名保留私有暂存，实际方案变化不继承暂存。先只保存自动结果，后到取代基页为待定编号选切口，再核对两次已保存的分配。另测两端可互换和原始结构不一致的反例。
+
+### 已有通式预览交互回归
+
+使用独立合成输入运行 workspace-match-hub、workspace-match-review 和 workspace-preview-exceptions 浏览器用例。核对混合结果的计数、窄屏主按钮、从总览进入原因和取值对照、同结构不同编号分别选择、退回改选、部分稿检查和全部工具。只浏览或返回不得写入新版本。另核对仅一种任务仍能直接处理。历史输入的本机对照只留汇总，真实截图仅在本机私有目录检查。
+
 ### 分层许可
 
 涉及 DeepSeek 分层许可时，另跑 `python -m pytest -q -ra tests/agents/test_layering_approval.py`。用临时许可文件分别验证字段异常、读取时替换和合法摘要。对照交付测试中的同步和后台结果，核实批准的案例仍可用、未获准的支持材料没有进入提示或证据包，核对意见、生成审计和项目头。
@@ -278,6 +294,8 @@ Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分�
 
 ## 第一步的任务管理与核对
 
+在隔离项目运行 `frontend/tests/workspace-action-style.spec.js`、`workspace-layout.spec.js` 和 `workspace-position-return.spec.js`。核对三种模式的操作按钮、窄屏换行、正常和异常批次的核对栏。分别从导入、画布、结果预览、保存主图取消选位，另测提交被拒和重做确认取消。结合 `workspace-design-tools.spec.js` 检查首稿入口与保存后导航。
+
 [任务边界测试](../tests/engineering/test_task_coordinator.py)注入时钟、模拟回包和授权变化，核对所有预算、取消和晚到回复。联测示范、连接诊断、候选排序和旧选择恢复。
 
 [旧调用约定](../tests/projects/test_stage1_transactions.py)覆盖授权撤回、迟到回复、无效结果与仅限内容错误的重试。
@@ -313,3 +331,11 @@ Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分�
 普通与核心任务的 quality-delta 同时对比计划基线与候选的全部 src 下 JS、JSX。可用 python frontend/quality/check-new.py --base <基线提交> 单独复验。ESLint 与严格 checkJs 对比新增诊断，Prettier 核对变更行，保留原有受控文件的严格检查。运行 python frontend/quality/test-check-new.py 可核对增量比较的正反例。存量问题单列，不以总数抵扣新问题。
 
 三处历史回归只在专门的离线进程执行。由仓库外隔离程序在授权范围内按批暂存只读副本，禁用联网和外部模型，设置 MARKUSH_LOCAL_ONLY=1、MARKUSH_ISOLATED_CASES 指向该次私有暂存目录，用隔离 Python 和独立临时库运行。没有暂存目录时这些用例显式跳过，不计入历史验收。不得在 CI 设置此目录。
+
+### 自动建议的独立核对
+
+合成数据运行 tests/substituents/test_preview_agent.py、test_repair_tools.py、test_project_preference.py 和 tests/projects/test_preview_agent_guard.py。另跑 frontend/unit/preferenceCoach.test.js 及 workspace-preview-agent、workspace-match-hub、workspace-preference-coach、workspace-active-guide 四个浏览器套件。核查无新增操作、逐项与组合核算、选择后撤销、试图后返回、保存前稿头不变、迟到回复丢弃、权限撤销和模型失效。本机回放固定基线通式，分别统计潜在组、联合核验通过的建议、人工采纳和例外。无人工实测不推算节时。真实模型仅用独立合成资料。
+
+预览界面不显示批次勾选框和模型服务商说明。核对未批准、不匹配、失效、已批准的合成批次，确认页面不会代为声明用户同意。
+
+新增契约仅允许从原 drawing/assist 复制出只读 drawing/agent，新增 PreviewAdvice 和 ProjectPreference 两个严格请求结构，并允许 DrawingLesson 新增可选 coach 和 project_rule。执行 tests/engineering/test_preview_agent_contract.py 检查缺字段、默认值、范围和其他路由变化。另跑 workspace-fragment-continuity.spec.js 核对位置批选与片段重做交叉场景、撤销前后编号及整批建议入口。

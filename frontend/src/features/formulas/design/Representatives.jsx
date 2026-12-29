@@ -243,9 +243,9 @@ function Graph({item,reference,active,comparison,overlay,hoverRing,setHoverRing}
 }
 
 function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
-  const {dismissed=[],picked,tip,all=false}=result.panel||{}
+  const {picked,tip,all=false}=result.panel||{}
   const remember=comparison.rememberProposal
-  const options=result.proposals.filter(o=>!dismissed.includes(o.id))
+  const options=result.proposals
   const agent=result.agent
   const current=options.find(o=>o.id===picked)||options.find(o=>o.id===agent?.action)||options[0]
   useEffect(()=>{onOverlay(current);return ()=>onOverlay(null)},[current,onOverlay])
@@ -256,7 +256,8 @@ function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
   const parent=result.proposals.find(o=>o.id===current?.parent)
   const visible=all?options:options.slice(0,3)
   if(current&&!visible.includes(current))visible.push(current)
-  const choose=(id,origin=null)=>remember({dismissed:dismissed.filter(item=>item!==id),picked:id,tip:origin})
+  /** @param {string} id */
+  const choose = (id, origin = null) => remember({ picked: id, tip: origin })
   const revisit=id=>choose(id,tip||current)
   return <section className="rv-review" aria-label="整批变量试算">
     <div className="v2-row"><h3>整批试算 · {total} 条输入</h3>
@@ -266,11 +267,11 @@ function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
     {result.read_only&&<p className="v2-warn">只读对照 · {result.read_only}</p>}
     {agent&&<p className="rv-ai">{agent.warning||<>AI 建议先核对带星标的方案。{agent.reason}</>}</p>}
     {agent?.previous&&<p>已验证后续动作 {agent.next}，保留上一步还原的分子，新增 {asList(agent.gained)}。
-      <button className="text-button" onClick={()=>remember({dismissed:[],picked:agent.previous})}>对照前一步</button></p>}
+      <button className="text-button" onClick={()=>remember({picked:agent.previous})}>对照前一步</button></p>}
     {agent?.followup_warning&&<p className="v2-warn">{agent.followup_warning}</p>}
     {agent?.trace?.length>1&&<details open><summary>逐轮核对</summary>{agent.trace.map(t=>
       <p key={t.turn}>第 {t.turn} 轮 · {t.move} · 新增 {asList(t.gained)} · 待处理 {t.remaining} 条
-        <button className="text-button" onClick={()=>remember({dismissed:[],picked:t.action})}>查看此轮</button></p>)}</details>}
+        <button className="text-button" onClick={()=>remember({picked:t.action})}>查看此轮</button></p>)}</details>}
     {agent?.stopped&&<p className="v2-warn">后续动作 {agent.next} 未采用。{agent.stopped}</p>}
     {!!result.invalid.length&&<p className="v2-warn">输入异常行 {asList(result.invalid)}，未计入匹配。</p>}
     {result.limited&&<p className="v2-warn">达到搜索上限，仅列出已算完的候选。</p>}
@@ -279,9 +280,8 @@ function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
       <summary>未采用的动作与约束冲突 · {result.rejected.length}</summary>
       {result.rejected.map((issue,i)=><p key={i}>{issue.reason}。{issue.conflict}</p>)}
     </details>}
-    {!options.length&&!dismissed.length&&!result.boundary?.options.length&&
+    {!options.length&&!result.boundary?.options.length&&
       <p>没有可用建议。可保留选区并指定切口，或返回画布调整。</p>}
-    {dismissed.length>0&&<button className="text-button" onClick={()=>remember({dismissed:[]})}>显示已略过的 {dismissed.length} 项</button>}
     {current&&<>
       <div className="rv-choice">
         {visible.map(o=><button key={o.id} aria-pressed={o===current} onClick={()=>choose(o.id)}>
@@ -310,7 +310,6 @@ function Proposals({result,drawing,locked,total,comparison,inspect,onOverlay}) {
         {(partial||narrow)&&<button className={'button small '+(narrow?'primary':'secondary')} onClick={()=>comparison.update(needsCore&&!comparison.lock.length?{selected:[]}:{})}>{needsCore&&!comparison.lock.length?'重新选母核':'返回调整母核'}</button>}
         <button className={'button '+(partial||narrow?'secondary':'primary')} disabled={locked||!!result.read_only||!usable}
           onClick={()=>drawing.current.openFormula({...current.group,name:'代表分子试算'},true,current.pins)}>{partial?'预览可拆分的 '+usable+' 条':'带入整批匹配'}</button>
-        <button className="text-button" onClick={()=>remember({tip:null,dismissed:[...dismissed,current.id]})}>略过此项</button>
       </div>
     </>}
   </section>

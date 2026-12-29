@@ -72,21 +72,28 @@ def retain_input_centers(product, core, key, evidence):
     orders = source.GetSubstructMatches(stripped, useChirality=True, uniquify=False, maxMatches=_LIMIT+1)
     if not orders or len(orders) > _LIMIT:
         return product
-    proposals = set()
+    proposals = {}
     for order in orders:
         additions = _transfer(product, stripped, source, order, allowed)
         if not additions:
             return product
-        proposals.add(additions)
-        if len(proposals) > 1:
-            # Equivalent graph traversals must agree on the numbered centres.
+        proposals.setdefault(additions, set()).add(order)
+        if len(proposals) > 2:
             return product
-    centers, = proposals
+    path = None
+    centers = min(proposals)
+    if len(proposals) == 2:
+        from .equivalent_paths import exchanged_paths
+        path = exchanged_paths(stripped, core, proposals)
+        if not path or identity(apply_centers(product, max(proposals))) != key:
+            return product
     completed = apply_centers(product, centers)
     if identity(completed) != key:
         return product
     if evidence is not None:
         evidence.update(base=base, centers=[list(pair) for pair in centers])
+        if path:
+            evidence["equivalent_path"] = path
     return completed
 
 

@@ -125,6 +125,7 @@ test('首稿 · 反序 X 标签在导入、返回画布和匹配后保持对应'
   await button(editor,'预览匹配结果').click()
   await expect(page.locator('.drawing-totals')).toContainText('自动匹配 2 条')
   await button(page,'拆分设置').click()
+  await expect(page.getByText('从已有分子中选取母核',{exact:true})).toHaveCount(0)
   await expect(input(page,'X 位取值')).toHaveValue('X1=CH/N；X2=O/S')
   expect(await head()).toBeNull()
   expect(issues).toEqual([])

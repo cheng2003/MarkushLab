@@ -1,9 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { prepareAI, prepareOnIntent, usePreviewRequest } from '../../../services/aiPreview'
 
-const toolLabels = {inspect:'检查切口与拆分示例', compare:'比较分配结果差异', trial:'重新检查全部分子',
-  finish:'推荐已核验方案', abstain:'交给人工', request:'请求未完成'}
-
 export function preselected(report) {
   const id = Object.hasOwn(report,'preselected') ? report.preselected : report.selected
   return report.trials.find(t=>t.passed && t.trial===id)
@@ -97,16 +94,6 @@ export default function ComparisonControls({title='比较其他拆分方式',chi
         {comparison.model_selected&&comparison.model_status!=='needs_input'&&<small>模型建议方案 {comparison.model_selected}</small>}
       </div>
       {!!comparison.skipped&&<p>另有 {comparison.skipped} 个候选类别超出本次比较上限。</p>}
-      {!!comparison.history?.length&&<details>
-        <summary>查看模型调用记录</summary>
-        <ol>{comparison.history.map(event=><li key={event.round}>
-          {toolLabels[event.tool]||'请求未完成'}
-          {event.trial&&' · 方案 '+event.trial}
-          {event.evidence&&' · '+event.evidence.length+' 个切口类别'}
-          {event.changed!=null&&' · '+event.changed+' 条分配结果不同'}
-          {event.status!=='ok'&&' · 未采用'}
-        </li>)}</ol>
-      </details>}
       {comparison.trials.map(trial=><button type="button" key={trial.trial}
         className="chain-trial" disabled={busy||!trial.passed}
         aria-pressed={selectedTrial===trial.trial} onClick={()=>chooseTrial(trial)}>

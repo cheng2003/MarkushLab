@@ -103,7 +103,7 @@ def install_assignments(api, edits, current):
             raise HTTPException(409, "请选择当前通式下尚未确认且未锁定的原始行。")
         trial = catalog(dict(formula=_formula(group), records=list(rows.values()), history=history,
                              protected=[], pins=group.get("pins"), check_cut_preference=True),
-                        keep_equivalent_choices=True)
+                        keep_equivalent_choices=True, review_saved=True)
         family = next((f for f in trial["families"] if key in f["ids"]), None)
         if not family or set(family["ids"]).intersection(trial["excluded_ids"]):
             raise HTTPException(409, "原候选未能复现，请回到通式设计重新试算。")
@@ -164,7 +164,7 @@ def install_assignments(api, edits, current):
         trial = catalog(dict(formula=_formula(group), records=[row], history=history, protected=[],
                              pins=group.get("pins"), expected_head=revision if swap else None,
                              matching_assignments={key: existing} if swap else None),
-                        keep_equivalent_choices=swap, swap_pair=body.pair if swap else ())
+                        keep_equivalent_choices=swap, swap_pair=body.pair if swap else (), review_saved=True)
         trial["protected_ids"] = [r["id"] for r in records if r["id"] != key]
         selections = []
         if swap:

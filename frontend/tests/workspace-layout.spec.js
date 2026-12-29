@@ -1,10 +1,32 @@
 import {openSavedDraft,openSavedDefinitions} from './fixtures/saved-draft.js'
 import {test,expect} from '@playwright/test'
-import {importBatch,formulas,recognizeFormula} from './fixtures/workspace-import.js'
+import {compounds,importBatch,formulas,recognizeFormula} from './fixtures/workspace-import.js'
 
 const button=(root,name)=>root.getByRole('button',{name,exact:true})
 const step=(page,label)=>page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:new RegExp(label)})
 const desktop=[[1280,720],[1366,768],[1440,900],[1920,1080]]
+
+async function createDraft(page,action='批量提取取代基并建稿'){
+  await button(page,'导入或粘贴通式').click()
+  await recognizeFormula(page,formulas.single)
+  await button(page,'预览匹配结果').click()
+  const create=button(page,action)
+  await button(page,'检查保存影响').or(create).first().waitFor()
+  if(await button(page,'检查保存影响').isVisible())await button(page,'检查保存影响').click()
+  await create.click()
+  await expect(page.getByRole('table',{name:'取代基结构矩阵'})).toBeVisible()
+}
+
+test('有未匹配化合物时核对栏保留异常入口和独立来源表导出',async({page},info)=>{
+  const {issues}=await importBatch(page,info,[...compounds.complete,'CCC(C)CO'])
+  await createDraft(page,'批量提取取代基并建稿（8 条）')
+  const bar=page.locator('.ws-checkbar')
+  await expect(button(bar,'异常与待核对 1')).toBeInViewport()
+  await expect(button(bar,'导出取代基来源表')).toBeInViewport()
+  await expect(bar.locator('button').and(page.getByRole('button',{name:/^(?!导出取代基来源表$)/}))).toHaveCount(6)
+  await expect(bar.locator('button')).toHaveCount(7)
+  expect(issues).toEqual([])
+})
 
 test('两行导航保留画布、核对表和正文宽度，左侧抽屉不挤压工作区',async({page},info)=>{
   const {issues,root,head}=await importBatch(page,info)
@@ -14,7 +36,11 @@ test('两行导航保留画布、核对表和正文宽度，左侧抽屉不挤�
   await expect(button(nav,'基础通式')).toHaveAttribute('aria-current','page')
   await expect(step(page,'输入清单')).toHaveAttribute('aria-description','已完成')
   await expect(step(page,'通式设计')).toHaveAttribute('aria-current','step')
+  await expect(step(page,'手动核对取代基')).toBeEnabled()
+  await expect(step(page,'正文与导出')).toBeDisabled()
+  await button(page,'从代表分子开始').click()
   await expect(step(page,'取代基核对')).toBeDisabled()
+  await button(page,'我已有通式').click()
   await button(nav,'现有技术对照').click()
   await expect(page.getByRole('status')).toContainText('请先保存基础稿')
   await button(nav,'基础通式').click()
@@ -57,21 +83,15 @@ test('两行导航保留画布、核对表和正文宽度，左侧抽屉不挤�
   await page.keyboard.press('Escape')
   await expect(drawer).toBeHidden()
   await expect(button(page,'切换项目')).toBeFocused()
-  await button(page,'导入或粘贴通式').click()
-  await recognizeFormula(page,formulas.single)
-  await button(page,'预览匹配结果').click()
-  await button(page,'检查保存影响').or(button(page,'批量提取取代基并建稿')).first().waitFor()
-  if(await button(page,'检查保存影响').isVisible())await button(page,'检查保存影响').click()
-  await button(page,'批量提取取代基并建稿').click()
-  await expect(page.getByRole('table',{name:'取代基结构矩阵'})).toBeVisible()
+  await createDraft(page)
   const saved=await head()
   await check('check','.ws-layout',170)
   const bar=page.locator('.ws-checkbar')
-  // The source-table export is a separate action alongside the six existing controls.
-  const sourceExport=button(bar,'导出取代基来源表')
-  await expect(sourceExport).toBeInViewport()
-  await expect(bar.locator('button').and(page.getByRole('button',{name:/^(?!导出取代基来源表$)/}))).toHaveCount(6)
-  await expect(bar.locator('button')).toHaveCount(7)
+  await expect(bar.getByRole('button',{name:/无异常|异常与待核对/})).toHaveCount(0)
+  await expect(bar.locator('button')).toHaveCount(6)
+  for(const label of ['按化合物','取代基汇总与去重','稿件操作','整理通式','导出具体取代基','导出取代基来源表']){
+    await expect(button(bar,label)).toBeInViewport()
+  }
   await expect(button(page,'导出具体取代基')).toBeInViewport()
   await expect(page.locator('.ws-counts')).toHaveCount(0)
   const more=button(bar,'稿件操作')

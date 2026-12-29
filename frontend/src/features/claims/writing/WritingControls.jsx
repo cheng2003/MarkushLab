@@ -183,9 +183,6 @@ export function ExportSettings({desk}){
       })}
       {view.check.final.pending>0&&<strong className="v2-warn">整稿正文待复核 {view.check.final.pending} 条</strong>}
       {sections.includes('audit')&&sections.length>1&&<small>核对附表另起一页。</small>}
-      <button className="text-button" disabled={desk.busy||!!view.variables.length&&!variables.length} onClick={e=>desk.download(e,['audit'])}>导出正文核对表</button>
-      {sections.includes('audit')&&sections.length>1&&<button className="text-button" disabled={desk.busy}
-        onClick={e=>desk.download(e,sections.filter(k=>k!=='audit'))}>只导出正文，不含核对表</button>}
     </div>
   </>
 }

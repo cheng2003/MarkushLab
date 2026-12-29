@@ -65,6 +65,13 @@ export function FormulaIntake({drawing,locked,open,setOpen}) {
   const [instruction,setInstruction]=useState('')
   const input=useRef()
   const advanced=useRef()
+  const restoreAdvanced = useRef(false)
+  useEffect(() => {
+    if (open && restoreAdvanced.current && advanced.current) {
+      advanced.current.open = true
+      restoreAdvanced.current = false
+    }
+  }, [open])
   const chosen=Object.values(siteModes).filter(s=>s.mode)
   const active=preview?.sites.find(s=>s.index===focus)
   const settings=siteModes[active?.port]||{mode:'',low:0,high:3}
@@ -119,7 +126,15 @@ export function FormulaIntake({drawing,locked,open,setOpen}) {
     const formula={...(resolved||{core:preview.core,x_sites:preview.x_sites,atom_choices:preview.atom_choices}),
       instruction:instruction.trim()}
     if(match==='sites'){
-      drawing.current.openFormula({...formula,pickPositions:true})
+      const expanded = advanced.current?.open
+      drawing.current.openFormula({
+        ...formula,
+        pickPositions: true,
+        onCancelPositions: () => {
+          restoreAdvanced.current = expanded
+          setOpen(true)
+        },
+      })
       setOpen(false)
     }else if(match){
       drawing.current.openFormula(formula,true)

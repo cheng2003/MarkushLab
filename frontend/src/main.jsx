@@ -118,7 +118,7 @@ function App() {
     setUser(null)
   }, [])
   const acceptUser = useCallback(value => {
-    bindWorkspaceActor(value.id)
+    bindWorkspaceActor(value.id, value.previewSession)
     if (value?.local_only) document.documentElement.dataset.localOnly='true'
     else delete document.documentElement.dataset.localOnly
     setUser(value)

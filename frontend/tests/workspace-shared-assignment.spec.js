@@ -48,10 +48,21 @@ test('同名桥连系列按代表编号和两侧实际取值辨认，不串组',
     await expect(sides).toHaveCount(2)
     for(const [index,c] of q.choices.entries()){
       const side=sides.nth(index)
-      await expect(side.locator('code').first()).toBeVisible()
-      const terms=await side.locator('code').allTextContents()
+      const figures = side.locator('.drawing-term img')
+      await expect(figures).toHaveCount(2)
+      for (const figure of await figures.all()) {
+        await figure.scrollIntoViewIfNeeded()
+        await expect(figure).toBeVisible()
+        await expect.poll(() => figure.evaluate((img) => img.naturalWidth)).toBeGreaterThan(0)
+      }
+      const terms = await figures.evaluateAll((images) =>
+        images.map((img) => new URL(img.src).searchParams.get('smiles')),
+      )
       const bridge=terms.find(t=>t.includes('[*:3]'))
       expect(bridge).toContain('[*:'+c.label.slice(1)+']')
+      expect(bridge.match(/C/g)).toHaveLength(['M0', 'M1'].includes(sample) ? 2 : 3)
+      const other = terms.find((value) => value !== bridge)
+      expect(other).toContain({ M0: 'Cl', M1: 'Br', M2: 'N', M3: 'O' }[sample])
       expect(terms).toHaveLength(2)
       if(!index)examples.push(bridge)
     }

@@ -848,3 +848,71 @@ test('未署来源的旧暂存保留选择，逐号确认前不能保存成示�
   expect(next.body.manual_ids).toEqual(['012'])
   await save()
 })
+
+test('撤销片段后整批建议和拆分偏好都不占用待重做编号', async ({ page: p }, i) => {
+  const manual = all.slice(0, 2), pending = all.slice(2, 6), positioned = all.slice(6)
+  const agent = region(p, '整批处理建议'), coach = region(p, '拆分偏好建议')
+  const requests = []
+  p.on('request', (r) => {
+    if (/\/drawing\/(agent|learn)$/.test(r.url())) requests.push(r.postDataJSON())
+  })
+  // Narrow real suggestions to an independent group. An untouched check on a
+  // group containing 001 or 002 would hide this regression even before undo.
+  await p.route('**/drawing/agent', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    const keep = (row) => ({ ...row, ids: row.ids.filter((id) => pending.includes(id)) })
+    const groups = data.groups.map(keep).filter((g) => g.ids.length)
+    for (const group of groups) {
+      for (const option of group.options) option.picks = option.picks.map(keep).filter((pick) => pick.ids.length)
+    }
+    await route.fulfill({ response, json: { ...data, groups, combined: null } })
+  })
+  const { head, issues, panel, search, pick, position, check } = await start(p, i, true)
+  await expect(agent).toContainText('4 条可按')
+  for (const id of manual) {
+    await search(id)
+    const adjust = button(panel, '单独调整 ' + id)
+    if (!(await adjust.isVisible())) await panel.locator('.fc-source summary').click()
+    await adjust.click()
+    const one = region(p, '单独调整分子')
+    await click(one, '采用拆分方式 2（1 条）')
+    await click(one, '返回片段确认')
+  }
+  await expect(button(coach, '确认填入 10 条未选')).toBeVisible()
+  await expect(agent).toContainText('4 条可按')
+  expect(requests.find((r) => r.coach)).toMatchObject({ example_ids: manual, use_model: false, consent: false })
+  await search('003')
+  await pick(1)
+  await click(panel, '按位置统一选择 · 预览 6 条')
+  const { body: first } = await check(() => click(position(), /按两段基团对应/))
+  expect(first.position_pick.ids.slice().sort()).toEqual(positioned)
+  expect(first.fragment_picks[0].ids).toEqual(pending)
+  await click(p, '返回修改')
+  const beforeUndo = requests.length
+  await click(panel, '撤销上次片段选择')
+  const redo = button(panel, '重做片段选择')
+  await expect(redo).toBeEnabled()
+  await expect(position()).toContainText('本轮位置批选编号 ' + positioned.join('、'))
+  await expect(agent).toHaveCount(0)
+  await expect(coach).toHaveCount(0)
+  const { body: undone } = await check()
+  expect(undone.fragment_picks).toBeUndefined()
+  expect(ids(undone)).toEqual([...manual, ...positioned])
+  await click(p, '继续选择拆分方式（4 条）')
+  await expect(redo).toBeEnabled()
+  expect(requests).toHaveLength(beforeUndo)
+  await redo.click()
+  await expect(panel).toContainText('已填入 4 条')
+  const { body: restored } = await check()
+  expect(restored.fragment_picks).toEqual(first.fragment_picks)
+  expect(ids(restored)).toEqual(all)
+  for (const body of [first, undone, restored]) {
+    expect(body.manual_ids.slice().sort()).toEqual(manual)
+    for (const id of manual) expect(body.selections.find((s) => s.ids.includes(id)).option).toBe('O2')
+    expect(body.position_pick).toEqual(first.position_pick)
+    expect(body.learned_ids || []).toEqual([])
+  }
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})

@@ -408,9 +408,22 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
   const scopeRows = replacePrevious ? new Set([...remaining, ...replaceable]) : remaining
   const { all, visible, pending, check, completed, pendingCount, reviewCount, other, pendingRows, sources } =
     previewScope(items, model, scopeHold, scopeRows, site)
+  const [openedReview, setOpenedReview] = useState(false)
+  const folded =
+    onProblems &&
+    !openedReview &&
+    !site &&
+    !remaining.size &&
+    !pendingCount &&
+    reviewCount > 0 &&
+    !picks.length &&
+    !redo.length &&
+    !model.invalid &&
+    !model.error
+  const showBook = model.open && !folded
   const list=done?completed:[...pending,...check]
   const item=list.find(f=>f.id===focus)||list[0]
-  const group=item?.sites.join(',')||''
+  const group = showBook ? item?.sites.join(',') || '' : ''
   useEffect(()=>{focusGroup(group?group.split(','):[])},[group,focusGroup])
   useEffect(()=>{
     if(returnFocus.current){
@@ -488,18 +501,26 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
           type="button"
           className="text-button"
           aria-label="按完整片段选择"
-          aria-expanded={model.open}
+          aria-expanded={showBook}
           onClick={() => {
+            setOpenedReview(true)
             setReplacePrevious(false)
-            model.setOpen(!model.open)
+            model.setOpen(!showBook)
           }}
         >
           按片段确认
         </button>
-      {model.open&&book&&<span className="fc-counts">待选 {pendingCount} 种{(!focused||remaining.size!==pendingRows.size||sources.size>pendingRows.size)&&' · '+pendingRows.size+' 条待选'}
-        {sources.size>pendingRows.size&&'（共 '+sources.size+' 条来源）'}
-        {!!reviewCount&&' · 待核对 '+reviewCount+' 种'}
-        {site&&' · 当前筛选待选 '+pending.length+' 种'}</span>}
+        {folded && <span>没有可选切口 · 可查看 {reviewCount} 种待核对片段的来源</span>}
+        {showBook && book && (
+          <span className="fc-counts">
+            待选 {pendingCount} 种
+            {(!focused || remaining.size !== pendingRows.size || sources.size > pendingRows.size) &&
+              ' · ' + pendingRows.size + ' 条待选'}
+            {sources.size > pendingRows.size && '（共 ' + sources.size + ' 条来源）'}
+            {!!reviewCount && ' · 待核对 ' + reviewCount + ' 种'}
+            {site && ' · 当前筛选待选 ' + pending.length + ' 种'}
+          </span>
+        )}
       {!!other.length&&model.open&&book&&<button type="button" className="text-button"
         onClick={()=>onReview(other[0])}>逐类比较整套取值 · {other.length} 条</button>}
       {!model.open&&<span>查看完整结构、切口与来源</span>}
@@ -511,7 +532,7 @@ export default function FragmentChoices({model,tools,issues,onProblems,onSingle,
         onClick={()=>advance(replay,null,[])}>重做片段选择</button>}
       {!!redo.length&&book&&!replay&&<span>原切口已不适用，保留当前选择。</span>}
     </div>
-    {model.open&&<>
+    {showBook&&<>
       {model.error?<p role="alert">{model.error} <button type="button" onClick={model.retry}>重新核验</button></p>
         :!book?<p role="status">正在逐条核对片段与连接位置…</p>
         :model.invalid?<p role="alert">原片段与当前候选不符。请重新预览或

@@ -1,40 +1,16 @@
 import { localSelection, useDrawingMatch, useDrawingScratch } from './drawingSession'
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Pencil } from 'lucide-react'
 import { api } from '../../../services/api'
 import { Field, Modal, Mol } from '../../../components/WorkbenchUi'
 import { DecisionDialog } from '../../revisions/RevisionSave'
 import { atomChoices, atomText, groupAtoms } from './drawingInput'
 import { simpleFragmentName } from '../../formulas/FormulaSubstituents'
+import { GuideAvailable } from './MatchGuide'
 import { DrawingResults } from './DrawingResults'
+import { ProbeEnabled, TrialImpact } from './MatchDiagnosis'
 import { AttachmentEditor } from '../../structure-editor/AttachmentEditor'
 import { choiceSummary } from './choiceSummary'
-
-function RepresentativeInput({records, onDraw, replacing}) {
-  const [expanded, setExpanded] = useState(false)
-  const [selected, setSelected] = useState(null)
-  const choices = useMemo(()=>records.filter(row=>row.key&&!row.problems?.length),[records])
-  const sample = choices.find(row=>row.id===selected) || choices[0]
-  if (!sample) return null
-  return <details onToggle={event=>setExpanded(event.currentTarget.open)}>
-    <summary>从已有分子中选取母核</summary>
-    {expanded&&<div className="drawing-sample">
-      <Mol compact monochrome smiles={sample.key} alt={'代表分子 '+sample.id}/>
-      <div>
-        <div className="drawing-filters">
-          <Field label="选择代表分子"><select value={sample.id} onChange={e=>setSelected(e.target.value)}>
-            {choices.map(row=><option key={row.id} value={row.id}>{row.id}</option>)}
-          </select></Field>
-          <button type="button" className="button secondary" onClick={()=>onDraw(sample)}>
-            <Pencil size={15}/>从该分子选母核
-          </button>
-        </div>
-        <p>在画布上框选希望保留的结构，或点选一条键切分。
-          {replacing&&'点击「预览匹配结果」后才会替换当前通式和 X 位取值。'}</p>
-      </div>
-    </div>}
-  </details>
-}
 
 // A physical cut need not determine which branch (or implicit H) belongs to a site.
 // Use the same plan order and one-based fragment atom numbers as the comparison view.
@@ -72,6 +48,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
   const [editing,setEditing] = useState(false)
   const [confirmRedo,setConfirmRedo] = useState(null)
   const [selecting,setSelecting] = useState(!!selectedFormula?.pickPositions)
+  const directPositions = useRef(selecting)
   const [inCanvas,setInCanvas] = useState(false)
   const [needsMatch,setNeedsMatch] = useState(false)
   const [sourceGroup,setSourceGroup] = useState(selectedFormula?.name)
@@ -104,7 +81,29 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
     }
   },[trial?.jobId])
 
+  function cancelPositions() {
+    if (!directPositions.current) return setSelecting(false)
+    onClose()
+    if (typeof selectedFormula?.onCancelPositions === 'function') selectedFormula.onCancelPositions()
+  }
+
+  /**
+   * @param {string} value
+   * @param {object | null} rule
+   */
+  function applyPositions(value, rule) {
+    return rematch(() => {
+      directPositions.current = false
+      setCore(value)
+      setPositions(rule)
+      setSelecting(false)
+      setOriginal(null)
+      return run(value, false, atoms, pins, false, rule)
+    })
+  }
+
   function requestClose() {
+    if (selecting) return cancelPositions()
     if (actor&&jobId&&core) {
       cancelMatch()
       setBusy('')
@@ -150,45 +149,60 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
       const currentGroup = !sample && !trial && !previous &&
         formulas?.find(g=>g.name===sourceGroup&&g.core===core.trim()&&groupAtoms(g)===atoms)
       const blankTitle = expectedHead ? '从空白开始绘制' : '新画通式'
-      openEditor(sample?.key || core.trim(),async({smiles,choices,pins:nextPins,lockGroup,pickPositions},checkCanvas)=>{
-        if (lockGroup) {
-          checkCanvas?.()
-          const result = await api(path+'/locks',{method:'POST',body:{
-            expected_head:expectedHead,group:lockGroup,pins:nextPins,
-          }})
-          await onSaved(result)
-          return
-        }
-        const nextAtoms = atomText(choices)
-        if(pickPositions||positions&&(smiles!==core||nextAtoms!==atoms)){
-          checkCanvas?.()
-          change(setCore,smiles)
-          setSelecting(true)
-        }else{
-          const submitted=await rematch(()=>{
+      openEditor(
+        sample?.key || core.trim(),
+        /**
+         * @param {{smiles: string, choices: Record<string, string[]>, pins: object[], lockGroup?: string, positionRule?: object | null}} drawing
+         * @param {() => void} checkCanvas
+         */
+        async ({ smiles, choices, pins: nextPins, lockGroup, positionRule = positions }, checkCanvas) => {
+          if (lockGroup) {
             checkCanvas?.()
-            return run(smiles,false,nextAtoms,nextPins,true)
+            const request = {
+              method: 'POST',
+              body: { expected_head: expectedHead, group: lockGroup, pins: nextPins },
+            }
+            await onSaved(await api(path + '/locks', request))
+            return
+          }
+          const nextAtoms = atomText(choices)
+          const submitted = await rematch(() => {
+            checkCanvas?.()
+            return run(smiles, false, nextAtoms, nextPins, true, positionRule)
           })
           // The editor leaves the drawing open on cancellation.
-          if(!submitted)throw new DOMException('已取消重新匹配','AbortError')
-        }
-        setOriginal(null)
-        setCore(smiles)
-        setAtoms(nextAtoms)
-        setPins(nextPins)
-        setInCanvas(false)
-      },{
-        title:actor&&currentGroup?'编辑当前通式':actor&&!sample&&!core.trim()?blankTitle:'绘制整批通式',formulaInput:true,formulaXSites:sites||null,
-        batchChoices:choices,representativeId:sample?.id,submitLabel:'预览匹配结果',
-        batchPins:pins,lockGroup:currentGroup?.name,
-        onCanvasCancel:()=>{
+          if (!submitted) throw new DOMException('已取消重新匹配', 'AbortError')
+          setPositions(positionRule)
+          setOriginal(null)
+          setCore(smiles)
+          setAtoms(nextAtoms)
+          setPins(nextPins)
           setInCanvas(false)
-          if(direct){
-            onClose()
-            canvas.onCancel?.()
-          }
         },
-      })
+        {
+          batchPositions: { path, expectedHead, core, atoms, rule: positions },
+          title:
+            actor && currentGroup
+              ? '编辑当前通式'
+              : actor && !sample && !core.trim()
+                ? blankTitle
+                : '绘制整批通式',
+          formulaInput: true,
+          formulaXSites: sites || null,
+          batchChoices: choices,
+          representativeId: sample?.id,
+          submitLabel: '预览匹配结果',
+          batchPins: pins,
+          lockGroup: currentGroup?.name,
+          onCanvasCancel: () => {
+            setInCanvas(false)
+            if (direct) {
+              onClose()
+              canvas.onCancel?.()
+            }
+          },
+        },
+      )
       setInCanvas(true)
     } catch (error) { setError(error.message) }
   }
@@ -249,11 +263,14 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
       {actor&&jobId&&core&&<button type="button" className="button secondary small" onClick={requestClose}>停止等待并保留通式</button>}
     </div>}
     <fieldset ref={panel} className="batch-drawing" hidden={waiting} disabled={!!busy||disabled}>
-      {selecting&&<AttachmentEditor {...{core,atoms,path,expectedHead}} rule={positions}
-        cancel={()=>setSelecting(false)} apply={(value,rule)=>rematch(()=>{
-          setCore(value);setPositions(rule);setSelecting(false);setOriginal(null)
-          return run(value,false,atoms,pins,false,rule)
-        })}/>}
+          {selecting && (
+            <AttachmentEditor
+              {...{ core, atoms, path, expectedHead }}
+              rule={positions}
+              cancel={cancelPositions}
+              apply={applyPositions}
+            />
+          )}
       <div hidden={selecting} style={selecting?undefined:{display:'contents'}}>
       {trial&&<div className="drawing-edit-bar">
         <span>{expectedHead?'基于当前稿 · ':''}{records.length} 条输入 · 匹配预览，尚未保存</span>
@@ -316,7 +333,6 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
           {positions?'修改可变连接位点':'设置可变连接位点'}</button>}
         <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或在画布中绘制':undefined} onClick={()=>rematch(()=>run(core,!!original))}>预览匹配结果</button>
       </div>
-      <RepresentativeInput records={records} onDraw={draw} replacing={!!(core||atoms)}/>
       {trial&&!!progress.current?.draft.fragment_redo?.length&&<p role="status">
         修改设置后，可撤销修改并恢复选择。重新匹配前请先暂存，放弃原预览将清除片段重做记录。
       </p>}
@@ -352,12 +368,22 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
           change(setCore,original.core)
           setAtoms(original.atoms)
           setTrial(original.trial)
-        })}>返回原通式</button> 补位仅在本机预览，返回将放弃本次补位选择。
+        })}>
+                  返回原通式
+                </button>{' '}
+                本机试算尚未保存，返回将放弃本次试算中的选择。
+                {trial && <TrialImpact original={original} trial={trial} />}
       </div>}
       {!trial&&error&&<div role="alert" className="alert error">{error}</div>}
+            <ProbeEnabled.Provider
+              value={!needsMatch && !original && !positions && !pins.length && !structureLocks?.length}
+            >
+              <GuideAvailable.Provider value={mode === 'provided' && !editing}>
       {trial&&<DrawingResults key={trial.jobId} root={root} previous={previous} onEdit={actor?()=>draw():undefined} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore}
         retryNetwork={!needsMatch ? strategy=>rematch(()=>run(core,true,atoms,pins,false,null,strategy)) : null}
         {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError,actor,formulas}}/>}
+              </GuideAvailable.Provider>
+            </ProbeEnabled.Provider>
       </div>
     </fieldset>
     {closing&&<DecisionDialog title="还有未暂存的选择" className="drawing-exit" busy={!!busy} pending={busy} onBack={()=>setClosing(null)}>

@@ -44,8 +44,17 @@ export function useStageNavigation(workspace,storageKey){
   // Only follow a save made in this panel, within the same batch. An unrelated
   // head change (e.g. a save in another tab) must still close the editor.
   const decision=transfer?.panel===stored&&stored?.batch===batch&&transfer?.id===head&&current===1?transfer:null
-  const panel=!stored||stored.batch!==batch||!Object.hasOwn(titles,stored.tool)?null
-    :stored.head===head||decision?stored:stored.tool==='history'?{tool:'history'}:null
+  const staleManual =
+    stored?.tool === 'scaffold' &&
+    (!state?.batch?.valid || state.project.head_id || cursor?.mode !== 'provided')
+  const panel =
+    !stored || stored.batch !== batch || !Object.hasOwn(titles, stored.tool) || staleManual
+      ? null
+      : stored.head === head || decision
+        ? stored
+        : stored.tool === 'history'
+          ? { tool: 'history' }
+          : null
   const selected=panel?.selected||null
   const step=cursor?.step||'import'
   const main=current>1?({design:'rules',check:'approval',document:'draft'}[step]||mainTools[current]):null
@@ -184,7 +193,12 @@ export default function StageNavigation({state,route,onStep,visited,onOpenApprov
     reference:route.progress?.reference??ready,analysis:route.progress?.analysis??(ready&&!!state.version.job.result),
     scope:ready&&!!state.version.job.result}
   const autoReady=stage===1?stage1.autoReady:{}
-  const activeStep=stage>1&&['design','check'].includes(step)?'scope':step
+  // A pre-draft review is optional. Keep the saved cursor on design until a
+  // revision exists, so leaving this tool cannot open an empty review table.
+  const onManualCheck = state?.project?.head_id ? null : route.onManualCheck
+  const inManual = route.tool === 'scaffold'
+  const manualStep = inManual || onManualCheck ? 'check' : null
+  const activeStep = inManual ? 'check' : stage > 1 && ['design', 'check'].includes(step) ? 'scope' : step
   function needs(id){
     if(stage>1)return !ready&&id==='document'?'请先保存'+draftNames[stage]+'。':''
     if(!state?.batch&&id!=='import')return '请先导入化合物。'
@@ -199,8 +213,18 @@ export default function StageNavigation({state,route,onStep,visited,onOpenApprov
     if(stage===3)return id==='scope'?done.analysis:id==='document'&&ready
     return true
   })
-  const unlockHint=stage===1?(!state?.batch?'先导入化合物解锁后续步骤':!revision?'保存基础稿后可核对并导出取代基':''):
-    !ready?'保存'+draftNames[stage]+'后可核对与导出':''
+  const unlockHint =
+    stage === 1
+      ? !state?.batch
+        ? '先导入化合物解锁后续步骤'
+        : manualStep
+          ? '手动核对可选，保存基础稿后可导出'
+          : !revision
+            ? '保存基础稿后可核对并导出取代基'
+            : ''
+      : !ready
+        ? '保存' + draftNames[stage] + '后可核对与导出'
+        : ''
   const canJumpApproval=!!(reason&&!blocked&&onOpenApproval&&revision&&!revision.reviewed_at&&(state?.layering_enabled||route.requested===3&&revision.stage===1))
   return <>
     {route.preparing&&<div className="v2-reason">
@@ -209,7 +233,7 @@ export default function StageNavigation({state,route,onStep,visited,onOpenApprov
     </div>}
     {!route.preparing&&!inHistory&&!blocked&&<nav className="v2-steps" aria-label="工作步骤">
       {steps.map(([id,title],i)=>{
-        const hint=needs(id)
+        const hint = id === manualStep ? '' : needs(id)
         const active=activeStep===id
         const seen=stage===1&&!!visited[id]&&!!autoReady[id]&&!done[id]
         const pendingHuman=!active&&!hint&&!done[id]&&!!autoReady[id]&&!seen
@@ -218,9 +242,9 @@ export default function StageNavigation({state,route,onStep,visited,onOpenApprov
           {i>0&&<ChevronRight size={14} className="v2-steps-arrow" aria-hidden="true"/>}
           <button disabled={!!hint} title={hint||status||'点击切换至此步骤'} aria-description={hint||status}
             aria-current={active?'step':undefined} className={active?'here':done[id]?'done':i===next?'next':''}
-            onClick={()=>onStep({step:id})}>
+            onClick={id === manualStep ? onManualCheck : () => onStep({ step: id })}>
             <span className="v2-step-badge">{!active&&done[id]?<Check size={12}/>:hint?<LockKeyhole size={11}/>:i+1}</span>
-            {id==='import'&&state?.batch?'输入清单':title}
+            {id === manualStep ? titles.scaffold : id === 'import' && state?.batch ? '输入清单' : title}
             {stage===1&&i===next&&<small className="v2-step-tag forward" aria-hidden="true">下一步</small>}
             {pendingHuman&&i!==next&&<small className="v2-step-tag pending">待核对</small>}
           </button>

@@ -1,0 +1,164 @@
+/* Scope to the basic workbench, including its own dialogs. Leave navigation,
+   molecule hit targets, filters and the Ketcher toolbar at their native sizes. */
+.v2-main[data-stage-one] {
+  --action-height: 38px;
+  --action-gap: 8px;
+  --action-columns: 1fr 1.37fr 1.29fr;
+}
+
+.v2-main[data-stage-one]
+  :is(
+    .button,
+    .text-button,
+    .ds-return,
+    .id-open,
+    .wd-edit,
+    .ws-pill[aria-expanded],
+    .ws-inspector > .v2-row > .ws-pill,
+    .pj-heading .v2-plain,
+    .rv-board .v2-plain,
+    .rv-pill:not([aria-pressed], [aria-label])
+  ) {
+  /* Do not override display. The compact edit action is only shown when
+     the regular action is outside the board (collapsed pane/full screen). */
+  align-items: center;
+  justify-content: center;
+  min-height: var(--action-height);
+  max-width: 100%;
+  gap: 7px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: #1e3d40;
+  background: white;
+  box-shadow: none;
+  text-align: center;
+  text-decoration: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+
+  /* Keep generic hover below primary, pressed, warning and danger colors. */
+  &:where(:hover:not(:disabled)) {
+    background: var(--brand-hover);
+    border-color: #74b19b;
+    color: var(--brand-dark);
+  }
+  &.primary,
+  &[aria-pressed='true'] {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: white;
+  }
+  &:is(.primary, [aria-pressed='true']):hover:not(:disabled) {
+    background: var(--brand-dark);
+    border-color: var(--brand-dark);
+  }
+  &:is(.v2-warn, .preview-risk) {
+    color: #934817;
+    border-color: #e0b884;
+    background: #fff9ec;
+  }
+  &.danger {
+    color: #9b382b;
+    background: white;
+    border-color: #dfb9b3;
+  }
+  &.danger:hover:not(:disabled) {
+    color: #822d22;
+    background: #fdf1ef;
+    border-color: #c8857c;
+  }
+  &.destructive {
+    color: white;
+    background: #9b382b;
+    border-color: #9b382b;
+  }
+  &.destructive:hover:not(:disabled) {
+    background: #822d22;
+    border-color: #822d22;
+  }
+  &:disabled {
+    color: #657975;
+    border-color: var(--disabled-line);
+    background: var(--disabled-bg);
+    opacity: 1;
+  }
+}
+
+/* Use the same spacing for neighboring actions, keep field/label spacing intact. */
+.v2-main[data-stage-one]
+  :is(
+    .vb-intake,
+    .modal-footer,
+    .drawing-edit-bar,
+    .attachment-bar,
+    .drawing-footer .chips,
+    .ws-checkbar,
+    .wd-controls,
+    .pj-actions,
+    .ws-buttons
+  ) {
+  gap: var(--action-gap);
+  flex-wrap: wrap;
+}
+
+.v2-main[data-stage-one] .wd-bar {
+  margin-bottom: var(--action-gap);
+}
+.v2-main[data-stage-one] .v2-design-bar > .id-open {
+  align-self: center;
+}
+.v2-main[data-stage-one] .drawing-edit-bar {
+  justify-content: flex-end;
+}
+.v2-main[data-stage-one] .drawing-edit-bar > span:first-child {
+  margin-right: auto;
+}
+.v2-main[data-stage-one] .drawing-edit-bar > .text-button {
+  flex: 0 1 auto;
+  min-width: min(100%, 100px);
+}
+.v2-main[data-stage-one] .drawing-edit-bar > .text-button:last-child {
+  min-width: min(100%, 120px);
+}
+
+/* Keep the three intake actions aligned, including in a resized dialog. */
+.v2-main[data-stage-one] .ws-proof {
+  container-type: inline-size;
+}
+.v2-main[data-stage-one] .ws-proof > .ws-buttons:has(> .primary) {
+  display: grid;
+  grid-template-columns: var(--action-columns);
+}
+.v2-main[data-stage-one] .ws-proof > .ws-buttons > .button {
+  padding-inline: 5px;
+}
+@container (max-width: 346px) {
+  .v2-main[data-stage-one] .ws-proof > .ws-buttons:has(> .primary) {
+    grid-template-columns: 1fr;
+  }
+}
+.v2-main[data-stage-one] .vb-intake > .button {
+  flex: 1 1 max-content;
+  padding-inline: 9px;
+}
+.v2-main[data-stage-one] .drawing-input input {
+  min-height: var(--action-height);
+}
+.v2-main[data-stage-one] .ws-clipboard > .text-button,
+.v2-main[data-stage-one] .ws-intake > section > .text-button {
+  align-self: flex-start;
+}
+.v2-main[data-stage-one] .drawing-lesson .form-strip > .button {
+  margin-left: 0;
+}
+.v2-main[data-stage-one] .drawing-lesson .form-strip {
+  gap: var(--action-gap);
+}
+.v2-main[data-stage-one] .drawing-lesson .form-strip > input {
+  flex: 1 1 240px;
+  min-height: var(--action-height);
+}

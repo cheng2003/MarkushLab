@@ -8,6 +8,7 @@ from time import monotonic
 from rdkit import Chem, rdBase
 
 from markush.substituents.review.assignment_trace import input_assignment_trace
+from markush.chem.equivalent_paths import respect_search_policy
 from markush.chemistry import (DUMMY_ATOM, ELEMENT_VALUES, atom_variable_count,
                         atom_variable_positions, chain_length_sites, core_site_labels, decompose,
                         draft_attachment_atoms, linked_r_layout, molecule, normalize_markush_smiles, rebuild,
@@ -96,7 +97,8 @@ def _without_stereo(mol):
     return serialize_draft_mol(copy)
 
 
-def _stereo_extension(before, after):
+def is_stereo_extension(before, after):
+    """A labelled drawing with extra stereo and all prior constraints intact."""
     if after is None or _without_stereo(before) != _without_stereo(after):
         return False
     if sum(_stereo_count(after)) <= sum(_stereo_count(before)):
@@ -111,7 +113,7 @@ def _stereo_extension(before, after):
 def _stereo_gap(original, completed, parts, target, *, can_suggest):
     """A subcore inferred during decomposition is never authority to edit the drawing."""
     before, after = molecule(original), molecule(completed)
-    if not _stereo_extension(before, after):
+    if not is_stereo_extension(before, after):
         return None
     observed = rebuild(original, parts, input_key=target)
     if observed == target or _without_stereo(molecule(observed)) != _without_stereo(molecule(target)):
@@ -429,6 +431,7 @@ def scaffold_query(group):
     return query
 
 
+@respect_search_policy
 def solve_rows(group, records, *, trace=None, search=None):
     """Keep ambiguous alignments separate from unique solutions, even across X choices."""
     core, positions, domains = _scaffold_parts(group)

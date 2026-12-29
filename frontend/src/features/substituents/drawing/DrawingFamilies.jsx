@@ -2,6 +2,7 @@ import OwnershipChange from './OwnershipChange'
 import React, { useState } from 'react'
 import { Badge, Field, Mol } from '../../../components/WorkbenchUi'
 import Fragment from '../review/AssignmentFragment'
+import { Diagram, Highlight } from './CutDiagram'
 
 function Exception({id,excluded,undo,onExclude,previous}) {
   if(undo.has(id))return null
@@ -32,16 +33,17 @@ export function AutomaticMatches({labels,rings,variants,assignments,records,ids,
             {assignments?.[sample]?.map((term,i)=><Fragment {...{labels,rings,term}} ring={variants?.[sample]?.[term]} key={i}/>)}
           </div></div>
         </div>
-        <Exception id={sample} {...{excluded,undo,onExclude,previous}}/>
+          {onExclude && <Exception id={sample} {...{ excluded, undo, onExclude, previous }} />}
       </>}
   </section>
 }
 
+/** @param {Omit<React.ComponentProps<typeof DrawingFamily>,'family'|'index'|'initiallyOpen'|'compact'|'singleOnly'|'initialSample'> & {families:import('./drawingTypes').Family[]}} input */
 export function FamilyReview({families,...props}) {
   const {remaining,resumeAt}=props
   const [index,setIndex]=useState(()=>Math.max(0,families.findIndex(f=>f.ids.some(id=>remaining.has(id)))))
   const [query,setQuery]=useState('')
-  const [lastChoice,setLastChoice]=useState(null)
+  const [lastChoice, setLastChoice] = useState(/** @type {string|null} */ (null))
   const [pendingOnly,setPendingOnly]=useState(()=>remaining.size>0)
   React.useEffect(()=>{
     if(!resumeAt)return
@@ -104,16 +106,34 @@ export function FamilyReview({families,...props}) {
     </div>
     {exact>=0&&<button type="button" className="text-button" onClick={()=>{setPendingOnly(false);setIndex(exact)}}>
       {search} {props.excluded.has(search)?'已排除':'已处理'} · 查看或改选</button>}
-    {selected?<DrawingFamily {...props} compact initiallyOpen
-      key={selected.family.key+'-'+(search||pendingOnly?term:'')} initialSample={term}
-      family={selected.family} index={selected.i} onChoose={(ids,key)=>{
-        setIndex(selected.i)
-        setLastChoice(selected.family.key)
-        props.onChoose(ids,key)
-      }}/>:exact<0&&<div className="drawing-no-match">
-      当前条件下没有匹配的分子。
-      <button type="button" className="text-button" onClick={reset}>查看全部类别</button>
-    </div>}
+      {selected ? (
+        <DrawingFamily
+          {...props}
+          compact
+          initiallyOpen
+          singleOnly={false}
+          key={selected.family.key + '-' + (search || pendingOnly ? term : '')}
+          initialSample={term}
+          family={selected.family}
+          index={selected.i}
+          onChoose={
+            /** @param {string[]} ids @param {string|null} key */ (ids, key, single = false) => {
+              setIndex(selected.i)
+              setLastChoice(selected.family.key)
+              props.onChoose(ids, key, single)
+            }
+          }
+        />
+      ) : (
+        exact < 0 && (
+          <div className="drawing-no-match">
+            当前条件下没有匹配的分子。
+            <button type="button" className="text-button" onClick={reset}>
+              查看全部类别
+            </button>
+          </div>
+        )
+      )}
   </section>
 }
 
@@ -163,6 +183,8 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
     }
   }
   const alignments = family.alignments?.[sample]
+  const guided = family.guideFormula
+  const [showFormula, setShowFormula] = useState(false)
   const available = family.ids.filter(id=>!excluded.has(id)&&!undo.has(id))
   const editable = available.includes(sample)
   const chosen = available.filter(id=>choices.has(id))
@@ -197,35 +219,77 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
     </summary>
     {open&&<div className="drawing-family-body">
       <div className="drawing-sample">
-        <Mol compact monochrome smiles={records.get(sample)?.key} atoms={alignments?.[highlight]} alt={'分子 '+sample}/>
+            {guided && (
+              <div className="match-toggle">
+                <strong>{showFormula ? '当前通式' : '原分子 ' + sample}</strong>
+                <button className="text-button" type="button" onClick={() => setShowFormula(!showFormula)}>
+                  {showFormula ? '看原分子' : '看通式位置'}
+                </button>
+              </div>
+            )}
+            {showFormula ? (
+              <Diagram
+                mode="formula"
+                value={guided.core}
+                xSites={guided.x_sites || 0}
+                alt="拆分对照通式"
+                zoom
+                onStatus={undefined}
+                onMap={undefined}
+                onInspect={undefined}
+              >
+                {(/** @type {{sites: Record<string, number>}} */ map) => (
+                  <Highlight
+                    catalog={map}
+                    parts={[{ atoms: [...changedSites].map((site) => map.sites[site]) }]}
+                  />
+                )}
+              </Diagram>
+            ) : (
+              <Mol
+                compact
+                monochrome
+                smiles={records.get(sample)?.key}
+                atoms={alignments?.[highlight]}
+                alt={'分子 ' + sample}
+                ownership={undefined}
+                onEdit={undefined}
+                editLabel={undefined}
+              />
+            )}
         <div>
           <p>{family.reason==='有多种可回拼的归属，请确认各位置的取值。'
             ?'多种拆分都能还原，请核对取代基位置。':family.reason}</p>
-          {alignments?.length>1 && <div>
+              {!showFormula && alignments?.length > 1 && (
+                <div>
             <div className="form-strip">{alignments.map((_,i)=><button type="button" className="text-button" key={i}
               aria-pressed={highlight===i} onClick={()=>setHighlight(i)}>骨架位置示例 {i+1}</button>)}</div>
             <p>高亮部分为可能的骨架位置。采用取值后仍需核对原子位置。</p>
-          </div>}
+                </div>
+              )}
           {(!compact||family.ids.length>1)&&<Field label="查看本类分子"><select value={sample} onChange={e=>viewSample(e.target.value)}>
             {family.ids.map(id=><option key={id} value={id}>{id}{undo.has(id)?'（撤回）':excluded.has(id)?'（已排除）':''}</option>)}
           </select></Field>}
           {family.ids.length>1&&<Field label={'单独调整 '+sample}>
             <select disabled={!editable} value={editable?choices.get(sample)||'':''}
-              onChange={e=>onChoose([sample],e.target.value)}>
+              onChange={(e) => onChoose([sample], e.target.value, true)}>
               <option value="">{editable?(remaining.has(sample)?'待选择':'暂不采用'):undo.has(sample)?'已撤回':'已排除'}</option>
               {family.options.map((option,n)=><option key={option.key} value={option.key}>拆分方式 {n+1}{option.landing_id?' · '+option.scope_label:''}</option>)}
             </select>
           </Field>}
         </div>
       </div>
-      <Exception id={sample} previous={hasPrevious} {...{excluded,undo,onExclude}}/>
+          {!guided && <Exception id={sample} previous={hasPrevious} {...{ excluded, undo, onExclude }} />}
       {!editable&&available.length>0&&<p role="status">
         {sample} 已{undo.has(sample)?'撤回':'排除'}，请切换分子后再调整拆分方式。
         <button type="button" className="text-button" onClick={()=>viewSample(available[0])}>切换到 {available[0]}</button>
       </p>}
-      {editable&&!!changedSites.size&&<strong className="drawing-site-diff">
-        编号 {sample} 的差异位点　{[...changedSites].map(k=>labels?.[k]||k).join('、')}
-      </strong>}
+          {editable && !!changedSites.size && (
+            <strong className="drawing-site-diff">
+              {guided ? '请比较这些位置的取值　' : '编号 ' + sample + ' 的差异位点　'}
+              {[...changedSites].map((k) => labels?.[k] || k).join('、')}
+            </strong>
+          )}
       {editable&&<div className="drawing-options">
         {family.options.map((option,n)=>{
           const selected = chosen.filter(id=>choices.get(id)===option.key)
@@ -238,7 +302,9 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
               {(!compact||option.scope_label||chosen.length>0||pending.length<available.length)&&
                 <strong>拆分方式 {n+1}{option.scope_label&&" · "+option.scope_label}</strong>}
               {!!selected.length && <Badge tone="good">已选 {selected.length} 条</Badge>}
-              {!!previous.length && <span>上次的拆分示例 {previous.length} 条</span>}
+                      {guided
+                        ? previous.includes(sample) && <span>该分子上次采用</span>
+                        : !!previous.length && <span>上次的拆分示例 {previous.length} 条</span>}
               {!!references.length && <details>
                 <summary>同批参照 {references.length} 条，仍需确认</summary>
                 {references.join('、')}
@@ -258,7 +324,8 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
                 : (pending.length===available.length||!pending.length)&&
                   <button type="button" className="button secondary small"
                     aria-pressed={applied} onClick={e=>{if(e.detail<2)onChoose(available,option.key)}}>
-                    {bridges[n]?'连接 '+bridges[n]:'采用拆分方式 '+(n+1)}（{available.length} 条）
+                            {bridges[n] ? '连接 ' + bridges[n] : '采用拆分方式 ' + (n + 1)}
+                            {!guided && '（' + available.length + ' 条）'}
                   </button>}
             </div>
             {option.retained_ids?.includes(sample)&&<strong>编号 {sample} · 沿用原稿切口</strong>}
@@ -276,7 +343,15 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
           </div>
         })}
       </div>}
-      {editable&&(chosen.length>0||singleOnly&&remaining.has(sample)) && <button type="button" className="text-button" onClick={()=>onChoose(singleOnly?[sample]:chosen,null)}>{singleOnly?'本轮暂缓 '+sample:compact?'本类已选项暂不采用':'取消本类选择'}</button>}
+          {!guided && editable && (chosen.length > 0 || (singleOnly && remaining.has(sample))) && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => onChoose(singleOnly ? [sample] : chosen, null)}
+            >
+              {singleOnly ? '本轮暂缓 ' + sample : compact ? '本类已选项暂不采用' : '取消本类选择'}
+            </button>
+          )}
     </div>}
   </details>
 }

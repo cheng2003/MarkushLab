@@ -7,6 +7,7 @@ const atom = (canvas,label)=>canvas.locator('[data-testid="atom"][data-atomLabel
 
 async function workspace(page,title,rows,options={}) {
   const project=await openProject(page,title)
+  const representative=!options.current&&!options.original
   const root='/api/projects/'+project
   const csv=['编号,SMILES',...rows.map((smiles,i)=>(i<26?String.fromCharCode(65+i):'M'+(i+1))+','+smiles)].join('\n')
   const file = {name:'series.csv',mimeType:'text/csv',buffer:Buffer.from(csv)}
@@ -16,32 +17,49 @@ async function workspace(page,title,rows,options={}) {
     })
     expect(upload.ok()).toBeTruthy()
     await page.reload()
-    await openScaffold(page)
+    if (representative) await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
+    else await openScaffold(page)
   } else {
     await importDraft(page,file)
     await openAdvanced(page)
     await expect(page.getByRole('heading',{name:'基础通式方案'})).toBeVisible()
+    if (representative) await button(page,'返回工作步骤').click()
   }
   const head = async()=> (await (await page.request.get(root)).json()).project.head_id
   const before = await head()
-  await button(page,'自定义通式并批量提取取代基').click()
-  const modal=page.getByRole('dialog',{name:'自定义通式并批量提取取代基'})
+  const modal=page.getByRole('dialog',{name:representative?'匹配结果预览':'自定义通式并批量提取取代基',exact:true})
   const editor=page.getByRole('dialog',{name:'绘制整批通式'})
   const canvas=editor.getByTestId('canvas')
   const use=button(editor,'预览匹配结果')
-  if (options.original) await modal.getByLabel('整批通式 SMILES').fill(options.original)
-  if (options.x) {
-    await modal.getByText('原子变量 X（选填）').click()
-    await modal.getByLabel('X 位取值').fill(options.x)
-  }
-  if (options.current) await button(modal,'绘制通式').click()
-  else {
-    await modal.getByText('从已有分子中选取母核',{exact:true}).click()
-    await modal.getByLabel('选择代表分子').selectOption(options.sample || 'A')
-    await button(modal,'从该分子选母核').click()
+  if (representative) {
+    await button(page,'从代表分子开始').click()
+    await button(page,'查看分子 A').click()
+    await button(page,'在 A 上框选母核').click()
+    await expect(editor.getByText('代表分子 A',{exact:true})).toBeVisible()
+  } else {
+    await button(page,'自定义通式并批量提取取代基').click()
+    await expect(modal.getByLabel('整批通式 SMILES')).toBeVisible()
+    await expect(modal.getByText('从已有分子中选取母核',{exact:true})).toHaveCount(0)
+    await expect(modal.getByLabel('选择代表分子',{exact:true})).toHaveCount(0)
+    await expect(modal.getByRole('button',{name:'从该分子选母核',exact:true,includeHidden:true})).toHaveCount(0)
+    if (options.original) await modal.getByLabel('整批通式 SMILES').fill(options.original)
+    if (options.x) {
+      await modal.getByText('原子变量 X（选填）').click()
+      await modal.getByLabel('X 位取值').fill(options.x)
+    }
+    await button(modal,'绘制通式').click()
   }
   await expect(use).toBeEnabled({timeout:30000})
-  if(!options.current||options.original) {
+  if (options.replacement) {
+    await expect(canvas.getByText('R9',{exact:true})).toHaveCount(1)
+    await button(editor,'通过 SMILES 载入结构').click()
+    await editor.getByLabel('结构 SMILES').fill(options.replacement)
+    await button(editor,'载入画布').click()
+    await expect(canvas.getByText('R9',{exact:true})).toHaveCount(0)
+    await expect(use).toBeEnabled()
+    await button(editor,'变量设置').click()
+  }
+  if(representative||options.original) {
     // The editor can enable Save before its first fit-to-view finishes.
     // SVG atoms are selected by coordinates, so wait for their layout to settle.
     await expect(canvas.getByTestId('atom').first()).toBeVisible()
@@ -61,7 +79,7 @@ const molPreview='**/api/structure/selection'
 
 test('锁定代表分子的选区，重开和换账号仍可查看，显式另存解除',async({page,browser},info)=>{
   const ctx=await workspace(page,'骨架锁 · 代表分子',examples.slice(0,3),{noDraft:true})
-  const {canvas,editor,modal,head,before,root}=ctx
+  const {canvas,editor,modal:preview,head,before,root}=ctx
   const points=await positions(canvas.getByTestId('atom'))
   await box(page,points.filter(p=>p.label!=='F'))
   await button(editor,'固定选中骨架').click()
@@ -75,8 +93,8 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
   expect(result.pins[0].core).not.toBe(body.pins[0].core)
   expect(result.pins[0].atoms).toHaveLength(9)
   expect(await head()).toBe(before)
-  await button(modal,'确认保存拆分结果').click()
-  await expect(modal).toHaveCount(0)
+  await button(preview,'批量提取取代基并建稿').click()
+  await expect(preview).toHaveCount(0)
   const locked=await head()
   expect(locked).toBeTruthy()
   const current=async id=>await (await page.request.get(root+'/revisions/'+id)).json()
@@ -103,6 +121,7 @@ test('锁定代表分子的选区，重开和换账号仍可查看，显式另�
   await openDraftAction(page,'当前稿的其他方案')
   await openAdvanced(page)
   await button(page,'自定义通式并批量提取取代基').click()
+  const modal=page.getByRole('dialog',{name:'自定义通式并批量提取取代基',exact:true})
   await modal.getByText('已锁定 1 处骨架',{exact:true}).click()
   await expect(modal.getByRole('img',{name:'骨架锁 1'})).toBeVisible()
   await page.screenshot({path:info.outputPath('reopen.png')})
@@ -249,7 +268,7 @@ test('代表分子重新载入后仍核对原图，换成不同结构时不再�
 
 test('选键分两侧，取消和还原保留画图前的内容',async({page},info)=>{
   const original='c1ccc([*:9])cc1'
-  const {editor,canvas,modal,use,head,before}=await workspace(page,'画布切分选择保留侧',examples,{original,sample:'B'})
+  const {editor,canvas,modal,use,head,before}=await workspace(page,'画布切分选择保留侧',examples,{original,replacement:examples[1]})
   await nearBond(page,canvas,'Cl')
   await button(editor,'从选中的化学键断开').click()
   const larger=button(editor,'保留此侧（9 个原子）')
@@ -378,7 +397,7 @@ test('合成 146 条复杂系列选键预览，整批保存前检查可取消且
       }
     }
   }
-  const ctx=await workspace(page,'选键核验146条',rows.slice(0,146),{noDraft:true})
+  const ctx=await workspace(page,'选键核验146条',rows.slice(0,146),{noDraft:true,original:rows[0]})
   const {editor,canvas,modal,head}=ctx
   await nearBond(page,canvas,'F')
   const selected=page.waitForResponse(molPreview)
@@ -527,7 +546,7 @@ test('双端合并只替换选中的 R2、R3，保留 X1、R9',async({page},info
 
 test('换图载入期间关闭会取消转换，重新打开仍用原始通式',async({page})=>{
   const original='c1ccc([*:9])cc1'
-  const {editor,modal,canvas,use,head,before}=await workspace(page,'关闭后重开画布',examples,{original})
+  const {editor,modal,canvas,use,head,before}=await workspace(page,'关闭后重开画布',examples,{original,replacement:examples[0]})
   await button(editor,'通过 SMILES 载入结构').click()
   await editor.getByLabel('结构 SMILES').fill('CC')
   const target='**/api/structure/molfile?*'

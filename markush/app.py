@@ -127,6 +127,10 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
             session_cache[token_hash] = (user, row["expires"], moment + SESSION_CACHE_TTL)
         return dict(user)
 
+    def preview_session(token):
+        # A veto for old tabs, never a credential or the session table key.
+        return digest(b"preview-session:" + token.encode())
+
     def current(request: Request):
         user = session_actor(request)
         # Tabs share a cookie jar. The page can only veto a change of actor,
@@ -134,6 +138,9 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         expected = request.headers.getlist("X-Markush-Actor")
         if expected and expected != [user["id"]]:
             raise HTTPException(409, "当前登录账号已变化，请刷新页面后重新核对。")
+        generation = request.headers.getlist("X-Markush-Preview-Session")
+        if generation and generation != [preview_session(request.cookies.get(session_cookie, ""))]:
+            raise HTTPException(409, "当前登录会话已变化，请刷新页面后重新授权。")
         return user
 
     @api.exception_handler(Stage1Conflict)
@@ -165,6 +172,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         token = secrets.token_urlsafe(32)
         db.execute("DELETE FROM sessions WHERE expires <= ?", (now(),))
         db.execute("INSERT INTO sessions VALUES(?,?,?)", (digest(token.encode()), user_id, now() + 43_200))
+        response.headers["X-Markush-Preview-Session"] = preview_session(token)
         response.set_cookie(session_cookie, token, httponly=True, secure=secure_cookie, samesite="strict", max_age=43_200)
 
     @api.post("/api/mailbox-login")
@@ -240,7 +248,8 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
         return client_user({"id": user_id, "username": username, "admin": 0})
 
     @api.get("/api/me")
-    def me(user=Depends(current)):
+    def me(request: Request, response: Response, user=Depends(current)):
+        response.headers["X-Markush-Preview-Session"] = preview_session(request.cookies.get(session_cookie, ""))
         return client_user(user)
 
     @api.post("/api/logout")
