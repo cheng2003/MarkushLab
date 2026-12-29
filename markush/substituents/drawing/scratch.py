@@ -178,10 +178,12 @@ def _inherit_slot(db, project, actor, batch, parent, revision, records, mode, re
     if len(rows)!=2:
         return
     before, after = decode(rows[parent]), decode(rows[revision])
-    # The first edit of an imported group can materialize the default empty
-    # evidence field. Any non-empty evidence still invalidates the old trial.
+    # A first title save also materializes the previous effective scheme and
+    # empty evidence. Any real scheme or evidence change still invalidates it.
     def comparable(rules):
-        return dict(rules, groups=[{"partial_evidence": {}, **g} for g in rules["groups"]])
+        from markush.revisions.queries import revision_scheme
+        return dict(rules, scheme=revision_scheme(rules),
+                    groups=[{"partial_evidence": {}, **g} for g in rules["groups"]])
     if (before["title"]==after["title"] or
             dict(comparable(before), title=after["title"], parent_id=parent) != comparable(after)):
         return

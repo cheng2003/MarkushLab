@@ -382,14 +382,18 @@ def catalog_version(formula):
     return ".".join((str(DRAW_VERSION), *tags)) if tags else DRAW_VERSION
 
 
-def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=()):
+def catalog(payload, *, keep_equivalent_choices=False, trace=None, swap_pair=(), review_saved=False):
     from markush.chem.equivalent_paths import path_policy
-    enabled = (payload.get("equivalent_paths") == 1 and payload.get("match_review") == 1
-               and not payload.get("pins") and not payload["formula"].get("positions"))
+    from .stereo_paths import checked_sources, confirmed_paths
+    # A fresh search on a saved formula needs the same proof as the preview.
+    # Cached drawing jobs are always evaluated under their own version.
+    opted_in = review_saved or (payload.get("equivalent_paths") == 1 and payload.get("match_review") == 1)
+    enabled = opted_in and not payload.get("pins") and not payload["formula"].get("positions")
     with path_policy(enabled):
-        result = _catalog(payload, keep_equivalent_choices=keep_equivalent_choices, trace=trace, swap_pair=swap_pair)
         if enabled:
-            from .stereo_paths import confirmed_paths
+            payload = dict(payload, records=checked_sources(payload))
+        result = _catalog(payload, keep_equivalent_choices=keep_equivalent_choices, trace=trace, swap_pair=swap_pair)
+        if enabled and not review_saved:
             if ids := confirmed_paths(payload["records"], result):
                 result["equivalent_path_ids"] = ids
         return result

@@ -35,7 +35,7 @@ export function EquivalentPathNotice({ ids, remaining }) {
     <details className="match-equivalent">
       <summary>环上两种对应方式等价，已合并（{ids.length} 条）</summary>
       <p>已按原分子保留构型，无需选择环的方向。涉及编号为 {ids.join('、')}。</p>
-      {!!undecided.length && <p>{undecided.join('、')} 还有不同的拆分方式，请继续选择。</p>}
+      {!!undecided.length && <p>{undecided.join('、')} 还需确认其他位置的归属或拆分方式。</p>}
     </details>
   )
 }

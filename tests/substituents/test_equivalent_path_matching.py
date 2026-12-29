@@ -130,3 +130,19 @@ def test_mixed_preview_retains_unrelated_failures():
     assert result["auto_ids"] == ["p0", "p3"]
     assert result["equivalent_path_ids"] == ["p0"]
     assert [p["diagnosis"]["kind"] for p in result["pending"]] == ["fixed_part", "chain_domain"]
+
+
+@pytest.mark.parametrize("core", ["[*:1]C1[*:8]C([*:2])CC1", "FC1[*:8]C(F)CC1"])
+def test_equivalent_arms_with_exchangeable_ends_do_not_decide_other_sites(core):
+    data = trial(core, ["F[C@H]1CC[C@@H](F)CC1"])
+    result = catalog(data)
+    assert not result["auto"] and not result.get("equivalent_path_ids")
+    assert result["pending"] or result["families"]
+
+
+def test_untrusted_source_does_not_borrow_an_identical_rows_evidence():
+    data = trial("FC1[C1-C3]C(Br)CC1", ["F[C@H]1CC[C@@H](Br)CC1"] * 2)
+    data["records"][0]["raw"] = "NCC"
+    result = catalog(data)
+    assert result["equivalent_path_ids"] == result["auto_ids"] == ["p1"]
+    assert [p["id"] for p in result["pending"]] == ["p0"]

@@ -13,6 +13,23 @@ from markush.chemistry import atom_variable_count, identity, molecule, rebuild, 
 from markush.substituents.matching.candidates import is_stereo_extension
 
 
+def checked_sources(payload):
+    """A damaged source row cannot borrow another row's canonical identity."""
+    protected = set(payload["protected"])
+    rows = []
+    for row in payload["records"]:
+        key = row.get("key") or ""
+        if not row["problems"] and row["id"] not in protected and key.count("@") >= 2:
+            try:
+                source = molecule(row.get("raw") or key)
+                if source is None or identity(source) != key:
+                    raise ValueError
+            except (TypeError, ValueError, RuntimeError):
+                row = dict(row, problems=["原始结构与编号记录不一致，请核对输入。"])
+        rows.append(row)
+    return rows
+
+
 def confirmed_paths(records, trial):
     """Label only final candidates, never rejected placements or prior decisions."""
     candidates = defaultdict(list)

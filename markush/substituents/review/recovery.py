@@ -231,7 +231,7 @@ def _available(group):
 
 def _trial(group, rows, history):
     return catalog(dict(formula=_formula(group), records=rows, history=history, protected=[],
-                        pins=group.get("pins"), check_cut_preference=True), keep_equivalent_choices=True)
+                        pins=group.get("pins"), check_cut_preference=True), keep_equivalent_choices=True, review_saved=True)
 
 
 def _choices(trial):

@@ -108,6 +108,9 @@ def exchanged_paths(graph, core, proposals):
     ]
     if len(ends) != 2 or graph.GetBondBetweenAtoms(*ends):
         return None
+    # Exchanging the arms must never also exchange their attachment atoms.
+    if len({tuple(o[i] for i in ends) for orders in proposals.values() for o in orders}) != 1:
+        return None
     arms = list(_arms(graph, *ends))
     if len(arms) != 2:
         return None

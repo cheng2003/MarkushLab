@@ -202,7 +202,8 @@ def install_review(api, edits, current, access, scoped, word_attachment):
                 unresolved.update(orphan)
                 continue
             trial = catalog(dict(formula=_formula(group), records=rows, history=history,
-                                 protected=[], pins=group.get("pins"), expected_head=revision, check_cut_preference=True))
+                                 protected=[], pins=group.get("pins"), expected_head=revision, check_cut_preference=True),
+                            review_saved=True)
             for key, parts in trial["auto"].items():
                 if key not in history:
                     hits[key].append((group, parts))
