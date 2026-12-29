@@ -211,6 +211,7 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
   }
   const projectWorkspace={...workspace,designMode,designVisit:visit,reviewTarget,decision:route.decision,keepReview:route.keepReview,actor:user.id,
     actorLabel:user.local_preview?'本机预览（未记录个人身份）':'账号「'+user.username+'」',modelEnabled:!user.local_only,
+    previewAgent: !user.local_only && user.workspace_agents?.assignments === true,
     mergeAgent:!user.local_only&&user.workspace_agents?.merge===true,onLogout,open,navigate:changeStep}
   const loading=!header.projects||id&&!state&&!problem
   const actions=<div className="pj-actions">

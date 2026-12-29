@@ -1,0 +1,61 @@
+"""Anonymous automatic comparison stays bound to the originating preview."""
+
+import pytest
+
+from markush import workspace_advice
+from markush.agents import preview_agent
+from tests.support.workspace_v2 import post, upload, wait
+from tests.support.workspace_v2 import lab as lab
+
+TABLE = "ID,SMILES\nSENSITIVE-ROW,CCOc1cc(F)c(Cl)cc1\nEXAMPLE,CCOc1nc(F)c(Br)cc1\n"
+
+
+@pytest.fixture()
+def preview(request):
+    client, root, _ = request.getfixturevalue("lab")
+    batch = upload(client, root, TABLE).json()["batch_id"]
+    path = f"{root}/batches/{batch}/drawing"
+    job = post(client, path, json={"expected_head": None, "core": "CCOc1cc(F)c([*:2])cc1"})["job_id"]
+    wait(client, root + "/jobs/" + job)
+    return client, root, path + "/agent", dict(job_id=job, expected_head=None)
+
+
+def test_offline_and_bad_grants_cannot_send(preview, monkeypatch):
+    client, root, url, body = preview
+    monkeypatch.setattr(preview_agent, "request_advice", lambda *a, **k: pytest.fail("unexpected call"))
+    assert client.post(url, json=dict(body, use_model=True, consent=True)).status_code == 403
+    monkeypatch.setattr(workspace_advice, "can_advise", lambda name: name == "assignments")
+    assert client.post(url, json=dict(body, use_model=True)).status_code == 403
+    assert client.post(url, json=dict(body, use_model=True, consent=1)).status_code == 422
+    assert client.post(url, json=dict(body, expected_head="other")).status_code == 409
+    answer = post(client, url, json=body)
+    assert answer["repairs"][0]["gained"] == ["EXAMPLE"]
+    assert client.get(root).json()["project"]["head_id"] is None
+
+
+def test_one_model_choice_requires_current_basis(preview, monkeypatch):
+    client, root, url, body = preview
+    delivered = []
+    enabled = True
+    monkeypatch.setattr(workspace_advice, "can_advise", lambda name: enabled and name == "assignments")
+
+    def ask(prompt, check, validate, **kwargs):
+        assert "SENSITIVE-ROW" not in prompt and "CCOc1" not in prompt
+        assert check()
+        delivered.append(1)
+        return validate(dict(choices=[], first="atom"))
+
+    monkeypatch.setattr(preview_agent, "request_advice", ask)
+    args = dict(body, use_model=True, consent=True)
+    answer = post(client, url, json=args)
+    assert answer["used_model"] and answer["repairs"][0]["action"] == "atom"
+
+    def revoke(prompt, check, validate, **kwargs):
+        nonlocal enabled
+        enabled = False
+        return ask(prompt, check, validate)
+
+    monkeypatch.setattr(preview_agent, "request_advice", revoke)
+    assert client.post(url, json=args).status_code == 409
+    assert delivered == [1]
+    assert client.get(root).json()["project"]["head_id"] is None

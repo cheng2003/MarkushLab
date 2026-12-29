@@ -331,3 +331,7 @@ Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分�
 普通与核心任务的 quality-delta 同时对比计划基线与候选的全部 src 下 JS、JSX。可用 python frontend/quality/check-new.py --base <基线提交> 单独复验。ESLint 与严格 checkJs 对比新增诊断，Prettier 核对变更行，保留原有受控文件的严格检查。运行 python frontend/quality/test-check-new.py 可核对增量比较的正反例。存量问题单列，不以总数抵扣新问题。
 
 三处历史回归只在专门的离线进程执行。由仓库外隔离程序在授权范围内按批暂存只读副本，禁用联网和外部模型，设置 MARKUSH_LOCAL_ONLY=1、MARKUSH_ISOLATED_CASES 指向该次私有暂存目录，用隔离 Python 和独立临时库运行。没有暂存目录时这些用例显式跳过，不计入历史验收。不得在 CI 设置此目录。
+
+### 自动建议的独立核对
+
+合成数据运行 tests/substituents/test_preview_agent.py、test_repair_tools.py、test_project_preference.py 和 tests/projects/test_preview_agent_guard.py。另跑 frontend/unit/preferenceCoach.test.js 及 workspace-preview-agent、workspace-match-hub、workspace-preference-coach、workspace-active-guide 四个浏览器套件。核查无新增操作、逐项与组合核算、选择后撤销、试图后返回、保存前稿头不变、迟到回复丢弃、权限撤销和模型失效。本机回放固定基线通式，分别统计潜在组、联合核验通过的建议、人工采纳和例外。无人工实测不推算节时。真实模型仅用独立合成资料。

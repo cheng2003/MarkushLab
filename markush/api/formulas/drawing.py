@@ -35,6 +35,11 @@ class NetworkRequest(c.Strict):
     consent: bool = Field(strict=True)
 
 
+class PreviewAdvice(c.DrawingAssist):
+    use_model: bool = Field(False, strict=True)
+    consent: bool = Field(False, strict=True)
+
+
 class PinnedDrawing(c.Drawing):
     network_strategy: Literal["anchors", "rings"] | None = None
     network_focus: int | None = Field(default=None, ge=0, le=63, strict=True)
@@ -264,6 +269,22 @@ def drawing_router(edits, worker, current, local_trials):
 
         return check
 
+    @api.post("/api/projects/{project}/batches/{batch}/drawing/agent")
+    def advise_preview(request: Request, project: str, batch: str, body: PreviewAdvice,
+                       user=Depends(preview_user(current))):
+        from markush.agents.preview_agent import analyze
+        from markush.workspace_advice import can_advise
+
+        if body.use_model and not (body.consent and can_advise("assignments")):
+            raise HTTPException(403, "自动分析未获授权或已关闭。")
+        source, *snapshot = drawing_snapshot(project, batch, body, user)
+        fresh = preview_guard(request, project, batch, body, user, source, model=body.use_model)
+        spec = c.DrawingPreview(**body.model_dump(exclude={"use_model", "consent"}))
+        with delivery_scope(fresh):
+            result = analyze(batch, *snapshot, spec, model=body.use_model, fresh=fresh)
+        fresh()
+        return result
+
     @api.post("/api/projects/{project}/batches/{batch}/drawing/network")
     def check_network(request: Request, project: str, batch: str, body: NetworkRequest, user=Depends(preview_user(current))):
         from markush.agents.network_advice import advise_network
@@ -368,7 +389,7 @@ def drawing_router(edits, worker, current, local_trials):
     @api.post("/api/projects/{project}/batches/{batch}/drawing/guide")
     def guide_drawing(request: Request, project: str, batch: str, body: c.DrawingLesson, user=Depends(preview_user(current))):
         from markush.substituents.drawing.guide import guide
-        if body.refine or body.use_model or body.consent:
+        if body.refine or body.use_model or body.consent or body.coach:
             raise HTTPException(400, "挑选示范只在本机进行。")
         source, *snapshot = drawing_snapshot(project, batch, body, user)
         result = guide(batch, *snapshot, body)
@@ -387,7 +408,7 @@ def drawing_router(edits, worker, current, local_trials):
             with delivery_scope(fresh):
                 result = learn(batch, *snapshot, body, fresh)
         else:
-            result = learn(batch, *snapshot, body, fresh)
+            result = learn(batch, *snapshot, body, fresh, scope=(project, user["id"]))
         fresh()
         return result
 

@@ -1,0 +1,98 @@
+.preview-agent,
+.agent-progress {
+  color: #1d433f;
+  padding: 12px 15px;
+  background: #f3faf8;
+  border: 1px solid #cbe4de;
+  border-radius: 10px;
+  margin-bottom: 12px;
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.agent-progress,
+.agent-top,
+.batch-permission {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.agent-top,
+.agent-progress {
+  justify-content: space-between;
+}
+.batch-permission {
+  font-size: 13px;
+  cursor: pointer;
+  color: #23534d;
+  max-width: 290px;
+  line-height: 1.4;
+}
+.preview-agent small,
+.batch-permission small {
+  display: block;
+  color: #536c67;
+  font-size: 12px;
+  font-weight: 400;
+}
+.preview-agent details {
+  margin: 8px 0;
+  border-top: 1px solid #d8e9e5;
+  padding-top: 8px;
+}
+.preview-agent summary {
+  cursor: pointer;
+  line-height: 1.6;
+}
+.preview-agent .drawing-options {
+  max-height: 320px;
+  overflow: auto;
+  min-width: 0;
+}
+.agent-pictures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.agent-pictures figure {
+  margin: 0;
+  min-width: 0;
+  padding: 8px;
+  background: white;
+  border: 1px solid #dde8e5;
+  border-radius: 9px;
+  text-align: center;
+}
+.agent-pictures figcaption {
+  padding-top: 6px;
+  font-size: 13px;
+}
+.agent-pictures img,
+.agent-pictures svg {
+  max-width: 100%;
+  height: 130px;
+  object-fit: contain;
+}
+.agent-cut .fc-diagram {
+  background: #fff;
+  max-width: 440px;
+  margin: 4px auto;
+}
+.agent-cut .fc-hit,
+.agent-cut button {
+  pointer-events: none;
+}
+.agent-compare .drawing-options {
+  max-height: none;
+}
+.agent-compare[open] {
+  padding: 10px 0;
+}
+.match-hub .preview-agent {
+  margin: 0 0 10px;
+}
+.match-hub .preview-agent summary {
+  color: #14685c;
+}

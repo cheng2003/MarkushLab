@@ -243,6 +243,7 @@ export function ComparedFragments({context,plans,selected,choose}) {
         return <div key={plan.trial||id} className={'drawing-option'+(active?' selected':'')}>
           {choose?<button type="button" className="button secondary small" aria-pressed={active}
             onClick={()=>choose(plan)}>查看方案 {plan.trial} 的分配结果</button>:<strong>第 {pick.family.slice(1)} 类 · 拆分方式 {pick.option.slice(1)}</strong>}
+          {context.cutPreview?.(id, pick.option)}
           <div className="drawing-terms">
             {parts.filter(s=>/^R\d+=/.test(s)).map(term=><Fragment labels={labels} key={term} term={term}/>)}
           </div>

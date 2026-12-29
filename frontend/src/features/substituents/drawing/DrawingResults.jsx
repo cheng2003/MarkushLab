@@ -21,7 +21,9 @@ import ComparisonControls, { useCutComparison } from './CutComparison'
 import { AutomaticMatches, DrawingFamily, FamilyReview } from './DrawingFamilies'
 import { AttachmentResults } from '../../structure-editor/AttachmentEditor'
 import { NetworkCheck } from './NetworkCheck'
-import { EquivalentPathNotice, PendingList } from './MatchDiagnosis'
+import PreferenceCoach from './PreferenceCoach'
+import { BatchAdvice, usePreviewAgent } from './PreviewAgent'
+import { EquivalentPathNotice, PendingList, ProbeEnabled } from './MatchDiagnosis'
 import MatchGuide, { GuideAvailable } from './MatchGuide'
 
 function Destinations({rows,origins,counts,reselected}) {
@@ -225,6 +227,9 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const retainedOnly=reportSummary&&unmatched.length>0&&reportSummary.retained===unmatched.length&&
     reportSummary.applied+reportSummary.retained===records.length&&
     reportSummary.rows.filter(r=>r.status==='unmatched'&&r.retained.length).length===unmatched.length
+  const { allowed } = React.useContext(BatchAdvice)
+  const probeEnabled = React.useContext(ProbeEnabled)
+  const [singleActions, setSingleActions] = useState(() => new Map())
   const candidates = [...samples].filter(([id])=>originCodes.get(id)==='manual')
   const demonstrations = candidates.filter(([id])=>examples.get(id)?.demonstrate)
   const demonstrated = manual>0 && demonstrations.length===manual
@@ -351,6 +356,14 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       setError('已有片段选择或单独调整。请按编号单独改选，或仅应用于未选的编号。')
       return
     }
+    setSingleActions((last) => {
+      const next = new Map(last)
+      for (const id of ids) {
+        if (ids.length === 1 && option) next.set(id, option)
+        else next.delete(id)
+      }
+      return next
+    })
     dispatch({type: 'choose', ids, option})
     setError('')
   }
@@ -552,10 +565,41 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       blocked={network?.blocked}
     />
   )
+  const agentPanel = usePreviewAgent({
+    path,
+    trial,
+    expectedHead,
+    context: { ...context, book: fragments.book },
+    unchanged,
+    untouched,
+    retryCore,
+    enabled:
+      !!actor &&
+      !resume &&
+      !network?.blocked &&
+      !result.positions &&
+      !lock &&
+      !trial.instruction &&
+      !trial.report?.selections?.length &&
+      !trial.advice &&
+      !!(families.length || unmatched.length) &&
+      !fragments.invalid &&
+      !previous,
+    busy: !!busy || !!preview,
+    show: full || route === 'home' || route === 'reasons',
+    canRepair: probeEnabled && allowProbe && !expectedHead,
+    onApply: (plan) => {
+      if (plan.picks.every((p) => p.ids.every(untouched)) && applyCompared(plan)) {
+        setShowCompleted(false)
+        if (!full) go('home')
+      }
+    },
+  })
   const guide = !full && (
     <MapCache.Provider value={mapCache}>
       <MatchGuide
         {...{ route, go, rows, familyProps, result, pendingList, expectedHead, count, canCheck }}
+        suggestions={agentPanel}
         onLinked={openLinked}
         retained={reportSummary?.retained}
         onCheck={() => check()}
@@ -667,7 +711,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         <button type="button" className="text-button" onClick={undoLesson}>撤销批填，保留手选</button>
       </div>}
       {!lock&&(canLearn||canBatch||sharedCount>0)&&candidates.length>0&&<section className="drawing-review" aria-label="选择本轮示范">
-        <p>手选只确认当前编号。勾选后才用作本轮示范，暂存或换稿后需重新勾选。</p>
+        <p>单独调整两条后可自动试算。勾选只用于本轮自定义分析。</p>
         <div className="drawing-checks">{candidates.map(([id])=><label key={id}>
           <input type="checkbox" ref={singleId===id?singleCheck:null} checked={!!examples.get(id)?.demonstrate}
             onChange={e=>dispatch({type:'demonstrate',id,checked:e.target.checked})}/>
@@ -831,6 +875,36 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   )
   return (
     <>
+      {!!actor && !resume && !network?.blocked && !result.positions && (
+        <MapCache.Provider value={mapCache}>
+          {route !== 'home' && agentPanel}
+          {canLearn && !trial.instruction && !lessonIds.length && (
+            <PreferenceCoach
+              {...{ root, actor, path, base, context, trial }}
+              busy={busy || preview}
+              allowAI={allowed}
+              manual={candidates.filter(([id, option]) => singleActions.get(id) === option)}
+              targets={lessonTargets}
+              onApply={(plan) => {
+                if (plan.ids.every(untouched) && applyCompared(plan) && !full) go('home')
+              }}
+            />
+          )}
+          {!full && !!learned.size && (
+            <div className="agent-progress">
+              <strong>本轮批量填入 {selection.learned_ids?.length || 0} 条</strong>
+              <button
+                type="button"
+                className="text-button"
+                disabled={!!busy || !!preview}
+                onClick={undoLesson}
+              >
+                撤销批填，保留手选
+              </button>
+            </div>
+          )}
+        </MapCache.Provider>
+      )}
       {guide}
       {toolsView}
     {preview&&<DecisionDialog title="批量提取取代基" className="drawing-confirm" busy={!!busy} pending={busy} onBack={()=>closePreview()}>

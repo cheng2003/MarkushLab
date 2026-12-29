@@ -7,6 +7,7 @@ import {Check, FileInput, ChevronLeft, ChevronRight, Maximize, Focus,
   PencilLine, ScanLine, Search, Sparkles, ZoomIn, ZoomOut} from 'lucide-react'
 import {Busy, Modal, Mol} from '../components/WorkbenchUi'
 import {issueName} from '../services/api'
+import { BatchAdvice, BatchPermission } from '../features/substituents/drawing/PreviewAgent'
 import {ProjectDrawing} from '../features/substituents/drawing/BatchDrawing'
 import DrawingRecovery from '../features/substituents/drawing/DrawingRecovery'
 import VariableReview from '../features/substituents/review/VariableReview'
@@ -143,6 +144,14 @@ function ToDesign({workspace}) {
 export function Bench({workspace,actions,summary,drawing,locked,onImportFormula,tools:{StructureEditor,EditorErrorBoundary}}) {
   const {root,state:{version,batch,design},navigate,cursor,busy,afterDrawing}=workspace
   const [editor,setEditor]=useState(null)
+  const scope = JSON.stringify([workspace.actor, root, batch.id])
+  const [permission, setPermission] = useState('')
+  const advice = {
+    available: !!workspace.previewAgent,
+    allowed: !!workspace.previewAgent && permission === scope,
+    change: /** @param {boolean} enabled */ (enabled) => setPermission(enabled ? scope : ''),
+  }
+  useEffect(() => setPermission(''), [scope, workspace.previewAgent])
   const [dismissals,setDismissals]=useState(0)
   const [search,setSearch]=useState({})
 
@@ -214,6 +223,7 @@ export function Bench({workspace,actions,summary,drawing,locked,onImportFormula,
     </svg>
     {checking?(ready?<VariableReview key={revisionId} {...{workspace,openEditor,actions}}/>:
       <section className="v2-panel v2-review">{actions}<ToDesign workspace={workspace}/></section>):<>
+          <BatchAdvice.Provider value={advice}>
     <div className="v2-design-bar"><div className="v2-modebar v2-modes" role="group" aria-label="通式设计模式">
       {modes.map(([id,label,desc,Icon])=>{
         const active=mode===id
@@ -228,6 +238,7 @@ export function Bench({workspace,actions,summary,drawing,locked,onImportFormula,
       {representative&&comparison.handoff&&<button className="ds-return" disabled={busy}
         onClick={()=>comparison.leaveTransfer()}>返回原自动方案</button>}
     </div>
+              <BatchPermission />
       <Ideas {...{workspace,drawing,locked}} onCanvasChange={()=>setDismissals(n=>n+1)}/>
       {actions}
     </div>
@@ -281,6 +292,7 @@ export function Bench({workspace,actions,summary,drawing,locked,onImportFormula,
     <ProjectDrawing drawingRef={drawing} {...{root,batch,version,mode}} actor={workspace.actor} onDismiss={()=>setDismissals(n=>n+1)}
       saveIdea={(jobId,expectedHead)=><SaveIdea key={jobId} {...{jobId,expectedHead}} path={root+'/batches/'+batch.id}/>}
       openEditor={openEditor} onSaved={afterDrawing} disabled={locked} autoAdvice={workspace.state.chain_ai_auto}/>
+          </BatchAdvice.Provider>
     </>}
     {dialog==='merge'&&!locked&&<MergeDialog workspace={workspace} onClose={closeDialog}/>}
     {dialog==='rename'&&savedControl.current&&!locked&&<RenameVariable workspace={workspace}

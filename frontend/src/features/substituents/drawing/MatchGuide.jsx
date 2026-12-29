@@ -22,7 +22,7 @@ export const GuideAvailable = React.createContext(false)
  * @typedef {import('./drawingTypes').Family} Family
  * @typedef {{families:Family[],pending:import('./diagnosisGroups').Pending[],equivalent_path_ids?:string[],core:string,x_sites?:number,auto:Record<string,string[]>,stereo_rings?:object}} Result
  * @typedef {Omit<React.ComponentProps<typeof DrawingFamily>, 'family'|'index'|'compact'|'singleOnly'|'initialSample'|'initiallyOpen'>} Controls
- * @typedef {{go:(route:string)=>void, result:Result, expectedHead?:string|null, retained?:number, canCheck:boolean,onCheck:()=>void,onLinked:()=>void}} Summary
+ * @typedef {{go:(route:string)=>void, result:Result, expectedHead?:string|null, retained?:number, canCheck:boolean,onCheck:()=>void,onLinked:()=>void,suggestions?:React.ReactNode}} Summary
  * @typedef {Record<'automatic'|'pending'|'selected'|'issues'|'other',Row[]>} Groups
  * @typedef {[Row[],string,typeof Info,string,string,string,string]} Bucket
  * @typedef {[string,string,string,()=>void]} Action
@@ -51,7 +51,18 @@ function notices(rows) {
 }
 
 /** @param {Summary & {groups:Groups,total:number}} props */
-function Overview({ groups, total, result, go, canCheck, onCheck, onLinked, expectedHead, retained = 0 }) {
+function Overview({
+  groups,
+  total,
+  result,
+  go,
+  canCheck,
+  onCheck,
+  onLinked,
+  suggestions,
+  expectedHead,
+  retained = 0,
+}) {
   const { automatic, pending, selected, issues, other } = groups
   const reasons = diagnosisGroups(result.pending.filter((item) => item.code !== 'invalid_input'))
   const missed = issues.every((row) => row.code === 'unmatched')
@@ -100,7 +111,7 @@ function Overview({ groups, total, result, go, canCheck, onCheck, onLinked, expe
         '先确认 ' + pending.length + ' 个分子的拆法',
         (!other.length && automatic.length + selected.length
           ? '已为 ' + (automatic.length + selected.length + pending.length) + ' 个分子找到拆法。'
-          : '') + '一次核对一个，选好后自动继续。',
+          : '') + (suggestions ? '也可逐个选择，已选的会保留。' : '一次核对一个，选好后自动继续。'),
         '开始核对',
         () => go('choose'),
       ]
@@ -164,12 +175,17 @@ function Overview({ groups, total, result, go, canCheck, onCheck, onLinked, expe
           整稿结果请在保存前核对。
         </div>
       )}
+      {suggestions}
       <div className="match-next">
         <div>
           <strong>{next[0]}</strong>
           <p>{next[1]}</p>
         </div>
-        <button type="button" className="button primary" onClick={next[3]}>
+        <button
+          type="button"
+          className={suggestions ? 'button secondary' : 'button primary'}
+          onClick={next[3]}
+        >
           {next[2]}
           <ArrowRight size={17} aria-hidden="true" />
         </button>
