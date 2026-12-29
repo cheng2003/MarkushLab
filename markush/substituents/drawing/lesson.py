@@ -172,11 +172,17 @@ def _unchanged_examples(trial, body, history):
     return confirmed
 
 
-def learn(batch, previous, records, prior, history, decisions, trial, body, fresh):
+def learn(batch, previous, records, prior, history, decisions, trial, body, fresh, *, scope=None):
     if body.refine and not (body.use_model and body.consent):
         raise Stage1Conflict("多轮核对须获得本次模型授权。")
     targets, lessons = lesson_inputs(trial, body, history)
     text = body.instruction.strip()
+    stored = body.project_rule
+    if body.coach:
+        old = set(trial["undoable_ids"]) | set(trial["excluded_ids"]) | set(trial["protected_ids"])
+        if (not scope or old.intersection(lessons) or not lessons.keys() <= set(body.manual_ids)
+                or (stored and lessons.keys() != set(body.manual_ids)) or (not stored and len(lessons) < 2)):
+            return {"warning": "只根据本次单独调整的切口试算，当前选择不足或包含其他手选。"}
     reuse = text == "沿用上次示范"
     if reuse:
         if (not body.expected_head or lessons or body.undo_ids or body.held_ids or body.manual_ids
@@ -208,12 +214,14 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
                 or any(key in raw or key in preference for key in ids
                        if not key.isdecimal() and not tokens.fullmatch(key))):
             return {"warning":"偏好请只用中文和位点名称，不含清单编号或结构。未调用模型。"}
-    if not targets or not (examples or text):
+    if not targets or not (examples or text or stored):
         raise Stage1Conflict("请填写要求或先手选示范，并保留待选编号。")
     try:
         explicit = parse_request(resolved or "")
     except ValueError as exc:
         return {"warning": str(exc)}
+    if body.coach and text and (not explicit or explicit[1] or explicit[2]):
+        return {"warning": "仅支持核对示范的切口环境或重原子数组合。"}
     if resolved is None or (not explicit and not inquiry and needs_separate_choices(resolved)):
         return {"warning":"要求含未知位置、例外或分情况条件，请先分开处理。"}
     eligible = set(trial["cut_ids"]) | set(trial.get("reviewed_cut_ids", ()))
@@ -245,8 +253,15 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
             return {"warning":"候选未核完，未调用模型。请重试或减少待核对编号。"}
         choices = candidates(rows, targets, lessons, labels, signature, demonstrated_conditions, matches_lesson)
         return propose(choices, resolved.partition("，")[2], fresh)
-    references = set() if explicit else {signature(k,o) for k,o in lessons.items()}
-    if explicit:
+    references = set() if explicit or stored else {signature(k,o) for k,o in lessons.items()}
+    if stored:
+        from .project_preference import replay
+        try:
+            accepts, description = replay(scope, trial, stored, rows, signature)
+        except ValueError as exc:
+            return {"warning": str(exc)}
+        conditions = {}
+    elif explicit:
         try:
             accepts, description = compile_rule(explicit, rows, lessons, labels, signature,
                                                 demonstrated_conditions, matches_lesson)
@@ -284,7 +299,7 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
 
     def evaluate(conditions, model, compare=False):
         def matches(key, option, facts):
-            if explicit:
+            if explicit or stored:
                 return accepts(key, option, facts)
             if not matches_lesson(conditions, facts) or (references and signature(key,option) not in references):
                 return False
@@ -325,7 +340,7 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
             elif len(valid)==1:
                 matches_by_id[family,valid[0]].append(key)
             else:
-                reason = ("符合多种切法" if valid else "不满足本轮分组或排除条件") if explicit else mismatch(options, conditions, labels, valid)
+                reason = ("符合多种切法" if valid else "不满足本轮分组或排除条件") if explicit or stored else mismatch(options, conditions, labels, valid)
                 groups[reason].append(key)
                 reasons["仍有多种切法" if valid else "没有符合规则的切法"].append(key)
 
@@ -335,7 +350,7 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
         result = dict(ids=ids, examples=sorted(lessons), remaining=len(targets)-len(ids),
                       reasons=dict(reasons), used_model=model,
                       conditions={labels[s]:sorted(conditions[s]) for s in order if s in conditions})
-        if explicit:
+        if explicit or stored:
             result["rule_description"] = description
         if compare:
             return {"unique":len(ids), "ambiguous":len(reasons.get("仍有多种切法",[])),
@@ -356,6 +371,15 @@ def learn(batch, previous, records, prior, history, decisions, trial, body, fres
                       ownership_changes=sorted(changed.intersection(ids)))
         return local_report(result, groups)
 
+    if body.coach:
+        result = evaluate(conditions, False)
+        if (not stored and result.get("picks") and result["scope_complete"]
+                and not timed_out and not result["ownership_changes"]):
+            from .project_preference import issue
+            rule = issue(scope, trial, rows, lessons, signature, demonstrated_conditions, explicit)
+            if rule:
+                result["project_rule"] = rule
+        return result
     if reuse:
         result = evaluate(conditions, False)
         if "ids" in result:

@@ -135,12 +135,33 @@ class DrawingPreview(DrawingAssist):
     lock: bool = Field(False, strict=True)
 
 
+PreferenceDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+class ProjectPreference(Strict):
+    basis: PreferenceDigest
+    sites: list[Annotated[str, Field(pattern=r"^R[1-9][0-9]{0,8}$")]] = Field(max_length=6)
+    groups: list[Annotated[list[PreferenceDigest], Field(min_length=1, max_length=128)]] = Field(
+        min_length=1, max_length=12
+    )
+
+
 class DrawingLesson(DrawingPreview):
     refine: bool = Field(False, strict=True)
     example_ids: list[str] = Field(default_factory=list, max_length=1000)
     held_ids: list[str] = Field(default_factory=list, max_length=1000)
     use_model: bool = Field(False, strict=True)
     consent: bool = Field(False, strict=True)
+    coach: bool = Field(False, strict=True, exclude_if=lambda v: not v)
+    project_rule: ProjectPreference | None = Field(None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def local_preference(self):
+        if self.coach and (self.use_model or self.consent or self.refine):
+            raise ValueError("项目规则仅可在本机核对。")
+        if self.project_rule and (not self.coach or self.instruction):
+            raise ValueError("复核项目规则时不能混入其他要求。")
+        return self
 
 
 class DrawingApply(Strict):
