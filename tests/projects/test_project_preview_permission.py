@@ -37,8 +37,8 @@ def draw(client, root, table=TABLE, *, replace=False):
     return path, {"job_id": job, "expected_head": None}
 
 
-def test_project_allow_covers_next_batch_only_in_that_project(lab, monkeypatch):
-    client, root, _ = lab
+def test_project_allow_covers_next_batch_only_in_that_project(request, monkeypatch):
+    client, root, _ = request.getfixturevalue("lab")
     bind(client)
     first, body = draw(client, root)
     monkeypatch.setattr(workspace_advice, "can_advise", lambda feature: feature == "assignments")
@@ -85,8 +85,8 @@ def test_project_allow_covers_next_batch_only_in_that_project(lab, monkeypatch):
     assert client.get(root).json()["project"]["head_id"] is None
 
 
-def test_only_live_manager_may_change_authorization(lab, monkeypatch):
-    client, root, pw = lab
+def test_only_live_manager_may_change_authorization(request, monkeypatch):
+    client, root, pw = request.getfixturevalue("lab")
     assert change(client, root, True, 0).status_code == 409
     bind(client)
     assert change(client, root, True, 0).status_code == 403  # offline
@@ -116,8 +116,8 @@ def test_only_live_manager_may_change_authorization(lab, monkeypatch):
     assert client.post(path + "/agent", json=dict(body, use_model=True)).status_code in (403, 404)
 
 
-def test_offline_disable_blocks_legacy_and_restored_projects(lab, tmp_path, monkeypatch):
-    client, root, pw = lab
+def test_offline_disable_blocks_legacy_and_restored_projects(request, tmp_path, monkeypatch):
+    client, root, pw = request.getfixturevalue("lab")
     bind(client)
     first, body = draw(client, root)
     other = "/api/projects/" + post(client, "/api/projects", json={"name": "Other"})["id"]
