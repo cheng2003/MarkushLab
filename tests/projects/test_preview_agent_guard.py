@@ -47,6 +47,8 @@ def test_one_model_choice_requires_current_basis(preview, monkeypatch):
 
     monkeypatch.setattr(preview_agent, "request_advice", ask)
     args = dict(body, use_model=True, consent=True)
+    assert client.post(url, json=args).status_code == 409
+    client.headers["X-Markush-Preview-Session"] = client.get("/api/me").headers["X-Markush-Preview-Session"]
     answer = post(client, url, json=args)
     assert answer["used_model"] and answer["repairs"][0]["action"] == "atom"
 
@@ -59,3 +61,23 @@ def test_one_model_choice_requires_current_basis(preview, monkeypatch):
     assert client.post(url, json=args).status_code == 409
     assert delivered == [1]
     assert client.get(root).json()["project"]["head_id"] is None
+
+
+def test_old_page_cannot_resend_after_same_actor_signs_in_again(preview, request, monkeypatch):
+    client, _, url, body = preview
+    _, _, secret = request.getfixturevalue("lab")
+    header = "X-Markush-Preview-Session"
+    original = client.get("/api/me").headers[header]
+    post(client, "/api/logout")
+    response = client.post("/api/login", json={"username": "writer", "password": secret})
+    assert response.headers[header] != original
+    monkeypatch.setattr(workspace_advice, "can_advise", lambda name: True)
+    monkeypatch.setattr(preview_agent, "request_advice", lambda *a, **k: pytest.fail("new session"))
+    for endpoint in ("agent", "learn"):
+        reply = client.post(
+            url.removesuffix("agent") + endpoint,
+            json=dict(body, use_model=True, consent=True),
+            headers={header: original},
+        )
+        assert reply.status_code == 409 and "会话" in reply.json()["detail"]
+    assert post(client, url, json=body)["repairs"]

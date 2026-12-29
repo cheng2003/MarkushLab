@@ -35,7 +35,12 @@ def test_partition_and_local_verified(drawing, monkeypatch):
     assert any(len(g["ids"]) > 1 for g in result["groups"])
     assert all(o["picks"] for g in result["groups"] for o in g["options"])
     assert result["combined"] and not result["used_model"]
-    assert set(result["combined"]["ids"]) == set(ids)
+    chosen = {i for g in result["groups"] if g["recommended"] for i in g["ids"]}
+    undecided = {i for g in result["groups"] if not g["recommended"] for i in g["ids"]}
+    assert chosen and set(result["combined"]["ids"]) == chosen
+    assert chosen.isdisjoint(undecided) and chosen | undecided == set(ids)
+    for group in result["groups"]:
+        assert bool(group["recommended"]) == agent._unique(group["options"], 0)
     assert "preview_id" not in result
 
 
@@ -67,7 +72,8 @@ def test_only_anonymous_menu_and_safe_fallback(drawing, monkeypatch):
     monkeypatch.setattr(agent, "request_advice", request)
     answer = simulate(drawing, True)
     assert len(seen) == 1 and answer["used_model"]
-    assert all(g["recommended"] == 1 for g in answer["groups"])
+    assert all(g["recommended"] == int(agent._unique(g["options"], 0)) for g in answer["groups"])
+    assert all(g.get("ai", False) == bool(g["recommended"]) for g in answer["groups"])
     monkeypatch.setattr(agent, "request_advice", lambda *a, **k: {"warning": "bad"})
     result = simulate(drawing, True)
     assert not result["used_model"] and result["warning"] and result["groups"]
@@ -101,3 +107,91 @@ def test_cross_family_positions_require_distinct_per_row_proof():
         dict(family="F1", option="n", ids=["b"]),
     ]
     assert sum(len(g["ids"]) for g in agent.group_cases(trial)) == 4
+
+
+def test_identical_variable_menus_do_not_split_by_independent_side_chain():
+    trial = {"families": []}
+    for i in range(22):
+        key = f"k{i}"
+        left, right = ["R1=CO", "R2=C"], ["R1=C", "R2=OC"]
+        if i == 19:
+            right = ["R1=C", "R2=N"]
+        if i % 2:
+            left, right = right, left
+        options = [
+            dict(key=letter, assignments={key: [*parts, "C" * (i + 1) + "[*:3]"]})
+            for letter, parts in (("a", left), ("b", right))
+        ]
+        trial["families"].append(dict(ids=[key], key=f"F{i}", options=options, alignments=i == 20))
+    trial["protected_ids"] = ["k21"]
+    bulk, different = agent.group_cases(trial)
+    assert bulk["ids"] == [f"k{i}" for i in range(19)]
+    assert different["ids"] == ["k19"]
+    for option in bulk["options"]:
+        keys = [p["option"] for p in option["picks"]]
+        assert len(keys) == 19 and keys[0] != keys[1] and keys[::2] == [keys[0]] * 10
+
+
+def test_x_and_port_differences_are_visible_without_ranking_tied_choices(monkeypatch):
+    from markush.chemistry import import_csv
+    from markush.substituents.drawing.catalog import catalog
+    from markush.substituents.drawing.scratch import job_payload
+
+    records = import_csv(b"id,SMILES\nM1,NCOCCSCN\n", retain_unspecified=True)
+    group = dict(core="NC[O:1]C[*:3]", x_sites=1, atom_choices={"X1": ["O", "S"]})
+    trial = catalog(job_payload(group, None, False, "", records, dict(history={}, protected=[])))
+    monkeypatch.setattr(agent, "request_advice", lambda *a, **k: pytest.fail("no evidence for a preference"))
+    result = simulate((trial, records), True)
+    (section,) = result["groups"]
+    assert [(item["values"], item["largest"]) for item in section["options"]] == [(2, 4), (2, 4)]
+    assert not section["recommended"] and not result["combined"]
+
+
+def test_consistency_uses_the_same_port_not_unrelated_side_chains_or_order():
+    # Two equally sized cuts, and an unrelated longer side chain.
+    left = "R1=C([*:1])[*:4]"
+    right = "R2=OC[*:4]"
+    long = "R1=C(C[*:4])[*:1]"
+    short = "R2=O[*:4]"
+    lookup = {
+        ("f", "a"): {"a": [left, right, "CCCCCCCC[*:3]"]},
+        ("f", "b"): {"a": [long, short, "CCCCCCCC[*:3]"]},
+        ("g", "b"): {"b": [long, "R2=N[*:4]"]},
+    }
+
+    def scores(reference):
+        evidence = agent._evidence(lookup, reference)
+        return [
+            agent._metrics(dict(picks=[dict(family="f", option=o, ids=["a"])]), lookup, {}, evidence)
+            for o in ("a", "b")
+        ]
+
+    a, b = scores({})
+    assert a["largest"] == b["largest"] == 8 and a["values"] == b["values"]
+    assert b["support"] == 1 and a["support"] == 0
+    assert agent._rank(dict(b, extras=None)) < agent._rank(dict(a, extras=None))
+    a, b = scores({"verified": [left, "R2=N[*:4]"]})
+    assert a["reused"] == 1 and b["reused"] == 0
+    assert agent._rank(dict(a, extras=None)) < agent._rank(dict(b, extras=None))
+    assert agent._rank(dict(b, extras=0)) < agent._rank(dict(a, extras=1))
+
+
+def test_only_compare_equal_basis_finite_menus_without_inventing_complete_scope():
+    scope = dict(claim_checks=[dict(candidate_combinations=12)], complete=False)
+    assert agent._menu_size(scope) == 12
+    for change in [
+        dict(work_limited=True),
+        dict(stop_reasons=["timeout"]),
+        dict(failed_combinations=1),
+        dict(claim_checks=[dict(candidate_combinations=None)]),
+        dict(claim_checks=[]),
+    ]:
+        assert agent._menu_size(dict(scope, **change)) is None
+    common = dict(extras=None, largest=4, values=3, reused=1, support=0, linker=2)
+    a, b = dict(common, menu=12), dict(common, menu=18)
+    agent._compare_menus([a, b])
+    assert agent._rank(a) < agent._rank(b)
+    b["menu"] = None
+    agent._compare_menus([a, b])
+    assert agent._rank(a) == agent._rank(b)
+    assert a["extras"] is None and b["extras"] is None

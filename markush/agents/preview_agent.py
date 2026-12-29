@@ -83,6 +83,27 @@ def group_cases(trial):
     for signature, ids in aligned.items():
         if len(ids) > 1 and len({available[k]["key"] for k in ids}) > 1:
             add(ids, [(plans[i]["title"], plans[i]["options_by_id"]) for i in signature])
+    # A side chain that is constant across one row's options must not split
+    # a shared decision. Require the full menu of variable terms and a
+    # bijection, including port IDs, bond and stereo annotations.
+    menus = defaultdict(dict)
+    for key, family in available.items():
+        terms = [tuple(opt["assignments"][key]) for opt in family["options"]]
+        common = set.intersection(*(set(parts) for parts in terms))
+        variants = [tuple(sorted(part for part in parts if part not in common)) for parts in terms]
+        if not all(variants) or len(set(variants)) != len(variants):
+            continue
+        signature = tuple(sorted(variants))
+        menus[signature][key] = {parts: opt["key"] for parts, opt in zip(variants, family["options"])}
+    for signature, members in menus.items():
+        if len({available[k]["key"] for k in members}) > 1:
+            add(
+                list(members),
+                [
+                    (f"共同拆法 {i}", {k: table[parts] for k, table in members.items()})
+                    for i, parts in enumerate(signature, 1)
+                ],
+            )
     for family in trial["families"]:
         ids = [i for i in family["ids"] if i in available]
         if ids:
@@ -96,29 +117,101 @@ def group_cases(trial):
     return sorted(cases, key=lambda g: -len(g["ids"]))
 
 
-def _metrics(option, lookup, cache):
+def _evidence(lookup, automatic):
+    """Count each other molecule once per exact directed, site-labelled term."""
+    possible = defaultdict(set)
+    for assignments in lookup.values():
+        for key, parts in assignments.items():
+            for part in parts:
+                if part.startswith("R") and "=" in part:
+                    possible[part].add(key)
+    anchors = {part for parts in automatic.values() for part in parts if part.startswith("R") and "=" in part}
+    return possible, anchors
+
+
+def _metrics(option, lookup, cache, evidence):
     values = set()
+    members = {k for pick in option["picks"] for k in pick["ids"]}
+    possible, anchors = evidence
     for pick in option["picks"]:
         assignments = lookup[pick["family"], pick["option"]]
         for key in pick["ids"]:
-            values.update(part for part in assignments[key] if part.startswith("R") and "=" in part)
+            values.update(assignments[key])
     for part in values:
         if part not in cache:
-            raw = part.split("=", 1)[1]
+            if part.startswith("X") and "=" in part:
+                cache[part] = 1
+                continue
+            raw = part.split("=", 1)[1] if part.startswith("R") and "=" in part else part
             mol = Chem.MolFromSmiles(raw, sanitize=False) if raw and raw[0] not in "<{" else None
             cache[part] = mol.GetNumHeavyAtoms() if mol is not None else 0
-    return dict(values=len(values), largest=max((cache[p] for p in values), default=0))
+    # No structure leaves this function. A short two-port linker is only a
+    # last preference for display. It cannot make two allocations equivalent.
+    links = [p for p in values if p.startswith("R") and "=" in p and p.count("*:") == 2]
+    return dict(
+        values=len(values),
+        largest=max((cache[p] for p in values), default=0),
+        reused=len(values.intersection(anchors)),
+        support=sum(len(possible.get(p, set()) - members) for p in values),
+        linker=max((cache[p] for p in links), default=0),
+    )
+
+
+def _menu_size(scope):
+    """How many finite combinations does this trial define for inspection?
+
+    This is the size of the current menu, never a count of distinct products,
+    extras, or the coverage of the remaining unassigned molecules.
+    """
+    if scope.get("work_limited") or scope.get("stop_reasons") or scope.get("failed_combinations"):
+        return None
+    counts = [c.get("candidate_combinations") for c in scope.get("claim_checks", ())]
+    if not counts or any(type(n) is not int or n <= 0 for n in counts):
+        return None
+    size = sum(counts)
+    return size if size < 2**53 else None
+
+
+def _compare_menus(choices):
+    if any(o["menu"] is None for o in choices):
+        for o in choices:
+            o["menu"] = None
+
+
+def _rank(o):
+    return (
+        o["extras"] is None,
+        o["extras"] or 0,
+        o.get("menu") or 0,
+        -o["reused"],
+        -o["support"],
+        o["largest"],
+        o["values"],
+        o["linker"],
+    )
+
+
+def _unique(options, index):
+    return sum(_rank(o) == _rank(options[index]) for o in options) == 1
 
 
 def _advise(groups, issues, fresh):
     # Never interpolate job/row IDs, labels, text, structures or model-supplied explanations.
     menu = dict(
-        groups=[[{k: o[k] for k in ("values", "largest", "extras")} for o in g["options"]] for g in groups],
+        groups=[
+            [
+                {k: o[k] for k in ("values", "largest", "extras", "reused", "support", "linker", "menu")}
+                for o in g["options"]
+            ]
+            for g in groups
+        ],
         issues=issues,
     )
     prompt = (
         "为已核过的取代基候选排序，每组只选一项。优先避免清单外组合 extras（null 未知），"
-        "兼顾不同取值数量 values 和最大取代基大小 largest，避免过大取代基。"
+        "同组 menu 较小表示本次需查的有限取值组合少，不能据此推断完整范围或清单外结构数。"
+        "优先复用已确定的同位取值 reused，其次考虑相同位置的取值在组外候选中复现次数 support，这仅是参考。"
+        "其余条件相近时，兼顾较小的最大取代基 largest、不同取值数 values 和双端连接段最大长度 linker。"
         "有失配时另选优先试的本机工具 atom 环内换原子、site 增补位置、length 链长调整，否则 none。"
         '仅返回 JSON {"choices":[每组一个从1开始的整数],"first":"none"}。组数为零时 choices 为 []。\n'
         + json.dumps(menu, separators=(",", ":"))
@@ -194,7 +287,10 @@ def analyze(batch, previous, records, prior, history, decisions, trial, body, *,
             if not verified_cut_plan(plan, ids) or summary.get("preference_review"):
                 return None
             return dict(
-                ids=ids, picks=picks, extras=summary["extra_count"] if summary["scope_complete"] else None
+                ids=ids,
+                picks=picks,
+                extras=summary["extra_count"] if summary["scope_complete"] else None,
+                menu=_menu_size(plan["outcome"]["draft_scope"]),
             )
         except (Stage1Conflict, ValueError, RuntimeError):
             return None
@@ -202,6 +298,7 @@ def analyze(batch, previous, records, prior, history, decisions, trial, body, *,
     groups = result["groups"]
     lookup = {(f["key"], o["key"]): o["assignments"] for f in trial["families"] for o in f["options"]}
     cache = {}
+    evidence = _evidence(lookup, trial.get("auto", {}))
     visits = 0
     cases = group_cases(trial)
     # Whole-draft expansion on each alternative can exhaust the entire budget on
@@ -211,7 +308,7 @@ def analyze(batch, previous, records, prior, history, decisions, trial, body, *,
         len(records) > 64 and previous is None and not history and not decisions and not trial.get("pins")
     )
     sources = {row["id"]: row["key"] for row in records if not row["problems"]}
-    deadline = monotonic() + (12 if grouped else 6)
+    deadline = monotonic() + 12
 
     def verify_rows(picks):
         try:
@@ -243,8 +340,8 @@ def analyze(batch, previous, records, prior, history, decisions, trial, body, *,
             break
         checkpoint()
         for o in case["options"]:
-            o.update(_metrics(o, lookup, cache))
-        proposals = sorted(case["options"], key=lambda o: (o["largest"], o["values"]))
+            o.update(_metrics(o, lookup, cache, evidence))
+        proposals = sorted(case["options"], key=lambda o: _rank(dict(o, extras=None)))
         checked = []
         for o in proposals[:3]:
             if visits >= MAX_VISITS or monotonic() >= deadline:
@@ -253,10 +350,16 @@ def analyze(batch, previous, records, prior, history, decisions, trial, body, *,
             visits += 1
             proof = verify_rows(o["picks"]) if grouped else check(o["picks"])
             if proof:
-                checked.append(dict(o, extras=proof["extras"]))
+                checked.append(dict(o, extras=proof["extras"], menu=proof.get("menu")))
         if len(checked) >= 2:
-            checked.sort(key=lambda o: (o["extras"] is None, o["extras"] or 0, o["largest"], o["values"]))
-            groups.append(dict(ids=case["ids"], options=checked, total=len(proposals), recommended=1))
+            _compare_menus(checked)
+            checked.sort(key=_rank)
+            # Ties are comparisons only. Neither row order nor a model token
+            # distinguishes two options with identical disclosed evidence.
+            recommended = 1 if _unique(checked, 0) else 0
+            groups.append(
+                dict(ids=case["ids"], options=checked, total=len(proposals), recommended=recommended)
+            )
     issues = {}
     if (
         previous is None
@@ -270,20 +373,23 @@ def analyze(batch, previous, records, prior, history, decisions, trial, body, *,
     ):
         issues = _repair_issues(trial)
     order = ACTIONS
-    if model and (groups or issues):
+    ranked = [g for g in groups if g["recommended"]]
+    if model and (ranked or issues):
         fresh()
-        reply = _advise(groups, issues, fresh)
+        reply = _advise(ranked, issues, fresh)
         fresh()
         if "choices" in reply:
             result["used_model"] = True
-            for group, choice in zip(groups, reply["choices"], strict=True):
-                group["recommended"] = choice
+            for group, choice in zip(ranked, reply["choices"], strict=True):
+                if _unique(group["options"], choice - 1):
+                    group["recommended"] = choice
+                    group["ai"] = True
             if reply["first"] in ACTIONS:
                 order = tuple(sorted(ACTIONS, key=lambda a: a != reply["first"]))
         else:
             result["warning"] = reply["warning"]
-    if groups:
-        picks = [p for g in groups for p in g["options"][g["recommended"] - 1]["picks"]]
+    if ranked:
+        picks = [p for g in ranked for p in g["options"][g["recommended"] - 1]["picks"]]
         fresh()
         result["combined"] = check(picks)
         if grouped and not result["combined"]:

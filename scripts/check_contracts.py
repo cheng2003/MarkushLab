@@ -161,12 +161,68 @@ def _adds_guide(before: dict, after: dict) -> bool:
     return after == expected or _adds_manual_confirmation(expected, after)
 
 
+def _adds_preview_agent(before: dict, after: dict) -> bool:
+    """Permit exactly one read-only route and the local-only lesson fields."""
+    expected = deepcopy(before)
+    root = "/api/projects/{project}/batches/{batch}/drawing/"
+    paths = expected.get("paths", {})
+    schemas = expected.get("components", {}).get("schemas", {})
+    model = schemas.get("DrawingLesson", {})
+    props = model.get("properties", {})
+    if (
+        root + "agent" in paths
+        or "post" not in paths.get(root + "assist", {})
+        or "DrawingAssist" not in schemas
+        or not props
+        or {"coach", "project_rule"}.intersection([*props, *model.get("required", [])])
+        or {"ProjectPreference", "PreviewAdvice"}.intersection(schemas)
+    ):
+        return False
+    operation = deepcopy(paths[root + "assist"]["post"])
+    operation.update(
+        summary="Advise Preview",
+        operationId="advise_preview_api_projects__project__batches__batch__drawing_agent_post",
+    )
+    content = operation.get("requestBody", {}).get("content", {}).get("application/json", {})
+    if content.get("schema") != {"$ref": "#/components/schemas/DrawingAssist"}:
+        return False
+    content["schema"] = {"$ref": "#/components/schemas/PreviewAdvice"}
+    paths[root + "agent"] = {"post": operation}
+    advice = deepcopy(schemas["DrawingAssist"])
+    advice["title"] = "PreviewAdvice"
+    for key, title in (("use_model", "Use Model"), ("consent", "Consent")):
+        advice["properties"][key] = {"type": "boolean", "default": False, "title": title}
+    schemas["PreviewAdvice"] = advice
+    digest = {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+    schemas["ProjectPreference"] = {
+        "title": "ProjectPreference",
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["basis", "sites", "groups"],
+        "properties": {
+            "basis": {**digest, "title": "Basis"},
+            "sites": {
+                "title": "Sites", "type": "array", "maxItems": 6,
+                "items": {"type": "string", "pattern": "^R[1-9][0-9]{0,8}$"},
+            },
+            "groups": {
+                "title": "Groups", "type": "array", "minItems": 1, "maxItems": 12,
+                "items": {"type": "array", "minItems": 1, "maxItems": 128, "items": digest},
+            },
+        },
+    }
+    props["coach"] = {"type": "boolean", "default": False, "title": "Coach"}
+    props["project_rule"] = {"anyOf": [{"$ref": "#/components/schemas/ProjectPreference"}, {"type": "null"}]}
+    return after == expected
+
+
 def check(baseline: dict, current: dict) -> list[str]:
     errors = []
     if (current["api"] != baseline["api"]
             and not _adds_fragment_reselection(baseline["api"], current["api"])
             and not _adds_manual_confirmation(baseline["api"], current["api"])
-            and not _adds_guide(baseline["api"], current["api"])):
+            and not _adds_guide(baseline["api"], current["api"])
+            and not _adds_preview_agent(baseline["api"], current["api"])):
         errors.append("API contract changed")
     if "schema" in baseline and current.get("schema") != baseline["schema"]:
         previous = baseline["schema"]

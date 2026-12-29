@@ -277,6 +277,8 @@ def drawing_router(edits, worker, current, local_trials):
 
         if body.use_model and not (body.consent and can_advise("assignments")):
             raise HTTPException(403, "自动分析未获授权或已关闭。")
+        if body.use_model and not request.headers.get("X-Markush-Preview-Session"):
+            raise HTTPException(409, "需要在当前会话重新授权。")
         source, *snapshot = drawing_snapshot(project, batch, body, user)
         fresh = preview_guard(request, project, batch, body, user, source, model=body.use_model)
         spec = c.DrawingPreview(**body.model_dump(exclude={"use_model", "consent"}))
