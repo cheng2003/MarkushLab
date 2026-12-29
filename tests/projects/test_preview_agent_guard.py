@@ -35,7 +35,11 @@ def test_offline_and_bad_grants_cannot_send(preview, monkeypatch):
 
 def test_one_model_choice_requires_current_basis(preview, monkeypatch):
     client, root, url, body = preview
+    import json
+
     delivered = []
+    scope = [client.get("/api/me").json()["id"], root.split("/")[-1], url.split("/batches/")[1].split("/")[0]]
+    monkeypatch.setenv("MARKUSH_APPROVED_PREVIEWS", json.dumps([scope]))
     enabled = True
     monkeypatch.setattr(workspace_advice, "can_advise", lambda name: enabled and name == "assignments")
 
@@ -46,7 +50,7 @@ def test_one_model_choice_requires_current_basis(preview, monkeypatch):
         return validate(dict(choices=[], first="atom"))
 
     monkeypatch.setattr(preview_agent, "request_advice", ask)
-    args = dict(body, use_model=True, consent=True)
+    args = dict(body, use_model=True, consent=False)
     assert client.post(url, json=args).status_code == 409
     client.headers["X-Markush-Preview-Session"] = client.get("/api/me").headers["X-Markush-Preview-Session"]
     answer = post(client, url, json=args)
@@ -81,3 +85,45 @@ def test_old_page_cannot_resend_after_same_actor_signs_in_again(preview, request
         )
         assert reply.status_code == 409 and "会话" in reply.json()["detail"]
     assert post(client, url, json=body)["repairs"]
+
+
+def test_scoped_preview_permission_is_exact_and_revocable(preview, monkeypatch):
+    import json
+
+    client, root, url, body = preview
+    actor = client.get("/api/me").json()["id"]
+    project = root.split("/")[-1]
+    batch = url.split("/batches/")[1].split("/")[0]
+    header = "X-Markush-Preview-Session"
+    client.headers[header] = client.get("/api/me").headers[header]
+    monkeypatch.setattr(workspace_advice, "can_advise", lambda name: name == "assignments")
+    monkeypatch.setattr(preview_agent, "request_advice", lambda *a, **k: pytest.fail("unexpected delivery"))
+    args = dict(body, use_model=True, consent=False)
+    name = "MARKUSH_APPROVED_PREVIEWS"
+    for raw in (
+        "",
+        "true",
+        "{",
+        "[]",
+        '["*"]',
+        json.dumps([["other", project, batch]]),
+        json.dumps([[actor, "other", batch]]),
+        json.dumps([[actor, project, "other"]]),
+    ):
+        monkeypatch.setenv(name, raw)
+        assert not post(client, url.removesuffix("agent") + "assist", json=body).get("preview_ai")
+        assert client.post(url, json=args).status_code == 403
+    monkeypatch.setenv(name, json.dumps([[actor, project, batch]]))
+    assert post(client, url.removesuffix("agent") + "assist", json=body)["preview_ai"]
+    lesson = url.removesuffix("agent") + "learn"
+    assert client.post(lesson, json=dict(args, refine=True, instruction="private text")).status_code == 403
+
+    def ask(prompt, check, validate, **kwargs):
+        assert check()
+        monkeypatch.delenv(name)
+        check()
+        pytest.fail("revoked grant")
+
+    monkeypatch.setattr(preview_agent, "request_advice", ask)
+    assert client.post(url, json=args).status_code == 409
+    assert client.get(root).json()["project"]["head_id"] is None

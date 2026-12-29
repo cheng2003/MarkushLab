@@ -174,7 +174,7 @@ export async function proposePreference({ base, examples, targets, saved, allowA
     ...base,
     example_ids: examples,
     instruction: '归纳示范',
-    consent: true,
+    consent: false,
     use_model: true,
     refine: true,
   })

@@ -172,8 +172,8 @@ def _unchanged_examples(trial, body, history):
     return confirmed
 
 
-def learn(batch, previous, records, prior, history, decisions, trial, body, fresh, *, scope=None):
-    if body.refine and not (body.use_model and body.consent):
+def learn(batch, previous, records, prior, history, decisions, trial, body, fresh, *, scope=None, approved=False):
+    if body.refine and not (body.use_model and (body.consent or approved)):
         raise Stage1Conflict("多轮核对须获得本次模型授权。")
     targets, lessons = lesson_inputs(trial, body, history)
     text = body.instruction.strip()

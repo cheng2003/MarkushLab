@@ -22,7 +22,7 @@ import { AutomaticMatches, DrawingFamily, FamilyReview } from './DrawingFamilies
 import { AttachmentResults } from '../../structure-editor/AttachmentEditor'
 import { NetworkCheck } from './NetworkCheck'
 import PreferenceCoach from './PreferenceCoach'
-import { BatchAdvice, usePreviewAgent } from './PreviewAgent'
+import { usePreviewAgent } from './PreviewAgent'
 import { EquivalentPathNotice, PendingList, ProbeEnabled } from './MatchDiagnosis'
 import MatchGuide, { GuideAvailable } from './MatchGuide'
 
@@ -242,7 +242,6 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const retainedOnly=reportSummary&&unmatched.length>0&&reportSummary.retained===unmatched.length&&
     reportSummary.applied+reportSummary.retained===records.length&&
     reportSummary.rows.filter(r=>r.status==='unmatched'&&r.retained.length).length===unmatched.length
-  const { allowed } = React.useContext(BatchAdvice)
   const probeEnabled = React.useContext(ProbeEnabled)
   const [singleActions, setSingleActions] = useState(() => new Map())
   const candidates = [...samples].filter(([id])=>originCodes.get(id)==='manual')
@@ -913,7 +912,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
             <PreferenceCoach
               {...{ root, actor, path, base, context, trial }}
               busy={busy || preview}
-              allowAI={allowed}
+              allowAI={trial.report?.preview_ai === true}
               manual={candidates.filter(([id, option]) => singleActions.get(id) === option)}
               targets={lessonTargets}
               onApply={(plan) => {

@@ -11,8 +11,7 @@
   overflow-wrap: anywhere;
 }
 .agent-progress,
-.agent-top,
-.batch-permission {
+.agent-top {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -22,15 +21,7 @@
 .agent-progress {
   justify-content: space-between;
 }
-.batch-permission {
-  font-size: 13px;
-  cursor: pointer;
-  color: #23534d;
-  max-width: 290px;
-  line-height: 1.4;
-}
-.preview-agent small,
-.batch-permission small {
+.preview-agent small {
   display: block;
   color: #536c67;
   font-size: 12px;

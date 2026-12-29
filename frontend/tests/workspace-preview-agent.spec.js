@@ -19,6 +19,10 @@ const agent = (page) => page.getByRole('region', { name: '整批处理建议' })
 async function start(page, info, formula, smiles) {
   const csv = ['ID,SMILES', ...smiles.map((s, i) => 'T' + i + ',' + s)].join('\n')
   const ctx = await beginProvided(page, info, csv)
+  const bar = page.locator('.v2-design-bar')
+  await expect(bar).toBeVisible()
+  await expect(bar.getByRole('checkbox')).toHaveCount(0)
+  await expect(bar).not.toContainText(/允许本批自动分析|WorkBuddy/)
   await recognizeFormula(page, formula)
   await button(page, '预览匹配结果').click()
   return ctx

@@ -155,7 +155,7 @@ test('授权后模型只选候选，仍需再走本机核对且每条都要通�
     ...base,
     example_ids: examples,
     instruction: '归纳示范',
-    consent: true,
+    consent: false,
     use_model: true,
     refine: true,
   })

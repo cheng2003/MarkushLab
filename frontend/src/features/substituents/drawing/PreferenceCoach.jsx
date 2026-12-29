@@ -167,7 +167,6 @@ function ScopedCoach({ storageKey, path, trial, base, manual, targets, context, 
           <strong>
             {saved ? '复核本项目记住的拆分规则' : '根据本轮 ' + examples.length + ' 条单独调整归纳'}
           </strong>
-          {ai && <small> 本机无法归纳时，按本批授权请 AI 比较匿名规则及汇总计数。</small>}
           <AttemptPreview
             key={snapshot}
             snapshot={snapshot}

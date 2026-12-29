@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Mol } from '../../../components/WorkbenchUi'
 import { previewRequest } from '../../../services/aiPreview'
 import { Diagram, BondLayer } from './CutDiagram'
@@ -16,28 +16,9 @@ import './PreviewAgent.css'
  * @typedef {{id:string,structure?:string,labels:string[],rows:{id:string,ring_pending?:boolean,ring?:object}[],cuts:{options_by_id:Record<string,string[]>,segments:object[],bonds:object[]}[]}} Piece
  * @typedef {{records:Map<string,{key:string}>,book?:{fragments:Piece[]}|null,rings?:object}} Context
  * @typedef {(core:string,probe:boolean,atoms:RepairOption['atom_choices'])=>void} Retry
- * @typedef {{path:string,trial:{jobId:string,result:Formula},expectedHead:string|null,context:Context,busy:boolean,canRepair:boolean,unchanged:boolean,untouched:(id:string)=>boolean,onApply:(plan:Plan)=>void,retryCore:Retry,show:boolean,enabled:boolean}} Props
+ * @typedef {{path:string,trial:{jobId:string,result:Formula,report?:{preview_ai?:boolean}},expectedHead:string|null,context:Context,busy:boolean,canRepair:boolean,unchanged:boolean,untouched:(id:string)=>boolean,onApply:(plan:Plan)=>void,retryCore:Retry,show:boolean,enabled:boolean}} Props
  */
 const idleImage = { atoms: undefined, ownership: undefined, onEdit: undefined, editLabel: undefined }
-// Lifetime is the active batch in this workspace. No cross-tab storage or restored grants.
-export const BatchAdvice = createContext({
-  available: false,
-  allowed: false,
-  change: /** @param {boolean} _value */ (_value) => {},
-})
-
-export function BatchPermission() {
-  const { available, allowed, change } = useContext(BatchAdvice)
-  if (!available) return null
-  return (
-    <label className="batch-permission" title="关掉后仍可使用本机核对。现有的单次结构或文字授权保持独立。">
-      <input type="checkbox" checked={allowed} onChange={(event) => change(event.target.checked)} />
-      允许本批自动分析
-      <small>仅在当前页面向 WorkBuddy 发送匿名候选统计及手选特征，不含编号、结构图或输入原文</small>
-    </label>
-  )
-}
-
 /** @param {number|null} value */
 function scope(value) {
   return value == null ? '组合范围待核' : '清单外组合 ' + value + ' 个'
@@ -232,7 +213,7 @@ export function usePreviewAgent({
   show,
   enabled,
 }) {
-  const { allowed, change } = useContext(BatchAdvice)
+  const allowed = trial.report?.preview_ai === true
   const [output, setOutput] = useState(/** @type {{current:object,data:Report}|null} */ (null))
   const [stopped, stop] = useState(false)
   const current = useMemo(
@@ -253,7 +234,7 @@ export function usePreviewAgent({
         job_id: current.id,
         expected_head: current.expectedHead,
         use_model: external,
-        consent: external,
+        consent: false,
       }
       try {
         const data = await previewRequest(current.path + '/agent', body, signal, () => {})
@@ -290,11 +271,6 @@ export function usePreviewAgent({
         <button type="button" className="text-button" onClick={() => stop(true)}>
           停止分析
         </button>
-        {allowed && (
-          <button type="button" className="text-button" onClick={() => change(false)}>
-            本批改用本机
-          </button>
-        )}
       </div>
     )
   if (!report) return null
