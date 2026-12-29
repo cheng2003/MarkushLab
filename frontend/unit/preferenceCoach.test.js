@@ -189,3 +189,16 @@ test('迟到的本机试算不能引发模型访问或覆盖新选择', async ()
   )
   assert.equal(calls, 1)
 })
+
+test('范围未完成或会改变原归属时，自动归纳保留手选且不产生填入计划', async () => {
+  for (const delta of [{ scope_complete: false }, { ownership_changes: ['C'] }]) {
+    for (const useAI of [true, false]) {
+      const unsafe = { ...local, ...delta }
+      const answers = useAI ? [warning, question, unsafe] : [unsafe]
+      const report = await ask(async () => answers.shift(), { allowAI: true })
+      assert.equal(report.plan, undefined)
+      assert.match(report.message, /范围|归属/)
+      assert.equal(answers.length, 0)
+    }
+  }
+})

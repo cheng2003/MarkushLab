@@ -64,6 +64,10 @@ function Overview({
   retained = 0,
 }) {
   const { automatic, pending, selected, issues, other } = groups
+  const hint = /** @type {{'data-grouped'?:string}|undefined} */ (
+    React.isValidElement(suggestions) ? suggestions.props : undefined
+  )
+  const grouped = hint?.['data-grouped'] === 'true'
   const reasons = diagnosisGroups(result.pending.filter((item) => item.code !== 'invalid_input'))
   const missed = issues.every((row) => row.code === 'unmatched')
   const linked = other.filter((row) => row.code === 'linked').length
@@ -77,8 +81,14 @@ function Overview({
       pending,
       '待选拆法',
       GitFork,
-      split ? '有多种可行的拆法，需要你确认各位置的取值' : '已有候选，请确认各位置的取值',
-      '逐个选择',
+      grouped
+        ? '已为 ' +
+          (automatic.length + selected.length + pending.length) +
+          ' 个分子找到拆法。下方可批量确认，也可逐个核对。'
+        : split
+          ? '有多种可行的拆法，需要你确认各位置的取值'
+          : '已有候选，请确认各位置的取值',
+      grouped ? '开始核对' : '逐个选择',
       'choose',
       '#d08a21',
     ],
@@ -176,20 +186,22 @@ function Overview({
         </div>
       )}
       {suggestions}
-      <div className="match-next">
-        <div>
-          <strong>{next[0]}</strong>
-          <p>{next[1]}</p>
+      {!grouped && (
+        <div className="match-next">
+          <div>
+            <strong>{next[0]}</strong>
+            <p>{next[1]}</p>
+          </div>
+          <button
+            type="button"
+            className={suggestions ? 'button secondary' : 'button primary'}
+            onClick={next[3]}
+          >
+            {next[2]}
+            <ArrowRight size={17} aria-hidden="true" />
+          </button>
         </div>
-        <button
-          type="button"
-          className={suggestions ? 'button secondary' : 'button primary'}
-          onClick={next[3]}
-        >
-          {next[2]}
-          <ArrowRight size={17} aria-hidden="true" />
-        </button>
-      </div>
+      )}
     </section>
   )
 }
@@ -215,7 +227,7 @@ function ReviewOne({ rows, result, familyProps, go, selected }) {
   const pending = items.filter((row) => row.code === 'pending')
   /** @param {string[]} _ @param {string} option */
   function choose(_, option) {
-    familyProps.onChoose([id], option)
+    familyProps.onChoose([id], option, true)
     const rest = items.slice(index + 1).concat(items.slice(0, index))
     const next = rest.find((row) => row.code === 'pending')
     if (next) setCurrent(next.id)

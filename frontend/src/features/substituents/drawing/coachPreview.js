@@ -145,7 +145,14 @@ export async function proposePreference({ base, examples, targets, saved, allowA
   }
   if (!saved && examples.length < 2) return { message: '还需单独调整至少两条。' }
   const first = await request(saved ? { ...local, project_rule: saved } : local)
+  /** @param {Plan} plan */
+  function unsafe(plan) {
+    if (!plan.scope_complete) return '组合范围未核完，保留手选，请按原候选逐条核对。'
+    if (plan.ownership_changes?.length) return '建议会改变原归属，保留手选，请逐条核对。'
+    return ''
+  }
   if (verified(first, examples, targets)) {
+    if (unsafe(first)) return { message: unsafe(first) }
     return { message: saved ? '已在本机复核本项目的拆分偏好。' : '已在本机找到共同切口。', plan: first }
   }
   const reason = first.warning || '没有符合条件的唯一拆分方式。'
@@ -179,6 +186,7 @@ export async function proposePreference({ base, examples, targets, saved, allowA
   if (!verified(checked, examples, targets)) {
     return { message: checked.warning || 'AI 建议未通过本机复核，请继续逐条核对。' }
   }
+  if (unsafe(checked)) return { message: unsafe(checked) }
   if (checked.ids.length !== question.count) return { message: 'AI 推荐条数与本机复核不符，请逐条核对。' }
   return { message: 'AI 推荐的规则已在本机复核。', plan: checked }
 }

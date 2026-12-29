@@ -335,3 +335,5 @@ Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分�
 ### 自动建议的独立核对
 
 合成数据运行 tests/substituents/test_preview_agent.py、test_repair_tools.py、test_project_preference.py 和 tests/projects/test_preview_agent_guard.py。另跑 frontend/unit/preferenceCoach.test.js 及 workspace-preview-agent、workspace-match-hub、workspace-preference-coach、workspace-active-guide 四个浏览器套件。核查无新增操作、逐项与组合核算、选择后撤销、试图后返回、保存前稿头不变、迟到回复丢弃、权限撤销和模型失效。本机回放固定基线通式，分别统计潜在组、联合核验通过的建议、人工采纳和例外。无人工实测不推算节时。真实模型仅用独立合成资料。
+
+新增契约仅允许从原 drawing/assist 复制出只读 drawing/agent，新增 PreviewAdvice 和 ProjectPreference 两个严格请求结构，并允许 DrawingLesson 新增可选 coach 和 project_rule。执行 tests/engineering/test_preview_agent_contract.py 检查缺字段、默认值、范围和其他路由变化。另跑 workspace-fragment-continuity.spec.js 核对位置批选与片段重做交叉场景、撤销前后编号及整批建议入口。

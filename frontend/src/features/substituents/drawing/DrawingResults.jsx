@@ -210,9 +210,24 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       menu.push({key:f.key,label:'第 '+(i+1)+' 类 · '+f.ids.filter(untouched).length+' 条未选'})
     }
   })
-  const base = {expected_head:expectedHead,job_id:jobId,selections,excluded_ids:excludedIds,
-    undo_ids:[...undo],held_ids:[...new Set([...heldBack,...fragments.reserved])],manual_ids:selection.manual_ids,
-    batches:selection.batches,learned_ids:selection.learned_ids,position_pick:selection.position_pick,fragment_picks:selection.fragment_picks}
+  // Do not let a suggestion consume any redo reservation. Without it a
+  // position selection would silently grow when the suggestion is undone.
+  const pendingRedo = new Set(decisions.fragments.redo.flatMap((pick) => pick.ids))
+  /** @param {string} id */
+  const canSuggest = (id) => untouched(id) && !pendingRedo.has(id)
+  const base = {
+    expected_head: expectedHead,
+    job_id: jobId,
+    selections,
+    excluded_ids: excludedIds,
+    undo_ids: [...undo],
+    held_ids: [...new Set([...heldBack, ...fragments.reserved, ...pendingRedo])],
+    manual_ids: selection.manual_ids,
+    batches: selection.batches,
+    learned_ids: selection.learned_ids,
+    position_pick: selection.position_pick,
+    fragment_picks: selection.fragment_picks,
+  }
   const unchanged = !fragments.active&&!resume&&individual===initial&&!position&&!batches.length&&!undo.size&&!lock&&
     excluded.size===result.excluded_ids.length&&result.excluded_ids.every(k=>excluded.has(k))
   const reportSummary=unchanged&&trial.report?.drawing_summary
@@ -240,7 +255,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const batchAnchor = useRef(null)
   const eligible = new Set([...(result.cut_ids||[]),...(result.reviewed_cut_ids||[])])
   const lessonIds=demonstrations.map(([id])=>id)
-  const lessonTargets = new Set([...remaining].filter(id=>eligible.has(id)&&untouched(id)))
+  const lessonTargets = new Set([...remaining].filter((id) => eligible.has(id) && canSuggest(id)))
   const canLearn = !result.positions&&!lock&&lessonTargets.size>0
   const hasBatchExamples = demonstrations.length>0 && [...plans.values()].some(p=>
     demonstrations.every(([id,key])=>p.options_by_id[id]===key)&&Object.keys(p.options_by_id).some(untouched))
@@ -272,7 +287,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     setResumeAt({id})
   }
   function chooseSingle(_,option){
-    choose([singleId],option)
+    choose([singleId], option, true)
     if(tool!=='guide')return
     // Only a direct click in the guided review can move focus, never a reply.
     requestAnimationFrame(()=>{
@@ -301,15 +316,30 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     individual:[...initial],position:'',excluded_ids:result.excluded_ids,undo_ids:[],learned_ids:trial.report?.learned_ids,
   }
   const dirty = (lock && manual>0) || !sameChoices(draft,baseline)
-  const allowProbe =
+  const pristineAdvice =
+    unchanged ||
+    (!dirty &&
+      !initial.size &&
+      !individual.size &&
+      !examples.size &&
+      !learned.size &&
+      !lock &&
+      !position &&
+      !resume &&
+      !batches.length &&
+      !redo.length &&
+      !undo.size &&
+      !pendingRedo.size &&
+      !fragments.active)
+  const safeProbe =
     !trial.advice?.pending &&
-    unchanged &&
     !dirty &&
     !busy &&
     !protectedIds.length &&
     !result.positions &&
     !result.pins?.length &&
     !fragments.invalid
+  const allowProbe = unchanged && safeProbe
   const compactOverview =
     (focused && compact) || (!network?.blocked && unmatched.length > 0 && !remaining.size && !group.length)
   useLayoutEffect(()=>{
@@ -351,7 +381,8 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     setError('')
   }
 
-  function choose(ids,option) {
+  /** @param {string[]} ids @param {string|null} option */
+  function choose(ids, option, single = false) {
     if(ids.length>1&&fragments.active&&ids.some(id=>fragments.reserved.has(id)||individual.has(id))) {
       setError('已有片段选择或单独调整。请按编号单独改选，或仅应用于未选的编号。')
       return
@@ -359,7 +390,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     setSingleActions((last) => {
       const next = new Map(last)
       for (const id of ids) {
-        if (ids.length === 1 && option) next.set(id, option)
+        if (single && ids.length === 1 && option) next.set(id, option)
         else next.delete(id)
       }
       return next
@@ -569,9 +600,9 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     path,
     trial,
     expectedHead,
-    context: { ...context, book: fragments.book },
-    unchanged,
-    untouched,
+    context: { ...context, book: fragments.book, rings: result.rings },
+    unchanged: pristineAdvice,
+    untouched: canSuggest,
     retryCore,
     enabled:
       !!actor &&
@@ -587,9 +618,9 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       !previous,
     busy: !!busy || !!preview,
     show: full || route === 'home' || route === 'reasons',
-    canRepair: probeEnabled && allowProbe && !expectedHead,
+    canRepair: probeEnabled && safeProbe && !expectedHead,
     onApply: (plan) => {
-      if (plan.picks.every((p) => p.ids.every(untouched)) && applyCompared(plan)) {
+      if (plan.picks.every((p) => p.ids.every(canSuggest)) && applyCompared(plan)) {
         setShowCompleted(false)
         if (!full) go('home')
       }
@@ -886,7 +917,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
               manual={candidates.filter(([id, option]) => singleActions.get(id) === option)}
               targets={lessonTargets}
               onApply={(plan) => {
-                if (plan.ids.every(untouched) && applyCompared(plan) && !full) go('home')
+                if (plan.ids.every(canSuggest) && applyCompared(plan) && !full) go('home')
               }}
             />
           )}

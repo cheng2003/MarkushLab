@@ -7,14 +7,14 @@ import './PreviewAgent.css'
 
 /**
  * @typedef {import('./drawingTypes').DrawingChoice} Pick
- * @typedef {{picks:Pick[],extras:number|null}} Plan
- * @typedef {Plan & {label:string,values:number,largest:number}} Option
- * @typedef {{ids:string[],options:Option[],recommended:number,total:number}} Group
+ * @typedef {{picks:Pick[],extras:number|null,menu?:number|null}} Plan
+ * @typedef {Plan & {label:string,values:number,largest:number,reused:number,support:number,linker:number}} Option
+ * @typedef {{ids:string[],options:Option[],recommended:number,total:number,ai?:boolean}} Group
  * @typedef {{core:string,x_sites?:number}} Formula
  * @typedef {Formula & {reason:string, gained:string[],lost:string[],changed:string[],before:number,after:number,pending:{id:string}[],before_extras:number|null,extra_count:number|null,preserved:boolean,atom_choices:Record<string,string[]>|null}} RepairOption
  * @typedef {{groups:Group[],repairs:RepairOption[],combined?:Plan,warning?:string,used_model?:boolean,limited?:boolean,review_needed?:boolean}} Report
  * @typedef {{id:string,structure?:string,labels:string[],rows:{id:string,ring_pending?:boolean,ring?:object}[],cuts:{options_by_id:Record<string,string[]>,segments:object[],bonds:object[]}[]}} Piece
- * @typedef {{records:Map<string,{key:string}>,book?:{fragments:Piece[]}}} Context
+ * @typedef {{records:Map<string,{key:string}>,book?:{fragments:Piece[]}|null,rings?:object}} Context
  * @typedef {(core:string,probe:boolean,atoms:RepairOption['atom_choices'])=>void} Retry
  * @typedef {{path:string,trial:{jobId:string,result:Formula},expectedHead:string|null,context:Context,busy:boolean,canRepair:boolean,unchanged:boolean,untouched:(id:string)=>boolean,onApply:(plan:Plan)=>void,retryCore:Retry,show:boolean,enabled:boolean}} Props
  */
@@ -136,6 +136,26 @@ function withCuts(context) {
   return { ...context, cutPreview }
 }
 
+/** @param {Option} picked @param {Option[]} all */
+function reason(picked, all) {
+  const others = all.filter((item) => item !== picked)
+  if (
+    picked.extras != null &&
+    others.every((o) => o.extras != null && picked.extras != null && picked.extras < o.extras)
+  )
+    return '这组拆法引入的清单外组合较少。'
+  if (
+    picked.menu != null &&
+    others.every((o) => o.menu != null && picked.menu != null && picked.menu < o.menu)
+  )
+    return '这组拆法需要检查的取值组合较少。'
+  if (others.every((o) => picked.reused > o.reused)) return '这组拆法沿用了更多已匹配分子在相同位置的取值。'
+  if (others.every((o) => picked.support > o.support)) return '相同位置的这些取值在其他分子的候选中更常见。'
+  if (others.every((o) => picked.largest < o.largest)) return '这样拆可以避免单个取代基过大。'
+  if (others.every((o) => picked.linker < o.linker)) return '这样拆可以让两端相连的片段更短。'
+  return '请核对相同位置的取值和连接方式，确认符合你的意图。'
+}
+
 /** @param {{group:Group,context:Context,disabled:boolean,onApply:Props['onApply'],index:number,unchanged:boolean}} props */
 function Recommendation({ group, context, disabled, onApply, index, unchanged }) {
   const [selection, setSelection] = useState(group.recommended)
@@ -148,35 +168,49 @@ function Recommendation({ group, context, disabled, onApply, index, unchanged })
   return (
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>
-        第 {index + 1} 组 · {group.ids.length} 条　建议{group.options[group.recommended - 1].label}
+        第 {index + 1} 组 · {group.ids.length} 条　
+        {group.recommended
+          ? (group.ai ? 'AI 推荐' : '建议') + group.options[group.recommended - 1].label
+          : '两种以上拆法得分相同，请看差别后再选'}
       </summary>
       {open && (
         <>
           <p>
+            {!!group.recommended && reason(group.options[group.recommended - 1], group.options)}
             涉及 {group.ids.join('、')}。
             {group.total > plans.length ? '此处仅对比部分已核方案，其他拆法可单独查看。' : ''}
           </p>
           <ComparedFragments
             context={withCuts(context)}
             plans={plans}
-            selected={plans[selection - 1].trial}
+            selected={plans[selection - 1]?.trial}
             choose={
               /** @param {{trial:number}} p */ (p) =>
                 setSelection(plans.findIndex((item) => item.trial === p.trial) + 1)
             }
           />
-          <p>
-            已选{picked.label} · 取值 {picked.values} 种 · 最大片段 {picked.largest} 个重原子 ·{' '}
-            {unchanged ? scope(picked.extras) : '已改选，组合范围待重核'}
-          </p>
-          <button
-            type="button"
-            className="button secondary small"
-            disabled={disabled}
-            onClick={() => onApply(picked)}
-          >
-            将此拆法填入 {group.ids.length} 条
-          </button>
+          {picked ? (
+            <>
+              <p>
+                正在查看{picked.label}，尚未填入。
+                {selection !== group.recommended && !!group.recommended && '整批填入仍按原推荐。'}取值{' '}
+                {picked.values} 种 · 最大片段 {picked.largest} 个重原子 · 同位复用 {picked.reused} 种 ·
+                其他分子候选中出现 {picked.support} 次 ·{' '}
+                {unchanged && picked.menu != null && '本次需查 ' + picked.menu + ' 种取值组合 · '}
+                {unchanged ? scope(picked.extras) : '已改选，组合范围待重核'}
+              </p>
+              <button
+                type="button"
+                className="button secondary small"
+                disabled={disabled}
+                onClick={() => onApply(picked)}
+              >
+                将此拆法填入 {group.ids.length} 条
+              </button>
+            </>
+          ) : (
+            <p>先点上面的方案查看分配结果，再决定要填入哪种拆法。</p>
+          )}
         </>
       )}
     </details>
@@ -206,20 +240,24 @@ export function usePreviewAgent({
     [path, trial.jobId, expectedHead, allowed],
   )
   const report = current === output?.current ? output.data : null
-  const load = enabled && unchanged && !stopped && !busy && !report
+  const sent = React.useRef(new WeakSet())
+  const load = enabled && unchanged && !stopped && !report
   useEffect(() => {
     if (!load) return
     const controller = new AbortController()
     const signal = controller.signal
     const run = async () => {
+      const external = current.allowed && !sent.current.has(current)
+      if (external) sent.current.add(current)
       const body = {
         job_id: current.id,
         expected_head: current.expectedHead,
-        use_model: current.allowed,
-        consent: current.allowed,
+        use_model: external,
+        consent: external,
       }
       try {
         const data = await previewRequest(current.path + '/agent', body, signal, () => {})
+        if (current.allowed && !external) data.warning = '前次分析已中止，现仅显示本机结果。'
         if (!signal.aborted) setOutput({ current, data })
       } catch (error) {
         if (!signal.aborted)
@@ -264,6 +302,8 @@ export function usePreviewAgent({
   const repairs = canRepair && unchanged ? report.repairs : []
   const combined = unchanged && groups.length === report.groups.length ? report.combined : null
   const remaining = groups.reduce((sum, g) => sum + g.ids.length, 0)
+  const suggested = groups.reduce((sum, g) => sum + (g.recommended ? g.ids.length : 0), 0)
+  const ai = groups.some((g) => g.ai)
   if (
     !groups.length &&
     !repairs.length &&
@@ -271,7 +311,11 @@ export function usePreviewAgent({
   )
     return null
   return (
-    <section className="preview-agent" aria-label="整批处理建议">
+    <section
+      className="preview-agent"
+      aria-label="整批处理建议"
+      data-grouped={groups.length ? 'true' : undefined}
+    >
       {report.warning && <p role="status">{report.warning}</p>}
       {!!repairs.length && (
         <>
@@ -286,7 +330,7 @@ export function usePreviewAgent({
           ))}
         </>
       )}
-      {unchanged && report.review_needed && (
+      {unchanged && report.review_needed && !groups.length && (
         <small>暂未找到能保留原归属的修复图，请查看未匹配原因。原图保持不变。</small>
       )}
       {!!groups.length && (
@@ -297,7 +341,10 @@ export function usePreviewAgent({
                 {remaining} 条可按 {groups.length} 组确认
               </strong>
               <small>
-                {report.used_model ? 'AI 推荐 · 本机已核对' : '本机建议'} · 可展开核对完整片段和各位置的取值
+                {ai ? 'AI 推荐 · 本机核过回拼' : '本机建议'} ·{' '}
+                {suggested ? '已预选 ' + suggested + ' 条。' : ''}
+                {remaining > suggested ? '组内还有 ' + (remaining - suggested) + ' 条需要你选。' : ''}
+                展开可看每个位置怎么拆
               </small>
             </div>
             {combined && (
@@ -307,7 +354,7 @@ export function usePreviewAgent({
                 disabled={busy}
                 onClick={() => onApply(combined)}
               >
-                填入{groups.length === 1 ? '' : '全部'}推荐拆法（{remaining} 条）
+                填入{groups.length === 1 ? '' : '全部'}推荐拆法（{suggested} 条）
               </button>
             )}
           </div>
@@ -322,7 +369,9 @@ export function usePreviewAgent({
               />
             ))}
           </details>
-          {!!combined && <small>整批试算 · {scope(combined.extras)}，填入后可撤销。</small>}
+          {!!combined && (
+            <small>整批试算 · {scope(combined.extras)}。填入后可改选、可撤销，确认保存后才会建稿。</small>
+          )}
         </>
       )}
       {report.limited && <small>本轮只比较了部分拆法，其余编号仍可单独核对。</small>}

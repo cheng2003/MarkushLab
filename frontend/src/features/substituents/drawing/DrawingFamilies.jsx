@@ -38,11 +38,12 @@ export function AutomaticMatches({labels,rings,variants,assignments,records,ids,
   </section>
 }
 
+/** @param {Omit<React.ComponentProps<typeof DrawingFamily>,'family'|'index'|'initiallyOpen'|'compact'|'singleOnly'|'initialSample'> & {families:import('./drawingTypes').Family[]}} input */
 export function FamilyReview({families,...props}) {
   const {remaining,resumeAt}=props
   const [index,setIndex]=useState(()=>Math.max(0,families.findIndex(f=>f.ids.some(id=>remaining.has(id)))))
   const [query,setQuery]=useState('')
-  const [lastChoice,setLastChoice]=useState(null)
+  const [lastChoice, setLastChoice] = useState(/** @type {string|null} */ (null))
   const [pendingOnly,setPendingOnly]=useState(()=>remaining.size>0)
   React.useEffect(()=>{
     if(!resumeAt)return
@@ -105,16 +106,34 @@ export function FamilyReview({families,...props}) {
     </div>
     {exact>=0&&<button type="button" className="text-button" onClick={()=>{setPendingOnly(false);setIndex(exact)}}>
       {search} {props.excluded.has(search)?'已排除':'已处理'} · 查看或改选</button>}
-    {selected?<DrawingFamily {...props} compact initiallyOpen
-      key={selected.family.key+'-'+(search||pendingOnly?term:'')} initialSample={term}
-      family={selected.family} index={selected.i} onChoose={(ids,key)=>{
-        setIndex(selected.i)
-        setLastChoice(selected.family.key)
-        props.onChoose(ids,key)
-      }}/>:exact<0&&<div className="drawing-no-match">
-      当前条件下没有匹配的分子。
-      <button type="button" className="text-button" onClick={reset}>查看全部类别</button>
-    </div>}
+      {selected ? (
+        <DrawingFamily
+          {...props}
+          compact
+          initiallyOpen
+          singleOnly={false}
+          key={selected.family.key + '-' + (search || pendingOnly ? term : '')}
+          initialSample={term}
+          family={selected.family}
+          index={selected.i}
+          onChoose={
+            /** @param {string[]} ids @param {string|null} key */ (ids, key, single = false) => {
+              setIndex(selected.i)
+              setLastChoice(selected.family.key)
+              props.onChoose(ids, key, single)
+            }
+          }
+        />
+      ) : (
+        exact < 0 && (
+          <div className="drawing-no-match">
+            当前条件下没有匹配的分子。
+            <button type="button" className="text-button" onClick={reset}>
+              查看全部类别
+            </button>
+          </div>
+        )
+      )}
   </section>
 }
 
@@ -253,7 +272,7 @@ export function DrawingFamily({labels,rings,previous:hasPrevious, family, index,
           </select></Field>}
           {family.ids.length>1&&<Field label={'单独调整 '+sample}>
             <select disabled={!editable} value={editable?choices.get(sample)||'':''}
-              onChange={e=>onChoose([sample],e.target.value)}>
+              onChange={(e) => onChoose([sample], e.target.value, true)}>
               <option value="">{editable?(remaining.has(sample)?'待选择':'暂不采用'):undo.has(sample)?'已撤回':'已排除'}</option>
               {family.options.map((option,n)=><option key={option.key} value={option.key}>拆分方式 {n+1}{option.landing_id?' · '+option.scope_label:''}</option>)}
             </select>
