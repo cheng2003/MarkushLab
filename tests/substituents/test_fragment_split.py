@@ -401,7 +401,7 @@ def test_hzx_146_r3_r5_multi_round_split_rewrites_clean_per_site_draft(tmp_path)
         limit_lines = [block["text"] for block in draft["body"] if block.get("role") == "limit"]
         assert len(limit_lines) == 7  # X1, X2, R1, R2, R3, R4, R5 — NOT 146 combination rows!
         assert any(line.startswith("在一些实施方案中，X1") for line in limit_lines)
-        assert any(line.startswith("在一些实施方案中，R3选自") and "-NH-" in line and "-O-" in line for line in limit_lines)
+        assert any(line in ("在一些实施方案中，R3选自NH或O。", "在一些实施方案中，R3选自O或NH。") for line in limit_lines)
         assert any(line.startswith("在一些实施方案中，R4选自") for line in limit_lines)
         assert any(line.startswith("在一些实施方案中，R5选自") and "连接R3" in line for line in limit_lines)
 

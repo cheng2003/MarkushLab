@@ -2,6 +2,7 @@
 
 from markush.export import resolve_hook
 import io
+from unicodedata import east_asian_width
 
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
@@ -213,6 +214,20 @@ def structure_table(doc, columns):
     return table
 
 
+def label_inches(text):
+    """Estimate column space at the document font size, including cell padding."""
+    units = sum(1 if east_asian_width(c) in ("W", "F") else 0.6 for c in text)
+    return units * WORD_FONT_SIZE / 72 + 0.24
+
+
+def fit_header(table, widths):
+    """Set both Word's grid and the already-created header cells before adding rows."""
+    table.autofit = False
+    for column, width in zip(table.columns, widths, strict=True):
+        column.width = Inches(width)
+        column.cells[0].width = Inches(width)
+
+
 def add_table_row(table, *, keep_together=True):
     row = table.add_row()
     if keep_together:
@@ -278,7 +293,7 @@ def add_formula_figure(doc, label, group, width, *, draw=add_structure_image, st
     return picture
 
 
-def add_fragment_figures(doc, numbered, *, show_connection_marks=False, draw=add_structure_image):
+def add_fragment_figures(doc, numbered, *, show_connection_marks=True, draw=add_structure_image):
     if not numbered:
         return
     lead = ("下列为限定中引用的片段。波浪线标出片段接回通式的位置。" if show_connection_marks

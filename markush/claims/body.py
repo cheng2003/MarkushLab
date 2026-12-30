@@ -15,7 +15,7 @@ from markush.formulas.names import naming_issues
 from markush.substituents.fragments.split import prune_group_sub_definitions, sub_definition_option_matches
 from markush.substituents.matching.linked_solver import chain_sites
 from markush.substituents.matching.linked_topology import linked_r_chain, linked_r_graph
-from markush.substituents.notation import short_divalent_name, short_substituent_name
+from markush.substituents.notation import short_skeletal_name, short_substituent_name
 from markush.substituents.review.partial_evidence import read_partial_evidence
 from .clauses import ApplicabilityLimit, clause_limits, inherited_restrictions, vacancy_requirements
 from .coverage import groups_for_claim
@@ -42,7 +42,7 @@ def _short_name(value, count):
     if count == 1:
         return short_substituent_name(value)
     if count == 2:
-        return short_divalent_name(value)
+        return short_skeletal_name(value)
 
 
 class _ClaimBody:
@@ -413,6 +413,7 @@ class _ClaimBody:
             combinations,
             self.fragments.labels,
             definitions,
+            core=core,
             site_names=site_names,
             site_generalization=site_gen,
             site_plans=self.plans_by_group.get(name),

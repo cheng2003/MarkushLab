@@ -147,6 +147,8 @@ def review_data(records, rules, result, decisions):
                                    expected=record["key"] if row["rebuilt"] else None)
                 if ring and "anchor" in ring and "attachment_by_slot" not in term:
                     term = _original_ends(record, rules["groups"][number], term)
+                if ring:
+                    term = dict(term, ring=ring)
                 for slot in dict.fromkeys(term["slots"]):
                     seen.add(slot)
                     key = f"{number}/{slot}"

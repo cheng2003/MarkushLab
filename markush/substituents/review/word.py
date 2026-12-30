@@ -4,12 +4,11 @@ from zipfile import ZipFile
 
 from defusedxml import ElementTree
 from docx import Document
-from docx.shared import Inches
 from rdkit import Chem
 
 from markush.chemistry import molecule
 from markush.exports.chemdraw import EditableFigures, word_available
-from markush.exports.figures import FragmentNeedsRow, add_structure_image
+from markush.exports.figures import FragmentNeedsRow, add_structure_image, fit_header, label_inches
 from markush.exports.styles import add_word_text, word_variable_pattern
 from markush.exports.fragment_layout import append_fragments, figure_value
 from markush.exports.manuscript_audit import save_checked
@@ -17,6 +16,7 @@ from . import fragments as workspace_fragments
 from .joint_values import display_review
 from .proof import verify_columns
 from .status import is_confirmed, pending_count
+from .terms import value_text
 
 
 class ReviewConflict(Exception):
@@ -27,20 +27,30 @@ class InvalidVariables(Exception):
     """A selection is empty, duplicated or absent from this review."""
 
 
-def _verify_numbers(data, sources, actual):
+def _verify_numbers(data, sources, actual, prose):
     # Read the serialized cells against the input, not the already filled
     # table. A merged wide row prints its count and numbers in one paragraph.
     doc = Document(BytesIO(data))
     if actual:
         expected = [f"第 {i} 项 · {len(ids)} 次 · 编号 " + "、".join(ids)
-                    for rows in sources for i, (_, ids) in enumerate(rows, 1)]
-        written = [p.text for p in doc.paragraphs if p.text.startswith("第 ") and " 次 · 编号 " in p.text]
+                    for rows in sources for i, (_, ids, _) in enumerate(rows, 1)]
+        paragraphs = doc.paragraphs
+        written = [p.text for p in paragraphs if p.text.startswith("第 ") and " 次 · 编号 " in p.text]
         if written != expected:
             raise ValueError("Word 具体取代基编号与原始来源不一致。")
+        for number, text in prose.items():
+            # Editable objects are still marker runs at this stage. The embedding
+            # audit independently checks each drawing in its original position.
+            if number >= len(paragraphs) or text != "".join(
+                run.text for run in paragraphs[number].runs if not run.text.startswith(EditableFigures.marker_prefix)
+            ):
+                raise ValueError("Word 具体取代基的取值文字或顺序与原始来源不一致。")
         return
     for table, rows in zip(doc.tables[:len(sources)], sources, strict=True):
-        for row, (count, ids) in zip(table.rows[1:], rows, strict=True):
+        for row, (count, ids, short) in zip(table.rows[1:], rows, strict=True):
             cells = row.cells
+            if short and cells[0].paragraphs[0].text != short:
+                raise ValueError("Word 来源表的取值文字与原始来源不一致。")
             numbers = "、".join(ids)
             if cells[0]._tc is cells[2]._tc:
                 ok = f"出现 {count} 次 · 原始编号 {numbers}" in [p.text for p in cells[0].paragraphs]
@@ -65,6 +75,12 @@ def _figure_sources(selected, fragments):
         for item in column["values"]:
             if item["kind"] in ("absent", "atom", "unresolved"):
                 continue
+            if item["kind"] == "fragment" and not item.get("ring"):
+                short = value_text(item)
+                if short != item["text"]:
+                    raise ValueError("取代基简写与原始结构不一致。")
+                if short:
+                    continue
             value = item.get("ring", {}).get("figure", item["value"])
             record(f"{column['key']}#{item['id']}", value)
     for item in fragments[0]:
@@ -125,7 +141,9 @@ def _document(selected, notes, renderer, figures, *, actual=False, centers=(), s
         # A wide-row retry must still consume the same source.
         position += 1
 
-    sources = [[(len(item["lines"]), tuple(item["ids"])) for item in column["values"]]
+    prose = {}
+    sources = [[(len(item["lines"]), tuple(item["ids"]), item["text"] if item["kind"] == "fragment" else None)
+                for item in column["values"]]
                for column in selected if column["values"]]
     doc = Document()
     doc.sections[0].header.paragraphs[0].add_run("待核对稿 · 变量取值")
@@ -155,6 +173,10 @@ def _document(selected, notes, renderer, figures, *, actual=False, centers=(), s
                 else:
                     doc.add_paragraph(f"编号 {identifier} · 第 {i} 项，{ends}。")
         if actual:
+            if any(v["kind"] == "fragment" and v["text"] for v in column["values"]):
+                prose[len(doc.paragraphs)] = "、".join(
+                    (v["text"] or "") + ("" if column.get("joint") else v["direction"]) for v in column["values"]
+                )
             paragraph = doc.add_paragraph()
             for i, item in enumerate(column["values"]):
                 if i:
@@ -187,18 +209,23 @@ def _document(selected, notes, renderer, figures, *, actual=False, centers=(), s
             continue
         table = doc.add_table(rows=1, cols=3)
         table.style = "Table Grid"
-        table.autofit = False
-        for col, width in zip(table.columns, (3.6, 0.8, 1.6)):
-            col.width = Inches(width)
-            col.cells[0].width = Inches(width)
+        # Size the complete column, so a single large drawing in a column of
+        # abbreviations still gets room. Wider figures retain the merged-row fallback.
+        entries = [(item, figure_value(item)) for item in column["values"]]
+        value_width = max(label_inches("完整取值"), *(label_inches(item["text"] or "") for item, _ in entries))
+        if any(structure for _, structure in entries):
+            value_width = max(value_width, 3.6)
+        value_width = min(3.9, value_width)
+        count_width = max(label_inches("出现次数"), label_inches(str(max(len(v["lines"]) for v, _ in entries))))
+        fit_header(table, (value_width, count_width, 6 - value_width - count_width))
         for cell, title in zip(table.rows[0].cells, ["完整取值", "出现次数", "原始编号"]):
             cell.text = title
-        for item in column["values"]:
+        for item, structure in entries:
             cells = table.add_row().cells
             wide = False
             if item["text"]:
                 cells[0].text = item["text"]
-            if structure := figure_value(item):
+            if structure:
                 mol = molecule(structure)
                 if not mol:
                     raise ValueError("存在无法绘制的片段，请核对后再导出。")
@@ -215,7 +242,7 @@ def _document(selected, notes, renderer, figures, *, actual=False, centers=(), s
                 expected.append(description)
             if item["direction"]:
                 cells[0].add_paragraph(item["direction"])
-            if len(item["sites"]) > 1 and not column.get("joint"):
+            if structure and len(item["sites"]) > 1 and not column.get("joint"):
                 cells[0].add_paragraph("联合连接，作为完整片段保留")
             if wide:
                 cells[0].add_paragraph(f"出现 {len(item['lines'])} 次 · 原始编号 " + "、".join(item["ids"]))
@@ -234,7 +261,7 @@ def _document(selected, notes, renderer, figures, *, actual=False, centers=(), s
     if position != len(figures) or expected != [tag for tag, _ in figures]:
         raise ValueError("取代基图与原始取值数量或顺序不一致。")
     data = save_checked(doc)
-    _verify_numbers(data, sources, actual)
+    _verify_numbers(data, sources, actual, prose)
     return data, expected, count
 
 

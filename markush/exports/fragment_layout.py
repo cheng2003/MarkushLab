@@ -2,11 +2,14 @@
 from collections import defaultdict
 
 from markush.chemistry import molecule
+from markush.substituents.notation import short_skeletal_name
 
 
 def figure_value(value):
-    """A conditional absence or an atom label is not a free-standing molecule."""
+    """Verified one-centre values are written as text. Joint rings keep their full image."""
     if value["kind"] in ("absent", "atom", "unresolved"):
+        return None
+    if value["kind"] == "fragment" and value.get("text") and not value.get("ring"):
         return None
     return value.get("ring", {}).get("figure", value["value"])
 
@@ -77,7 +80,11 @@ def append_fragments(doc, draw, selection):
                 line("　".join(notes))
             for part in plan["segments"]:
                 tag = f"{stem}/{plan['id']}/{part['site']}"
-                picture(part["value"], tag, part["label"], part["direction"])
+                # This trace shows the actual cutting plan, including both port
+                # positions. Pair the short value with its cut evidence here.
+                name = short_skeletal_name(part["value"])
+                label = part["label"] + ("　" + name if name else "")
+                picture(part["value"], tag, label, part["direction"])
             for row in rows:
                 if row["centers"]:
                     line(row["id"]+" · 原始手性 "+row["centers"])
@@ -92,7 +99,7 @@ def append_fragments(doc, draw, selection):
 def definition_graphics(claims, columns, fragments, *, names=None):
     """Resolve only complete, audited series in one formula. Do not match names across claims."""
     from collections import Counter
-    from markush.substituents.notation import _direction_note, short_divalent_name
+    from markush.substituents.notation import _direction_note
     from markush.substituents.review.joint_values import display_columns
     from markush.revisions.mutations import term_key
     from markush.substituents.review.proof import display_value
@@ -136,7 +143,7 @@ def definition_graphics(claims, columns, fragments, *, names=None):
             structure = figure_value(v)
             if not structure:
                 continue
-            short = display_value(v) or short_divalent_name(structure)
+            short = display_value(v)
             if not (v.get("ring") or short):
                 continue
             extras.append(dict(key=col["key"], group=public(col["group"]), label=col["label"], id=v["id"],

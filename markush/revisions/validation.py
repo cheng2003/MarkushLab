@@ -16,7 +16,7 @@ from markush.claims.text_audit import rendered_digest
 from markush.claims.upper_layering import option_values
 
 VERSION = 6  # Require final hydrogen counts and explicit accounting for unknown products.
-RENDER_VERSION = 5  # Reassess ordered ports against visible claim wording.
+RENDER_VERSION = 6  # Recheck visible skeletal labels and cut-bond figures on older drafts.
 CHECKS = {"inputs", "variables", "reconstruction", "assignments", "fragments", "scope"}
 
 
@@ -34,6 +34,11 @@ def stage1_preview(rules, *, inherit=False):
         from markush.claims.draft_review import audit_draft
 
         draft["local_review"] = audit_draft(rules, draft)
+        from markush.substituents.skeletal import display_terms
+        for group in rules["groups"]:
+            rows = list(group["assignments"].values()) + list(group.get("combinations") or ())
+            if display := display_terms(rows, molecule(group["core"])):
+                draft["structures"][group["name"]]["display_text"] = display
     return draft
 
 

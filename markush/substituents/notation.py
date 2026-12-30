@@ -4,6 +4,7 @@ import re
 from rdkit import Chem
 
 from markush.chemistry import fragment_endpoint_order, is_atom_variable, molecule
+from .skeletal import bridge_label, short_skeletal_name as short_skeletal_name
 
 
 SUBSTITUENT_NAMES = {
@@ -156,7 +157,7 @@ def fragment_sites(smiles):
     return tuple(sorted({int(site) for site in re.findall(r"\[(?:\d+)?\*:(\d+)\]", smiles)}))
 
 
-def fragment_definitions(combinations, fragment_labels=None):
+def fragment_definitions(combinations, fragment_labels=None, *, core=None):
     fragments = {}
     numbered = []
     used = set()
@@ -165,6 +166,8 @@ def fragment_definitions(combinations, fragment_labels=None):
         name = SUBSTITUENT_NAMES.get(re.sub(r"\[\*:\d+\]", "[*]", smiles))
         if not name and len(sites) == 1:
             name = short_substituent_name(smiles)
+        if not name and len(sites) == 2:
+            name = bridge_label(smiles, core)
         if not name or (sites, name) in used or (fragment_labels is not None and smiles in fragment_labels):
             if fragment_labels is None:
                 name = f"片段 A{len(numbered)+1}"

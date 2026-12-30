@@ -32,10 +32,11 @@ from markush.substituents.notation import (
     linked_figure_order,
     fragment_definitions,
     fragment_sites,
-    short_divalent_name,
+    short_skeletal_name,
     short_substituent_name,
 )
 from .review_policy import option_values
+from markush.substituents.skeletal import bridge_label
 
 
 FRAGMENT_REFERENCE = re.compile(r"片段 A[1-9]\d*(?:[、或]片段 A[1-9]\d*)*")
@@ -194,7 +195,7 @@ def unknown_references(group, reference):
 
 def stage1_formula_content(group, fragment_labels):
     combinations = list(dict.fromkeys(tuple(sorted(combo)) for combo in allowed_combinations(group)))
-    fragments, _ = fragment_definitions(combinations, fragment_labels)
+    fragments, _ = fragment_definitions(combinations, fragment_labels, core=molecule(group["core"]))
     directions = {
         part: fragment_endpoint_order(part) for part, (sites, _) in fragments.items() if len(sites) > 2
     }
@@ -275,6 +276,8 @@ def combination_limit_content(combinations, core, layout, fragment_labels, linke
             label = variable_names if len(numbers) == 1 else f"连接{variable_names}的基团"
 
             value = fragment_labels.get(smiles)
+            if not linked and len(numbers) == 2:
+                value = bridge_label(smiles, core) or value
             if value is None and linked and not external:
                 if fragment.GetNumAtoms() == 2 and any(
                     atom.GetAtomicNum() == 1 and not atom.GetIsotope() for atom in fragment.GetAtoms()
@@ -283,7 +286,7 @@ def combination_limit_content(combinations, core, layout, fragment_labels, linke
                 elif (direct := direct_bond_type(fragment)) is not None:
                     value = DIRECT_BONDS[direct]
                 elif len(layout.get(linked[1], ())) == 2:
-                    value = short_divalent_name(smiles)
+                    value = short_skeletal_name(smiles)
             if value is None and len(numbers) == 1:
                 simple = SUBSTITUENT_NAMES.get(re.sub(r"\[\*:\d+\]", "[*]", smiles))
                 value = {"氢": "H", "不存在": "无取代基"}.get(simple, simple) or short_substituent_name(
@@ -333,7 +336,7 @@ def upper_definition_paragraphs(definition, labels, *, site_names=None):
             return "H"
         if not value.strip():
             return "待核对"
-        if short := short_substituent_name(value):
+        if short := short_skeletal_name(value) or short_substituent_name(value):
             text_frags[short] = {"label": short, "smiles": value, "sites": list(fragment_sites(value))}
             return short
         return labels.setdefault(value, f"片段 A{len(labels) + 1}")
@@ -447,7 +450,7 @@ def nested_definition_paragraphs(parent, children, labels):
                 elif not value.strip():
                     name = "待核对"
                 else:
-                    name = labels.setdefault(value, f"片段 A{len(labels) + 1}")
+                    name = short_skeletal_name(value) or labels.setdefault(value, f"片段 A{len(labels) + 1}")
                 terms.append(f"{variable}为{name}")
             paragraphs.append(
                 {"text": f"{index}）{'，'.join(terms)}。", "role": "limit", "fragment_edit": context}
@@ -466,7 +469,7 @@ def _peeled_sub_paragraphs(var_gen, labels, *, lead="在一些实施方案中，
             return "H"
         if simple == "不存在":
             return "不存在"
-        name = short_substituent_name(smi)
+        name = short_skeletal_name(smi) or short_substituent_name(smi)
         if name:
             return name
         return labels.setdefault(smi, f"片段 A{len(labels) + 1}")
@@ -556,7 +559,7 @@ def preferred_l3_sentence(var_gen, preferred_names):
 
 
 def _site_definition_entries(
-    combinations, labels, upper=(), *, site_names=None, site_generalization=None, site_plans=None
+    combinations, labels, upper=(), *, core=None, site_names=None, site_generalization=None, site_plans=None
 ):
     """List each site's observed values as (kind, site_num, paragraph) entries."""
     names = site_names or {}
@@ -576,6 +579,8 @@ def _site_definition_entries(
             term = {"氢": "H", "不存在": "不存在"}.get(simple)
             if term is None and len(positions) == 1:
                 term = short_substituent_name(part)
+            if term is None and len(positions) == 2:
+                term = bridge_label(part, core)
             if term is None:
                 term = labels.setdefault(part, f"片段 A{len(labels) + 1}")
             sites[positions].setdefault(term, set()).add(part)
@@ -595,14 +600,12 @@ def _site_definition_entries(
         )
 
     def text_fragment_map(positions, options, chosen_terms):
-        if len(positions) != 1:
-            return None
         mapped = {}
         for term in chosen_terms:
             if term in {"H", "不存在"} or term.startswith("片段 A"):
                 continue
             smiles_set = options.get(term)
-            if smiles_set:
+            if smiles_set and len(smiles_set) == 1:
                 smiles = next(iter(smiles_set))
                 mapped[term] = {"label": term, "smiles": smiles, "sites": list(positions)}
         return mapped or None
@@ -721,18 +724,16 @@ def _site_definition_entries(
             entries.append(("bridge", None, {"text": f"{lead}{phrase}。", "role": "limit"}))
         elif len(positions) > 1:
             phrase = f"连接{label}的基团选自{alternatives(options)}"
-            phrase += f"（图中波浪线端自左至右依次连接{label}）"
-            entries.append(
-                (
-                    "bridge",
-                    None,
-                    {
-                        "text": f"{lead}{phrase}。",
-                        "role": "limit",
-                        "scope_terms": sorted({part for parts in options.values() for part in parts}),
-                    },
-                )
-            )
+            if any(name.startswith("片段 A") for name in options):
+                phrase += f"（图中波浪线端自左至右依次连接{label}）"
+            para = {
+                "text": f"{lead}{phrase}。",
+                "role": "limit",
+                "scope_terms": sorted({part for parts in options.values() for part in parts}),
+            }
+            if tf := text_fragment_map(positions, options, options):
+                para["text_fragments"] = tf
+            entries.append(("bridge", None, para))
         elif len(options) == 1 and "不存在" in options:
             phrase = f"{label}不存在"
             entries.append(
@@ -757,7 +758,7 @@ def _site_definition_entries(
 
 
 def site_definition_paragraphs(
-    combinations, labels, upper=(), *, site_names=None, site_generalization=None, site_plans=None
+    combinations, labels, upper=(), *, core=None, site_names=None, site_generalization=None, site_plans=None
 ):
     """List each site's observed values, keeping a bridging fragment intact."""
     return [
@@ -766,6 +767,7 @@ def site_definition_paragraphs(
             combinations,
             labels,
             upper,
+            core=core,
             site_names=site_names,
             site_generalization=site_generalization,
             site_plans=site_plans,
@@ -848,7 +850,7 @@ def linked_formula_content(
                 short = (
                     short_substituent_name(value)
                     if len(ports) == 1
-                    else short_divalent_name(value)
+                    else short_skeletal_name(value)
                     if len(ports) == 2
                     else None
                 )
@@ -864,7 +866,7 @@ def linked_formula_content(
             scope_values[site_num][label].add(f"{site}={value}")
 
         valid_ordinary.append(ordinary)
-        ordinary_fragments, _ = fragment_definitions([ordinary], fragment_labels)
+        ordinary_fragments, _ = fragment_definitions([ordinary], fragment_labels, core=core)
         for part in ordinary:
             if not is_atom_variable(part):
                 sites, label = ordinary_fragments[part]
@@ -882,6 +884,7 @@ def linked_formula_content(
             valid_ordinary,
             fragment_labels,
             definitions,
+            core=core,
             site_names=names,
             site_generalization=site_generalization,
             site_plans=site_plans,

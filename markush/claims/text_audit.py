@@ -6,6 +6,7 @@ from itertools import product
 from markush.chemistry import (ATOM_VARIABLE, DIRECT_BONDS, ELEMENT_VALUES, LINKED_R_VALUE, core_site_labels,
                         direct_bond_type, fragment_endpoint_order, labels, linked_r_layout, linked_r_outer_bonds, molecule)
 from markush.chem.term_semantics import absent_site
+from markush.substituents.skeletal import bridge_label
 
 
 CHOICE_INTRO = "其中，各变量满足以下任一组限定。组内各项同时满足。"
@@ -301,6 +302,8 @@ def read_site_terms(paragraphs, core, layout, figures, short_name):
                 occupied = fragment_endpoint_order(value)
                 direction = tuple(map(site, occupied))
             label = "连接" + "、".join(map(site, occupied)) + "的基团"
+            if not link and len(occupied) == 2 and (short := bridge_label(value, core)):
+                return label, short, ()
         if len(occupied) == 1:
             if fragment.GetNumAtoms() == 2 and any(a.GetAtomicNum() == 1 and not a.GetIsotope()
                                                    for a in fragment.GetAtoms()):

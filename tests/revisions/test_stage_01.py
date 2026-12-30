@@ -620,7 +620,7 @@ def test_linked_r_values_are_saved_checked_and_exported_as_whole_combos(project_
     with pytest.raises(ValueError, match="缺少可编辑 ChemDraw 对象"):
         verify_word(response.content, len(exported.inline_shapes))
     paragraphs = [read_claim_paragraph(paragraph) for paragraph in exported.paragraphs]
-    assert any("在一些实施方案中，R3选自亚甲基或-O-。" in p for p in paragraphs)
+    assert any("在一些实施方案中，R3选自CH₂或O。" in p for p in paragraphs)
     assert any("在一些实施方案中，R6选自甲基或乙基。" in p for p in paragraphs)
 
     monkeypatch.setattr(routes, "word_available", lambda: False)

@@ -89,6 +89,24 @@ CHEMDRAW_PROGRAM_IDS = (
 )
 
 
+def _draw_external_bonds(page, nodes, source, cuts):
+    """Change only the rendered boundary, after RDKit has assigned stereo and H."""
+    by_pair = {frozenset((b.get("B"), b.get("E"))): b for b in page.iter("b")}
+    for _, end, start in cuts:
+        atom = source.GetAtomWithIdx(start)
+        bond = source.GetBondBetweenAtoms(start, end)
+        # A direct bond between two ports has no intervening group to project.
+        if not atom.GetAtomicNum() or bond.GetBondType() == Chem.BondType.SINGLE:
+            continue
+        pair = frozenset((nodes[start].get("id"), nodes[end].get("id")))
+        if pair not in by_pair:
+            raise DrawingIntegrityError("ChemDraw 片段缺少外部连接键。")
+        by_pair[pair].set("Order", "1")
+        # NumHydrogens=0 is intentional. Omitting it lets editors infer a
+        # new hydrogen on e.g. a doubly bound nitrogen after projection.
+        nodes[start].set("NumHydrogens", str(atom.GetTotalNumHs()))
+
+
 def cdxml(mol, *, x_sites=0, substituent=False, legend="", anonymous_cuts=False, inline_frame=None):
     """Export an editable drawing with the same variable and connection marks as the draft."""
     depiction = Chem.Mol(mol)
@@ -107,6 +125,10 @@ def cdxml(mol, *, x_sites=0, substituent=False, legend="", anonymous_cuts=False,
     if len(nodes) != depiction.GetNumAtoms():
         raise ValueError("结构无法转换成 ChemDraw 图。")
     atom_nodes = dict(zip(range(len(nodes)), nodes, strict=True))
+    # Named CDXML is the editor's re-importable source download. Only Word
+    # uses anonymous cut points for the visual representation.
+    if substituent and anonymous_cuts:
+        _draw_external_bonds(page, atom_nodes, mol, cuts)
     units = None
     if inline_frame:
         # Use the actual cropped preview positions for the editable drawing.
@@ -311,8 +333,8 @@ def _cut_curve_points(nx, ny, dx, dy, units=None):
     """Build the cut as an open Bézier graphic, without adding atoms or bonds."""
     cx, cy = nx + FRAGMENT_CUT_FRACTION * dx, ny + FRAGMENT_CUT_FRACTION * dy
     if units:
-        # Match the 14-pixel half width of draw_substituent without changing
-        # the bond itself (which may be a wedge or a double bond).
+        # Match the 14-pixel half width of draw_substituent independently
+        # of the stereo marks on the connecting bond.
         length = (dx*dx + dy*dy)**0.5
         if not length:
             raise ValueError("无法绘制长度为零的连接键。")

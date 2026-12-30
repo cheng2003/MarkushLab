@@ -7,6 +7,7 @@ from markush.claims import scope_progress
 from markush.revisions import structure_locks
 from markush.substituents.review.assignment_trace import input_assignment_trace
 from markush.chemistry import molecule, normalize_markush_smiles
+from markush.substituents.skeletal import term_label
 from markush.claims.outline import claim_content
 from markush.linked_r_batch import CHAIN_AI_JOB, linked_r_chain, summarize_applied_chain_cuts
 from markush.revisions.decisions import decision_options, decisions_for
@@ -239,6 +240,11 @@ def install_revisions(api, store, worker, current, assessments, edits):
         if "previous_assignment" in trace:
             trace["previous_assignment"]["revision_id"] = earlier["id"]
             trace["previous_assignment"]["version_distance"] = earlier["depth"]
+        for assignment in [*trace["assignments"], trace.get("previous_assignment", {})]:
+            core = molecule(assignment.get("core"))
+            for term in assignment.get("terms", ()):
+                if term["kind"] == "fragment" and (text := term_label(term["term"], core)):
+                    term["text"] = text
         return {**trace, "revision_id": revision, "batch_id": batch["id"],
                 "decision": next((d for d in decisions if d["line"] == line), None),
                 "decision_actions": actions}

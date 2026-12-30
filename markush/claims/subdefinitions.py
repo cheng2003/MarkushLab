@@ -4,6 +4,7 @@ from collections import defaultdict
 
 from markush.chemistry import core_site_labels, molecule
 from markush.revisions.mutations import term_key
+from markush.substituents.skeletal import short_skeletal_name
 from .upper_layering import canonical, option_values
 
 
@@ -124,7 +125,7 @@ def read_manual_definitions(paragraphs, definitions, core, figures, short_name):
         def resolve(value):
             if value is None:
                 return "H"
-            label = (None if parent else short_name(value)) or figures.get(value)
+            label = short_skeletal_name(value) or (None if parent else short_name(value)) or figures.get(value)
             if not label:
                 raise ValueError(f"{position} 的子变量取值缺少对应片段图。")
             return label

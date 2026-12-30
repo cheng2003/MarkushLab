@@ -1,6 +1,6 @@
 """Shared wording and connection order for a term and its independent source check."""
-from markush.chemistry import fragment_endpoint_order
-from markush.substituents.notation import _direction_note, _linked_figure_order
+from markush.chemistry import LINKED_R_VALUE, fragment_endpoint_order
+from markush.substituents.notation import _direction_note, _linked_figure_order, short_skeletal_name
 
 
 SPECIAL = {"absent": "条件性不存在", "hydrogen": "氢", "single_bond": "单键直连",
@@ -9,6 +9,10 @@ SPECIAL = {"absent": "条件性不存在", "hydrogen": "氢", "single_bond": "�
 
 
 def value_text(term):
+    if term["kind"] == "fragment" and not term.get("ring"):
+        if len(term.get('slots', term.get('sites', ()))) > 1 and LINKED_R_VALUE.fullmatch(term['term']):
+            return None  # An additional external site must keep its own destination.
+        return short_skeletal_name(term["value"])
     if term["kind"] == "atom":
         return term["value"]
     if term["kind"] == "absent":
@@ -25,9 +29,10 @@ def connection_directions(term, labels, layout):
         if prefix in layout:
             extra = [int(slot[1:]) for slot in term["slots"] if slot != prefix]
             names = _linked_figure_order(term["value"], layout[prefix], extra, labels)
-            return order, _direction_note(names)
+            return order, "" if value_text(term) else _direction_note(names)
         if len(order) > 1:
-            return order, _direction_note([labels[n] for n in order])
+            names = [labels[n] for n in order]
+            return order, "" if value_text(term) else _direction_note(names)
         return order, ""
     except (KeyError, ValueError, RuntimeError):
         return [], "连接顺序尚未核实"

@@ -10,13 +10,14 @@ from fastapi import HTTPException
 from markush.chemistry import molecule
 from .chemdraw import EditableFigures
 from markush.claims.definitions import claim_display_parts
-from .figures import add_claim_definition, add_structure_image
+from .figures import add_claim_definition, add_structure_image, fit_header, label_inches
 from .styles import add_word_text, configure_draft_styles, draft_word_variables
 from markush.claims.upper_layering import option_values
 from .manuscript_audit import save_checked
 from markush.substituents.review.proof import verify_columns
 from markush.substituents.review.joint_values import display_columns
 from markush.substituents.review.fragments import selection
+from markush.substituents.notation import short_skeletal_name
 from .fragment_layout import append_definitions, append_fragments, definition_graphics, figure_value
 
 
@@ -111,7 +112,10 @@ def render(view, sections, columns, blocks, *, editable=False):
                     separator = "或" if j == len(values)-1 else "、"
                     p.add_run(separator)
                     lead += separator
-                if value:
+                if short := short_skeletal_name(value):
+                    p.add_run(short)
+                    lead += short
+                elif value:
                     descriptor = f"{tag}/{n}/{j}"
                     picture(value, descriptor, p=p)
                     lead += descriptor
@@ -141,9 +145,10 @@ def render(view, sections, columns, blocks, *, editable=False):
             if value["display"]:
                 add_word_text(p, value["display"], pattern)
                 text += value["display"]
-            if figure_value(value) and not (index and "actual" in sections):
+            structure = figure_value(value)
+            if structure and not (index and "actual" in sections):
                 tag = ("附表 " if index else "") + f"{column['key']}#{value['id']}"
-                picture(figure_value(value), tag, p=p)
+                picture(structure, tag, p=p)
                 text += tag
             elif index and "actual" in sections and not value["display"]:
                 ref = f"见上文第 {i+1} 项"
@@ -250,6 +255,11 @@ def render(view, sections, columns, blocks, *, editable=False):
                         "excluded": "已排除或撤回", "incomplete": "未核完", "unassigned": "未匹配", "unverified": "还原待核对"}
         table = doc.add_table(rows=1, cols=4)
         table.style = "Table Grid"
+        number = max(label_inches("原始行"), max((label_inches(str(r["line"])) for r in view["rows"]), default=0))
+        identifier = max(label_inches("编号"), max((label_inches(r["id"]) for r in view["rows"]), default=0))
+        number, identifier = min(number, 1.0), min(identifier, 1.7)
+        remaining = 6 - number - identifier
+        fit_header(table, (number, identifier, 0.51 * remaining, 0.49 * remaining))
         for cell, title in zip(table.rows[0].cells, ["原始行", "编号", "核对结果", "变量与实际取值序号"]):
             cell.text = title
         for row in view["rows"]:

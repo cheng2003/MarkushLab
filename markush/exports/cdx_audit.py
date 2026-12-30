@@ -54,8 +54,24 @@ def read_fragment(cdx, expected):
         visible.sort()
         if any(b[0]-a[0] < 1e-7 for a,b in zip(visible, visible[1:])):
             raise ValueError("连接端的左右顺序不明确")
-        for (_, i), (port, _, _) in zip(visible, marks, strict=True):
-            actual.GetAtomWithIdx(i).SetAtomMapNum(port)
+        for (_, i), (port, end, start) in zip(visible, marks, strict=True):
+            stub = actual.GetAtomWithIdx(i)
+            stub.SetAtomMapNum(port)
+            source = expected.GetAtomWithIdx(start)
+            if not source.GetAtomicNum():
+                continue  # A bare port-to-port bond is itself the value.
+            bond, = stub.GetBonds()
+            if bond.GetBondType() != Chem.BondType.SINGLE:
+                raise ValueError("外部连接键未按单键绘制")
+            original = expected.GetBondBetweenAtoms(start, end)
+            if original.GetBondType() == Chem.BondType.SINGLE:
+                continue
+            # Verify the object as delivered, before restoring the real order
+            # on this private readback copy for the full stereochemical audit.
+            neighbour = bond.GetOtherAtom(stub)
+            if not neighbour.GetNoImplicit() or neighbour.GetNumExplicitHs() != source.GetTotalNumHs():
+                raise ValueError("外部连接位置的氢数未锁定或与原结构不符")
+            bond.SetBondType(original.GetBondType())
         Chem.SetBondStereoFromDirections(actual)
         if _signature(actual) != _signature(Chem.Mol(expected)):
             raise ValueError("原子、键级、环、立体或端点不符")

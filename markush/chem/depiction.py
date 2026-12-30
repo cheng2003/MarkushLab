@@ -227,9 +227,27 @@ def fragment_endpoint_order(smiles):
     return tuple(site for site, _, _ in attachments)
 
 
+def cut_bond_display(layout, attachments):
+    """Project verified cut bonds on a drawing copy only. Never sanitize this copy."""
+    shown = Chem.Mol(layout)
+    for _, end, index in attachments:
+        atom = shown.GetAtomWithIdx(index)
+        bond = shown.GetBondBetweenAtoms(end, index)
+        if not atom.GetAtomicNum() or bond.GetBondType() == Chem.BondType.SINGLE:
+            continue
+        atom.SetNumExplicitHs(layout.GetAtomWithIdx(index).GetTotalNumHs())
+        atom.SetNoImplicit(True)
+        bond.SetIsAromatic(False)
+        bond.SetBondType(Chem.BondType.SINGLE)
+    return shown
+
+
 def draw_substituent(drawer, mol, *, highlight=None, port_prefix=None):
     """Use cut-bond marks for mapped attachment atoms in the fragment drawing."""
     depiction, attachments = prepare_substituent_depiction(mol)
+    # Numbered cutting tools show the editable source and actual bond orders.
+    if port_prefix is None:
+        depiction = cut_bond_display(depiction, attachments)
     options = drawer.drawOptions()
     options.padding = 0.17
     cuts = {index for _, index, _ in attachments}
@@ -252,8 +270,7 @@ def draw_substituent(drawer, mol, *, highlight=None, port_prefix=None):
     drawer.DrawMolecule(depiction, highlightAtoms=highlight or [])
     black = (0., 0., 0.)
     drawer.SetColour(black)
-    # The cross mark is separate from the original bond, preserving bond order
-    # and any wedge used to describe the fragment's stereochemistry.
+    # The cut mark is separate from the bond and its stereochemical wedge.
     for _, index, attached in attachments:
         end, start = drawer.GetDrawCoords(index), drawer.GetDrawCoords(attached)
         dx, dy = end.x - start.x, end.y - start.y

@@ -69,8 +69,9 @@ def test_linked_ring_names_and_ordinary_site_share_one_limitation_without_relabe
     formula, = [b for b in draft["body"] if b["kind"] == "formula"]
     assert formula["linked_sites"] == ["环A","环B"]
     prose = [b.get("text") for b in draft["body"]]
-    assert "1）环A为-O-，环B为甲基，R4为氟。" in prose
-    assert "2）环A为-NH-，环B为乙基，R4为氯。" in prose
+    assert "1）环A为O，环B为甲基，R4为氟。" in prose
+    assert "2）环A为NH，环B为乙基，R4为氯。" in prose
+    assert draft["text_audit"]["ok"]
     assert rules["groups"][0]["assignments"] == assignments
 
 

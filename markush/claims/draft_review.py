@@ -1,7 +1,7 @@
 """Cross-check emitted draft references without changing the stored rules or export."""
 
 from collections import defaultdict
-from markush.chemistry import LINKED_R_VALUE, atom_variable_count, is_atom_variable
+from markush.chemistry import LINKED_R_VALUE, atom_variable_count, is_atom_variable, molecule
 from markush.substituents.notation import fragment_definitions, fragment_sites
 from .coverage import groups_for_claim
 from .outline import allowed_combinations
@@ -34,6 +34,7 @@ def audit_draft(rules, draft):
         for name in claim["formulas"]:
             group = groups[name]
             ref = draft["structures"][name]
+            core = molecule(group["core"])
             labels = ref.get("site_labels", {})
             number = claim["number"]
             key = rule["id"], name
@@ -115,8 +116,9 @@ def audit_draft(rules, draft):
                 if (figure.startswith("片段 ") or figure in figures) and figures.get(figure) != [term]:
                     note("figure_mismatch", f"{figure} 的图缺失、重复或与取值不一致。", term, site)
                 elif figure not in figures:
-                    if term not in short_names:
-                        short_names[term] = fragment_definitions([(term,)])[0][term][1]
-                    if figure != short_names[term]:
+                    source = (group["core"], term)
+                    if source not in short_names:
+                        short_names[source] = fragment_definitions([(term,)], core=core)[0][term][1]
+                    if figure != short_names[source]:
                         note("text_value", "对照表中的名称与该取值不一致。", term, site)
     return dict(checked=checked, skipped=skipped, count=total, findings=findings)

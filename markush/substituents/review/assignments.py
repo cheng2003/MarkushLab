@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException
 from pydantic import Field, StrictInt
 
 from .assignment_trace import input_assignment_trace
+from markush.chemistry import molecule
 from markush.contracts import DrawingChoice, DrawingPreview, Strict
 from markush.revisions.decisions import decisions_for
 from markush.substituents.drawing.catalog import (_eligible, _formula, catalog, drawing_context, drawing_key,
@@ -16,6 +17,7 @@ from markush.workspace_advice import can_advise
 from markush.agents.design_advice import advise, features, guard
 from .deferred import current_exceptions, deferred_for
 from .handlers import value_text
+from markush.substituents.skeletal import term_label
 
 
 class Target(Strict):
@@ -35,6 +37,7 @@ class Choice(Target):
 
 
 def _choices(group, family, rows, revision, known):
+    core = molecule(group["core"])
     choices = {}
     for option in family["options"]:
         details, signature = [], []
@@ -48,7 +51,8 @@ def _choices(group, family, rows, revision, known):
                 break
             terms = sorted(assignment["terms"], key=lambda t: t["slots"])
             for term in terms:
-                term.update(known=known[term_key(term["term"])], text=value_text(term))
+                term["known"] = known[term_key(term["term"])]
+                term["text"] = term_label(term["term"], core) if term["kind"] == "fragment" else value_text(term)
                 if term["kind"] == "fragment":
                     term["features"] = features(term["value"])
                 if term.get("alignment") != "unique":
