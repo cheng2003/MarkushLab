@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from markush.chemistry import LINKED_R_VALUE, atom_variable_count, is_atom_variable, molecule
+from markush.revisions.mutations import combo_key, term_key
 from markush.substituents.notation import fragment_definitions, fragment_sites
 from .coverage import groups_for_claim
 from .outline import allowed_combinations
@@ -41,14 +42,18 @@ def audit_draft(rules, draft):
             matches = formulas.get(key, [])
             sources = defaultdict(list)
             # A value common to a parent and child does not imply all the same inputs.
-            allowed = {tuple(sorted(c)) for c in allowed_combinations(group)}
+            allowed = {combo_key(c) for c in allowed_combinations(group)}
+            representatives = {}
+            for row in allowed_combinations(group):
+                for part in row:
+                    representatives.setdefault(term_key(part), part)
             included = []
             for identifier, parts in group["assignments"].items():
-                if tuple(sorted(parts)) not in allowed:
+                if combo_key(parts) not in allowed:
                     continue
                 included.append(identifier)
                 for term in dict.fromkeys(parts):
-                    sources[term].append(identifier)
+                    sources[representatives[term_key(term)]].append(identifier)
 
             def note(code, message, term=None, site=None):
                 nonlocal total
@@ -76,7 +81,7 @@ def audit_draft(rules, draft):
                 or matches[0].get("site_labels") != labels
             ):
                 note("diagram_reference", "请对照正文中的图号、母核和位置标记。")
-            values = dict.fromkeys(term for parts in allowed_combinations(group) for term in parts)
+            values = dict.fromkeys(representatives.values())
             if (
                 group.get("attachment")
                 or group.get("sub_definitions")

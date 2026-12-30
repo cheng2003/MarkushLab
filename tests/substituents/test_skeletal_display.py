@@ -216,3 +216,36 @@ def test_identical_fragment_in_different_formulas_has_local_meaning_and_sources(
     assert labels[draft["structures"]["Ring"]["label"]] == "片段 A1"
     (figure,) = draft["fragments"]
     assert figure["input_ids"] == ["a"] and "linked_value" not in figure
+
+
+@pytest.mark.parametrize("with_choices", [False, True])
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("same_extra", [False, True])
+def test_equivalent_spellings_keep_all_local_sources(with_choices, linked, same_extra):
+    from markush.contracts import Revision
+    from markush.revisions.validation import stage1_preview
+
+    fragment = "[*:1]N[*:2]"
+    ring = dict(name="Ring", core="FC([*:1])C([*:2])Cl", assignments={"ring": [fragment]})
+    prefix = "R7=" if linked else ""
+    linear = dict(
+        name="Linear",
+        core="FC[*:7]C([*:3])Cl" if linked else "FC[*:1].ClC([*:3])[*:2]",
+        assignments={
+            "b": [prefix + fragment, "F[*:3]"],
+            "c": [prefix + "N([*:1])[*:2]", "F[*:3]" if same_extra else "Cl[*:3]"],
+        },
+    )
+    rules = Revision(
+        batch_id="demo",
+        stage=1,
+        title="equivalent terms",
+        groups=[linear, ring],
+        write_combination_limits=with_choices,
+    ).model_dump()
+    draft = stage1_preview(rules)
+    assert draft["text_audit"]["ok"] and not draft["local_review"]["count"]
+    (figure,) = draft["fragments"]
+    assert figure["input_ids"] == ["ring"] and "7" not in figure.get("site_labels", {})
+    short = [b["text_fragments"]["NH"] for b in draft["body"] if "NH" in b.get("text_fragments", {})]
+    assert len(short) == 1 and short[0]["input_ids"] == ["b", "c"]

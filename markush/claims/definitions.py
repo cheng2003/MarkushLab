@@ -193,8 +193,22 @@ def unknown_references(group, reference):
     return sorted(sites.difference(reference["sites"]), key=lambda name: (name[0], int(name[1:])))
 
 
+def display_combinations(group):
+    """Use one original spelling per chemical term within this formula only.
+
+    Preserve the assignments for editing. FragmentSources joins all input IDs
+    back to these rows by the same map- and stereo-aware chemical identity.
+    """
+    spellings = {}
+    rows = {}
+    for combo in allowed_combinations(group):
+        row = tuple(sorted(spellings.setdefault(term_key(part), part) for part in combo))
+        rows[row] = None
+    return list(rows)
+
+
 def stage1_formula_content(group, fragment_labels):
-    combinations = list(dict.fromkeys(tuple(sorted(combo)) for combo in allowed_combinations(group)))
+    combinations = display_combinations(group)
     fragments, _ = fragment_definitions(combinations, fragment_labels, core=molecule(group["core"]))
     directions = {
         part: fragment_endpoint_order(part) for part, (sites, _) in fragments.items() if len(sites) > 2

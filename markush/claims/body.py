@@ -21,13 +21,13 @@ from .clauses import ApplicabilityLimit, clause_limits, inherited_restrictions, 
 from .coverage import groups_for_claim
 from .definitions import (
     combination_limit_content,
+    display_combinations,
     linked_formula_content,
     site_definition_paragraphs,
     stage1_formula_content,
     unknown_references,
 )
 from .fragment_sources import FragmentSources, figure_index
-from .outline import allowed_combinations
 from .subdefinitions import read_manual_definitions
 from .text_audit import (
     VACANCY_RULE,
@@ -374,7 +374,7 @@ class _ClaimBody:
                 formula["linked_graph"] = True
             sites = chain_sites(edges) if edges else layout
             formula["linked_sites"] = [site_names.get(int(site[1:]), site) for site in sites]
-            combos = list(dict.fromkeys(tuple(sorted(combo)) for combo in allowed_combinations(group)))
+            combos = display_combinations(group)
             if any(LINKED_R_VALUE.fullmatch(part) for combo in combos for part in combo):
                 definitions = self.definitions_for(group, reference, claim)
                 paragraphs, matches, entries, errors = resolve_hook("linked_formula_content", linked_formula_content)(
