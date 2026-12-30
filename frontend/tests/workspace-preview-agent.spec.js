@@ -189,3 +189,84 @@ test('等待建议时往返保存检查，保留原只读请求且不重复发�
   expect(await head()).toBeNull()
   expect(issues).toEqual([])
 })
+
+test('从原因页试算解决全部问题时直接显示结果，原图仍可查看原因', async ({ page }, info) => {
+  const { head, issues } = await start(page, info, core, two)
+  const hub = page.getByRole('region', { name: '匹配总览' })
+  await button(hub, '查看原因').click()
+  const reasons = page.getByRole('region', { name: '按原因核对' })
+  await expect(reasons).toBeVisible()
+  await agent(page).locator('summary').filter({ hasText: 'X1' }).first().click()
+  await button(agent(page), '试用这张图').click()
+  await expect(page.getByRole('region', { name: '本机试算影响' })).toContainText('仍待核 0 条')
+  await expect(hub).toContainText('自动匹配 2 个')
+  await button(hub, '查看结果').click()
+  await expect(page.getByRole('region', { name: '已确定的拆分' })).toBeVisible()
+  await button(page, '返回原通式').click()
+  await expect(reasons).toBeVisible()
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
+test('构型试算后仍有待选时回到总览，可以继续选择', async ({ page }, info) => {
+  const { head, issues } = await start(page, info, 'FC1[*:8]C(Cl)([C1-C3]Br)N1C', [
+    'F[C@H]1N(C)[C@@](Cl)(CBr)N1C',
+  ])
+  const hub = page.getByRole('region', { name: '匹配总览' })
+  await button(hub, '查看原因').click()
+  await button(page, '对应 2').click()
+  await button(page, '按此构型试算整批').click()
+  await expect(hub).toContainText('待选拆法 1 个')
+  await button(hub, '开始核对').click()
+  await expect(page.getByRole('region', { name: '逐个确认拆分' })).toBeVisible()
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})
+
+// Use real local candidates and simulate only the permission and provider outcomes.
+for (const scenario of ['回复无效', '未比较', '仅修图', '已比较']) {
+  test('自动预览来源与实际结果一致 · ' + scenario, async ({ page }, info) => {
+    await page.route('**/drawing/assist', async (route) => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...(await response.json()), preview_ai: true } })
+    })
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    let calls = 0
+    await page.route('**/drawing/agent', async (route) => {
+      const body = route.request().postDataJSON()
+      expect(body.use_model).toBe(true)
+      calls++
+      const response = await route.fetch({ postData: { ...body, use_model: false } })
+      const report = await response.json()
+      if (scenario === '回复无效') report.warning = 'AI 回复与候选不符，已保留本机核验结果。'
+      report.used_model = scenario === '仅修图' || scenario === '已比较'
+      if (scenario === '已比较') report.groups[0].compared_by_model = true
+      await gate
+      await route.fulfill({ response, json: report })
+    })
+    const started = page.waitForRequest('**/drawing/agent')
+    const { head, issues } =
+      scenario === '仅修图' ? await start(page, info, core, two) : await start(page, info, cut, rows)
+    await started
+    const progress = page.getByRole('status', { name: '整批处理建议' })
+    try {
+      await expect(progress).toBeVisible()
+      expect(await progress.innerText()).not.toContain('AI 协助排序中')
+    } finally {
+      release()
+    }
+    const panel = agent(page)
+    await expect(panel).toBeVisible()
+    if (scenario === '回复无效') await expect(panel).toContainText('AI 回复与候选不符')
+    if (scenario === '仅修图') await expect(panel).toContainText('AI 已评估修图方向')
+    else if (scenario === '已比较') await expect(panel).toContainText('AI 已比较')
+    else await expect(panel).toContainText('当前按本机排序')
+    await expect(panel).not.toContainText('未调用 AI')
+    expect(calls).toBe(1)
+    expect(await head()).toBeNull()
+    expect(issues).toEqual([])
+  })
+}

@@ -543,13 +543,12 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   )
   const provided = React.useContext(GuideAvailable)
   const hasGuide = actor && provided && !network?.blocked
-  const [route, setRoute] = useState(() =>
-    initialRoute && (initialRoute === 'full' || hasGuide)
-      ? initialRoute
-      : hasGuide && (unmatched.length || remaining.size) && !resume
-        ? 'home'
-        : 'full',
-  )
+  const [route, setRoute] = useState(() => {
+    if (!hasGuide || resume || initialRoute === 'full') return 'full'
+    // A successful probe can remove the last issue. Only restore a populated page.
+    if (initialRoute === 'reasons' && unmatched.length) return 'reasons'
+    return initialRoute || unmatched.length || remaining.size ? 'home' : 'full'
+  })
   const retryFromRoute = (core, probe = false, choices = null) => retryCore(core, probe, choices, route)
   const full = route === 'full'
   // Mount the tools on first use. Keep local instructions and comparison state

@@ -72,7 +72,9 @@ sequenceDiagram
 
 ### 已有通式的匹配总览
 
-DrawingResults 持有预览去向、选择、锁定和保存凭据。已有通式新预览中，存在待选或需查原因时默认显示 MatchGuide；纯自动匹配和暂存恢复保留原操作入口，通式连接被阻断时优先检查连接。MatchGuide 与 PreviewAgent 显式区分本机算法与 AI 协助排序徽章，加载期保留占位，不展示批次授权勾选或模型服务商说明。全部工具模式下，批填撤销条置于摘要栏下方避免被底栏遮挡。总览按 previewRows 逐行计数，原因沿用 diagnosisGroups。查看原分子、对照高亮和切换编号只改变展示状态。逐个核对将 DrawingFamily 的作用域限制为单个编号，沿用既有候选键与选择动作。全部工具和总览共用同一份选择及保存影响检查。
+DrawingResults 持有预览去向、选择、锁定和保存凭据。已有通式新预览存在待选或需查原因时，默认显示 MatchGuide。纯自动匹配和暂存恢复保留原操作入口，通式连接被阻断时优先检查连接。DrawingDialog 只把来源页传给对应试算任务。原因清空后显示新总览，返回原通式时恢复原入口。总览按 previewRows 逐行计数，原因沿用 diagnosisGroups。逐个核对将 DrawingFamily 的作用域限制为单个编号，沿用既有候选键与选择动作。全部工具和总览共用选择及保存影响检查。
+
+PreviewAgent 按当前分组的 compared_by_model 和 ai 统计比较、推荐。preview_ai 只表示具备项目许可和调用条件。used_model 表示取得可用回复，失败时不能据此判断请求是否已发出。修图评估和拆法比较分别提示。
 
 ## 归属证据与竞争位置
 

@@ -288,12 +288,7 @@ export function usePreviewAgent({
     return (
       <section className="preview-agent agent-progress" aria-label="整批处理建议" role="status">
         <div>
-          <span className={allowed ? 'agent-badge is-ai' : 'agent-badge is-local'}>
-            {allowed ? 'AI 协助排序中' : '本机算法整理中'}
-          </span>
-          <span>
-            {allowed ? '正在比较已有候选并核验回拼' : '正在本机整理同类拆法和修复方案'}，可继续操作
-          </span>
+          <span>正在整理候选、核验拆法，可继续操作</span>
         </div>
         <button type="button" className="text-button" onClick={() => stop(true)}>
           停止分析
@@ -308,6 +303,8 @@ export function usePreviewAgent({
   const suggested = groups.reduce((sum, g) => sum + (g.recommended ? g.ids.length : 0), 0)
   const ai = groups.reduce((n, g) => n + (g.ai && g.recommended ? g.ids.length : 0), 0)
   const compared = groups.reduce((n, g) => n + (g.compared_by_model ? g.ids.length : 0), 0)
+  // Permission does not prove delivery. An invalid model reply also leaves used_model false.
+  const repairAssessed = report.used_model && (repairs.length > 0 || report.review_needed)
   const skipped = report.uncompared_ids?.filter(untouched).length || 0
   const incomplete = groups.some((g) => g.total > g.options.length)
   if (
@@ -327,7 +324,9 @@ export function usePreviewAgent({
       {!!repairs.length && (
         <>
           <div className="agent-heading">
-            <span className="agent-badge is-local">本机修图候选 · 试算不保存</span>
+            <span className={repairAssessed ? 'agent-badge is-ai' : 'agent-badge is-local'}>
+              {repairAssessed ? 'AI 已评估修图方向 · 本机试算不保存' : '本机修图候选 · 试算不保存'}
+            </span>
             <strong>可先调整通式</strong>
           </div>
           {repairs.map((item) => (
@@ -340,18 +339,21 @@ export function usePreviewAgent({
           ))}
         </>
       )}
-      {unchanged && report.review_needed && !groups.length && (
-        <small>暂未找到能保留原归属的修复图，请查看未匹配原因。原图保持不变。</small>
+      {unchanged && report.review_needed && (
+        <small>
+          {repairAssessed && 'AI 已评估修图方向。'}
+          暂未找到能保留原归属的修复图，请查看未匹配原因。原图保持不变。
+        </small>
       )}
       {!!groups.length && (
         <>
           <div className="agent-top">
             <div>
-              <span className={compared || report.used_model ? 'agent-badge is-ai' : 'agent-badge is-local'}>
+              <span className={compared ? 'agent-badge is-ai' : 'agent-badge is-local'}>
                 {compared
-                  ? 'AI 协助排序 · 切口与回拼由本机核验'
-                  : report.used_model
-                    ? 'AI 已查看 · 当前按本机排序'
+                  ? 'AI 已比较拆法 · 本机核验切口与回拼'
+                  : allowed
+                    ? '当前按本机排序'
                     : '仅本机排序 · 未调用 AI'}
               </span>
               <strong>

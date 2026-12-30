@@ -195,7 +195,7 @@ function Overview({
       )}
       <div className="match-provenance">
         <Info size={15} aria-hidden="true" />
-        本机算法负责匹配、原因诊断与切口生成；若下方出现 AI 标记，仅表示 AI 协助比较已有候选。
+        本机算法负责匹配、原因诊断与切口生成。AI 可协助比较已有拆法或评估修图方向。
       </div>
       {suggestions}
       {!grouped && (
@@ -328,7 +328,7 @@ export default function MatchGuide({
           </button>
         )}
         <span>{summary.expectedHead ? '基于当前稿 · ' : ''}本次预览尚未保存</span>
-        {summary.onEdit && groups.issues.length > 0 && (
+        {home && summary.onEdit && groups.issues.length > 0 && (
           <button type="button" className="text-button" onClick={summary.onEdit}>
             回画布修改
           </button>
