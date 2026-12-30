@@ -277,6 +277,7 @@ export function useDrawingMatch({root,batchId,path,expectedHead,autoAdvice,recor
         if (instruction.trim()) prepareAI('chain')
       }
       setJobId(job.job_id)
+      return job.job_id
     } catch (error) {
       setBusy('')
       if (fromEditor) throw error

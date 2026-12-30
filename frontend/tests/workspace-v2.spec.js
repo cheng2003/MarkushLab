@@ -13,10 +13,11 @@ async function start(page,info,{rows=compounds.complete}={}) {
   return importBatch(page,info,rows)
 }
 
-async function matchExisting(page,formula){
+async function matchExisting(page,formula,openTools=false){
   await button(page,'导入或粘贴通式').click()
   await recognizeFormula(page,formula)
   await button(page,'预览匹配结果').click()
+  if(openTools)await button(page,'全部工具').click()
   await expect(page.locator('.drawing-totals')).toBeVisible()
 }
 
@@ -151,7 +152,7 @@ test('双变量示例的示例通式与批次对应',async({page},info)=>{
 
 test('环内变化 · 保留原位点，按建议补入 X 后重新匹配',async({page},info)=>{
   const {issues,head}=await start(page,info,{rows:compounds.ring})
-  await matchExisting(page,formulas.ring)
+  await matchExisting(page,formulas.ring,true)
   await expect(page.locator('.drawing-totals')).toContainText('暂未匹配 3 条')
   const advice=page.getByLabel('补位预览建议')
   await expect(advice).toContainText('006、007、008')
@@ -226,6 +227,7 @@ test('未试算的画布刷新后可以恢复，恢复不会建稿',async({page}
   await expect(restored.getByTestId('canvas')).toBeVisible({timeout:35000})
   await expect(restored.getByTestId('atom').first()).toBeAttached()
   await button(page,'预览匹配结果').click()
+  await button(page,'全部工具').click()
   await expect(page.locator('.drawing-results')).toBeVisible()
   expect(await head()).toBeNull()
   expect(issues).toEqual([])
@@ -326,7 +328,7 @@ test('全自动预览只在明确采用后写稿',async({page},info)=>{
 
 test('混合异常示例 · 保护切口并比较变量表，撤销重做后跨模式保留锁',async({page},info)=>{
   const {issues,head}=await start(page,info,{rows:compounds.mixed})
-  await matchExisting(page,formulas.ring)
+  await matchExisting(page,formulas.ring,true)
   await expect(page.locator('.drawing-totals')).toContainText('自动匹配 6 条')
   await button(page,'试用 X1 方案').click()
   await expect(page.locator('.drawing-totals')).toContainText('自动匹配 7 条')

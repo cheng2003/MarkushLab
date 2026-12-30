@@ -37,7 +37,10 @@ async function start(p, i, mix = false) {
     book = await res.json()
     await expect(panel.getByLabel('查找完整分子编号')).toBeVisible()
   }
-  await menu(() => click(p, '预览匹配结果'))
+  await menu(async () => {
+    await click(p, '预览匹配结果')
+    await click(p, '全部工具')
+  })
   const opt = (id, n) =>
     cutN(
       book.fragments.find((f) => f.rows.some((r) => r.id === id)),
@@ -105,7 +108,10 @@ async function start(p, i, mix = false) {
   const edit = async () => {
     await nav(p, '通式设计')
     await click(p, '编辑当前通式')
-    await menu(() => click(modal(p, '编辑当前通式'), '预览匹配结果'))
+    await menu(async () => {
+      await click(modal(p, '编辑当前通式'), '预览匹配结果')
+      await click(p, '全部工具')
+    })
     return book
   }
   const position = () => region(p, '批量设置切分位置')

@@ -286,27 +286,37 @@ export function usePreviewAgent({
   if (!show || stopped || !enabled) return null
   if (load)
     return (
-      <div className="agent-progress" role="status">
-        <span>
-          {allowed ? 'AI 正在比较待选方案并核验建议' : '正在本机整理同类拆法和修复方案'}，可继续操作
-        </span>
+      <section className="preview-agent agent-progress" aria-label="整批处理建议" role="status">
+        <div>
+          <span>正在整理候选、核验拆法，可继续操作</span>
+        </div>
         <button type="button" className="text-button" onClick={() => stop(true)}>
           停止分析
         </button>
-      </div>
+      </section>
     )
   if (!report) return null
   const groups = report.groups.filter((g) => g.ids.every(untouched))
+  const held = report.groups.reduce((count, group) => {
+    const pending = group.ids.filter(untouched).length
+    return count + (pending < group.ids.length ? pending : 0)
+  }, 0)
+  const overBudget = report.used_model
+    ? groups.reduce((n, g) => n + (g.model_eligible && !g.compared_by_model ? g.ids.length : 0), 0)
+    : 0
   const repairs = canRepair && unchanged ? report.repairs : []
   const combined = unchanged && groups.length === report.groups.length ? report.combined : null
   const remaining = groups.reduce((sum, g) => sum + g.ids.length, 0)
   const suggested = groups.reduce((sum, g) => sum + (g.recommended ? g.ids.length : 0), 0)
   const ai = groups.reduce((n, g) => n + (g.ai && g.recommended ? g.ids.length : 0), 0)
   const compared = groups.reduce((n, g) => n + (g.compared_by_model ? g.ids.length : 0), 0)
+  // Permission does not prove delivery. An invalid model reply also leaves used_model false.
+  const repairAssessed = report.used_model && (repairs.length > 0 || report.review_needed)
   const skipped = report.uncompared_ids?.filter(untouched).length || 0
   const incomplete = groups.some((g) => g.total > g.options.length)
   if (
     !groups.length &&
+    !held &&
     !repairs.length &&
     (!unchanged || (!report.warning && !skipped && !report.review_needed))
   )
@@ -316,11 +326,17 @@ export function usePreviewAgent({
       className="preview-agent"
       aria-label="整批处理建议"
       data-grouped={groups.length ? 'true' : undefined}
+      data-interactive={groups.length || repairs.length ? 'true' : undefined}
     >
       {report.warning && <p role="status">{report.warning}</p>}
       {!!repairs.length && (
         <>
-          <strong>可先调整通式</strong>
+          <div className="agent-heading">
+            <span className={repairAssessed ? 'agent-badge is-ai' : 'agent-badge is-local'}>
+              {repairAssessed ? 'AI 已评估修图方向 · 本机试算不保存' : '本机修图候选 · 试算不保存'}
+            </span>
+            <strong>可先调整通式</strong>
+          </div>
           {repairs.map((item) => (
             <Repair
               key={item.core}
@@ -331,13 +347,23 @@ export function usePreviewAgent({
           ))}
         </>
       )}
-      {unchanged && report.review_needed && !groups.length && (
-        <small>暂未找到能保留原归属的修复图，请查看未匹配原因。原图保持不变。</small>
+      {unchanged && report.review_needed && (
+        <small>
+          {repairAssessed && 'AI 已评估修图方向。'}
+          暂未找到能保留原归属的修复图，请查看未匹配原因。原图保持不变。
+        </small>
       )}
       {!!groups.length && (
         <>
           <div className="agent-top">
             <div>
+              <span className={compared ? 'agent-badge is-ai' : 'agent-badge is-local'}>
+                {compared
+                  ? 'AI 已比较拆法 · 本机核验切口与回拼'
+                  : allowed
+                    ? '当前按本机排序'
+                    : '仅本机排序 · 未调用 AI'}
+              </span>
               <strong>
                 {remaining} 条可按 {groups.length} 组确认
               </strong>
@@ -385,6 +411,8 @@ export function usePreviewAgent({
           )}
         </>
       )}
+      {!!overBudget && <small>另有 {overBudget} 条超出本轮 AI 比较容量，保留本机排序。</small>}
+      {!!held && <small>同组已有操作，另有 {held} 条请单独核对。</small>}
       {!!skipped && <small>另有 {skipped} 条未完成比较，请在下方核对。</small>}
       {incomplete && <small>部分组仍有其他拆法，可在单条核对时查看。</small>}
     </section>

@@ -323,6 +323,7 @@ test('已有通式 · 文件导入与单变量导出',async({page},info)=>{
   expect(await head()).toBeNull()
   await page.screenshot({path:info.outputPath('proof.png')})
   await button(page,'预览匹配结果').click()
+  await button(page,'全部工具').click()
   const totals=page.locator('.drawing-totals')
   await expect(totals).toContainText('暂未匹配 1 条')
   await expect(totals).toContainText('导入异常 1 条')

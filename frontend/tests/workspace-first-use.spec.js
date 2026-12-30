@@ -100,8 +100,9 @@ async function replace(editor,formula){
   await editor.getByLabel('结构 SMILES',{exact:true}).fill(formula)
   await button(editor,'载入画布').click()
 }
-async function preview(page,editor){
+async function preview(page,editor,openTools=false){
   await button(editor,'预览匹配结果').click()
+  if(openTools)await button(page,'全部工具').click({timeout:60000})
   await button(page,'检查保存影响').click({timeout:60000})
   await expect(confirm(page)).toBeVisible({timeout:60000})
 }
@@ -250,7 +251,7 @@ test('146 条输入增加 R5 后再移除 R2 和 R5，预览两式并核对正�
   await expect(matrix(page)).toBeVisible({timeout:60000})
   editor=await edit(page)
   await replace(editor,hzx.replace('c([*:2])','c'))
-  await preview(page,editor)
+  await preview(page,editor,true)
   await expect(page.locator('.drawing-totals')).toContainText('135 条用新式 · 11 条沿用原式')
   const impact=confirm(page).locator('.drawing-impact')
   await expect(impact).toContainText('1 式变为 2 式')
@@ -292,6 +293,7 @@ test('R3 直连 R5 · 选一次批量位置，确认后直达正文，保留逐�
   const editor=await edit(page)
   await replace(editor,hzx.replace('[*:3]','[*:3][*:5]'))
   await button(editor,'预览匹配结果').click()
+  await button(page,'全部工具').click({timeout:85000})
   const panel=page.getByRole('region',{name:'批量设置切分位置'})
   const ring=panel.getByRole('button',{name:/切在第 1 个环系后/})
   await expect(ring).toBeInViewport({timeout:85000})
@@ -333,6 +335,7 @@ test('批量切分保留人工改选和排除项，部分采用仍进入取代�
   await page.getByLabel('粘贴通式文本',{exact:true}).fill('[*:2][*:1]c1ncccc1')
   await button(page,'识别并预览').click()
   await button(page,'预览匹配结果').click()
+  await button(page,'全部工具').click()
   const panel=page.getByRole('region',{name:'批量设置切分位置'})
   await panel.getByRole('button',{name:/切在第 1 个环系后/}).click()
   const decision=confirm(page)

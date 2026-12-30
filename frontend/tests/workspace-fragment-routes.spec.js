@@ -34,11 +34,12 @@ test('105 条跨页核对完整片段、锁定例外和单号重选', async ({ p
   await recognizeFormula(p, formula)
   const panel = p.getByRole('region', { name: '按完整片段选择' })
   const table = p.locator('.ws-table')
-  const edit = async () => {
+  const edit = async (openTools = true) => {
     await expect(button(p, '编辑当前通式')).toBeEnabled()
     await click(p, '编辑当前通式')
     const request = p.waitForResponse('**/drawing/fragment-choices')
     await click(p.getByRole('dialog', { name: '编辑当前通式' }), '预览匹配结果')
+    if (openTools) await click(p, '全部工具')
     expect((await request).ok()).toBeTruthy()
     await expect(button(panel, '查编号或选变量')).toBeVisible()
     await expect(panel.getByLabel('查找完整分子编号')).toHaveCount(0)
@@ -65,6 +66,7 @@ test('105 条跨页核对完整片段、锁定例外和单号重选', async ({ p
   }
   const first = p.waitForResponse('**/drawing/fragment-choices')
   await click(p, '预览匹配结果')
+  await click(p, '全部工具')
   expect((await first).ok()).toBeTruthy()
   await expect(panel.locator('.fc-filters select, .fc-filters input')).toHaveCount(0)
   await expect(panel.locator('.fc-detail summary')).toHaveCount(1)
@@ -153,7 +155,7 @@ test('105 条跨页核对完整片段、锁定例外和单号重选', async ({ p
   }
   await expect(button(inspect, route)).toBeEnabled()
   await click(inspect, route)
-  await edit()
+  await edit(false)
   await panel.getByLabel('查找完整分子编号').fill('M016')
   await click(panel, '查找')
   await panel.locator('.fc-source summary').click()

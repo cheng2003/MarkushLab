@@ -45,6 +45,7 @@ test('同式分组重画按编号显示原子和锚点，选定后再核对影�
   await button(page, '导入或粘贴通式').click()
   await recognizeFormula(page, core)
   await button(page, '预览匹配结果').click()
+  await button(page, '全部工具').click()
   await expect(page.getByText('编号 A · 沿用原稿切口', { exact: true })).toBeVisible()
   const different = page.locator('.drawing-option').filter({ hasText: '氢 · 无重原子 · 锚点 3' }).first()
   await different.locator('summary').filter({ hasText: '编号 A 与原稿的归属差异' }).click()

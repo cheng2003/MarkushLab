@@ -66,6 +66,7 @@ test('多类拆分首屏、按编号跳转、选择保留及例外恢复',async(
   await button(page,'导入或粘贴通式').click()
   await recognizeFormula(page,'[*:1]c1ccc([*:2])cc1')
   await button(page,'预览匹配结果').click()
+  await button(page,'全部工具').click()
   const picker=page.getByLabel('选择拆分类别')
   await expect(picker.locator('option')).toHaveCount(rows.length)
   await expect(page.locator('details.drawing-family')).toHaveCount(1)

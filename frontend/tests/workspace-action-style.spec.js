@@ -106,6 +106,7 @@ test('鼠标悬停时主操作白字可读，异常提示保留警示色', async
   await expect.soft(preview).toHaveCSS('color', 'rgb(255, 255, 255)', { timeout: 1500 })
   await expect(preview).toHaveCSS('background-color', 'rgb(10, 81, 67)')
   await preview.click()
+  await button(page, '全部工具').click()
   const warning = button(page, '导入异常 1 条')
   await warning.hover()
   await expect(warning).toHaveCSS('color', 'rgb(147, 72, 23)', { timeout: 1500 })

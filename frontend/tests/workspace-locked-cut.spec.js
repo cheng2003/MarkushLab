@@ -14,6 +14,7 @@ test('窄屏复核锁定的 012，按来源定位 001，实际只下载 R1',asyn
   await recognizeFormula(page,'Fc1cc([*:1][*:2])ccc1[*:3]')
   const fragments=page.waitForResponse('**/drawing/fragment-choices')
   await button(page,'预览匹配结果').click()
+  await button(page,'全部工具').click()
   const panel=page.getByRole('region',{name:'按完整片段选择'})
   const first=(await (await fragments).json()).fragments[0]
   const option=first.cuts.find(c=>c.segments[0].atoms.length===1).options_by_id['012'][0]
@@ -29,6 +30,7 @@ test('窄屏复核锁定的 012，按来源定位 001，实际只下载 R1',asyn
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
   await button(page,'编辑当前通式').click()
   await button(page.getByRole('dialog',{name:'编辑当前通式'}),'预览匹配结果').click()
+  await button(page,'全部工具').click()
   await panel.locator('.fc-plan').and(panel.getByRole('button',{name:/R1 2 个原子/})).click()
   await expect(panel.locator('.fc-option')).toContainText('可用 11 条 · 跳过 1 条')
   await panel.locator('.fc-option summary').first().click()
