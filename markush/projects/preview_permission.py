@@ -1,4 +1,4 @@
-"""Durable, revocable project permission for anonymous ranking and coaching."""
+"""Signed-in anonymous ranking and coaching, with explicit legacy allowlist support."""
 
 import json
 import os
@@ -10,6 +10,11 @@ from markush.storage import audit, digest, now
 
 ACTION = "preview.permission"
 ALLOW = "anonymous-v1"
+
+
+def project_controls():
+    """An explicitly configured allowlist keeps its restrictions, even when empty or invalid."""
+    return "MARKUSH_APPROVED_PREVIEWS" in os.environ
 
 
 def _legacy():
@@ -63,6 +68,10 @@ def grant(db, project, batch, user):
     """The caller checks the actor's current membership and batch on the same connection."""
     if user.get("local_preview"):
         return None
+    if not project_controls():
+        # A distinct policy identifier keeps the existing session/job binding mandatory.
+        # No project mutation, manager approval or stale project grant is required.
+        return "workspace-anonymous-v1"
     version, enabled = _state(db, project)
     if not version:
         enabled = [user["id"], project, batch] in _legacy()
@@ -78,8 +87,12 @@ def permission(db, project, user, request, update=None):
         "SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?", (session, user["id"], now())
     ).fetchone():
         raise HTTPException(401, "请重新登录。")
-    version, enabled = _state(db, project)
     available = workspace_advice.can_advise("assignments")
+    if not project_controls():
+        if update is not None:
+            raise HTTPException(409, "当前工作台不使用项目级自动预览设置，请刷新页面。")
+        return dict(mode="automatic" if available else "off", version=0, available=available)
+    version, enabled = _state(db, project)
     if update is not None:
         if not request.headers.get("X-Markush-Preview-Session") or update.expected_version != version:
             raise HTTPException(409, "会话或设置已变化，请重新打开项目设置。")

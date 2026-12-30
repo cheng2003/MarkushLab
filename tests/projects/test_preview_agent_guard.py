@@ -21,6 +21,7 @@ def preview(request):
 
 
 def test_offline_and_bad_grants_cannot_send(preview, monkeypatch):
+    monkeypatch.setenv("MARKUSH_APPROVED_PREVIEWS", "[]")
     client, root, url, body = preview
     monkeypatch.setattr(preview_agent, "request_advice", lambda *a, **k: pytest.fail("unexpected call"))
     assert client.post(url, json=dict(body, use_model=True, consent=True)).status_code == 403

@@ -3,7 +3,26 @@ import { createProject, login } from './fixtures/project.js'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
+test('默认登录项目没有任何预览授权步骤或读写请求', async ({ page }, info) => {
+  const actions = []
+  page.on('request', (request) => {
+    if (request.url().endsWith('/preview-permission')) actions.push(request.method())
+  })
+  await login(page)
+  await createProject(page, info.title)
+  await button(page, '项目管理').click()
+  await expect(button(page, '项目成员')).toBeVisible()
+  await expect(button(page, '自动预览')).toHaveCount(0)
+  await expect(button(page, '为本项目开启')).toHaveCount(0)
+  expect(actions).toEqual([])
+})
+
 test('项目管理只在明确确认后开启匿名预览，版本冲突须重新读取', async ({ page }, info) => {
+  // Keep regression coverage for installations explicitly using the legacy allowlist.
+  await page.route('**/api/login', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...(await response.json()), preview_controls: true } })
+  })
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   await login(page)

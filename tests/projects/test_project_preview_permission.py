@@ -1,4 +1,4 @@
-"""Per-project permission never authorizes another project or a stale login."""
+"""Legacy deployments with explicit allowlists still enforce project and session boundaries."""
 
 import json
 
@@ -15,6 +15,11 @@ from tests.support.workspace_v2 import lab as lab
 PATH = "/preview-permission"
 HEADER = "X-Markush-Preview-Session"
 TABLE = "ID,SMILES\nA,CCOc1cc(F)c(Cl)cc1\nB,CCOc1nc(F)c(Br)cc1\n"
+
+
+@pytest.fixture(autouse=True)
+def legacy_allowlist(monkeypatch):
+    monkeypatch.setenv("MARKUSH_APPROVED_PREVIEWS", "[]")
 
 
 def bind(client):
