@@ -1,8 +1,7 @@
 import { reviewLabel } from './workspaceStatus'
 import {stored,remember} from '../features/claims/writing/writingOptions'
 import React, {useCallback, useEffect, useRef, useState} from 'react'
-import {ArrowRight, CirclePlus, Download, History,
-  Hexagon, UploadCloud} from 'lucide-react'
+import { ArrowRight, CirclePlus, Download, History, Hexagon, UploadCloud, X, ZoomIn } from 'lucide-react'
 import {api, issueName} from '../services/api'
 import template from '../molecules-template.xlsx?url'
 import {Busy, Modal, Mol} from '../components/WorkbenchUi'
@@ -56,10 +55,49 @@ function InputSummary({batch}){
   </span>
 }
 
+const readOnlyImage = { atoms: undefined, ownership: undefined, onEdit: undefined, editLabel: undefined }
+
+/** @typedef {{ line: number, id: string, key: string }} InputStructure */
+/** @param {{ row: InputStructure, onClose: () => void }} props */
+function InputPreview({ row, onClose }) {
+  const dialog = useRef(/** @type {HTMLDialogElement | null} */ (null))
+  useEffect(() => {
+    dialog.current?.showModal()
+  }, [])
+  const title = '原始结构 · ' + (row.id || '缺少编号') + ' · 第 ' + row.line + ' 行'
+  return (
+    <dialog
+      ref={dialog}
+      className="modal wide input-preview"
+      aria-label={title}
+      onClose={onClose}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) event.currentTarget.close()
+      }}
+    >
+      <header>
+        <h2>{title}</h2>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="关闭"
+          onClick={() => dialog.current?.close()}
+        >
+          <X size={20} />
+        </button>
+      </header>
+      <div className="scheme-original">
+        <Mol {...readOnlyImage} smiles={row.key} alt={title} />
+      </div>
+    </dialog>
+  )
+}
+
 function Inputs({batch,navigate,header,line}) {
   const [query,setQuery]=useState(()=>batch.records.find(r=>r.line===line&&r.problems.length)?.id||'')
   const [filter,setFilter]=useState('all')
   const [selected,setSelected]=useState(line)
+  const [preview, setPreview] = useState(/** @type {InputStructure | null} */ (null))
   const seen=new Map()
   const duplicates=new Map()
   for(const row of batch.records){
@@ -94,9 +132,26 @@ function Inputs({batch,navigate,header,line}) {
       <tbody>{rows.map(row=><tr key={row.line}><td>{row.line}</td><td><label>
           <input type="radio" name="representative" disabled={!!row.problems.length} checked={chosen===row}
             onChange={()=>setSelected(row.line)}/> {row.id||'缺少编号'}</label></td>
-        <td><Mol compact smiles={row.key} alt={'输入 '+row.id}/></td>
+                <td>
+                  {row.key ? (
+                    <button
+                      type="button"
+                      className="input-zoom"
+                      aria-haspopup="dialog"
+                      aria-label={'放大原始结构 ' + row.id + ' 第 ' + row.line + ' 行'}
+                      title="点击放大原始结构"
+                      onClick={() => setPreview(row)}
+                    >
+                      <Mol {...readOnlyImage} compact smiles={row.key} alt={'输入 ' + row.id} />
+                      <ZoomIn size={16} />
+                    </button>
+                  ) : (
+                    <Mol {...readOnlyImage} smiles={row.key} alt="结构待确认" />
+                  )}
+                </td>
         {!!checks.length&&<td>{row.problems.concat(row.warnings||[],duplicates.has(row.line)?['与编号 '+duplicates.get(row.line)+' 结构重复']:[]).map(key=>issueName[key]||key).join('，')}</td>}</tr>)}</tbody>
     </table>{!rows.length&&<p className="ws-empty">没有符合条件的编号。</p>}</div>
+      {preview && <InputPreview row={preview} onClose={() => setPreview(null)} />}
   </section>
 }
 

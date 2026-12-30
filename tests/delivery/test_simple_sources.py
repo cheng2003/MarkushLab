@@ -29,8 +29,34 @@ def test_single_formula_short_values_have_the_same_definition_sources(lab, edita
         digest=view["digest"], sections=["definition", "figures"], variables=["0/R1"], editable=editable))
     expected = text_of(manual)
     whole = text_of(client.get(base + "/word?system_only=true&chemdraw=" + str(editable).lower()))
-    for value in ("正文取值图示与来源", "甲基 · 1 次 · 编号 001", "乙基 · 1 次 · 编号 002"):
-        assert expected.count(value) == whole.count(value) == 1
+    for body in (expected, whole):
+        assert "甲基" in body and "乙基" in body
+        assert "正文取值图示与来源" not in body and "共同成环结构图" not in body
+        assert "次 · 编号" not in body
+    assert view["definition_graphics"] == []
+    audit = text_of(client.post(url+"/word", json=dict(
+        digest=view["digest"], sections=["definition", "audit"], variables=["0/R1"], editable=editable)))
+    assert "实际取值索引" in audit
+    for value in ("甲基", "乙基", "001", "002"):
+        assert value in audit
+
+
+def test_repeated_fluorine_is_text_in_default_body_and_traceable_in_audit(lab):
+    client, root, _ = lab
+    ids = [f"M{i:03d}" for i in range(1, 16)]
+    inputs = "ID,SMILES\n" + "".join(f"{key},NC(F)C#N\n" for key in ids)
+    base = save_first(client, root, inputs, "NC([*:1])C#N")
+    url = base + "/workspace/manuscript"
+    view = client.get(url).json()
+    options = dict(digest=view["digest"], variables=["0/R1"], editable=False)
+    manual = client.post(url+"/word", json=dict(options, sections=["definition", "figures"]))
+    for body in (text_of(manual), text_of(client.get(base+"/word?system_only=true"))):
+        assert "氟" in body and "正文取值图示与来源" not in body
+        assert not any(key in body for key in ids)
+    assert view["definition_graphics"] == []
+    assert view["variables"][0]["values"][0]["ids"] == ids
+    audit = text_of(client.post(url+"/word", json=dict(options, sections=["audit"])))
+    assert "氟" in audit and all(key in audit for key in ids)
 
 
 def test_editable_ring_alias_roundtrips_in_label_and_nickname(lab):

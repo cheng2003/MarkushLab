@@ -137,15 +137,14 @@ def definition_graphics(claims, columns, fragments, *, names=None):
 
     linked = {key for item in fragments for key in item["keys"]}
     for col in shown:
-        if col["key"] in linked:
+        # Named values are already in the definition. Their sources remain in the optional audit.
+        if not col.get("joint") or col["key"] in linked:
             continue
         for v in col["values"]:
             structure = figure_value(v)
             if not structure:
                 continue
             short = display_value(v) or short_divalent_name(structure)
-            if not (v.get("ring") or short):
-                continue
             extras.append(dict(key=col["key"], group=public(col["group"]), label=col["label"], id=v["id"],
                                ids=v["ids"], structure=structure, direction=v["direction"], name=short))
     return links, extras
@@ -154,7 +153,7 @@ def definition_graphics(claims, columns, fragments, *, names=None):
 def append_definitions(doc, draw, entries):
     if not entries:
         return []
-    title = "正文取值图示与来源"
+    title = "共同成环结构图"
     doc.add_heading(title, level=1)
     manifest = [(title, ())]
     for item in entries:

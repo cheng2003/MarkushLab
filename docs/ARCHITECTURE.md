@@ -114,6 +114,8 @@ PreviewAgent 按当前分组的 compared_by_model 和 ai 统计比较、推荐�
 
 ## 从已保存稿到 Word
 
+[正文配图](../markush/exports/fragment_layout.py)为预览、所选正文和整稿 Word 提供相同的共同成环图及引用。简单取值的名称由定义段落输出，实际取值和核对附表仍读取已核验的完整列。[输入清单](../frontend/src/app/DesignWorkspace.jsx)在本地弹窗复用原行的结构标识，查看操作不触发选中或保存。
+
 上位意见生成回执、[意见列表](../markush/api/projects.py)与[上位预览](../markush/claims/layering.py)使用同一份 `opinion_token`。已保存概括结果或局部规则时，令牌由意见正文计算。两者均缺失的旧稿从同一数据库快照取得[生效规则和摘要](../markush/claims/generalization_rules.py)，将摘要与正文一并绑定，渲染沿用该快照。下载或重新概括前检查页面令牌，交付或保存前在写事务中复查。缺少令牌时只兼容已有概括结果且未经重新概括的意见。权限、版本和引用仍分别核验。
 
 [文档回读](../markush/exports/manuscript_audit.py)与[嵌入核验](../markush/exports/word_objects.py)共用隐藏标记检查。正文、表格与可编辑对象封装后的段落均应保持可见。

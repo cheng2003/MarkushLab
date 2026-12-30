@@ -219,7 +219,7 @@ export function Paper({desk}){
           {has('actual')&&actual.has(c.key)&&<ActualParagraph column={actual.get(c.key)}/>}</React.Fragment>
       })}
       {!!graphics.length&&<section className="wd-graphics">
-        <h2>正文取值图示与来源</h2>
+        <h2>共同成环结构图</h2>
         {graphics.map(g=><div key={g.key+'#'+g.id}>
           <b>{g.group} · {g.label}{g.name&&' · '+g.name} · {g.ids.length} 次 · 编号 {g.ids.join('、')}</b>
           <Mol compact substituent monochrome smiles={g.structure} alt={g.label+'结构图'}/>

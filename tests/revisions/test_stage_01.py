@@ -887,18 +887,19 @@ def test_csv_bridge_spans_two_r_sites_as_one_fragment(project_client):
     assert "共同成环" in bridge and "完整环图" in bridge
     assert [t.split("编号 ")[-1] for t in body if "共同成环 · 1 次" in t] == ["B-01", "B-02"]
     assert sum("含相邻的两个母核原子及原键" in t for t in body) == 2
-    assert sum("甲氧基 · 1 次 · 编号 B-03" in t for t in body) == 2
+    assert body.count("共同成环结构图") == 1
+    assert not any("甲氧基 · 1 次 · 编号 B-03" in t for t in body)
     assert not any("片段 A" in text for text in body)
     assert all(any(text == f"在一些实施方案中，R{site}选自甲氧基。" for text in body) for site in (1, 2))
-    assert len(exported.inline_shapes) == 5
+    assert len(exported.inline_shapes) == 3
     assert all(shape.width.inches < 1.5 for shape in exported.inline_shapes if shape._inline.docPr.get("descr"))
     from tests.support.feedback_followup import read_joint_object
     from rdkit import Chem
     editable = client.get(f"{project}/revisions/{revision}/word?chemdraw=true")
     assert editable.status_code == 200
-    verify_word(editable.content, 5)
+    verify_word(editable.content, 3)
     with ZipFile(io.BytesIO(editable.content)) as package:
-        for n, chain in enumerate(("OCO", "OCCO"), 4):
+        for n, chain in enumerate(("OCO", "OCCO"), 2):
             ring = read_joint_object(package.read(f"word/embeddings/oleObject{n}.bin"),
                                      {"figure": "C1"+chain+"C(=[*:1])C1=[*:2]"})
             assert ring.GetRingInfo().NumRings() == 1

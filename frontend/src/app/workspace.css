@@ -275,6 +275,17 @@
 .input-find .ws-pill[aria-pressed=true] {background:#e1f4e9;border-color:#118267;color:#005842}
 .v2-inputs .input-find {margin:10px 0}
 .v2-inputs .v2-scroll {max-height:calc(100dvh - 314px)}
+.input-zoom {display:block;position:relative;width:min(280px,100%);min-width:144px;padding:0;border:0;border-radius:6px;cursor:zoom-in;background:white;color:var(--brand)}
+.input-zoom>svg {position:absolute;right:6px;top:6px}
+.input-zoom:hover {outline:1px solid var(--brand)}
+.v2-inputs .mol.compact {width:100%;height:100px}
+.v2-inputs .empty-mol {width:min(280px,100%);min-height:65px;height:65px}
+.v2-inputs th {z-index:1}
+.v2-inputs .input-preview {width:min(960px,calc(100vw - 32px));border:0;padding:0;color:inherit}
+.input-preview::backdrop {background:#102a31a1}
+.input-preview h2 {overflow-wrap:anywhere}
+.input-preview .icon-button {flex:none}
+body:has(.input-preview[open]) {overflow:hidden}
 .v2-inputs tbody .button.secondary {color:#186455;border-color:transparent;background:transparent;text-decoration:underline;text-underline-offset:3px}
 .v2-inputs tbody .button.secondary:hover:not(:disabled) {background:#e3f4ea}
 .wd-side .input-find input[type=search] {min-width:120px;flex:1}
