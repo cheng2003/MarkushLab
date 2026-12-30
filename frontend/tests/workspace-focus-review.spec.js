@@ -15,6 +15,7 @@ test('首次核对大批次先列少量异常，全表、搜索与手选位置�
   await click('导入或粘贴通式')
   await recognizeFormula(page, formulas.single)
   await click('预览匹配结果')
+  await click('全部工具')
   await expect(page.locator('.drawing-totals').first()).toBeVisible()
   const create = page.getByRole('button', { name: /^批量提取取代基并建稿/ })
   if (!(await create.isVisible())) await click('检查保存影响')

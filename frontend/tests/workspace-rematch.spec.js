@@ -48,6 +48,7 @@ test('主画布建议需要本次授权，默认本机试算，重载不会重�
   const {issues,head}=await beginProvided(page,info,'ID,SMILES\nA,N#Cc1cc(Cl)cc(CO)c1\nB,N#Cc1cc(Cl)cc(CN)c1\n')
   await recognizeFormula(page,'N#Cc1cc(Cl)cc([*:17][*:26][*:32])c1')
   await button(page,'预览匹配结果').click()
+  await button(page,'全部工具').click()
   await button(page,'拆分设置').click()
   await expect(permission(page)).not.toBeChecked()
   expect(calls).toEqual([])

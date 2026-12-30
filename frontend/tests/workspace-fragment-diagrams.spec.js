@@ -26,6 +26,7 @@ async function open(page,info,core,values,auto=false){
   await recognizeFormula(page,core)
   const loaded=page.waitForResponse(r=>r.url().endsWith('/drawing/fragment-choices'),{timeout:60000})
   await btn(page,'预览匹配结果').click()
+  if(!auto)await btn(page,'全部工具').click()
   const panel=panelOf(page)
   if(auto)await btn(panel,'按完整片段选择').click()
   const response=await loaded
@@ -372,6 +373,7 @@ for(const redo of [false,true])test('覆盖暂存可看清同键的不同归属 
   await expect(panel).toHaveCount(0)
   await page.locator('.ws-continue summary').click()
   await btn(page,'恢复上次通式和候选').click()
+  await btn(page,'全部工具').click()
   await expect(panel.locator('.fc-whole img')).toBeVisible()
   await keep(b)
   const dialog=page.getByRole('dialog',{name:'覆盖已有暂存？'})
@@ -437,6 +439,7 @@ test('同一浏览器和通式替换清单，原位置不明时保留图和人�
   await btn(page,'导入或粘贴通式').click()
   await recognizeFormula(page,'F[*:1][*:2]')
   await btn(page,'预览匹配结果').click()
+  await btn(page,'全部工具').click()
   await expect(panel.locator('.fc-thumb img')).toHaveCount(2)
   await panel.locator('.fc-thumb>button').filter({hasText:'待核对'}).click()
   const image=panel.locator('.fc-whole img')

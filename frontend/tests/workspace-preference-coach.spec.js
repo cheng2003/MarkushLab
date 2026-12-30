@@ -16,6 +16,7 @@ test('两次单独调整后本机归纳，保留暂缓和手选，记忆仅本�
   const { head, issues } = await beginProvided(page, info, csv)
   await recognizeFormula(page, 'Fc1cc([*:1][*:2])ccc1[*:3]')
   await button(page, '预览匹配结果').click()
+  await button(page, '全部工具').click()
   const dialog = page.getByRole('dialog', { name: '匹配结果预览' })
   const summary = dialog.locator('.drawing-totals')
   const single = dialog.getByRole('region', { name: '单独调整分子' })

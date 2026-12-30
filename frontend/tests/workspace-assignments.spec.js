@@ -109,6 +109,7 @@ test('已有通式能按两端连接建议链长并保留零个亚甲基',async(
   await input(page,'粘贴通式文本').fill('[*:1]Oc1ccc(CN)cc1')
   await button(page,'识别并预览').click()
   await button(page,'预览匹配结果').click()
+  await button(page,'全部工具').click()
   await page.getByText('查看逐条链长').click()
   await expect(page.getByLabel('补位预览建议')).toContainText('C · n = 0（两端直接连接）')
   await page.screenshot({path:info.outputPath('length.png')})

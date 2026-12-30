@@ -37,6 +37,7 @@ test('八条同批从六条唯一还原补入 X，保留待确认编号并完成
   const {issues,head}=await begin(page,info,'ID,SMILES\n'+inputs.map((s,i)=>'D'+(i+1)+','+s).join('\n')+'\n')
   await supply(page,'[*:1]Oc1cc(F)ccc1')
   await button(page,'预览匹配结果').click()
+  await button(page,'全部工具').click()
   await expect(page.locator('.drawing-totals')).toContainText('自动匹配 6 条')
   await expect(page.locator('.drawing-totals')).toContainText('暂未匹配 1 条')
   await expect(page.getByText(/可新增 D8/)).toContainText('D7')

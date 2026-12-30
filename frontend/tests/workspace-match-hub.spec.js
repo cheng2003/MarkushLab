@@ -26,6 +26,7 @@ test('剩下的编号需联选时从部分稿检查回到片段，保留已经�
   await recognizeFormula(page, 'FC([*:1][*:2])C([*:3][*:4])N')
   await button(page, '预览匹配结果').click()
   const panel = page.getByRole('region', { name: '按完整片段选择' })
+  await button(page.getByRole('region', { name: '匹配总览' }), '按片段批量处理').click()
   for (const name of [/R1 2 个原子/, /R3 1 个原子/]) {
     await panel.locator('.fc-plan').and(button(panel, name)).click()
     await button(panel, /^(应用|选择)此切口/).click()
@@ -85,10 +86,13 @@ test('只有未匹配时总览直接指向原因，可按编号切换且不提�
     page,
     info,
     'ID,SMILES\np2,IC1CCC(Cl)CC1\np4,BrC1CCC(Cl)CC1',
-    true,
+    false,
   )
   await expect(hub).toContainText('未匹配 2 个')
-  await expect(button(page, '检查保存影响')).toHaveCount(0)
+  await expect(hub).toContainText('原分子中找不到通式要求的完整固定结构')
+  await expect(hub).toContainText('本机算法负责匹配、原因诊断与切口生成')
+  await expect(button(hub, '检查保存影响')).toHaveCount(0)
+  await expect(button(page, '回画布修改')).toBeVisible()
   await button(hub, '核对原因').click()
   await page.getByLabel('选择对照分子').selectOption('1')
   await expect(page.getByAltText('待核对原分子 p4')).toBeVisible()

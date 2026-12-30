@@ -114,7 +114,7 @@ function RematchNotice({previous,remaining,protectedIds,taught}) {
   </details>
 }
 
-export function DrawingResults({root,previous,trial, onEdit, records, formulas=[], path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, retryNetwork, scratch, saveProgress, progress, actor}) {
+export function DrawingResults({root,previous,trial, onEdit, records, formulas=[], path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, retryNetwork, scratch, saveProgress, progress, actor, initialRoute=null}) {
   const firstDraft=!!actor&&!expectedHead
   const {jobId, result} = trial
   const network=result.network
@@ -544,8 +544,13 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const provided = React.useContext(GuideAvailable)
   const hasGuide = actor && provided && !network?.blocked
   const [route, setRoute] = useState(() =>
-    hasGuide && unmatched.length && remaining.size && !resume ? 'home' : 'full',
+    initialRoute && (initialRoute === 'full' || hasGuide)
+      ? initialRoute
+      : hasGuide && (unmatched.length || remaining.size) && !resume
+        ? 'home'
+        : 'full',
   )
+  const retryFromRoute = (core, probe = false, choices = null) => retryCore(core, probe, choices, route)
   const full = route === 'full'
   // Mount the tools on first use. Keep local instructions and comparison state
   // when navigating back, still keyed to the original trial and selection.
@@ -587,7 +592,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
             }
           : null
       }
-      onProbe={allowProbe ? (core) => retryCore(core, true) : null}
+      onProbe={allowProbe ? (core) => retryFromRoute(core, true) : null}
       records={byId}
       summary={reportSummary || null}
       items={unmatched}
@@ -602,7 +607,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     context: { ...context, book: fragments.book, rings: result.rings },
     unchanged: pristineAdvice,
     untouched: canSuggest,
-    retryCore,
+    retryCore: retryFromRoute,
     enabled:
       !!actor &&
       !resume &&
@@ -628,7 +633,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
   const guide = !full && (
     <MapCache.Provider value={mapCache}>
       <MatchGuide
-        {...{ route, go, rows, familyProps, result, pendingList, expectedHead, count, canCheck }}
+        {...{ route, go, rows, familyProps, result, pendingList, expectedHead, count, canCheck, onEdit }}
         suggestions={agentPanel}
         onLinked={openLinked}
         retained={reportSummary?.retained}
@@ -721,6 +726,14 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
         </div>
       </div>
+      {!!learned.size && (
+        <div className="form-strip learned-banner" role="status">
+          <strong>按规则已填 {selection.learned_ids?.length || 0} 条</strong>
+          <button type="button" className="text-button" onClick={undoLesson}>
+            撤销批填，保留手选
+          </button>
+        </div>
+      )}
       {unchanged&&!lock&&!repeatedGroups&&<BatchReview review={reviewGroups}/>}
       {lookup&&auto.length>0&&<AutomaticMatches rings={result.rings} variants={result.stereo_rings} previous={owners} labels={result.site_labels} assignments={result.auto} records={byId} ids={auto}
         excluded={excluded} undo={undo} onExclude={exclude}/>}
@@ -736,10 +749,6 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         focus={value=>{setNetworkFocus(value);if(value!=null)setFormulaOpen(true)}}
         enabled={unchanged&&trial.report?.network_ai} failed={!auto.length&&!families.length}
         path={path} jobId={jobId} expectedHead={expectedHead} retry={unchanged&&retryNetwork}/>}
-      {!!learned.size&&<div className="form-strip" role="status">
-        <strong>按规则已填 {selection.learned_ids?.length||0} 条</strong>
-        <button type="button" className="text-button" onClick={undoLesson}>撤销批填，保留手选</button>
-      </div>}
       {!lock&&(canLearn||canBatch||sharedCount>0)&&candidates.length>0&&<section className="drawing-review" aria-label="选择本轮示范">
         <p>单独调整两条后可自动试算。勾选只用于本轮自定义分析。</p>
         <div className="drawing-checks">{candidates.map(([id])=><label key={id}>
@@ -784,7 +793,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         <Mol smiles={item.core} xSites={item.x_sites} monochrome alt={'局部调整 '+item.turn}/>
         <p>{item.reason}</p>
         <p>可新增 {item.recovered_ids.join('、')}，预计匹配 {item.after} / {records.length}。{item.remaining.length>0&&<>仍待处理 {item.remaining.join("、")}。</>}</p>
-        <button className="button secondary small" type="button" onClick={()=>retryCore(item.core,true,item.atom_choices)}>试用 {item.label} 方案</button>
+        <button className="button secondary small" type="button" onClick={()=>retryFromRoute(item.core,true,item.atom_choices)}>试用 {item.label} 方案</button>
       </section>)}
       {missing&&<section className="drawing-review" aria-label="补位预览建议">
         <div className="drawing-sample">
@@ -801,7 +810,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
             <p>{missing.kind==='length'?'原有变量取值保持不变。':missing.kind==='atom' ? missing.label+' 可取 '+missing.atom_choices[missing.label].join(' 或 ')+'。'
               :auto.length>0&&<>原已还原的 {auto.length} 条在 {missing.label} 填氢（H）。</>}
               新增位点可能扩大权利要求覆盖范围，请复核组合限制。</p>
-            <button className="button secondary small" type="button" onClick={()=>retryCore(missing.core,true,missing.atom_choices)}>补入 {missing.label} 重新预览</button>
+            <button className="button secondary small" type="button" onClick={()=>retryFromRoute(missing.core,true,missing.atom_choices)}>补入 {missing.label} 重新预览</button>
           </div>
         </div>
       </section>}
@@ -811,7 +820,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           <div>
             <strong>有 {ids.length} 条输入标明了此构型</strong>
             <p>{ids.slice(0,6).join('、')}{ids.length>6?' 等':''}。当前通式未明确该构型，其他构型需另行核对。</p>
-            <button className="button secondary small" type="button" onClick={()=>retryCore(core)}>按此构型重新预览</button>
+            <button className="button secondary small" type="button" onClick={()=>retryFromRoute(core)}>按此构型重新预览</button>
           </div>
         </div>
       </div>)}

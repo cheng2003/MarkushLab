@@ -11,6 +11,7 @@ for (const [label, extra, reason] of [
     const { issues, head } = await beginProvided(page, info, csv)
     await recognizeFormula(page, 'COc1ncc([*:5])cc1')
     await page.getByRole('button', { name: '预览匹配结果', exact: true }).click()
+    await page.getByRole('button', { name: '全部工具', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '匹配结果预览' })
     const report = dialog.locator('details[aria-label="本机分组核对"]')
     await report.locator('summary').first().click()

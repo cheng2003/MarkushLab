@@ -22,7 +22,7 @@ export const GuideAvailable = React.createContext(false)
  * @typedef {import('./drawingTypes').Family} Family
  * @typedef {{families:Family[],pending:import('./diagnosisGroups').Pending[],equivalent_path_ids?:string[],core:string,x_sites?:number,auto:Record<string,string[]>,stereo_rings?:object}} Result
  * @typedef {Omit<React.ComponentProps<typeof DrawingFamily>, 'family'|'index'|'compact'|'singleOnly'|'initialSample'|'initiallyOpen'>} Controls
- * @typedef {{go:(route:string)=>void, result:Result, expectedHead?:string|null, retained?:number, canCheck:boolean,onCheck:()=>void,onLinked:()=>void,suggestions?:React.ReactNode}} Summary
+ * @typedef {{go:(route:string)=>void, result:Result, expectedHead?:string|null, retained?:number, canCheck:boolean,onCheck:()=>void,onLinked:()=>void,onEdit?:(()=>void)|undefined,suggestions?:React.ReactNode}} Summary
  * @typedef {Record<'automatic'|'pending'|'selected'|'issues'|'other',Row[]>} Groups
  * @typedef {[Row[],string,typeof Info,string,string,string,string]} Bucket
  * @typedef {[string,string,string,()=>void]} Action
@@ -64,10 +64,11 @@ function Overview({
   retained = 0,
 }) {
   const { automatic, pending, selected, issues, other } = groups
-  const hint = /** @type {{'data-grouped'?:string}|undefined} */ (
+  const hint = /** @type {{'data-grouped'?:string,'data-interactive'?:string}|undefined} */ (
     React.isValidElement(suggestions) ? suggestions.props : undefined
   )
   const grouped = hint?.['data-grouped'] === 'true'
+  const interactiveSuggestion = hint?.['data-interactive'] === 'true'
   const reasons = diagnosisGroups(result.pending.filter((item) => item.code !== 'invalid_input'))
   const missed = issues.every((row) => row.code === 'unmatched')
   const linked = other.filter((row) => row.code === 'linked').length
@@ -99,9 +100,9 @@ function Overview({
       reasons.length === 1 && reasons[0].key === 'fixed_part'
         ? '原分子中找不到通式要求的完整固定结构'
         : reasons
-            .map((r) => r.title)
-            .slice(0, 2)
-            .join('、') + (reasons.length > 2 ? '等' : ''),
+            .slice(0, 3)
+            .map((r) => r.title + ' ' + r.items.length + ' 个')
+            .join('、') + (reasons.length > 3 ? ' 等' : ''),
       '查看原因',
       'reasons',
       '#c65a53',
@@ -165,10 +166,17 @@ function Overview({
                 </strong>
                 <p>{description}</p>
               </div>
-              <button type="button" className="text-button" onClick={() => go(target)}>
-                {action}
-                <ChevronRight size={15} aria-hidden="true" />
-              </button>
+              <div className="match-bucket-actions">
+                {target === 'choose' && items.length > 1 && (
+                  <button type="button" className="text-button" onClick={onLinked}>
+                    按片段批量处理
+                  </button>
+                )}
+                <button type="button" className="text-button" onClick={() => go(target)}>
+                  {action}
+                  <ChevronRight size={15} aria-hidden="true" />
+                </button>
+              </div>
             </div>
           ))}
         </div>
@@ -185,6 +193,10 @@ function Overview({
           整稿结果请在保存前核对。
         </div>
       )}
+      <div className="match-provenance">
+        <Info size={15} aria-hidden="true" />
+        本机算法负责匹配、原因诊断与切口生成；若下方出现 AI 标记，仅表示 AI 协助比较已有候选。
+      </div>
       {suggestions}
       {!grouped && (
         <div className="match-next">
@@ -192,14 +204,16 @@ function Overview({
             <strong>{next[0]}</strong>
             <p>{next[1]}</p>
           </div>
-          <button
-            type="button"
-            className={suggestions ? 'button secondary' : 'button primary'}
-            onClick={next[3]}
-          >
-            {next[2]}
-            <ArrowRight size={17} aria-hidden="true" />
-          </button>
+          <div className="match-next-actions">
+            <button
+              type="button"
+              className={interactiveSuggestion ? 'button secondary' : 'button primary'}
+              onClick={next[3]}
+            >
+              {next[2]}
+              <ArrowRight size={17} aria-hidden="true" />
+            </button>
+          </div>
         </div>
       )}
     </section>
@@ -314,6 +328,11 @@ export default function MatchGuide({
           </button>
         )}
         <span>{summary.expectedHead ? '基于当前稿 · ' : ''}本次预览尚未保存</span>
+        {summary.onEdit && groups.issues.length > 0 && (
+          <button type="button" className="text-button" onClick={summary.onEdit}>
+            回画布修改
+          </button>
+        )}
         <button type="button" className="text-button" onClick={() => go('full')}>
           <SlidersHorizontal size={15} aria-hidden="true" />
           全部工具

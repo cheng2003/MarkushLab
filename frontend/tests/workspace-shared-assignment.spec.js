@@ -76,6 +76,7 @@ test('归属未核完在预览与保存后仍保留待分配状态',async({page}
   await button(page,'导入或粘贴通式').click()
   await recognizeFormula(page,'NC([*:1])([*:2])C([*:3])([*:4])C([*:5])([*:6])C([*:7])([*:8])COCC([*:9])C#N')
   await button(page,'预览匹配结果').click()
+  await button(page,'全部工具').click()
   await expect(page.locator('.drawing-totals').first()).toContainText('归属未核完 1')
   const create=page.getByRole('button',{name:/^批量提取取代基并建稿/})
   if(!await create.isVisible())await button(page,'检查保存影响').click()

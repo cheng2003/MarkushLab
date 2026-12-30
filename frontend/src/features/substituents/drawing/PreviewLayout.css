@@ -2,10 +2,10 @@
 .modal.wide:has(.preview-tasks) {
   width:min(100%,1536px);
   max-height:calc(100dvh - 32px);
-  scroll-padding-block:56px 78px;
+  scroll-padding-block:56px 96px;
 }
 .batch-drawing:has(.preview-tasks) {gap:6px;padding:8px 14px 0}
-.preview-tasks.drawing-results {gap:6px;padding-top:5px}
+.preview-tasks.drawing-results {gap:6px;padding-top:5px;padding-bottom:18px}
 .preview-tasks .drawing-overview:has(.drawing-core[hidden]) {display:block}
 .preview-tasks .drawing-overview>div:last-child {display:flex;align-items:center;flex-wrap:wrap;gap:5px 18px}
 .preview-tasks .drawing-overview>div:last-child>details[open] {flex-basis:100%}

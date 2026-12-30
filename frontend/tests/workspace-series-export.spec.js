@@ -55,6 +55,7 @@ for(const reverse of [false,true])for(const mixed of [false,true]){
     const choices=page.waitForResponse(r=>r.url().endsWith('/drawing/fragment-choices'),{timeout:150000})
     start=Date.now()
     await button(page,'预览匹配结果').click()
+    await button(page,'全部工具').click()
     const panel=page.getByRole('region',{name:'按完整片段选择'})
     await expect(panel.locator('.fc-whole img')).toBeVisible({timeout:150000})
     const book=await (await choices).json()

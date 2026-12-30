@@ -55,6 +55,7 @@ test('导入通式取消选位回识别结果，保留输入和偏好，不提�
 test('预览中回画布，选位提交遭拒后取消仍能编辑并回到原预览', async ({ page }, info) => {
   const { head, posts, issues } = await start(page, info)
   await btn(page, '预览匹配结果').click()
+  await btn(page, '全部工具').click()
   const preview = dialog(page, '匹配结果预览')
   await expect(preview.locator('.drawing-totals')).toBeVisible()
   const text = await preview.locator('.drawing-totals').textContent()
@@ -94,6 +95,7 @@ test('画布选位遇到重做保护可返回原选位，再确认只匹配一�
   const { head, issues } = await beginProvided(page, info, ['ID,SMILES', ...rows].join('\n'))
   await recognizeFormula(page, 'Fc1cc([*:1][*:2])ccc1[*:3]')
   await btn(page, '预览匹配结果').click()
+  await btn(page, '全部工具').click()
   const preview = dialog(page, '匹配结果预览')
   const panel = preview.getByRole('region', { name: '按完整片段选择' })
   await panel
@@ -228,6 +230,7 @@ test('画布选位提交失败后固定原位重试不沿用授权，重新勾�
   )
   await recognizeFormula(page, 'N#Cc1cc(Cl)cc([*:17][*:26][*:32])c1')
   await btn(page, '预览匹配结果').click()
+  await btn(page, '全部工具').click()
   await btn(page, '拆分设置').click()
   const permission = page.getByLabel(/本机无法判定时允许/)
   await page.getByLabel('拆分要求（选填）').fill('靠近母核只留一小段，第二段不占原子')

@@ -11,6 +11,7 @@ async function preview(page, info) {
   const project = await beginProvided(page, info, csv)
   await recognizeFormula(page, 'Fc1cc([*:1][*:2])ccc1[*:3]')
   await button(page, '预览匹配结果').click()
+  await button(page, '全部工具').click()
   const dialog = page.getByRole('dialog', { name: '匹配结果预览' })
   const lesson = dialog.locator('.drawing-lesson')
   await expect(lesson).toBeVisible()
@@ -167,6 +168,7 @@ test('已保存并锁定的 012 不进入推荐或影响名单，仍可返回原
   await button(page, '编辑当前通式').click()
   const next = page.waitForResponse('**/drawing/guide')
   await button(page.getByRole('dialog', { name: '编辑当前通式' }), '预览匹配结果').click()
+  await button(page, '全部工具').click()
   const response = await next
   expect(response.request().postDataJSON().example_ids).toEqual([])
   const { question } = await response.json()

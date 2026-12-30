@@ -15,6 +15,7 @@ test('本图排除与其他未覆盖编号分开，不能将未匹配误作人�
   await button(page,'导入或粘贴通式').click()
   await recognizeFormula(page,formulas.single)
   await button(page,'预览匹配结果').click()
+  await button(page,'全部工具').click()
   await button(page,'按编号查看').click()
   const list=page.getByRole('region',{name:'按编号查询匹配结果'})
   await list.getByRole('searchbox').fill('002')

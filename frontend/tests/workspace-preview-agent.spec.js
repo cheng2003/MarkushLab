@@ -36,6 +36,7 @@ test('预览后自动对照多组，填入和撤销只改变本次预览', async
   const { issues, head } = await start(page, info, cut, rows)
   const panel = agent(page)
   await expect(panel).toContainText(/可按 [2-9] 组确认/)
+  await expect(panel).toContainText('仅本机排序 · 未调用 AI')
   expect(requests).toHaveLength(1)
   expect(requests[0]).toMatchObject({ use_model: false, consent: false })
   await panel.getByText('对照各组拆法').click()
@@ -64,6 +65,7 @@ test('预览后自动对照多组，填入和撤销只改变本次预览', async
 test('变更环内原子前显示整批影响，试图后可返回原通式', async ({ page }, info) => {
   const { head, issues } = await start(page, info, core, two)
   const area = agent(page)
+  await expect(area).toContainText('本机修图候选 · 试算不保存')
   await area.locator('summary').filter({ hasText: 'X1' }).first().click()
   await expect(area).toContainText('原匹配丢失 0 条')
   await expect(area).toContainText('试算图 · 自动 2 条')

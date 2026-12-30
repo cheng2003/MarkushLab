@@ -55,6 +55,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
   const [release,setRelease] = useState(null)
   const [busy,setBusy] = useState('')
   const [error,setError] = useState('')
+  const [restoreRoute,setRestoreRoute] = useState(null)
   const path = root+'/batches/'+batchId+'/drawing'
   const {core,setCore,atoms,setAtoms,pins,setPins,positions,setPositions,instruction,setInstruction,allowAdvice,setAllowAdvice,
     jobId,cancelMatch,progress,trial,setTrial,previous,original,setOriginal,run,change,resumeId,resume,recover} =
@@ -94,6 +95,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
   function applyPositions(value, rule) {
     return rematch(() => {
       directPositions.current = false
+      setRestoreRoute(null)
       setCore(value)
       setPositions(rule)
       setSelecting(false)
@@ -168,6 +170,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
           const nextAtoms = atomText(choices)
           const submitted = await rematch(() => {
             checkCanvas?.()
+            setRestoreRoute(null)
             return run(smiles, false, nextAtoms, nextPins, true, positionRule)
           })
           // The editor leaves the drawing open on cancellation.
@@ -229,19 +232,21 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
     change(setCore,group.attachment?.template||group.core)
   }
 
-  function retryCore(value,probe=false,choices=null) {
-    return rematch(()=>retryWithCore(value,probe,choices))
+  function retryCore(value,probe=false,choices=null,fromRoute=null) {
+    return rematch(()=>retryWithCore(value,probe,choices,fromRoute))
   }
 
-  function retryWithCore(value,probe,choices) {
+  async function retryWithCore(value,probe,choices,fromRoute) {
+    setRestoreRoute(null)
     change(setCore,value)
     const nextAtoms = choices ? atomText(choices) : atoms
     if (probe) {
-      setOriginal({core,atoms,trial:trial?.advice?.pending?{...trial,advice:null}:trial})
+      setOriginal({core,atoms,route:fromRoute,trial:trial?.advice?.pending?{...trial,advice:null}:trial})
       setAtoms(nextAtoms)
       setAllowAdvice(false)
     }
-    return run(value,probe,nextAtoms)
+    const nextJobId = await run(value,probe,nextAtoms)
+    if (nextJobId && fromRoute) setRestoreRoute({jobId:nextJobId,route:fromRoute})
   }
 
   // A direct canvas has no underlay. During a re-edit keep the unsubmitted
@@ -331,7 +336,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
         {(!actor||!trial)&&<button type="button" className="button secondary" onClick={()=>draw()}><Pencil size={15}/>绘制通式</button>}
         {!trial&&core.trim()&&<button type="button" className="button secondary" onClick={()=>setSelecting(true)}>
           {positions?'修改可变连接位点':'设置可变连接位点'}</button>}
-        <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或在画布中绘制':undefined} onClick={()=>rematch(()=>run(core,!!original))}>预览匹配结果</button>
+        <button type="button" className="button primary" disabled={!core.trim()} title={!core.trim()?'请先填写通式或在画布中绘制':undefined} onClick={()=>rematch(()=>{setRestoreRoute(null);return run(core,!!original)})}>预览匹配结果</button>
       </div>
       {trial&&!!progress.current?.draft.fragment_redo?.length&&<p role="status">
         修改设置后，可撤销修改并恢复选择。重新匹配前请先暂存，放弃原预览将清除片段重做记录。
@@ -365,6 +370,7 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
       </div>}
       {original&&<div>
         <button type="button" className="button secondary small" onClick={()=>rematch(()=>{
+          setRestoreRoute(original.route?{jobId:original.trial?.jobId,route:original.route}:null)
           change(setCore,original.core)
           setAtoms(original.atoms)
           setTrial(original.trial)
@@ -380,7 +386,8 @@ export function DrawingDialog({root,batchId,expectedHead,records,formulas,openEd
             >
               <GuideAvailable.Provider value={mode === 'provided' && !editing}>
       {trial&&<DrawingResults key={trial.jobId} root={root} previous={previous} onEdit={actor?()=>draw():undefined} progress={progress} scratch={scratch?.unavailable?null:scratch} saveProgress={saveProgress} retryCore={retryCore}
-        retryNetwork={!needsMatch ? strategy=>rematch(()=>run(core,true,atoms,pins,false,null,strategy)) : null}
+        initialRoute={restoreRoute?.jobId===trial.jobId?restoreRoute.route:null}
+        retryNetwork={!needsMatch ? strategy=>rematch(()=>{setRestoreRoute(null);return run(core,true,atoms,pins,false,null,strategy)}) : null}
         {...{trial,records,path,expectedHead,onSaved,busy,setBusy,error,setError,actor,formulas}}/>}
               </GuideAvailable.Provider>
             </ProbeEnabled.Provider>

@@ -6,10 +6,11 @@ test.skip(process.env.MARKUSH_LOCAL_ONLY!=='1','Local simulated workspace only')
 const click=(p,name)=>p.getByRole('button',{name,exact:typeof name==='string'}).click()
 const core='NC([*:4])([*:5])C#N'
 const rows=['NC(C)C#N','NC(C)(CC)C#N','NC1(CC1)C#N','NC1(CCC1)C#N']
-async function preview(p,formula=core) {
+async function preview(p,formula=core,openTools=false) {
   await click(p,'导入或粘贴通式')
   await recognizeFormula(p,formula)
   await click(p,'预览匹配结果')
+  if(openTools)await click(p,'全部工具')
   await expect(p.locator('.drawing-totals').first()).toBeVisible()
 }
 async function save(p){
@@ -46,7 +47,7 @@ test('同原子混合取值、互换及恢复默认，实际清单只展示一�
 
 test('已排除和未匹配优先于构型提醒，原行恢复后重开只剩真实异常',async({page},info)=>{
   const {issues}=await importBatch(page,info,['CC(Br)C#N','C[C@H](Br)C#N','C[C@@H](Br)C#N','CC(F)C#N','CC(O)C#N','CCC(C)CO'])
-  await preview(page,'CC([*:12])C#N')
+  await preview(page,'CC([*:12])C#N',true)
   await expect(page.locator('.network-grid img')).toHaveCount(1)
   await expect(page.locator('details.drawing-list').filter({hasText:'按编号查看'})).toHaveCount(0)
   await expect(page.getByLabel('查看自动匹配结果')).toHaveCount(0)
@@ -183,10 +184,10 @@ test('基础稿保留组合与核对，范围编辑仅在分层入口出现',asy
 
 test('第二式不匹配时，只有原始构型提醒继续待核',async({page},info)=>{
   const {issues}=await importBatch(page,info,[...rows,'COc1ccc(F)cc1','CCOc1ccc(F)cc1','CCCOc1ccc(F)cc1'])
-  await preview(page)
+  await preview(page,core,true)
   await save(page)
   await page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:/通式设计/}).click()
-  await preview(page,'[*:1]Oc1ccc(F)cc1')
+  await preview(page,'[*:1]Oc1ccc(F)cc1',true)
   await click(page,'检查保存影响')
   await click(page,'按 2 式保存')
   await expect(page.locator('.ws-checkbar')).toContainText('7 / 7')
@@ -201,11 +202,11 @@ test('第二式不匹配时，只有原始构型提醒继续待核',async({page}
 
 test('整理通式直接看图选择，返回与取消不改稿，确认后保留指定通式',async({page},info)=>{
   const {issues,head}=await importBatch(page,info,[...rows,'COc1ccc(F)cc1','CCOc1ccc(F)cc1','CCCOc1ccc(F)cc1'])
-  await preview(page)
+  await preview(page,core,true)
   await save(page)
   const step=name=>page.getByRole('navigation',{name:'工作步骤'}).getByRole('button',{name:new RegExp(name)}).click()
   await step('通式设计')
-  await preview(page,'[*:1]Oc1ccc(F)cc1')
+  await preview(page,'[*:1]Oc1ccc(F)cc1',true)
   await click(page,'检查保存影响')
   await click(page,'按 2 式保存')
   await expect(page.locator('.ws-checkbar')).toContainText('7 / 7')

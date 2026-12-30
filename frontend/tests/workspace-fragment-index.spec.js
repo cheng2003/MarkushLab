@@ -15,6 +15,7 @@ test('首次匹配按来源追溯完整片段，不改变已有的整批选择',
   await recognizeFormula(page, 'Fc1cc([*:1][*:2])ccc1[*:3]')
   const receipt = page.waitForResponse(r => r.url().endsWith('/drawing') && r.request().method() === 'POST')
   await button(page, '预览匹配结果').click()
+  await button(page, '全部工具').click()
   const {job_id} = await (await receipt).json()
   const panel = page.getByRole('region', {name: '批量设置切分位置'})
   await expect(panel).toBeVisible({timeout: 100000})

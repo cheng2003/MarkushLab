@@ -286,14 +286,19 @@ export function usePreviewAgent({
   if (!show || stopped || !enabled) return null
   if (load)
     return (
-      <div className="agent-progress" role="status">
-        <span>
-          {allowed ? 'AI 正在比较待选方案并核验建议' : '正在本机整理同类拆法和修复方案'}，可继续操作
-        </span>
+      <section className="preview-agent agent-progress" aria-label="整批处理建议" role="status">
+        <div>
+          <span className={allowed ? 'agent-badge is-ai' : 'agent-badge is-local'}>
+            {allowed ? 'AI 协助排序中' : '本机算法整理中'}
+          </span>
+          <span>
+            {allowed ? '正在比较已有候选并核验回拼' : '正在本机整理同类拆法和修复方案'}，可继续操作
+          </span>
+        </div>
         <button type="button" className="text-button" onClick={() => stop(true)}>
           停止分析
         </button>
-      </div>
+      </section>
     )
   if (!report) return null
   const groups = report.groups.filter((g) => g.ids.every(untouched))
@@ -316,11 +321,15 @@ export function usePreviewAgent({
       className="preview-agent"
       aria-label="整批处理建议"
       data-grouped={groups.length ? 'true' : undefined}
+      data-interactive={groups.length || repairs.length ? 'true' : undefined}
     >
       {report.warning && <p role="status">{report.warning}</p>}
       {!!repairs.length && (
         <>
-          <strong>可先调整通式</strong>
+          <div className="agent-heading">
+            <span className="agent-badge is-local">本机修图候选 · 试算不保存</span>
+            <strong>可先调整通式</strong>
+          </div>
           {repairs.map((item) => (
             <Repair
               key={item.core}
@@ -338,6 +347,13 @@ export function usePreviewAgent({
         <>
           <div className="agent-top">
             <div>
+              <span className={compared || report.used_model ? 'agent-badge is-ai' : 'agent-badge is-local'}>
+                {compared
+                  ? 'AI 协助排序 · 切口与回拼由本机核验'
+                  : report.used_model
+                    ? 'AI 已查看 · 当前按本机排序'
+                    : '仅本机排序 · 未调用 AI'}
+              </span>
               <strong>
                 {remaining} 条可按 {groups.length} 组确认
               </strong>

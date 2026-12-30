@@ -13,10 +13,11 @@ const shot=async(page,info,name)=>{
 }
 const ether='[*:1]Oc1ccc(F)cc1'
 const phenyl=['COc1ccc(F)cc1','CCOc1ccc(F)cc1','CCCOc1ccc(F)cc1']
-async function preview(page,core){
+async function preview(page,core,openTools=false){
   await click(page,'导入或粘贴通式')
   await recognizeFormula(page,core)
   await click(page,'预览匹配结果')
+  if(openTools)await click(page,'全部工具')
   await expect(page.getByRole('region',{name:'匹配结果',exact:true})).toBeVisible()
 }
 async function save(page){
@@ -44,7 +45,7 @@ test.beforeEach(async({page})=>{
 
 test('批量取消排除后原图与通式同选，保留母核不符的原始行',async({page},info)=>{
   const ctx=await importBatch(page,info,[...phenyl,'CCN'])
-  await preview(page,ether)
+  await preview(page,ether,true)
   await click(page,'按编号查看')
   await expect(page.getByRole('region',{name:'按编号查询匹配结果'})).toContainText('回到待分配')
   await click(page,'本通式不采用此分子 · 001')
@@ -94,7 +95,7 @@ test('批量取消排除后原图与通式同选，保留母核不符的原始�
 
 test('单条构型提醒、项目与本批优先级、刷新与来源表 Word',async({page},info)=>{
   const ctx=await importBatch(page,info,['CC(Br)C#N','C[C@H](Br)C#N','CC(F)C#N','CCC(C)CO'])
-  await preview(page,'CC([*:12])C#N')
+  await preview(page,'CC([*:12])C#N',true)
   await save(page)
   const head=await ctx.head()
   await click(page,'构型提醒范围')
@@ -130,7 +131,7 @@ test('单条构型提醒、项目与本批优先级、刷新与来源表 Word',a
 
 test('个人草稿删除恢复，采用后改名、移出和单式恢复只影响原编号',async({page},info)=>{
   const ctx=await importBatch(page,info,['NC(C)C#N','NC(C)(CC)C#N','NC1(CC1)C#N',...phenyl])
-  await preview(page,'NC([*:4])([*:5])C#N')
+  await preview(page,'NC([*:4])([*:5])C#N',true)
   await page.getByRole('dialog',{name:'匹配结果预览'}).getByText('更多操作',{exact:true}).click()
   await click(page,'另存为备选')
   await page.getByLabel('方案名称',{exact:true}).fill('候选环')
@@ -155,7 +156,7 @@ test('个人草稿删除恢复，采用后改名、移出和单式恢复只影�
   await expect(page.getByRole('button',{name:'删除草稿'})).toBeVisible()
   expect(await ctx.head()).toBe(first)
   await page.reload()
-  await preview(page,ether)
+  await preview(page,ether,true)
   await click(page,'检查保存影响')
   await click(page,'按 2 式保存')
   // The preview dialog inside the toolbar also shows the projected totals.
@@ -206,7 +207,7 @@ test('个人草稿删除恢复，采用后改名、移出和单式恢复只影�
 test('撤回两个拆分示例，复核原切法后批量恢复并重开',async({page},info)=>{
   const ctx=await importBatch(page,info,['Cl','Br','C'].map(s=>'Fc1cc(CCO)ccc1'+s))
   const core='Fc1cc([*:1][*:2])ccc1[*:3]'
-  await preview(page,core)
+  await preview(page,core,true)
   const panel=page.getByRole('region',{name:'按完整片段选择'})
   await panel.locator('.fc-plan').and(panel.getByRole('button',{name:/R1 2 个原子/})).click()
   await click(panel,/^(应用|选择)此切口/)
@@ -237,7 +238,7 @@ test('撤回两个拆分示例，复核原切法后批量恢复并重开',async(
 
 test('双苯环对称映射可对照候选，选图不写入归属',async({page},info)=>{
   const ctx=await importBatch(page,info,['c1ccccc1-c1ccccc1','Cc1ccccc1'])
-  await preview(page,'c1ccccc1[*:1]')
+  await preview(page,'c1ccccc1[*:1]',true)
   await save(page)
   await click(page,/^选择拆分方式/)
   await page.getByRole('radio',{name:'方案 1',exact:true}).check()
@@ -265,7 +266,7 @@ test('双苯环对称映射可对照候选，选图不写入归属',async({page}
 
 test('故障注入区分搜索未完成与程序异常，刷新还原真实结论',async({page},info)=>{
   const ctx=await importBatch(page,info,[...phenyl,'CCN','CCC'])
-  await preview(page,ether)
+  await preview(page,ether,true)
   await save(page)
   const head=await ctx.head()
   await page.route('**/workspace/variables',async route=>{

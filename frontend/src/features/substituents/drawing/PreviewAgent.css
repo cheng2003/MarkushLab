@@ -1,21 +1,80 @@
 .preview-agent,
 .agent-progress {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   color: #1d433f;
-  padding: 12px 15px;
+  padding: 8px 12px;
   background: #f3faf8;
   border: 1px solid #cbe4de;
   border-radius: 10px;
-  margin-bottom: 12px;
+  margin-bottom: 6px;
   min-width: 0;
+  min-height: 44px;
   font-size: 14px;
   overflow-wrap: anywhere;
+}
+.agent-progress > div,
+.agent-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.agent-heading {
+  margin-bottom: 4px;
+}
+.agent-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.agent-badge.is-local {
+  color: #244a5c;
+  background: #e6f0f5;
+  border: 1px solid #c3d7e2;
+}
+.agent-badge.is-ai {
+  color: #4f2c85;
+  background: #f2ebff;
+  border: 1px solid #d4c2f2;
+}
+.agent-top > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.agent-top > div > small {
+  flex-basis: 100%;
+}
+.learned-banner {
+  padding: 8px 12px;
+  border: 1px solid #cbe4de;
+  border-radius: 8px;
+  background: #edf8f3;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
 }
 .agent-progress,
 .agent-top {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
   flex-wrap: wrap;
+}
+.agent-progress {
+  flex-direction: row;
+  min-height: 48px;
 }
 .agent-top,
 .agent-progress {
