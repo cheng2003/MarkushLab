@@ -15,14 +15,17 @@ import { diagnosisGroups } from './diagnosisGroups'
 import { rowLabels } from './drawingStatus'
 import './MatchGuide.css'
 
-export const GuideAvailable = React.createContext(false)
+export const GuideContext = React.createContext({
+  enabled: false,
+  initialRoute: /** @type {string | null} */ (null),
+})
 
 /**
  * @typedef {ReturnType<typeof import('./previewTasks').previewRows>[number]} Row
  * @typedef {import('./drawingTypes').Family} Family
  * @typedef {{families:Family[],pending:import('./diagnosisGroups').Pending[],equivalent_path_ids?:string[],core:string,x_sites?:number,auto:Record<string,string[]>,stereo_rings?:object}} Result
  * @typedef {Omit<React.ComponentProps<typeof DrawingFamily>, 'family'|'index'|'compact'|'singleOnly'|'initialSample'|'initiallyOpen'>} Controls
- * @typedef {{go:(route:string)=>void, result:Result, expectedHead?:string|null, retained?:number, canCheck:boolean,onCheck:()=>void,onLinked:()=>void,onEdit?:(()=>void)|undefined,suggestions?:React.ReactNode}} Summary
+ * @typedef {{go:(route:string)=>void, result:Result, expectedHead?:string|null, retained?:number, canCheck:boolean,onCheck:()=>void,onLinked:()=>void,canBatchFragments:boolean,onEdit?:(()=>void)|undefined,suggestions?:React.ReactNode}} Summary
  * @typedef {Record<'automatic'|'pending'|'selected'|'issues'|'other',Row[]>} Groups
  * @typedef {[Row[],string,typeof Info,string,string,string,string]} Bucket
  * @typedef {[string,string,string,()=>void]} Action
@@ -59,6 +62,7 @@ function Overview({
   canCheck,
   onCheck,
   onLinked,
+  canBatchFragments,
   suggestions,
   expectedHead,
   retained = 0,
@@ -167,7 +171,7 @@ function Overview({
                 <p>{description}</p>
               </div>
               <div className="match-bucket-actions">
-                {target === 'choose' && items.length > 1 && (
+                {target === 'choose' && canBatchFragments && items.length > 1 && (
                   <button type="button" className="text-button" onClick={onLinked}>
                     按片段批量处理
                   </button>

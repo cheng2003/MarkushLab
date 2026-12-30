@@ -24,7 +24,7 @@ import { NetworkCheck } from './NetworkCheck'
 import PreferenceCoach from './PreferenceCoach'
 import { usePreviewAgent } from './PreviewAgent'
 import { EquivalentPathNotice, PendingList, ProbeEnabled } from './MatchDiagnosis'
-import MatchGuide, { GuideAvailable } from './MatchGuide'
+import MatchGuide, { GuideContext } from './MatchGuide'
 
 function Destinations({rows,origins,counts,reselected}) {
   const [filter,setFilter]=useState('')
@@ -114,7 +114,7 @@ function RematchNotice({previous,remaining,protectedIds,taught}) {
   </details>
 }
 
-export function DrawingResults({root,previous,trial, onEdit, records, formulas=[], path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, retryNetwork, scratch, saveProgress, progress, actor, initialRoute=null}) {
+export function DrawingResults({root,previous,trial, onEdit, records, formulas=[], path, expectedHead, onSaved, busy, setBusy, error, setError, retryCore, retryNetwork, scratch, saveProgress, progress, actor}) {
   const firstDraft=!!actor&&!expectedHead
   const {jobId, result} = trial
   const network=result.network
@@ -541,7 +541,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
       onScope={check}
     />
   )
-  const provided = React.useContext(GuideAvailable)
+  const { enabled: provided, initialRoute } = React.useContext(GuideContext)
   const hasGuide = actor && provided && !network?.blocked
   const [route, setRoute] = useState(() => {
     if (!hasGuide || resume || initialRoute === 'full') return 'full'
@@ -549,6 +549,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     if (initialRoute === 'reasons' && unmatched.length) return 'reasons'
     return initialRoute || unmatched.length || remaining.size ? 'home' : 'full'
   })
+  /** @param {string} core @param {boolean} [probe] @param {Record<string, string[]> | null} [choices] */
   const retryFromRoute = (core, probe = false, choices = null) => retryCore(core, probe, choices, route)
   const full = route === 'full'
   // Mount the tools on first use. Keep local instructions and comparison state
@@ -635,6 +636,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         {...{ route, go, rows, familyProps, result, pendingList, expectedHead, count, canCheck, onEdit }}
         suggestions={agentPanel}
         onLinked={openLinked}
+        canBatchFragments={!!fragmentBook?.fragments.length}
         retained={reportSummary?.retained}
         onCheck={() => check()}
         onStash={scratch ? () => saveProgress(progress.current) : null}
@@ -725,14 +727,14 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           {!!excludedIds.length && <p>已排除 {excludedIds.length} 条，保存后保留为例外。</p>}
         </div>
       </div>
-      {!!learned.size && (
-        <div className="form-strip learned-banner" role="status">
-          <strong>按规则已填 {selection.learned_ids?.length || 0} 条</strong>
-          <button type="button" className="text-button" onClick={undoLesson}>
-            撤销批填，保留手选
-          </button>
-        </div>
-      )}
+        {!!learned.size && (
+          <div className="form-strip learned-banner" role="status">
+            <strong>按规则已填 {selection.learned_ids?.length || 0} 条</strong>
+            <button type="button" className="text-button" onClick={undoLesson}>
+              撤销批填，保留手选
+            </button>
+          </div>
+        )}
       {unchanged&&!lock&&!repeatedGroups&&<BatchReview review={reviewGroups}/>}
       {lookup&&auto.length>0&&<AutomaticMatches rings={result.rings} variants={result.stereo_rings} previous={owners} labels={result.site_labels} assignments={result.auto} records={byId} ids={auto}
         excluded={excluded} undo={undo} onExclude={exclude}/>}
@@ -792,7 +794,13 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
         <Mol smiles={item.core} xSites={item.x_sites} monochrome alt={'局部调整 '+item.turn}/>
         <p>{item.reason}</p>
         <p>可新增 {item.recovered_ids.join('、')}，预计匹配 {item.after} / {records.length}。{item.remaining.length>0&&<>仍待处理 {item.remaining.join("、")}。</>}</p>
-        <button className="button secondary small" type="button" onClick={()=>retryFromRoute(item.core,true,item.atom_choices)}>试用 {item.label} 方案</button>
+              <button
+                className="button secondary small"
+                type="button"
+                onClick={() => retryFromRoute(item.core, true, item.atom_choices)}
+              >
+                试用 {item.label} 方案
+              </button>
       </section>)}
       {missing&&<section className="drawing-review" aria-label="补位预览建议">
         <div className="drawing-sample">
@@ -809,7 +817,13 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
             <p>{missing.kind==='length'?'原有变量取值保持不变。':missing.kind==='atom' ? missing.label+' 可取 '+missing.atom_choices[missing.label].join(' 或 ')+'。'
               :auto.length>0&&<>原已还原的 {auto.length} 条在 {missing.label} 填氢（H）。</>}
               新增位点可能扩大权利要求覆盖范围，请复核组合限制。</p>
-            <button className="button secondary small" type="button" onClick={()=>retryFromRoute(missing.core,true,missing.atom_choices)}>补入 {missing.label} 重新预览</button>
+                <button
+                  className="button secondary small"
+                  type="button"
+                  onClick={() => retryFromRoute(missing.core, true, missing.atom_choices)}
+                >
+                  补入 {missing.label} 重新预览
+                </button>
           </div>
         </div>
       </section>}
@@ -819,7 +833,13 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           <div>
             <strong>有 {ids.length} 条输入标明了此构型</strong>
             <p>{ids.slice(0,6).join('、')}{ids.length>6?' 等':''}。当前通式未明确该构型，其他构型需另行核对。</p>
-            <button className="button secondary small" type="button" onClick={()=>retryFromRoute(core)}>按此构型重新预览</button>
+                  <button
+                    className="button secondary small"
+                    type="button"
+                    onClick={() => retryFromRoute(core)}
+                  >
+                    按此构型重新预览
+                  </button>
           </div>
         </div>
       </div>)}

@@ -243,7 +243,11 @@ for (const scenario of ['回复无效', '未比较', '仅修图', '已比较']) 
       const report = await response.json()
       if (scenario === '回复无效') report.warning = 'AI 回复与候选不符，已保留本机核验结果。'
       report.used_model = scenario === '仅修图' || scenario === '已比较'
-      if (scenario === '已比较') report.groups[0].compared_by_model = true
+      if (scenario === '已比较') {
+        report.groups[0].compared_by_model = true
+        report.groups[1].model_eligible = true
+        report.limited = true
+      }
       await gate
       await route.fulfill({ response, json: report })
     })
@@ -262,7 +266,10 @@ for (const scenario of ['回复无效', '未比较', '仅修图', '已比较']) 
     await expect(panel).toBeVisible()
     if (scenario === '回复无效') await expect(panel).toContainText('AI 回复与候选不符')
     if (scenario === '仅修图') await expect(panel).toContainText('AI 已评估修图方向')
-    else if (scenario === '已比较') await expect(panel).toContainText('AI 已比较')
+    else if (scenario === '已比较') {
+      await expect(panel).toContainText('AI 已比较')
+      await expect(panel).toContainText(/另有 [1-9]\d* 条超出本轮 AI 比较容量/)
+    }
     else await expect(panel).toContainText('当前按本机排序')
     await expect(panel).not.toContainText('未调用 AI')
     expect(calls).toBe(1)
@@ -270,3 +277,17 @@ for (const scenario of ['回复无效', '未比较', '仅修图', '已比较']) 
     expect(issues).toEqual([])
   })
 }
+
+test('同组手选后留下的编号单独提示，原整批推荐不能覆盖手选', async ({ page }, info) => {
+  const { head, issues } = await start(page, info, cut, [rows[0], rows[0], rows[3], rows[3]])
+  const hub = page.getByRole('region', { name: '匹配总览' })
+  await expect(agent(page)).toContainText('4 条可按 2 组确认')
+  await button(hub, '开始核对').click()
+  await button(page.getByRole('region', { name: '逐个确认拆分' }), /采用拆分方式 1/).click()
+  await button(page, '返回总览').click()
+  await expect(hub).toContainText('已选拆法 1 个')
+  await expect(agent(page)).toContainText('同组已有操作，另有 1 条请单独核对')
+  await expect(button(hub, /填入全部推荐拆法/)).toHaveCount(0)
+  expect(await head()).toBeNull()
+  expect(issues).toEqual([])
+})

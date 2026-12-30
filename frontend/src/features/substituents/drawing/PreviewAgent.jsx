@@ -297,6 +297,13 @@ export function usePreviewAgent({
     )
   if (!report) return null
   const groups = report.groups.filter((g) => g.ids.every(untouched))
+  const held = report.groups.reduce((count, group) => {
+    const pending = group.ids.filter(untouched).length
+    return count + (pending < group.ids.length ? pending : 0)
+  }, 0)
+  const overBudget = report.used_model
+    ? groups.reduce((n, g) => n + (g.model_eligible && !g.compared_by_model ? g.ids.length : 0), 0)
+    : 0
   const repairs = canRepair && unchanged ? report.repairs : []
   const combined = unchanged && groups.length === report.groups.length ? report.combined : null
   const remaining = groups.reduce((sum, g) => sum + g.ids.length, 0)
@@ -309,6 +316,7 @@ export function usePreviewAgent({
   const incomplete = groups.some((g) => g.total > g.options.length)
   if (
     !groups.length &&
+    !held &&
     !repairs.length &&
     (!unchanged || (!report.warning && !skipped && !report.review_needed))
   )
@@ -403,6 +411,8 @@ export function usePreviewAgent({
           )}
         </>
       )}
+      {!!overBudget && <small>另有 {overBudget} 条超出本轮 AI 比较容量，保留本机排序。</small>}
+      {!!held && <small>同组已有操作，另有 {held} 条请单独核对。</small>}
       {!!skipped && <small>另有 {skipped} 条未完成比较，请在下方核对。</small>}
       {incomplete && <small>部分组仍有其他拆法，可在单条核对时查看。</small>}
     </section>
