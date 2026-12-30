@@ -40,15 +40,27 @@ if (typeof window!=='undefined') window.addEventListener('pagehide', event=>{
   if (!event.persisted) for (const id of tickets.keys()) discardTicket(id)
 })
 
-export async function api(path, { method = 'GET', body, signal, previewId, keepalive, cache } = {}) {
+/**
+ * @param {string} path
+ * @param {{method?: string, body?: FormData | Record<string, unknown>, signal?: AbortSignal, previewId?: string, keepalive?: boolean, cache?: RequestCache, previewGrant?: string}} [options]
+ */
+export async function api(
+  path,
+  { method = 'GET', body, signal, previewId, keepalive, cache, previewGrant = '' } = {},
+) {
   // Never send a discard for a save that may have already reached the server.
-  if (method==='POST' && body?.preview_id && /\/apply(?:\?|$)/.test(path)) tickets.delete(body.preview_id)
+  const fields = body instanceof FormData ? null : body
+  if (method === 'POST' && fields?.preview_id && /\/apply(?:\?|$)/.test(path))
+    tickets.delete(fields.preview_id)
   const session = workspaceSession
   const headers = workspaceHeaders()
   if (method !== 'GET') headers['X-Markush-Request'] = '1'
   if (previewId) headers['X-Markush-Preview'] = previewId
-  if (body?.use_model && /\/drawing\/(agent|learn)$/.test(path)) {
+  if ((fields?.use_model && /\/drawing\/(agent|learn)$/.test(path)) || path.endsWith('/preview-permission')) {
     Object.assign(headers, { 'X-Markush-Preview-Session': session?.generation || 'missing' })
+    if (previewGrant && fields?.use_model && !fields.consent) {
+      Object.assign(headers, { 'X-Markush-Preview-Grant': previewGrant })
+    }
   }
   if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json'
   const response = await fetch('/api' + path, {

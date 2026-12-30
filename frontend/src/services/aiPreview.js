@@ -28,7 +28,13 @@ export function prepareOnIntent(profile,enabled=true) {
 }
 
 // Only for transient previews. No saved changes or durable jobs use this path.
-export async function previewRequest(path,body,signal,onStage) {
+/**
+ * @param {string} path
+ * @param {FormData | Record<string, unknown>} body
+ * @param {AbortSignal} signal
+ * @param {(message: string) => void} onStage
+ */
+export async function previewRequest(path, body, signal, onStage, previewGrant = '') {
   const profile = body instanceof FormData ? 'image' : body.use_model ? 'chain'
     : body.ai_assign || body.ai_classify ? 'standard' : null
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
@@ -64,7 +70,7 @@ export async function previewRequest(path,body,signal,onStage) {
   signal.addEventListener('abort',cancel,{once:true})
   let timer=window.setTimeout(poll,450)
   try {
-    return await api(path,{method:'POST',body,signal,previewId:id})
+    return await api(path, { method: 'POST', body, signal, previewId: id, previewGrant })
   } finally {
     // Each prepared runner is single-use. A later user action can prepare another.
     if (profile) lastHint.delete(profile)

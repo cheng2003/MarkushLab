@@ -35,6 +35,11 @@ class NewProject(Strict):
     description: str = Field("", max_length=600)
 
 
+class ProjectPreviewPermission(Strict):
+    allow_anonymous: bool = Field(strict=True)
+    expected_version: int = Field(strict=True, ge=0, le=9_007_199_254_740_991)
+
+
 class Member(Strict):
     username: str
     role: Literal["editor", "reviewer"]

@@ -80,6 +80,10 @@ def restore(target, archive_path):
             db.execute("BEGIN IMMEDIATE")
             initialize_rule_state(db)
             db.execute("DELETE FROM sessions")
+            # Restoring a workspace never reactivates external preview grants,
+            # including process-level batch IDs that match the recovered data.
+            db.execute("""INSERT INTO audit(project_id,user_id,action,target,created)
+                          SELECT id,NULL,'preview.permission','restored-off',unixepoch() FROM projects""")
             revoke_pending(db, "恢复备份后请重新确认模型请求。")
             # This applies to failed jobs too, and to any later attempt to
             # correct the scope of an already saved, unreviewed automatic draft.

@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react'
 import {ChevronDown, Users, FileText, Trash2, X, Folder, LogOut, Check, RotateCw} from 'lucide-react'
 import {api} from '../../services/api'
 import ProjectMembers from './ProjectMembers'
+import PreviewPermission from './PreviewPermission'
 import {Modal} from '../../components/WorkbenchUi'
 
 export function ProjectPicker({projects,project,choose,disabled,adding}){
@@ -55,6 +56,7 @@ export function ProjectPicker({projects,project,choose,disabled,adding}){
 export function ProjectMenu({user,project,open,onDelete,onLogout,manager,refresh,refreshing}) {
   const [menu,setMenu]=useState(false)
   const [members,setMembers]=useState(false)
+  const [permission, setPermission] = useState(null)
   const [deleting,setDeleting]=useState(false)
   const [busy,setBusy]=useState(false)
   const [problem,setProblem]=useState('')
@@ -78,10 +80,23 @@ export function ProjectMenu({user,project,open,onDelete,onLogout,manager,refresh
         <small>权限 · {manager?(user.admin?'管理员':'项目负责人'):'协作成员'}</small>
         <button onClick={()=>go('materials')}><FileText/>项目资料</button>
         {manager&&<button onClick={()=>{setMenu(false);setMembers(true)}}><Users/>项目成员</button>}
+            {manager && !user.local_preview && (
+              <button
+                onClick={() => {
+                  setMenu(false)
+                  setPermission(project.id)
+                }}
+              >
+                自动预览
+              </button>
+            )}
         <button disabled={refreshing} onClick={()=>{setMenu(false);refresh()}}><RotateCw/>重新读取项目</button>
         {manager&&<button className="pj-danger" onClick={()=>{setMenu(false);setProblem('');setDeleting(true)}}><Trash2/>删除项目</button>}
       </div>}
     </div>
+      {permission === project.id && manager && !user.local_preview && (
+        <PreviewPermission project={project} onClose={() => setPermission(null)} onLogout={onLogout} />
+      )}
     {members&&manager&&<ProjectMembers project={project} onClose={()=>setMembers(false)} onLogout={onLogout}/>}
     {deleting&&manager&&<Modal title="删除项目" pending={busy} onClose={()=>{if(!busy)setDeleting(false)}}>
       <form className="dialog-form" onSubmit={submit}>
