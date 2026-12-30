@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { PreviewText } from '../review/AssignmentFragment'
 import {FormulaMap,MapCache} from './CutDiagram'
 import { drawingSelection, sameChoices } from './drawingSelection'
 import { comparisonAction } from './drawingDecisions'
@@ -932,7 +933,7 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
     </div>
   )
   return (
-    <>
+    <PreviewText.Provider value={result.display_text || {}}>
       {!!actor && !resume && !network?.blocked && !result.positions && (
         <MapCache.Provider value={mapCache}>
           {route !== 'home' && agentPanel}
@@ -1008,6 +1009,6 @@ export function DrawingResults({root,previous,trial, onEdit, records, formulas=[
           onClick={continueChoices}>继续选择拆分方式（{remaining.size} 条）</button>}
       </div>
     </DecisionDialog>}
-    </>
+    </PreviewText.Provider>
   )
 }

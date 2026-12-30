@@ -1,3 +1,4 @@
+import { ValueFigure } from '../../substituents/ValueFigure'
 import FragmentEvidence from '../../substituents/review/FragmentEvidence'
 import React,{useState} from 'react'
 import { ArrowRight, PenLine } from 'lucide-react'
@@ -157,7 +158,16 @@ function ActualParagraph({column,index=false,reference=false}){
   const sameDirection=column.values.every(v=>v.direction===column.values[0]?.direction)
   return <p className="wd-literal"><VariableName value={column.label}/>{index?'  ':'选自'}{column.values.map((v,i)=><React.Fragment key={v.id}>
     {index?'（'+(i+1)+'）':i?'、':''}
-    {v.display}{reference&&!v.display?'见上文第 '+(i+1)+' 项':!reference&&!['absent','atom','unresolved'].includes(v.kind)&&<span className="wd-inline"><Mol compact substituent monochrome smiles={v.ring?.figure||v.value} alt={'具体取代基 '+(i+1)}/></span>}
+          {v.display}
+          {reference && !v.display
+            ? '见上文第 ' + (i + 1) + ' 项'
+            : !reference &&
+              !['absent', 'atom', 'unresolved'].includes(v.kind) &&
+              !(v.kind === 'fragment' && v.text && !v.ring) && (
+                <span className="wd-inline">
+                  <ValueFigure item={v} alt={'具体取代基 ' + (i + 1)} />
+                </span>
+              )}
     {v.direction&&(!sameDirection||i===column.values.length-1)&&(v.direction.startsWith('（')?v.direction:'（'+v.direction+'）')}
   </React.Fragment>)}。</p>
 }

@@ -1,6 +1,7 @@
 import React,{useEffect,useState} from 'react'
 import {api} from '../../../services/api'
 import {CandidatePositions} from './ReviewOptions'
+import { ValueFigure } from '../ValueFigure'
 import {VariableMap} from './VariableMap'
 import {simpleFragmentName} from '../../formulas/FormulaSubstituents'
 import {Busy,Modal,Mol} from '../../../components/WorkbenchUi'
@@ -86,8 +87,16 @@ export default function AssignmentDialog({workspace,row,group,scope,onClose}) {
             <div className="ws-segments">{option.rows.find(r=>r.line===focus).terms.map((t,n)=>
               <button className="ws-part" aria-pressed={highlight===t} key={n} onClick={()=>setHighlight(t)}>
                 <strong>{t.sites.join(' / ')}</strong>
-                {t.kind==='fragment'?<Mol compact smiles={t.value} substituent/>:<span>{t.text||t.value}</span>}
-                {t.kind==='fragment'&&<span>{simpleFragmentName(t.value)}</span>}<Description stats={t.features}/><small>同位取值已有 {t.known} 条</small>
+                            {t.kind === 'fragment' && !t.text ? (
+                              <>
+                                <ValueFigure item={t} alt={t.sites.join(' / ') + ' 取值'} />
+                                <span>{simpleFragmentName(t.value)}</span>
+                              </>
+                            ) : (
+                              <span>{t.text || t.value}</span>
+                            )}
+                            <Description stats={t.features} />
+                            <small>同位取值已有 {t.known} 条</small>
               </button>)}</div></div>)}</div>
         </section>
         <section>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { ChevronDown, ZoomIn } from 'lucide-react'
 import { Field, Modal, Mol } from '../../components/WorkbenchUi'
+import { ValueFigure } from '../substituents/ValueFigure'
 import { linkedRValue } from '../substituents/linked/LinkedRSites'
 
 const sitePattern = /\[(?:\d+)?\*:(\d+)\]/g
@@ -21,39 +22,70 @@ export function simpleFragmentName(smiles) {
   return simpleFragments.get(smiles.replace(sitePattern,'[*]'))
 }
 
-function describePart(part) {
+/**
+ * @typedef {Readonly<Record<string, string>>} DisplayText
+ * @param {string} part
+ * @param {DisplayText} displayText
+ */
+function describePart(part, displayText) {
   const atom=part.match(/^(X\d+)=(.+)$/)
   if (atom) return {atom:atom[1],name:atom[2],smiles:part,sites:[]}
   const linked=part.match(linkedRValue)
   const smiles=linked ? linked[2] : part
   const sites=linked ? [Number(linked[1].slice(1))]
     : [...smiles.matchAll(sitePattern)].map(match=>Number(match[1])).sort((a,b)=>a-b)
-  return {smiles,sites,name:simpleFragmentName(smiles),linked:Boolean(linked)}
+  return { smiles, sites, name: displayText[part] || simpleFragmentName(smiles), linked: Boolean(linked) }
 }
 
-function listedValues(combinations,siteName) {
+/**
+ * @param {string[][]} combinations
+ * @param {(site: number) => string} siteName
+ * @param {DisplayText} displayText
+ */
+function listedValues(combinations, siteName, displayText) {
   const groups=new Map()
   for (const parts of combinations) {
     for (const part of parts) {
-      const {atom,sites,name}=describePart(part)
+      const { atom, sites, name } = describePart(part, displayText)
       if (!atom&&!sites.length) return []
       const key=atom || sites.map(site=>`R${site}`).join(',')
-      if (!groups.has(key)) groups.set(key,{key,label:atom||sites.map(siteName).join('、'),values:new Set()})
-      groups.get(key).values.add(name||part)
+      if (!groups.has(key))
+        groups.set(key, { key, label: atom || sites.map(siteName).join('、'), values: new Map() })
+      // Equal short labels may have different attachment bonds. Count the original terms.
+      groups.get(key).values.set(part, name)
     }
   }
-  return [...groups.values()].sort((a,b)=>a.key.localeCompare(b.key,'en',{numeric:true}))
-    .map(({key,label,values})=>({key,label,text:values.size>5 || [...values].some(v=>v.includes('*')||v.includes('='))
-      ? `${values.size} 项` : [...values].join('、')}))
+  return [...groups.values()]
+    .sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }))
+    .map(({ key, label, values }) => {
+      const names = [...values.values()]
+      const countOnly = values.size > 5 || names.some((name) => !name) || new Set(names).size < values.size
+      return { key, label, text: countOnly ? values.size + ' 项' : names.join('、') }
+    })
 }
 
-export default function FormulaSubstituents({ combinations, assignment, moleculeId, draftFragments = [], siteLabels = null, hasAtoms = false }) {
-  const siteName = site => siteLabels?.[String(site)] || `R${site}`
+/**
+ * @param {{combinations: string[][], assignment?: string[], moleculeId?: string,
+ *   draftFragments?: {smiles: string, end_order?: number[]}[], siteLabels?: DisplayText|null,
+ *   hasAtoms?: boolean, displayText?: DisplayText}} props
+ */
+export default function FormulaSubstituents({
+  combinations,
+  assignment,
+  moleculeId,
+  draftFragments = [],
+  siteLabels = null,
+  hasAtoms = false,
+  displayText = {},
+}) {
+  const siteName = /** @param {number} site */ (site) => siteLabels?.[String(site)] || `R${site}`
   const [zoom,setZoom] = useState(null)
-  const listed=listedValues(combinations,siteName)
+  const listed = listedValues(combinations, siteName, displayText)
   const [choice,setChoice] = useState(assignment ? 'assigned' : '0')
   const parts = (choice==='assigned' ? assignment : combinations[Number(choice)]) ?? []
-  const fragments = parts.map(describePart).sort((a,b)=>(a.sites[0]??Infinity)-(b.sites[0]??Infinity))
+  const fragments = parts
+    .map((part) => describePart(part, displayText))
+    .sort((a, b) => (a.sites[0] ?? Infinity) - (b.sites[0] ?? Infinity))
   const hasFragmentDrawing = fragments.some(fragment => !fragment.name)
   const endOrders = new Map(draftFragments.map(fragment=>[fragment.smiles,fragment.end_order]))
 
@@ -80,7 +112,7 @@ export default function FormulaSubstituents({ combinations, assignment, molecule
                 {name ? <span>{name}</span> : <>
                   <button className="fragment-zoom" type="button" aria-haspopup="dialog" aria-label={`放大 ${position} 的取代基`}
                     onClick={()=>setZoom({smiles,position,endOrder})}>
-                    <Mol smiles={smiles} compact monochrome substituent alt={`${position} 的取代基结构`}/>
+                            <ValueFigure item={{ value: smiles }} alt={position + ' 的取代基结构'} />
                     <ZoomIn size={16}/>
                   </button>
                   {sites.length>1&&endOrder&&<small className="muted">波浪线端自左至右连接 {endOrder.map(siteName).join('、')}</small>}

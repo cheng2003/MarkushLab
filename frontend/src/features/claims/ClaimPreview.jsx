@@ -163,7 +163,10 @@ export default function Stage1ClaimPreview({ draft, version, outcome, source, se
     const keys = textFragments ? Object.keys(textFragments) : []
     if (!keys.length || !text) return formatPatentText(text, keyPrefix)
     const escaped = [...keys].sort((a, b) => b.length - a.length).map(item => item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    const pattern = new RegExp(`(?<=选自|为|、|或|（|，)(${escaped.join('|')})(?=、|或|。|，|）|；|$)`, 'g')
+    const pattern = new RegExp(
+      `(?<=选自|为|、|或|（|，)(${escaped.join('|')})(?=、|或|。|，|（|）|；|$)`,
+      'g',
+    )
     const nodes = []
     let cursor = 0
     for (const match of text.matchAll(pattern)) {

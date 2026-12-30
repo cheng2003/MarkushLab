@@ -52,12 +52,12 @@
 .ws-table.large {--ws-img:107px;--ws-original:210px}
 .ws-table.small {--ws-img:43px;--ws-original:122px}
 .ws-table table {border-collapse:separate;border-spacing:0;margin:0;width:100%;min-width:0;table-layout:auto;font-size:13px}
-.ws-table th,.ws-table td {text-align:center;background:white;border-right:1px solid #e8eeeb;border-bottom:1px solid #e8eeeb;vertical-align:middle;padding:0;min-width:112px;white-space:normal}
+.ws-table th,.ws-table td {text-align:center;background:white;border-right:1px solid #e8eeeb;border-bottom:1px solid #e8eeeb;vertical-align:middle;padding:0;min-width:62px;white-space:normal}
 .ws-table th.ws-active-column {background:#ceeae1;color:#094d40;box-shadow:inset 0 -3px var(--pine)}
 .ws-table th {position:sticky;top:0;z-index:2;background:#eff6f3;padding:9px 5px;color:#31534d}
 .ws-table th small,.ws-table td small,.ws-current small {display:block;margin-top:3px;overflow-wrap:anywhere}
 .ws-table tr>*:first-child {position:sticky;left:0;width:var(--ws-id);min-width:var(--ws-id);max-width:var(--ws-id);overflow-wrap:anywhere}
-.ws-table tr>*:nth-child(2) {position:sticky;left:var(--ws-id);min-width:var(--ws-original);width:var(--ws-original);box-shadow:3px 0 4px #132b2710}
+.ws-table tr>*:nth-child(2) {position:sticky;left:var(--ws-id);min-width:var(--ws-original);box-shadow:3px 0 4px #132b2710}
 .ws-table td:first-child,.ws-table td:nth-child(2) {z-index:1}
 .ws-table th:first-child,.ws-table th:nth-child(2) {z-index:3}
 .ws-table tr[aria-selected=true] td {background:#f0f9f5}
@@ -67,7 +67,9 @@
 .ws-table button[aria-pressed=true],.ws-gallery section.selected {box-shadow:inset 0 0 0 1px #7eb9a5}
 .ws-table td:first-child button {font-weight:650;color:#106855}
 .ws-table .mol.compact,.ws-value .mol.compact,.ws-change .mol.compact {height:var(--ws-img,70px);width:100%;margin:0;padding:0;min-height:0;background:none;border:none;mix-blend-mode:multiply}
-.ws-table .ws-value,.ws-table .ws-value .mol.compact {min-width:calc(var(--ws-img) * 1.65)}
+.ws-table .ws-value:has(.mol.compact),.ws-table .ws-value .mol.compact {min-width:max(96px,calc(var(--ws-img) * 1.85))}
+.ws-atom-text {font-size:15px;font-weight:600;line-height:1.5;overflow-wrap:anywhere;color:var(--coal)}
+.ws-table .ws-atom-text {display:inline-block;padding-inline:5px;white-space:nowrap}
 .ws-other{color:#99b1ab}
 .ws-table td:has(.ws-other){background:#f5f8f7}
 .ws-table-foot {justify-content:space-between;padding:13px}

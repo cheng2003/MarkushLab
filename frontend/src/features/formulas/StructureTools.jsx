@@ -592,8 +592,18 @@ export default function StructureTools({ project,mode,drawingMode,actor,direct,d
               <details className="structure-smiles">
                 <summary>{fixedStructure?'结构 SMILES':'骨架 SMILES'}</summary><code className="smiles">{group.core}</code>
               </details>
-              {groupCombos&&<FormulaSubstituents key={JSON.stringify([group.name,row?.id])} combinations={groupCombos}
-                hasAtoms={Boolean(atomSiteCount(group))} assignment={group.assignments[row?.id]} moleculeId={row?.id} draftFragments={draft?.fragments} siteLabels={groupRef?.site_labels}/>}
+                    {groupCombos && (
+                      <FormulaSubstituents
+                        key={JSON.stringify([group.name, row?.id])}
+                        combinations={groupCombos}
+                        hasAtoms={Boolean(atomSiteCount(group))}
+                        assignment={group.assignments[row?.id]}
+                        moleculeId={row?.id}
+                        draftFragments={draft?.fragments}
+                        siteLabels={groupRef?.site_labels}
+                        displayText={groupRef?.display_text}
+                      />
+                    )}
             </> : <>
               <code className="smiles">{group.core}</code>
               <div className="chips">{group.assignments[row?.id]?.map((fragment,i)=><span className="chip fragment" key={i}>{fragment}</span>)}</div>

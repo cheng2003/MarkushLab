@@ -28,7 +28,7 @@ const draftCoverageLabels = {
 }
 
 function FragmentDetail({term, label}) {
-  if (term.kind!=='fragment' || !term.value || simpleFragmentName(term.value)) return null
+  if (term.kind !== 'fragment' || !term.value || term.text || simpleFragmentName(term.value)) return null
   return <details>
     <summary>查看 {label} 片段图</summary>
     <Mol smiles={term.value} monochrome substituent alt={label+' 的片段结构'}/>
@@ -37,7 +37,7 @@ function FragmentDetail({term, label}) {
 }
 
 function valueText(term) {
-  if (term.kind==='fragment') return term.value && simpleFragmentName(term.value)
+  if (term.kind === 'fragment') return term.text || (term.value && simpleFragmentName(term.value))
   return valueLabels[term.kind] || (term.kind==='atom' && term.value) || '待核对'
 }
 
@@ -136,7 +136,7 @@ function sameAtoms(left, right) {
 }
 
 function quickValue(term, verified) {
-  const name = term.kind==='fragment' && term.value && simpleFragmentName(term.value)
+  const name = term.kind === 'fragment' && valueText(term)
   // The backend splits "R1=..." into the original term and a drawable value.
   // Use that exact value without inferring which end is left or right.
   return {value:valueText(term) || '待核对',

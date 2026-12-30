@@ -1,7 +1,8 @@
 import React,{useEffect,useState} from 'react'
 import {ArrowRight} from 'lucide-react'
 import {api} from '../../services/api'
-import {Busy,Field,Modal,Mol} from '../../components/WorkbenchUi'
+import { Busy, Field, Modal } from '../../components/WorkbenchUi'
+import { ValueFigure } from '../substituents/ValueFigure'
 
 function LayerValues({column}){
   const [query,setQuery]=useState('')
@@ -15,7 +16,7 @@ function LayerValues({column}){
       {id&&<span>显示 {visible.length} 种</span>}
     </div>}
     <div className="st-fragments">{visible.map(v=><div key={v.id}>
-      {v.text||<Mol smiles={v.value} substituent compact alt={column.label+' 取值'}/>}
+            {v.text && !v.ring ? v.text : <ValueFigure item={v} alt={column.label + ' 取值'} />}
       {v.ids.length>8?<details><summary>来源 {v.ids.length} 条</summary>
         <small>{v.ids.join('、')}</small></details>:<small>来源 {v.ids.join('、')}</small>}
     </div>)}</div>
