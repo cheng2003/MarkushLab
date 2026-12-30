@@ -209,7 +209,8 @@ dialog{width:min(695px,93vw);max-height:90dvh;padding:0;border-radius:14px;borde
 #sideRoute a,.navlinks .walkLink{font-weight:700;color:var(--teal)}
 #sideRoute a:hover{text-decoration:underline}
 #next:disabled{cursor:default;background:#e1efeb;color:#176255}
-#smallfig.atEnd .mark{pointer-events:none}
+#routeBar:not([hidden])~.work .frame #smallfig.atEnd .mark{pointer-events:none}
+@media(min-width:960px){#routeBar:not([hidden])~.work #smallfig{width:min(100%,max(390px,var(--fit,100%)))}}
 @media(max-width:700px){#home .launch{gap:8px}#home .launch .action{font-size:14px;padding:9px 12px}#routeBar a{font-size:13px;padding:6px 9px}}
 </style></head><body>
 <header><div class="brand"><a class="logo" href="#home"><svg width="24" height="26" viewBox="0 0 26 28" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linejoin="round"><path d="M13 2 24 8V20L13 26 2 20V8Z"/></svg>MarkushLab</a><span>第一步 · 三种模式点击教程</span></div><div class="links"><button onclick="directory()">全部功能</button><button onclick="files()">演示文件</button></div></header>
@@ -325,7 +326,7 @@ function walkNavigation(i){
 }
 function walkPage(){
  const {seq,index,key}=walk;
- el('routeBar').innerHTML=link('home','← 首页')+seq.map((s,j)=>link(sectionHash(key,j), (j+1)+' '+s.label,index===j)).join('');
+ el('routeBar').innerHTML=link('home','← 首页')+seq.map((s,j)=>link(sectionHash(key,j).slice(1), (j+1)+' '+s.label,index===j)).join('');
  el('routeBar').querySelector('.current').scrollIntoView({block:'nearest',inline:'nearest'});
  el('sub').hidden=true;el('nav').hidden=true;
  el('question').textContent=topic.title;el('lead').textContent=topic.lead;
@@ -402,7 +403,7 @@ function show(i){
  }
  figure(el('smallfig'),r);zoomArea();
  if(topic.words)el('jumpResult').textContent=at===topic.result?'从头看步骤':'直接看结果';
- el('legend').textContent='图 '+(i+1)+'　'+r.head;el('guideNotice').textContent=r.notice||'';el('guideNotice').hidden=!r.notice;
+ el('legend').textContent='图 '+(i+1)+'　'+r.head;el('guideNotice').textContent=r.notice||'';el('guideNotice').hidden=!r.notice;if(walk)fit();
  [...el('notes').children].forEach((n,j)=>n.setAttribute('aria-current',String(i===j)));
  if(el('light').open)big();
 }
@@ -431,7 +432,7 @@ function files(){
 function fit(){
  if(!topic||innerWidth<960)return;
  const y=document.querySelector('.work').offsetTop+document.querySelector('.frameTop').offsetHeight;
- el('smallfig').style.setProperty('--fit',Math.round((innerHeight-y-15)*1480/1010)+'px')
+ el('smallfig').style.setProperty('--fit',Math.round((innerHeight-y-(walk?Math.ceil(el('guideNotice').getBoundingClientRect().height)+68:15))*1480/1010)+'px')
 }
 window.addEventListener('resize',()=>{fit();zoomArea()});
  el('jumpResult').onclick=()=>{if(topic?.words){show(at===topic.result?0:topic.result);el('view').scrollIntoView({block:'nearest'})}};
