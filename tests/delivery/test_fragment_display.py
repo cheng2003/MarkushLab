@@ -184,3 +184,19 @@ def test_mixed_joint_ring_never_duplicates_a_label_or_introduces_a_preference(la
     assert not any("R9优选为NH" in b["text"] for b in view["blocks"])
     assert item["text"] == "NH"
     assert any(v.get("ring") for c in view["actual_columns"] for v in c["values"])
+    assert sum(bool(b.get("ring_reference")) for b in view["blocks"]) == 1
+    assert len(view["definition_graphics"]) == 1
+    result = client.post(
+        base + "/workspace/manuscript/word",
+        json=dict(
+            digest=view["digest"],
+            sections=["definition"],
+            variables=[c["key"] for c in view["variables"]],
+            editable=True,
+        ),
+    )
+    assert result.status_code == 200
+    with ZipFile(BytesIO(result.content)) as doc:
+        assert len([p for p in doc.namelist() if p.startswith("word/embeddings/")]) == 1
+        text = "".join(ET.fromstring(doc.read("word/document.xml")).itertext())
+        assert "共同成环" in text and "NH" in text

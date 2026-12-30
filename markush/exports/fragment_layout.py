@@ -127,9 +127,12 @@ def definition_graphics(claims, columns, fragments, *, names=None):
             sites = col["label"].removesuffix("共同成环")
             lead = "在一些实施方案中，连接"+sites+"的基团"
             terms = list(sources)
-            options = ("选自"+"、".join(terms[:-1])+"或"+terms[-1]) if len(terms) > 1 else "为"+terms[0]
-            literal = lead + options + _direction_note(sites.split("、")) + "。"
-            if (not expected or expected != observed or block["text"] != literal
+            if len(terms) == 1:
+                options = ("选自" + terms[0], "为" + terms[0])
+            else:
+                options = ("选自" + "、".join(terms[:-1]) + "或" + terms[-1],)
+            suffix = _direction_note(sites.split("、")) + "。"
+            if (not expected or expected != observed or block["text"] not in {lead + opt + suffix for opt in options}
                     or block.get("text_fragments") or block.get("scope_terms")):
                 continue
             links[i] = f"在一些实施方案中，连接{sites}的基团与所连母核原子共同成环，见“{public(group)} · {col['label']}”的完整环图。"

@@ -1143,7 +1143,10 @@ def test_total_formula_is_exact_and_separate_until_saved(project_client, monkeyp
     assert good(client.get(route)) == response and check.call_count == 1
     preview = response["draft"]
     assert preview["text_audit"] == {"ok": True, "issues": []}
-    assert sorted(identifier for fragment in preview["fragments"] for identifier in fragment["input_ids"]) == ["A", "B", "C"]
+    assert sorted(fragment["input_ids"] for fragment in preview["fragments"]) == [["B"], ["C"]]
+    short, = [b["text_fragments"]["CH₂"] for b in preview["body"] if "CH₂" in b.get("text_fragments", {})]
+    assert short["input_ids"] == ["A"] and short["sites"] == [1, 2]
+    assert short["smiles"] in candidate["group"]["assignments"]["A"]
     formula, = [block for block in preview["body"] if block["kind"] == "formula"]
     assert formula["smiles"] == candidate["group"]["core"]
     assert good(client.get(project))["project"]["head_id"] == version
