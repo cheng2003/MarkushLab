@@ -170,7 +170,7 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
   const [designDialog,setDesignDialog]=useState('')
   const [importVersion, setImportVersion] = useState(0)
   const imports = {
-    path: workspace.root + '/batches/' + batch?.id + '/workspace/formulas',
+    path: user.local_preview ? '' : workspace.root + '/batches/' + batch?.id + '/workspace/formulas',
     version: importVersion,
     refresh: () => setImportVersion((n) => n + 1),
   }

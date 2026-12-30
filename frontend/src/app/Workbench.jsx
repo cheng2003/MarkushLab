@@ -258,7 +258,7 @@ export function Bench({workspace,actions,summary,drawing,locked,onImportFormula,
               <FileInput size={16}/>导入或粘贴通式</button>
             <button className="button secondary" disabled={locked} onClick={drawBlank}><PencilLine size={16}/>绘制通式</button>
           </div>}
-                {mode === 'provided' && (
+                {mode === 'provided' && workspace.imports.path && (
                   <RecentFormulas
                     key={JSON.stringify([workspace.actor, root, batch.id])}
                     library={workspace.imports}

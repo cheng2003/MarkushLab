@@ -26,16 +26,17 @@ def _name(filename, pasted):
 
 
 def _scope(db, request, access, user, project, batch):
-    if not user.get("local_preview"):
-        token = request.cookies.get(request.app.state.session_cookie, "")
-        if (
-            not token
-            or not db.execute(
-                "SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?",
-                (digest(token.encode()), user["id"], now()),
-            ).fetchone()
-        ):
-            raise HTTPException(401, "请重新登录。")
+    if user.get("local_preview"):
+        raise HTTPException(403, "请登录个人账号后再使用最近导入。")
+    token = request.cookies.get(request.app.state.session_cookie, "")
+    if (
+        not token
+        or not db.execute(
+            "SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?",
+            (digest(token.encode()), user["id"], now()),
+        ).fetchone()
+    ):
+        raise HTTPException(401, "请重新登录。")
     if access(db, project, user)["batch_id"] != batch:
         raise HTTPException(409, "输入批次已更新，请重新打开项目。")
     return project, batch, user["id"]

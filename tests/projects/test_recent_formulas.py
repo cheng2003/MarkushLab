@@ -205,3 +205,22 @@ def test_history_change_has_narrow_contract(tmp_path, monkeypatch):
         assert check(before, broken) == [
             "Database schema changed" if change in ("table", "extra") else "API contract changed"
         ]
+
+
+def test_shared_preview_has_no_personal_imports(tmp_path, monkeypatch):
+    from markush.app import create_app
+
+    monkeypatch.setenv("MARKUSH_LOCAL_ONLY", "1")
+    with TestClient(
+        create_app(tmp_path / "shared", run_worker=False, local_preview=True),
+        base_url="http://127.0.0.1",
+        client=("127.0.0.1", 50000),
+        headers=HEADERS,
+    ) as c:
+        root = "/api/projects/" + post(c, "/api/projects", json={"name": "Preview"})["id"]
+        path = setup_batch(c, root)
+        assert submit(c, "/api/workspace/formula").is_success
+        assert submit(c, path).status_code == 403
+        assert c.get(path).status_code == 403
+        with c.app.state.store.connection() as db:
+            assert db.execute("SELECT count(*) FROM workspace_formula_imports").fetchone()[0] == 0

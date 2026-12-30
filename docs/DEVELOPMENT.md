@@ -93,7 +93,7 @@ try {
 
 ### 自动保留导入通式
 
-运行 [接口与恢复测试](../tests/projects/test_recent_formulas.py) 和 [浏览器测试](../frontend/tests/workspace-recent-formulas.spec.js)。检查撤权、旧会话、错误批次、迟到结果、写入失败、备份恢复与翻页，重开后普通映射号仍需确认。模式切换和导航测试分别检查导入框和最近列表中的文件名。扩展契约严格核对本次新增的批次内 GET、POST 和独立导入表，保留原识别接口。对实际历史清单仅在离线隔离环境核对读回结果。
+运行 [接口与恢复测试](../tests/projects/test_recent_formulas.py) 和 [浏览器测试](../frontend/tests/workspace-recent-formulas.spec.js)。检查撤权、旧会话、错误批次、迟到结果、写入失败、备份恢复与翻页，重开后普通映射号仍需确认。用[剪贴板测试](../frontend/tests/workspace-import-clipboard.spec.js)检查关闭窗口或新选文件后的迟到读取。模式切换和导航测试分别检查导入框和最近列表中的文件名。扩展契约严格核对本次新增的批次内 GET、POST 和独立导入表，保留原识别接口。对实际历史清单仅在离线隔离环境核对读回结果。
 
 ### 已有通式的匹配预览
 
