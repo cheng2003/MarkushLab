@@ -332,9 +332,11 @@ def test_short_acyclic_substituents_render_in_chinese_while_rings_stay_figures()
     # Rings must stay drawn figures, never converted to text.
     assert short_substituent_name("c1ccccc1[*:1]") is None
     assert short_substituent_name("C1CC1[*:1]") is None
-    # Symmetric short divalent linkers convert cleanly; asymmetric ones stay figures.
-    assert short_divalent_name("[*:2]CC[*:3]") == "亚乙基"
-    assert short_divalent_name("[*:2]O[*:3]") == "-O-"
+    # A symmetric multi-atom chain is still a figure. Only the single
+    # skeletal centre is abbreviated, including asymmetric exterior bonds.
+    assert short_divalent_name("[*:2]CC[*:3]") is None
+    assert short_divalent_name("[*:2]O[*:3]") == "O"
+    assert short_divalent_name("[*:2]=C[*:3]") == "CH"
     assert short_divalent_name("[*:2]CO[*:3]") is None
 
     group = {

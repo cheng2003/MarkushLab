@@ -110,7 +110,15 @@ class FragmentSources:
                     }
                 )
 
-    def assign_inputs(self, rules, matched_formulas, figures):
+    def assign_inputs(self, rules, matched_formulas, figures, body):
+        # A global figure may share a SMILES with a text occurrence in a
+        # different formula. Keep editing provenance separate from image IDs.
+        text_occurrences = {
+            (block["claim_id"], location["group"], location.get("split_id"), location.get("linked_site"), entry["smiles"])
+            for block in body
+            if (location := block.get("fragment_edit"))
+            for entry in block.get("text_fragments", {}).values()
+        }
         inputs = []
         fragment_site_names = {}
         for number, reference, group, matches in matched_formulas:
@@ -124,12 +132,13 @@ class FragmentSources:
                     assignments[key].append(identifier)
                     for part in key:
                         value = match[2] if (match := LINKED_R_VALUE.fullmatch(part)) else part
-                        self.fragment_inputs[value][identifier] = None
                         linked_site = int(match[1][1:]) if match else None
                         claim_id = rules["claims"][number - 1]["id"]
-                        self.occurrence_inputs[claim_id, group["name"], None, linked_site, value][
-                            identifier
-                        ] = None
+                        occurrence = (claim_id, group["name"], None, linked_site, value)
+                        self.occurrence_inputs[occurrence][identifier] = None
+                        if occurrence in text_occurrences:
+                            continue
+                        self.fragment_inputs[value][identifier] = None
                         if group_site_names and value not in fragment_site_names:
                             fragment_site_names[value] = group_site_names
             by_clause = defaultdict(list)

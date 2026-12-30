@@ -275,10 +275,10 @@ def combination_limit_content(combinations, core, layout, fragment_labels, linke
             variable_names = "、".join(sites.get(number, f"R{number}") for number in numbers)
             label = variable_names if len(numbers) == 1 else f"连接{variable_names}的基团"
 
-            value = fragment_labels.get(smiles)
-            if not linked and len(numbers) == 2:
-                value = bridge_label(smiles, core) or value
-            if value is None and linked and not external:
+            # Scope the meaning to this formula. The same cut path can have
+            # a figure number from a joint ring in a different formula.
+            value = bridge_label(smiles, core) if not linked and len(numbers) == 2 else None
+            if linked and not external:
                 if fragment.GetNumAtoms() == 2 and any(
                     atom.GetAtomicNum() == 1 and not atom.GetIsotope() for atom in fragment.GetAtoms()
                 ):
@@ -287,6 +287,8 @@ def combination_limit_content(combinations, core, layout, fragment_labels, linke
                     value = DIRECT_BONDS[direct]
                 elif len(layout.get(linked[1], ())) == 2:
                     value = short_skeletal_name(smiles)
+            if value is None:
+                value = fragment_labels.get(smiles)
             if value is None and len(numbers) == 1:
                 simple = SUBSTITUENT_NAMES.get(re.sub(r"\[\*:\d+\]", "[*]", smiles))
                 value = {"氢": "H", "不存在": "无取代基"}.get(simple, simple) or short_substituent_name(

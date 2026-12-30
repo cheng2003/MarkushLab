@@ -99,7 +99,7 @@ def append_fragments(doc, draw, selection):
 def definition_graphics(claims, columns, fragments, *, names=None):
     """Resolve only complete, audited series in one formula. Do not match names across claims."""
     from collections import Counter
-    from markush.substituents.notation import _direction_note
+    from markush.substituents.notation import _direction_note, short_divalent_name
     from markush.substituents.review.joint_values import display_columns
     from markush.revisions.mutations import term_key
     from markush.substituents.review.proof import display_value
@@ -143,7 +143,7 @@ def definition_graphics(claims, columns, fragments, *, names=None):
             structure = figure_value(v)
             if not structure:
                 continue
-            short = display_value(v)
+            short = display_value(v) or short_divalent_name(structure)
             if not (v.get("ring") or short):
                 continue
             extras.append(dict(key=col["key"], group=public(col["group"]), label=col["label"], id=v["id"],

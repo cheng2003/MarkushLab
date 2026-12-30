@@ -432,7 +432,7 @@ class _ClaimBody:
         self.formulas_to_check.append((number, reference, group, fragments, combinations, paragraphs))
         for smiles, (sites, label) in fragments.items():
             names = "、".join(site_names.get(site, f"R{site}") for site in sites)
-            figure_label = self.fragments.labels.get(smiles, label)
+            figure_label = self.fragments.labels.get(smiles, label) if label.startswith("片段 A") else label
             self.mappings.append((str(number), reference["label"], names, figure_label, smiles))
 
     def audit_formulas(self):
@@ -452,7 +452,7 @@ class _ClaimBody:
     def finish(self):
         figures = figure_index(self.fragments.labels)
         self.audit_formulas()
-        inputs = self.fragments.assign_inputs(self.rules, self.matched_formulas, figures)
+        inputs = self.fragments.assign_inputs(self.rules, self.matched_formulas, figures, self.body)
         self.fragments.bind_occurrences(self.body, figures, self.issues)
         result = {
             "body": self.body,

@@ -120,6 +120,9 @@ def _excluded_values(block, columns):
     column = columns[block["columns"][0]]
     observed = column["values"]
     names = [v.get("display") for v in observed]
+    if any(v["kind"] == "fragment" and v.get("text") for v in observed):
+        # A compact skeletal label alone cannot establish a manual exclusion.
+        return {}
     if not all(names) or len(set(names)) != len(names) or any(v["pending"] or v["direction"] for v in observed):
         return {}
     label = column["label"]

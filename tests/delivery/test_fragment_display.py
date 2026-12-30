@@ -172,3 +172,15 @@ def test_swapped_text_with_correct_source_numbers_is_still_rejected(monkeypatch,
     monkeypatch.setattr(word, "save_checked", swap)
     with pytest.raises(ValueError, match="取值"):
         word._document(selected, (0, [], {}), word.add_structure_image, [], actual=actual)
+
+
+def test_mixed_joint_ring_never_duplicates_a_label_or_introduces_a_preference(lab):
+    client, root, _ = lab
+    base = save_first(client, root, table(["FCNCC1(CC1)C#N"]), "FC[*:9]CC([*:4])([*:5])C#N")
+    view = client.get(base + "/workspace/manuscript").json()
+    column = next(c for c in view["actual_columns"] if c["label"] == "R9")
+    (item,) = column["values"]
+    assert item["display"] == "NH"
+    assert not any("R9优选为NH" in b["text"] for b in view["blocks"])
+    assert item["text"] == "NH"
+    assert any(v.get("ring") for c in view["actual_columns"] for v in c["values"])

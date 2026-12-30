@@ -183,3 +183,36 @@ def test_svg_internally_preserves_multiple_bond_and_has_no_extra_h_on_n():
     assert paths(plain, 0) == 2 and paths(drawn, 0) == 1
     assert paths(drawn, 2) == paths(plain, 2) == 2
     assert drawn.count("class='atom-1'") == plain.count("class='atom-1'") == 1
+
+
+@pytest.mark.parametrize("text_first", [True, False])
+@pytest.mark.parametrize("linked", [False, True])
+def test_identical_fragment_in_different_formulas_has_local_meaning_and_sources(text_first, linked):
+    from markush.contracts import Revision
+    from markush.revisions.validation import stage1_preview
+
+    fragment = "[*:1]N[*:2]"
+    ring = dict(name="Ring", core="FC([*:1])C([*:2])Cl", assignments={"a": [fragment]})
+    linear = dict(
+        name="Linear",
+        core="FC[*:7]CCl" if linked else "FC[*:1].ClC[*:2]",
+        assignments={"b": ["R7=" + fragment if linked else fragment]},
+    )
+    groups = [linear, ring] if text_first else [ring, linear]
+    rules = Revision(
+        batch_id="demo", stage=1, title="two contexts", groups=groups, write_combination_limits=True
+    ).model_dump()
+    draft = stage1_preview(rules)
+    assert draft["text_audit"]["ok"] and not draft["local_review"]["count"]
+    text = [
+        b
+        for b in draft["body"]
+        if b.get("fragment_edit", {}).get("group") == "Linear" and b.get("role") in {"limit", "choice"}
+    ]
+    assert len(text) == 2 and all("NH" in b["text"] and "片段 A" not in b["text"] for b in text)
+    assert next(b["text_fragments"]["NH"]["input_ids"] for b in text if b.get("text_fragments")) == ["b"]
+    labels = {r[1]: r[3] for r in draft["structure_review"]["mappings"]}
+    assert labels[draft["structures"]["Linear"]["label"]] == "NH"
+    assert labels[draft["structures"]["Ring"]["label"]] == "片段 A1"
+    (figure,) = draft["fragments"]
+    assert figure["input_ids"] == ["a"] and "linked_value" not in figure

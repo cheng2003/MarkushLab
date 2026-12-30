@@ -131,6 +131,7 @@ SHORT_ACYCLIC_NAMES = {
 SHORT_ACYCLIC_NAMES[_canonical_fragment_key("O=[N+]([O-])[*]", attachments=1, allow_nitro=True)] = "硝基"
 SHORT_ACYCLIC_NAMES.pop(None, None)
 
+# Keep the historical vocabulary available to older imports, outside rendering.
 SHORT_DIVALENT_NAMES = {
     _canonical_fragment_key(template, attachments=2): name
     for template, name in _SHORT_SYMMETRIC_DIVALENT_TEMPLATES
@@ -148,9 +149,8 @@ def short_substituent_name(smiles):
 
 
 def short_divalent_name(smiles):
-    """Return standard Chinese name for a symmetric short acyclic divalent linker, else None."""
-    key = _canonical_fragment_key(smiles, attachments=2)
-    return SHORT_DIVALENT_NAMES.get(key) if key is not None else None
+    """Keep the public Word helper on the same rule as the review and prose."""
+    return short_skeletal_name(smiles)
 
 
 def fragment_sites(smiles):
@@ -168,7 +168,10 @@ def fragment_definitions(combinations, fragment_labels=None, *, core=None):
             name = short_substituent_name(smiles)
         if not name and len(sites) == 2:
             name = bridge_label(smiles, core)
-        if not name or (sites, name) in used or (fragment_labels is not None and smiles in fragment_labels):
+        # Another formula can show this exact path in a joint ring. Its figure
+        # number must not replace an unambiguous one-centre label here.
+        existing = fragment_labels is not None and smiles in fragment_labels
+        if not name or (sites, name) in used or (len(sites) != 2 and existing):
             if fragment_labels is None:
                 name = f"片段 A{len(numbered)+1}"
             else:

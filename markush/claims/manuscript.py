@@ -150,11 +150,14 @@ def projection(data, rules, checked, config):
         report = reports.get((group, label), {})
         categories = report.get("l3_categories", [])
         nested = [d for d in definitions if d["group"] == group and slot == f"R{d['site']}"]
-        observed = set()
+        # New skeletal abbreviations change what is printed, not the evidence
+        # for adding generalizations, example suggestions or preferred clauses.
+        eligible = []
         for value in column["values"]:
             value["display"] = display_value(value)
-            if value["display"]:
-                observed.add(value["display"])
+            if value["display"] and not (value["kind"] == "fragment" and value["text"]):
+                eligible.append(value)
+        observed = {value["display"] for value in eligible}
         additions = list(dict.fromkeys(name for cat in categories for name in cat.get("suggest", [])
                                        if name not in observed))
         column.update(categories=[dict(name=c["name"], count=c["matched_count"]) for c in categories],
@@ -196,10 +199,10 @@ def projection(data, rules, checked, config):
         else:
             text = ""
         if not text and observed:
-            words = [v["display"] for v in column["values"] if v["display"] and
+            words = [v["display"] for v in eligible if
                      v["kind"] not in {"absent", "unresolved", "single_bond", "double_bond", "repeat_zero"}]
             if words:
-                text = f"在一些实施方案中，{label}优选为"+"或".join(sorted(set(words), key=lambda w: (-sum(len(v["lines"]) for v in column["values"] if v["display"] == w), w))[:3])+"。"
+                text = f"在一些实施方案中，{label}优选为"+"或".join(sorted(set(words), key=lambda w: (-sum(len(v["lines"]) for v in eligible if v["display"] == w), w))[:3])+"。"
         if not text and report.get("l3_sentence"):
             text = report["l3_sentence"]
         if text:
@@ -236,7 +239,7 @@ def projection(data, rules, checked, config):
         output["actual_columns"] = [
             dict(key=c["key"], group=c["group"], label=c["label"],
                  members=[c["key"].split("/")[0]+"/"+slot for slot in c.get("slots", [c["slot"]])],
-                 values=[{k: v[k] for k in ("id", "lines", "ids", "kind", "display", "value", "direction", "ring") if k in v}
+                 values=[{k: v[k] for k in ("id", "lines", "ids", "kind", "text", "display", "value", "direction", "ring") if k in v}
                          for v in c["values"]])
             for c in display_columns(columns)]
     return output
