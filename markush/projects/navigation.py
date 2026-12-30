@@ -79,6 +79,8 @@ def initialize(store):
             PRIMARY KEY(project_id,batch_id))""")
         from markush.substituents.review.stereo import initialize as initialize_stereo
         initialize_stereo(db)
+        from markush.projects.recent_formulas import DDL as formula_imports
+        db.execute(formula_imports)
         db.execute("""CREATE TABLE IF NOT EXISTS workspace_canvases(
             project_id TEXT NOT NULL REFERENCES projects(id), batch_id TEXT NOT NULL REFERENCES batches(id),
             actor TEXT NOT NULL REFERENCES users(id), editor TEXT NOT NULL, sequence INTEGER NOT NULL,

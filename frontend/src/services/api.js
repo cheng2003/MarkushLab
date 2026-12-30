@@ -56,7 +56,11 @@ export async function api(
   const headers = workspaceHeaders()
   if (method !== 'GET') headers['X-Markush-Request'] = '1'
   if (previewId) headers['X-Markush-Preview'] = previewId
-  if ((fields?.use_model && /\/drawing\/(agent|learn)$/.test(path)) || path.endsWith('/preview-permission')) {
+  if (
+    (fields?.use_model && /\/drawing\/(agent|learn)$/.test(path)) ||
+    path.endsWith('/preview-permission') ||
+    /\/workspace\/formulas(?:\?|$)/.test(path)
+  ) {
     Object.assign(headers, { 'X-Markush-Preview-Session': session?.generation || 'missing' })
     if (previewGrant && fields?.use_model && !fields.consent) {
       Object.assign(headers, { 'X-Markush-Preview-Grant': previewGrant })

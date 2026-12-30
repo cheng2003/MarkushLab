@@ -1,30 +1,46 @@
-import React,{useEffect,useRef,useState} from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {Download, FileInput} from 'lucide-react'
-import {api} from '../../../services/api'
+import { api, captureWorkspaceSession } from '../../../services/api'
 import {Busy, Modal, Mol} from '../../../components/WorkbenchUi'
 import {atomChoices, atomText} from '../../substituents/drawing/drawingInput'
 
 const kinds={atom:'原子标签',length:'数量标签',ring:'环系标签',link:'连接基',multiple:'多端片段',substituent:'取代位'}
 
-function Clipboard({onRead,onChange,busy,text,setText}) {
+/** @param {{onRead:(file:File,pasted?:boolean)=>void,onChange:()=>void,busy:boolean,text:string,setText:(text:string)=>void,ticket:{current:number}}} props */
+function Clipboard({ onRead, onChange, busy, text, setText, ticket }) {
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const [notice,setNotice]=useState('')
-  async function pasteObject(){
+  async function pasteObject() {
+    const validSession = captureWorkspaceSession()
+    const generation = ++ticket.current
+    const active = () => mounted.current && validSession() && generation === ticket.current
     setNotice('')
     try{
       const items=await navigator.clipboard.read()
+      if (!active()) return
       for(const item of items){
         const type=item.types.find(t=>/(?:x-cdx(?:ml)?|chemdraw(?:\+xml)?|x-mdl-molfile)$/i.test(t))
         if(!type)continue
         const blob=await item.getType(type)
+        if (!active()) return
         const ext=type.includes('molfile')?'mol':type.includes('xml')?'cdxml':'cdx'
-        setText('');onRead(new File([blob],'structure.'+ext));return
+        setText('');onRead(new File([blob], 'structure.' + ext), true);return
       }
       setNotice('浏览器没有提供结构对象。可直接粘贴结构文本或拖入 CDX 文件。')
-    }catch{setNotice('未能读取剪贴板。可粘贴文本或选择结构文件。')}
+    } catch {
+      if (active()) setNotice('未能读取剪贴板。可粘贴文本或选择结构文件。')
+    }
   }
   function paste(e) {
     if(busy||!e.clipboardData)return
     setNotice('')
+    ticket.current++
     const clip=e.clipboardData
     const file=Array.from(clip.files).find(f=>/\.(cdx|cdxml|mol|smi|smiles)$/i.test(f.name))
     if(file){e.preventDefault();setText('');onRead(file);return}
@@ -33,7 +49,7 @@ function Clipboard({onRead,onChange,busy,text,setText}) {
       if(!raw)continue
       e.preventDefault()
       setText(raw)
-      onRead(new File([raw],type.includes('molfile')?'paste.mol':'paste.cdxml'))
+      onRead(new File([raw], type.includes('molfile') ? 'paste.mol' : 'paste.cdxml'), true)
       return
     }
     if(!clip.getData('text/plain')&&Array.from(clip.types).some(t=>t.startsWith('image/')))
@@ -47,31 +63,38 @@ function Clipboard({onRead,onChange,busy,text,setText}) {
   </div>
 }
 
-// Keep the form mounted at batch level. Files, structures and unsubmitted
-// instructions remain in memory and never enter browser storage.
-export function FormulaIntake({drawing,locked,open,setOpen}) {
+// An explicitly reopened import has its own form. Do not replace the user's
+// original File, unsent instructions or draft settings in the mounted form.
+/** @param {{drawing:any,locked:boolean,open:boolean,setOpen:(open:boolean)=>void,library:{path:string,refresh:()=>void},initial?:{preview:any,text:string,name:string}}} props */
+export function FormulaIntake({ drawing, locked, open, setOpen, library, initial }) {
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
-  const [preview,setPreview]=useState(null)
+  const [preview, setPreview] = useState(initial?.preview ?? null)
+  const [stored, setStored] = useState(initial ? 'reopened' : '')
   const [changed,setChanged]=useState(false)
   const [focus,setFocus]=useState(null)
   const [siteModes,setSiteModes]=useState({})
   const [resolved,setResolved]=useState(null)
   const [problem,setProblem]=useState('')
-  const [text,setText]=useState('')
-  const [source,setSource]=useState(null)
-  const [atoms,setAtoms]=useState('')
+  const [text, setText] = useState(initial?.text ?? '')
+  const [source, setSource] = useState(/** @type {File | null} */ (null))
+  const [atoms, setAtoms] = useState(atomText(initial?.preview.atom_choices || {}))
   const [ignoreMaps,setIgnoreMaps]=useState(false)
   const [instruction,setInstruction]=useState('')
   const input=useRef()
-  const advanced=useRef()
+  const advanced = useRef(/** @type {HTMLDetailsElement | null} */ (null))
   const restoreAdvanced = useRef(false)
+  const clipboardTicket = useRef(0)
+  const pastedObject = useRef(false)
   useEffect(() => {
     if (open && restoreAdvanced.current && advanced.current) {
       advanced.current.open = true
       restoreAdvanced.current = false
     }
   }, [open])
+  useEffect(() => {
+    if (open && initial?.preview.ignored_maps?.length && advanced.current) advanced.current.open = true
+  }, [initial, open])
   const chosen=Object.values(siteModes).filter(s=>s.mode)
   const active=preview?.sites.find(s=>s.index===focus)
   const settings=siteModes[active?.port]||{mode:'',low:0,high:3}
@@ -87,20 +110,33 @@ export function FormulaIntake({drawing,locked,open,setOpen}) {
     catch(e){setProblem(e.message)}
     finally{setBusy(false)}
   }
-  function reset() {if(preview)setChanged(true);setSiteModes({});setResolved(null);setProblem('');setPreview(null);setError('');setFocus(null);setIgnoreMaps(false)}
+  function reset() {
+    clipboardTicket.current++
+    if (preview) setChanged(true)
+    setSiteModes({})
+    setResolved(null)
+    setProblem('')
+    setPreview(null)
+    setError('')
+    setFocus(null)
+    setIgnoreMaps(false)
+  }
   function clear() {
     reset();setChanged(false);setSource(null);setText('');setAtoms('');setInstruction('')
   }
-  function loadFile(file) {
+  /** @param {File | undefined} file */
+  function loadFile(file, pasted = false) {
     if(!file||busy)return
+    pastedObject.current = pasted
     setSource(file);setText('')
-    read(file)
+    read(file, pasted)
   }
   function inspect() {
     const ext=/^\s*<(?:\?xml|CDXML)/i.test(text)?'cdxml':/M  END/.test(text)?'mol':'smi'
-    read(source||new File([text],'clipboard.'+ext))
+    read(source || new File([text], 'clipboard.' + ext), !source || pastedObject.current)
   }
-  async function read(file) {
+  /** @param {File} file */
+  async function read(file, pasted = false) {
     if(!file||busy) return
     reset()
     setBusy(true)
@@ -110,9 +146,13 @@ export function FormulaIntake({drawing,locked,open,setOpen}) {
       body.append('file',file)
       const choices=atomChoices(atoms)
       if(choices)body.append('atom_choices',JSON.stringify(choices))
-      const data=await api('/workspace/formula',{method:'POST',body})
+      if (pasted) body.append('pasted', 'true')
+      const result = await api(library.path || '/workspace/formula', { method: 'POST', body })
+      const data = library.path ? result.preview : result
       if(choices&&atomText(choices)!==atomText(data.atom_choices||{}))
         throw new Error('未能完整读取 X 位取值，请检查通式和服务版本。')
+      setStored(!library.path ? '' : result.saved ? 'saved' : 'failed')
+      if (result.saved) library.refresh()
       setPreview(data)
       if(data.ignored_maps?.length&&advanced.current)advanced.current.open=true
       setFocus(data.sites.find(s=>s.configurable&&['atom','length'].includes(s.kind))?.index??null)
@@ -131,7 +171,7 @@ export function FormulaIntake({drawing,locked,open,setOpen}) {
         ...formula,
         pickPositions: true,
         onCancelPositions: () => {
-          restoreAdvanced.current = expanded
+          restoreAdvanced.current = !!expanded
           setOpen(true)
         },
       })
@@ -161,7 +201,27 @@ export function FormulaIntake({drawing,locked,open,setOpen}) {
             <FileInput/><strong>{source?.name||'选择或拖入一张通式'}</strong><span>CDX · CDXML · MOL · SMILES，最大 1 MB</span>
           </button>
           {(source||text||instruction||atoms)&&<button type="button" className="text-button" disabled={busy} onClick={clear}>清空本次输入</button>}
-          <Clipboard onRead={loadFile} onChange={()=>{setSource(null);reset()}} {...{busy,text,setText}}/>
+          {preview && stored === 'reopened' && <small>已载入「{initial?.name}」的识别结果</small>}
+          {preview && stored === 'saved' && (
+            <small role="status">已自动保存到本批「最近导入」，仅自己可见。</small>
+          )}
+          {preview && stored === 'failed' && (
+            <p className="v2-warn" role="alert">
+              通式已识别，但未能保存到最近导入。离开前请重试。
+              <button type="button" className="text-button" disabled={busy} onClick={inspect}>
+                重试保存
+              </button>
+            </p>
+          )}
+          <Clipboard
+            ticket={clipboardTicket}
+            onRead={loadFile}
+            onChange={() => {
+              setSource(null)
+              reset()
+            }}
+            {...{ busy, text, setText }}
+          />
           <details className="ws-advanced" ref={advanced}>
             <summary>高级设置 · X 位取值与拆分要求</summary>
             <label>X 位取值

@@ -168,6 +168,12 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
   // structure, filename or free text belongs in the saved navigation cursor.
   const drawing=useRef()
   const [designDialog,setDesignDialog]=useState('')
+  const [importVersion, setImportVersion] = useState(0)
+  const imports = {
+    path: user.local_preview ? '' : workspace.root + '/batches/' + batch?.id + '/workspace/formulas',
+    version: importVersion,
+    refresh: () => setImportVersion((n) => n + 1),
+  }
   const locked=busy||!batch?.valid||!!(revision&&(
     state.version.job.status!=='done'||revision.reviewed_at||revision.stage!==1))
   const manual=basic&&!tool&&step==='design'&&designMode==='provided'
@@ -209,9 +215,22 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
     }catch(e){e.status===401?onLogout():setCopyError(e.message)}
     finally{setCopying(false)}
   }
-  const projectWorkspace={...workspace,designMode,designVisit:visit,reviewTarget,decision:route.decision,keepReview:route.keepReview,actor:user.id,
-    actorLabel:user.local_preview?'本机预览（未记录个人身份）':'账号「'+user.username+'」',modelEnabled:!user.local_only,
-    mergeAgent:!user.local_only&&user.workspace_agents?.merge===true,onLogout,open,navigate:changeStep}
+  const projectWorkspace = {
+    ...workspace,
+    imports,
+    designMode,
+    designVisit: visit,
+    reviewTarget,
+    decision: route.decision,
+    keepReview: route.keepReview,
+    actor: user.id,
+    actorLabel: user.local_preview ? '本机预览（未记录个人身份）' : '账号「' + user.username + '」',
+    modelEnabled: !user.local_only,
+    mergeAgent: !user.local_only && user.workspace_agents?.merge === true,
+    onLogout,
+    open,
+    navigate: changeStep,
+  }
   const loading=!header.projects||id&&!state&&!problem
   const actions=<div className="pj-actions">
     {basic&&batch&&!tool&&<DraftAccess workspace={projectWorkspace} viewing={viewing}
@@ -276,8 +295,15 @@ function Project({id,user,onLogout,onImport,importing,tools,onDelete,header,chil
         step==='design'||step==='check'?<Bench key={batch.id} workspace={projectWorkspace} {...{tools,actions,summary,drawing,locked}}
           onImportFormula={()=>setDesignDialog('intake')}/>:<Review workspace={projectWorkspace} actions={actions}/>}
       </div>
-      {batch&&<FormulaIntake key={JSON.stringify([user.id,id,batch.id])} {...{drawing,locked}}
-        open={manual&&designDialog==='intake'} setOpen={value=>setDesignDialog(value?'intake':'')}/>}
+            {batch && (
+              <FormulaIntake
+                key={JSON.stringify([user.id, id, batch.id])}
+                {...{ drawing, locked }}
+                library={imports}
+                open={manual && designDialog === 'intake'}
+                setOpen={(value) => setDesignDialog(value ? 'intake' : '')}
+              />
+            )}
       {manual&&designDialog==='history'&&<HistoryPicker workspace={projectWorkspace}
         onClose={()=>setDesignDialog('')} onUse={locked?null:g=>drawing.current.openFormula(g)}/>}
       {copy&&<Modal title="另存可编辑基础稿" onClose={()=>{if(!copying)setCopy(null)}} pending={copying}>

@@ -91,6 +91,10 @@ try {
 
 修改切口归并或旧稿重画时，运行[归属竞争用例](../tests/substituents/test_assignment_competition.py)及[重画和整理浏览器用例](../frontend/tests/workspace-assignment-competition.spec.js)。分别交换组序和输入写法，检查未确认时的稿头、原子与锚点、重切后的撤销依据、锁定行和重开后的待核原因。
 
+### 自动保留导入通式
+
+运行 [接口与恢复测试](../tests/projects/test_recent_formulas.py) 和 [浏览器测试](../frontend/tests/workspace-recent-formulas.spec.js)。检查撤权、旧会话、错误批次、迟到结果、写入失败、备份恢复与翻页，重开后普通映射号仍需确认。用[剪贴板测试](../frontend/tests/workspace-import-clipboard.spec.js)检查关闭窗口或新选文件后的迟到读取。模式切换和导航测试分别检查导入框和最近列表中的文件名。扩展契约严格核对本次新增的批次内 GET、POST 和独立导入表，保留原识别接口。对实际历史清单仅在离线隔离环境核对读回结果。
+
 ### 已有通式的匹配预览
 
 运行 [匹配合成回归](../tests/substituents/test_provided_match_review.py)、[分组单测](../frontend/unit/matchDiagnosis.test.js) 和 [预览浏览器用例](../frontend/tests/workspace-match-review.spec.js)。对照不同环大小、标签、原子顺序及明确构型冲突。另核对 Excel 中重复结构的不同编号，保留逐号保护。整批试算须核对新增与失去的编号、返回原图、保存前的状态及小屏对照。

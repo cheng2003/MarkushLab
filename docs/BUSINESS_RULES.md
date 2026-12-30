@@ -12,6 +12,7 @@
 | --- | --- | --- | --- |
 | 输入 | CSV 和 Excel 保留来源行、前导零编号和结构问题。有效数、原始行数、预览任务数分别统计。`id,SMILES,备注` 可导入 | 同结构多编号时丢行、无效行被计为成功、检查输入就创建稿件。CSV 的 `id,SMILES, sMiLes ` 或 `id,编号,SMILES` 因关键列重复直接拒绝，即使其中一列为空也不建新批次或任务 | [导入](../tests/projects/test_workspace_v2.py)、[构型](../tests/chemistry/test_input_chirality.py) |
 | 入口 | 已有通式、代表分子、自动设计可分别保存、重开和继续，保留项目工具与历史稿 | 切换模式时覆盖另一份暂存，旧项目的迟到响应改写当前画布 | [暂存](../tests/substituents/test_drawing_scratch.py)、[预览隔离](../tests/projects/test_preview_isolation.py) |
+| 最近导入 | 正式账号成功识别后自动保留本人的通式，免登录预览只识别，重开时保留原映射提醒和 X 定义，重复导入相同结构可更新来源 | 跨账号或批次展示，失败或慢请求覆盖较新记录，自动确认映射号、发起匹配或覆盖拆分和正式稿 | [导入与恢复](../tests/projects/test_recent_formulas.py) |
 | 个人画布 | 每个模式保留最近成功暂存的五个编辑会话。同一秒先保存甲、再保存乙、最后更新甲，甲是最近画布 | 因甲最先建立而先淘汰甲，或因陈旧请求刷新最近顺序 | [画布回归](../tests/projects/test_rule_canvas_recovery.py) |
 | 编辑中取消 | 从关闭确认返回时，保留未成功暂存的画布，允许重新识别图片 | 迟到的转换覆盖新画法、沿用过时选区、提交已被替换的预览 | [识别与暂存](../frontend/tests/workspace-provided.spec.js)、[选区变动](../frontend/tests/stage1-canvas-selection.spec.js)、[无效预览](../frontend/tests/stage1-include.spec.js) |
 | 通式 | 点位按实际连接关系、键级和定义识别。改名保留绑定。限定可变连接位置时逐个检查是否合法 | 仅看 R、X 名称猜角色；将环上所有原子无条件设为可用；选择后未复核 | [变量](../tests/formulas/test_variable_attachment.py)、[名字](../tests/formulas/test_site_label_roundtrip.py) |
