@@ -60,7 +60,7 @@ def _chemdraw(data, binary):
     return mol, labels
 
 
-def inspect_formula(filename, data, atom_choices=None):
+def inspect_formula(filename, data, atom_choices=None, *, reopen=None):
     if not data or len(data) > 1024 * 1024:
         raise HTTPException(413, "请选择非空、大小不超过 1 MB 的结构文件。")
     ext = Path(filename).suffix.lower()
@@ -138,6 +138,14 @@ def inspect_formula(filename, data, atom_choices=None):
     checked_atom_sites(mol, atom_choices)
     count = len(atom_choices or {})
     core = validated_formula_smiles(mol, count)
+    if reopen is not None and ignored:
+        # The matching core deliberately drops ordinary atom maps. A reopened
+        # intake must still let the user turn those numbers into X sites.
+        original = Chem.Mol(mol)
+        for index, number in ignored.items():
+            original.GetAtomWithIdx(index).SetAtomMapNum(number)
+        from markush.chem.sites import serialize_draft_mol
+        reopen["text"] = serialize_draft_mol(original)
     parsed = molecule(core)
     names = core_site_labels(parsed)
     if not names and not count:

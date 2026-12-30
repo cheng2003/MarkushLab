@@ -9,6 +9,7 @@ import {Busy, Modal, Mol} from '../components/WorkbenchUi'
 import {issueName} from '../services/api'
 import {ProjectDrawing} from '../features/substituents/drawing/BatchDrawing'
 import DrawingRecovery from '../features/substituents/drawing/DrawingRecovery'
+import RecentFormulas from '../features/formulas/design/RecentFormulas'
 import VariableReview from '../features/substituents/review/VariableReview'
 import {Comparison, RepresentativeTools, useRepresentatives} from '../features/formulas/design/Representatives'
 import '../features/substituents/review/review.css'
@@ -257,6 +258,14 @@ export function Bench({workspace,actions,summary,drawing,locked,onImportFormula,
               <FileInput size={16}/>导入或粘贴通式</button>
             <button className="button secondary" disabled={locked} onClick={drawBlank}><PencilLine size={16}/>绘制通式</button>
           </div>}
+                {mode === 'provided' && (
+                  <RecentFormulas
+                    key={JSON.stringify([workspace.actor, root, batch.id])}
+                    library={workspace.imports}
+                    drawing={drawing}
+                    locked={locked}
+                  />
+                )}
           {recovery}
           {automatic&&!currentView?<AutoTools showGroupSelect={board.panels.left||board.inputs||groups.length>6} key={workspace.state.slot} {...{workspace,groups,index,setIndex,drawing,locked,choices,comparison}}/>:representative&&!currentView?
             <RepresentativeTools {...{row,batch,navigate,drawing,locked,comparison}}/>:<>

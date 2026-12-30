@@ -92,14 +92,20 @@ def install_review(api, edits, current, access, scoped, word_attachment):
     def resolve(body: ResolveFormula, user=Depends(current)):
         return resolve_sites(body)
 
-    @api.post("/api/workspace/formula")
-    def read_formula(file: UploadFile = File(...), atom_choices: str | None = Form(None, max_length=2048),
-                     user=Depends(current)):
+    def recognize(file, atom_choices, source=None):
         try:
             choices = TypeAdapter(Choices).validate_json(atom_choices) if atom_choices else None
         except ValidationError as exc:
             raise InvalidInput("X 位取值格式无效，请逐一核对原子变量。") from exc
-        return inspect_formula(file.filename or "", file.file.read(1024 * 1024 + 1), choices)
+        return inspect_formula(file.filename or "", file.file.read(1024 * 1024 + 1), choices, reopen=source)
+
+    from markush.projects import recent_formulas
+    recent_formulas.install(api, store, current, access, recognize)
+
+    @api.post("/api/workspace/formula")
+    def read_formula(file: UploadFile = File(...), atom_choices: str | None = Form(None, max_length=2048),
+                     user=Depends(current)):
+        return recognize(file, atom_choices)
 
     def read(project, revision, user):
         with store.connection() as db:

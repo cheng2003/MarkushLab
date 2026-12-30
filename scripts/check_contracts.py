@@ -259,6 +259,56 @@ def _adds_preview_permission(before: dict, after: dict) -> bool:
     return json.dumps(after, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
 
+def _adds_formula_imports(before: dict, after: dict) -> bool:
+    """Permit only the scoped history and the same upload with a source label."""
+    expected = deepcopy(before)
+    paths = expected.get("paths", {})
+    schemas = expected.get("components", {}).get("schemas", {})
+    endpoint = "/api/projects/{project}/batches/{batch}/workspace/formulas"
+    old = "Body_read_formula_api_workspace_formula_post"
+    operation = "import_formula_api_projects__project__batches__batch__workspace_formulas_post"
+    new = "Body_" + operation
+    upload = deepcopy(paths.get("/api/workspace/formula", {}).get("post", {}))
+    field = upload.get("requestBody", {}).get("content", {}).get("multipart/form-data", {})
+    if endpoint in paths or new in schemas or old not in schemas or field.get("schema") != {
+        "$ref": "#/components/schemas/" + old
+    }:
+        return False
+    params = [
+        {"name": name, "in": "path", "required": True, "schema": {"type": "string", "title": name.title()}}
+        for name in ("project", "batch")
+    ]
+    field["schema"] = {"$ref": "#/components/schemas/" + new}
+    upload.update(summary="Import Formula", operationId=operation, parameters=params)
+    schemas[new] = deepcopy(schemas[old])
+    schemas[new]["title"] = new
+    schemas[new]["properties"]["pasted"] = {"title": "Pasted", "type": "boolean", "default": False}
+    paths[endpoint] = {
+        "post": upload,
+        "get": {
+            "summary": "Recent Formulas",
+            "operationId": "recent_formulas_api_projects__project__batches__batch__workspace_formulas_get",
+            "responses": upload.get("responses"),
+            "parameters": params + [
+                {"in": "query", "name": "offset", "required": False,
+                 "schema": {"default": 0, "maximum": 2147483647, "minimum": 0, "title": "Offset", "type": "integer"}},
+                {"in": "query", "name": "item", "required": False, "schema": {
+                    "anyOf": [{"maxLength": 64, "type": "string"}, {"type": "null"}], "title": "Item"}},
+            ],
+        },
+    }
+    return json.dumps(after, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+FORMULA_IMPORT_ADDITION = {
+    "workspace_formula_imports": """CREATE TABLE workspace_formula_imports(
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+    batch_id TEXT NOT NULL REFERENCES batches(id), actor TEXT NOT NULL REFERENCES users(id),
+    identity TEXT NOT NULL, received INTEGER NOT NULL, name TEXT NOT NULL, snapshot TEXT NOT NULL,
+    UNIQUE(project_id,batch_id,actor,identity))"""
+}
+
+
 def check(baseline: dict, current: dict) -> list[str]:
     errors = []
     if (current["api"] != baseline["api"]
@@ -266,11 +316,15 @@ def check(baseline: dict, current: dict) -> list[str]:
             and not _adds_manual_confirmation(baseline["api"], current["api"])
             and not _adds_guide(baseline["api"], current["api"])
             and not _adds_preview_agent(baseline["api"], current["api"])
-            and not _adds_preview_permission(baseline["api"], current["api"])):
+            and not _adds_preview_permission(baseline["api"], current["api"])
+            and not _adds_formula_imports(baseline["api"], current["api"])):
         errors.append("API contract changed")
     if "schema" in baseline and current.get("schema") != baseline["schema"]:
         previous = baseline["schema"]
-        if previous.keys() & RULE_STATE_ADDITION.keys() or current.get("schema") != previous | RULE_STATE_ADDITION:
+        if not any(
+            not previous.keys() & addition.keys() and current.get("schema") == previous | addition
+            for addition in (RULE_STATE_ADDITION, FORMULA_IMPORT_ADDITION)
+        ):
             errors.append("Database schema changed")
     for name, target in baseline.get("legacy_targets", {}).items():
         if current.get("legacy_targets", {}).get(name) != target:
