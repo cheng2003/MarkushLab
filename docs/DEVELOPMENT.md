@@ -306,6 +306,8 @@ Node 清单和执行日志共用 TAP 校验。跳过、待办、取消、部分�
 
 运行[简单取值导出测试](../tests/delivery/test_simple_sources.py)并回读两种 Word。核对正文只显示一次短名称，主动选择附表时仍能逐号查来源。用[正文和环图用例](../frontend/tests/workspace-review-recovery.spec.js)核对图片与引用，用[输入清单用例](../frontend/tests/workspace-input-preview.spec.js)核对键盘、窄屏、缺图行和关闭后的筛选与滚动位置。
 
+用[大环补搜合成测试](../tests/formulas/test_ring_retry.py)模拟首轮时限，复核正序、倒序、缺号、换号、歧义、片段变大和中途取消。用[单图续搜反例](../tests/formulas/test_single_retry.py)核对超时、错号和候选不能覆盖原有自动匹配的情况。另跑[候选展示浏览器测试](../frontend/tests/workspace-goals.spec.js)区分同一任务恢复、筛选编号、明示手选与旧版任务。历史输入只做隔离离线复测，分开报告自然搜索和分支复核。
+
 在隔离项目运行 `frontend/tests/workspace-action-style.spec.js`、`workspace-layout.spec.js` 和 `workspace-position-return.spec.js`。核对三种模式的操作按钮、窄屏换行、正常和异常批次的核对栏。分别从导入、画布、结果预览、保存主图取消选位，另测提交被拒和重做确认取消。结合 `workspace-design-tools.spec.js` 检查首稿入口与保存后导航。
 
 [任务边界测试](../tests/engineering/test_task_coordinator.py)注入时钟、模拟回包和授权变化，核对所有预算、取消和晚到回复。联测示范、连接诊断、候选排序和旧选择恢复。

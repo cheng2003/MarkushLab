@@ -6,7 +6,7 @@ import {formulaStatus,pending,poll,requestFormula,readFormula} from '../../../se
 import {DesignTargets} from './DesignTargets'
 import { compareDesigns, otherCutsHint } from './designGoals'
 import {DesignTransfer,transferPlan} from './DesignTransfer'
-import {hasVariables} from '../ruleModel'
+import { atomSiteCount, hasVariables } from '../ruleModel'
 import './options.css'
 
 // Mirror draft_outline.structure_references. Fixed compounds have their own sequence.
@@ -18,7 +18,8 @@ function seriesRef(groups,index){
 
 export function useDesignChoice({root,actor,state:{batch,design,slot,designs}}) {
   const key=JSON.stringify(['design-choice',root,actor,batch.id,slot,design?.id])
-  const [changes,setChanges]=useState({})
+  /** @typedef {{option:string,index?:number,initial?:boolean,explicit?:boolean,filters?:object}} SavedChoice */
+  const [changes, setChanges] = useState(/** @type {Record<string, SavedChoice | undefined>} */ ({}))
   const shelf=design?.result?.shelf
   const groups=design?.result?.candidates.flatMap(c=>c.groups)||[]
   const single=slot==='single'||slot==='extended'
@@ -30,42 +31,89 @@ export function useDesignChoice({root,actor,state:{batch,design,slot,designs}}) 
   }:null
   const options=single?(shelf?.options||[]):[]
   const candidates=(initial?[initial,...options]:[...options]).sort(compareDesigns)
-  let saved=changes[key]
-  if(!saved)try{
-    saved=JSON.parse(sessionStorage.getItem(key))
-    if(!saved&&slot==='single'&&designs.balanced){
-      const shared=designs.balanced
-      // Keep an explicit choice made during the first pass or in the previous UI.
-      for(const previousGoal of ['single','balanced']){
-        const oldKey=JSON.stringify(['design-choice',root,actor,batch.id,previousGoal,shared.id])
-        const previous=changes[oldKey]||JSON.parse(sessionStorage.getItem(oldKey))
-        if(previous&&(shared.id===design?.id||options.some(item=>item.id===previous.option)||
-          (previous.initial&&initial&&previous.option===''))){
-          saved=previous
+  // Before explicit was recorded, only a card click saved an option without filters.
+  /** @param {SavedChoice | null} value */
+  const picked = (value) => !!value && (value.explicit ?? !value.filters)
+  /** @param {string} storageKey @returns {SavedChoice | null} */
+  const read = (storageKey) => changes[storageKey] || JSON.parse(sessionStorage.getItem(storageKey) || 'null')
+  /** @type {SavedChoice | null} */
+  let saved = null
+  try {
+    saved = read(key)
+    if (!saved && slot === 'single' && designs.balanced) {
+      const shared = designs.balanced
+      const sameJob = shared.id === design?.id
+      const algorithm = shared.result?.design?.algorithm
+      const sameAlgorithm =
+        !shared.legacy &&
+        !design?.legacy &&
+        Number.isInteger(algorithm) &&
+        algorithm === design?.result?.design?.algorithm
+      for (const previousGoal of ['single', 'balanced']) {
+        const oldKey = JSON.stringify(['design-choice', root, actor, batch.id, previousGoal, shared.id])
+        const previous = read(oldKey)
+        if (!previous) continue
+        if (!sameJob && (!sameAlgorithm || !picked(previous))) continue
+        // Initial cards have empty IDs. Check the labelled core and X domains instead.
+        const previousGroup = shared.result?.candidates[0]?.groups[0]
+        const available = previous.option
+          ? candidates.some((item) => item.id === previous.option)
+          : previous.initial &&
+            initial &&
+            previousGroup &&
+            initial.group.core === previousGroup.core &&
+            atomSiteCount(initial.group) === atomSiteCount(previousGroup) &&
+            JSON.stringify(initial.group.atom_choices ?? {}) ===
+              JSON.stringify(previousGroup.atom_choices ?? {})
+        if (sameJob || available) {
+          saved = previous
           break
         }
       }
-      if(!saved&&!shared.result?.design){
-        const old=sessionStorage.getItem(JSON.stringify(['option',root,actor,batch.id]))
-        if(old)saved={option:old}
+      if (!saved && sameJob && !shared.result?.design) {
+        const old = sessionStorage.getItem(JSON.stringify(['option', root, actor, batch.id]))
+        if (old) saved = { option: old }
       }
     }
-  }catch{/* no saved selection */}
-  const index=!single&&Number.isInteger(saved?.index)&&saved.index>=0&&saved.index<groups.length?saved.index:0
+  } catch {
+    /* no saved selection */
+  }
+  const priorIndex = saved?.index ?? 0
+  const index =
+    !single && Number.isInteger(priorIndex) && priorIndex >= 0 && priorIndex < groups.length ? priorIndex : 0
   const savedOption=candidates.find(item=>item.id===saved?.option)
   // Results are ranked by the engine. Compare the separately evaluated initial
   // formula as well, without changing a user's explicit preview.
   const choice=savedOption||candidates[0]
   const option=choice?.id||''
   const validOption=single?!!savedOption:saved?.option===''
+  /** @param {SavedChoice} value */
   function save(value){
     setChanges(all=>({...all,[key]:value}))
     try{sessionStorage.setItem(key,JSON.stringify(value))}catch{/* in-memory choice only */}
   }
   const view=validOption&&saved?.filters||{}
-  return {groups,options:candidates,choice,single,index,view,
-    remember:patch=>save({index,option,initial:choice===initial,filters:{...view,...patch}}),
-    choose:id=>save({index,option:id,initial:!!initial&&id===initial.id}),setIndex:value=>save({index:value,option:''})}
+  return {
+    groups,
+    options: candidates,
+    choice,
+    single,
+    index,
+    view,
+    /** @param {object} patch */
+    remember: (patch) =>
+      save({
+        index,
+        option,
+        initial: choice === initial,
+        explicit: !!savedOption && picked(saved),
+        filters: { ...view, ...patch },
+      }),
+    /** @param {string} id */
+    choose: (id) => save({ index, option: id, initial: !!initial && id === initial.id, explicit: true }),
+    /** @param {number} value */
+    setIndex: (value) => save({ index: value, option: '' }),
+  }
 }
 
 function counts(choice){

@@ -9,6 +9,7 @@ from markush.infrastructure.serialization import encode, fingerprint
 from markush.formulas.total_formula import propose_total_formula
 from .representatives import AlignmentInput, TrialInput, align, recommend, valid_rows
 from .proposals import experiment, evaluate
+from . import ring_retry
 from .series_search import challengers, needs_comparison
 from .candidate_review import grouped_review, review_candidates
 
@@ -211,7 +212,8 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
                 if single and not needs_comparison(len(valid), [existing]):
                     return output
 
-    def collect(group, origin, summary=None, *, witness=None, trial_terms=None):
+    def collect(group, origin, summary=None, *, witness=None, trial_terms=None,
+                ring_base=None, partial_base=None):
         nonlocal reused
         formula = _labels(group)
         key = signature(formula)
@@ -233,6 +235,18 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
         verified = summary.get("verified", ids)
         forward = bool(witness and witness.get("verified") == len(valid) and not witness.get("missing")
                        and not witness.get("extra") and set(group.get("assignments", {})) == set(heavy))
+        if ring_base is not None and (not forward or not ring_retry.improves(
+                ring_base, summary, set(heavy), group["assignments"], resolved)):
+            return
+        if partial_base is not None:
+            # A forward witness never supplies the inverse choices. Preserve the
+            # incumbent's determined IDs and require real evidence for every row.
+            if (not forward or summary["unresolved"] or len(verified) != len(valid)
+                    or set(verified) != set(heavy) or set(resolved or ()) != set(ids)
+                    or len(ids) + len(summary["ambiguous"]) != len(valid)
+                    or set(ids).union(summary["ambiguous"]) != set(heavy)
+                    or not set(partial_base["matched"]) < set(ids)):
+                return
         # Never transfer a witness between renumbered cuts. previous_run checks
         # the ordered input, goal, algorithm and project before supplying prior.
         forward |= any(old.get("forward") and _labels(old["group"]) == formula
@@ -254,6 +268,7 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
         if trial_terms is not None:
             pool[-1]["source"] = "representatives"
         pool[-1]["rank"] = rank_option(pool[-1], len(valid))
+        return pool[-1]
 
     progress("比较不同骨架保留程度和整批归属")
     if len(groups) > 1 or single:
@@ -371,11 +386,51 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
             output["limited"] = output["series_search_limited"] = True
         extra_ms = round((monotonic()-series_start)*1000)
 
+    # An initial one-group drawing is carried separately, without an option ID.
+    # Attach geometry only to this local comparison, never to the published summary.
+    retry_ms = 0
+    retained = None
+    search = output.get("_search", {}).get("search", {})
+    if search.get("limited") or search.get("topology", {}).get("timeout"):
+        known = pool + prior
+        if "existing" in output:
+            known.append(dict(output["existing"], group=groups[0], **geometry(groups[0])))
+        best = min(known, key=lambda item: (item["rank"], item.get("id", "")), default=None)
+        ring = search.get("topology", {}).get("timeout") and ring_retry.missing_ring(best, targets, set(heavy))
+        # A resumed whole-batch proof may have no usable inverse assignments.
+        # Try one fresh standard window, without resuming the same unfinished fit.
+        partial = (single and not extended and previous and search.get("limited")
+                   and best and best["rank"][0] == 2 and best["matched"]
+                   and any(p.get("forward") and not p["matched"] and set(p["verified"]) == set(heavy)
+                           for p in known))
+        if ring or partial:
+            progress("复核跨位片段中的大环" if ring else "重新核对整批通式的取代位置")
+            retry_start = monotonic()
+            added = None
+            try:
+                if ring:
+                    recovery = ring_retry.recover(valid, best, geometry)
+                    if recovery:
+                        added = collect(recovery["group"], "保留共同大环",
+                                        witness=recovery["check"], ring_base=best)
+                else:
+                    fresh = propose_total_formula(valid, time_limit=allowance, deep=False, preview=True, previous=None)
+                    if fresh.get("group") and fresh.get("check"):
+                        added = collect(fresh["group"], "整批重新核对", witness=fresh["check"], partial_base=best)
+            except (TimeoutError, ValueError, RuntimeError, OverflowError):
+                output["notes"].append("补充核对未完成，保留已核对的方案。")
+            if added:
+                retained = best.get("id")
+            else:
+                output["series_search_limited"] = True
+            retry_ms = round((monotonic() - retry_start) * 1000)
+            output["search"]["ring_retry_ms" if ring else "single_retry_ms"] = retry_ms
+
     # A balanced single group can skip the cross-group search entirely.
     # Preserve diagnostics without charging this local-only round to a retry.
     if "search" in output or extra_ms or previous_search:
         elapsed = round((monotonic()-start)*1000)
-        excluded += extra_ms if "search" in output else elapsed
+        excluded += extra_ms + retry_ms if "search" in output else elapsed
         output.setdefault("search", {}).update(
             cumulative_ms=spent + elapsed, series_ms=series_ms + extra_ms, excluded_ms=excluded,
             target_seconds=allowance, reused_options=reused)
@@ -457,6 +512,8 @@ def _compare(rows, candidates, progress, *, goal, extended, previous, evidence):
                 pick = min(extra, key=lambda p: (-len(set(p["matched"]) - automatic), p["rank"]))
         selected.append(pick)
         remaining.remove(pick)
+    if retained is not None and all(p["id"] != retained for p in selected):
+        selected = selected[:2] + [next(p for p in pool if p["id"] == retained)]
     selected.sort(key=lambda item: item["rank"])
     base = geometry(primary) if primary else None
     for index, item in enumerate(selected):

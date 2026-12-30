@@ -317,6 +317,94 @@ test('旧版综合选择和归属过滤可恢复为单一通式目标，不替�
   await check()
 })
 
+test('重算首选仅继承同代明确手选，筛选和旧算法不锁定候选', async ({ page }, info) => {
+  const check = await prepare(page, info, mixedSeries)
+  await goal(page, 'series').check()
+  await button(page, '生成候选通式').click()
+  await expect(button(page, '核对整套分组')).toBeVisible()
+  await goal(page, 'single').check()
+  await checkSingle(page)
+  const selected = selectedSingle(page)
+  const first = await selected.locator('b').innerText()
+  const filter = page.locator('.ds-counts button').first()
+  await expect(filter).toBeVisible()
+  await filter.click()
+  await page.reload()
+  await expect(selected.locator('b')).toHaveText(first)
+  await expect(filter).toHaveAttribute('aria-pressed', 'true')
+
+  // Keep both synthetic candidates and their IDs, but promote the other one in a later run.
+  let second = true
+  let legacy = false
+  let initial = false
+  let changedDomain = false
+  await page.route('**/workspace', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    const shared = data.design
+    if (initial) {
+      const { candidates, shelf } = shared.result
+      const group = candidates[0].groups[0]
+      shared.result.candidates = [
+        {
+          groups: [{ ...group, core: 'Fc1cc[c:1]([*:8])cc1', x_sites: 1, atom_choices: { X1: ['C', 'N'] } }],
+        },
+      ]
+      shelf.existing = { ...shelf.options[0], rank: [4] }
+    }
+    if (second) {
+      const single = structuredClone(shared)
+      single.id += changedDomain ? '-changed' : '-single'
+      single.result.design.goal = 'single'
+      if (changedDomain) single.result.candidates[0].groups[0].atom_choices.X1 = ['C']
+      const next = single.result.shelf.options.find((item) => item.name !== first)
+      next.rank = [0, -4, -4, -4]
+      next.name = '重算首选'
+      data.design_runs.single = single
+    }
+    if (legacy) {
+      shared.legacy = true
+      shared.result.design.algorithm -= 1
+    }
+    await route.fulfill({ response, json: data })
+  })
+  await page.reload()
+  await expect.soft(selected.locator('b'), '筛选不锁定首选').toHaveText('重算首选', { timeout: 5000 })
+  second = false
+  await page.reload()
+  await expect(selected.locator('b')).toHaveText(first)
+  await selected.click()
+  await filter.click()
+  second = true
+  await page.reload()
+  await expect(selected.locator('b')).toHaveText(first)
+  await expect(filter).toHaveAttribute('aria-pressed', 'true')
+  legacy = true
+  second = false
+  await page.reload()
+  await expect(button(page, '按新版规则重新核对')).toBeVisible()
+  await expect(selected.locator('b')).toHaveText(first)
+  second = true
+  await page.reload()
+  await expect.soft(selected.locator('b'), '旧任务不覆盖重算首选').toHaveText('重算首选', { timeout: 5000 })
+  await page.screenshot({ path: info.outputPath('recalculated.png') })
+
+  // Empty initial IDs need a matching structure and X domain even within one algorithm.
+  legacy = false
+  second = false
+  initial = true
+  await page.reload()
+  await openAlternatives(page)
+  await cards(page).filter({ hasText: '初始方案' }).click()
+  second = true
+  await page.reload()
+  await expect(selected).toContainText('初始方案')
+  changedDomain = true
+  await page.reload()
+  await expect(selected.locator('b')).toHaveText('重算首选', { timeout: 5000 })
+  await check()
+})
+
 test('历史单图和分组首稿各自核对，补充切分后仍用原任务采用分组',async({page},info)=>{
   const previous={}
   const check=await prepare(page,info,csvFile(compounds.complete).buffer.toString(),async root=>{

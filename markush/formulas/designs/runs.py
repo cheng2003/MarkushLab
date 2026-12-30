@@ -13,7 +13,7 @@ class DesignRequest(Strict):
     expected_head: str | None = None
 
 
-ALGORITHM = 13
+ALGORITHM = 16
 
 
 SLOTS = {"balanced": ("balanced", "standard"), "series": ("series", "standard"),
