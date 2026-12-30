@@ -125,6 +125,12 @@ try {
 
 用[候选核验](../tests/formulas/test_candidate_assessments.py)的固定端口样本核对可扩展与应拒绝两种组合。找不到候选时报告尝试与失败原因。重开时要核对取值、切口与编号出现次数。相同结构分别来自 001 和 046 时，重复 001 不能补上缺少的 046。用[片段别名编辑](../tests/substituents/test_split_aliases.py)重放历史定义，核对重开前后的编号、同组组合、跨组隔离和 Word 子位句子。见[闭环回读](../tests/substituents/test_complex_closures.py)和[保存预览与重导](../frontend/tests/workspace-structure-review.spec.js)。
 
+## 双端变量展示回归
+
+运行 [骨架与支链](../tests/substituents/test_skeletal_display.py)、[两种 Word 与错误注入](../tests/delivery/test_fragment_display.py) 和 [混合列浏览器用例](../frontend/tests/workspace-fragment-display.spec.js)。另查交换端序、改号、环内外、相邻及同原子成环、直接相连、支链与主链互换、双键氮零氢、外三键碳、内键和楔键。分别复测文字点击编辑、端号、保存重开和下载回读。
+
+实际数据在隔离副本上预先固定通式、切口和预期原子，按批比较旧版与候选的自动选择、未决、回拼、逐位位置和取值。另核图中外部单线与波浪线、真实氢数和内部构型。单条构造通式的回放不代表整批共用同一通式的业务正确率。
+
 ## 结构重放和性能
 
 大范围重构在隔离检出中用 `--freeze <新文件> --extended` 同时采集临时 SQLite 库结构、兼容模块名、浏览器用例和 Node 测试。它会执行 Node 单测和 Playwright 列举，需要前端开发依赖。比较时自动读取清单范围。用例按名字与出现次数检查，避免仅改行号就丢失历史对照。动态跳过与失败仍须另对全量日志。新增业务文件自动加入 [依赖方向检查](../tests/engineering/test_dependency_directions.py)，迁出旧依赖时同批移除对应记录。
