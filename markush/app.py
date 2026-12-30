@@ -26,7 +26,7 @@ from markush.api.formulas.previews import install_previews, preview_user
 from markush.api.formulas.selection import install_selection
 from markush.agents.model_policy import local_only
 from markush.revisions.changes import Stage1Conflict
-from markush.projects.preview_permission import retire_admin_grants
+from markush.projects.preview_permission import project_controls, retire_admin_grants
 from markush.projects.spreadsheet import molecule_template_xlsx
 from .storage import LOCAL_PREVIEW_USER, Store, audit, digest, instance_lock, make_secret, now, uid, verify_password
 from .work import Worker
@@ -167,6 +167,7 @@ def create_app(data_dir=None, static_dir=None, run_worker=True, secure_cookie=Fa
 
     def client_user(user):
         return {**user, "local_only": local_only(), "workspace_v2": True,
+                **({"preview_controls": True} if project_controls() else {}),
                 "workspace_agents": workspace_agents()}
 
     def start_session(db, user_id, response):

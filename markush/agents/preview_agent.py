@@ -375,7 +375,7 @@ def _advise(groups, issues, fresh):
         fresh,
         validate,
         correction="\n请仅按上述菜单和格式返回，勿新增候选。",
-        unavailable="AI 暂不可用，已保留本机核验结果。",
+        unavailable="AI 暂不可用，已保留本机核验结果。请检查服务或剩余额度。",
         invalid="AI 回复与候选不符，已保留本机核验结果。",
         stale="建议已过期，请以当前预览为准。",
     )

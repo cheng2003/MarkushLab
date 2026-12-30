@@ -80,7 +80,7 @@ export function ProjectMenu({user,project,open,onDelete,onLogout,manager,refresh
         <small>权限 · {manager?(user.admin?'管理员':'项目负责人'):'协作成员'}</small>
         <button onClick={()=>go('materials')}><FileText/>项目资料</button>
         {manager&&<button onClick={()=>{setMenu(false);setMembers(true)}}><Users/>项目成员</button>}
-            {manager && !user.local_preview && (
+            {manager && user.preview_controls && !user.local_preview && (
               <button
                 onClick={() => {
                   setMenu(false)
@@ -94,7 +94,7 @@ export function ProjectMenu({user,project,open,onDelete,onLogout,manager,refresh
         {manager&&<button className="pj-danger" onClick={()=>{setMenu(false);setProblem('');setDeleting(true)}}><Trash2/>删除项目</button>}
       </div>}
     </div>
-      {permission === project.id && manager && !user.local_preview && (
+      {permission === project.id && manager && user.preview_controls && !user.local_preview && (
         <PreviewPermission project={project} onClose={() => setPermission(null)} onLogout={onLogout} />
       )}
     {members&&manager&&<ProjectMembers project={project} onClose={()=>setMembers(false)} onLogout={onLogout}/>}
